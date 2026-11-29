@@ -130,7 +130,7 @@ interface ChatBodyProps {
   emptySlot?: React.ReactNode
   navTopSlot: React.ReactNode
   onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
-  onSteer?: (text: string) => Promise<SteerOutcome>
+  onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
   onCancel: () => void
   staging?: Staging
   profiles?: LlmProfile[]

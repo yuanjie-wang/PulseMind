@@ -18,6 +18,7 @@ import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import { setHost } from '../src/renderer/src/agent/host'
 import type { AgentEngineOptions, AgentMessage } from '../src/renderer/src/agent/AgentEngine'
 import type { SteerOutcome } from '../src/renderer/src/types/agent'
+import type { ImageBlock } from '../src/shared/types/agent'
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
@@ -164,7 +165,7 @@ const userMsg = (text: string): AgentMessage => ({
   createdAt: new Date().toISOString()
 })
 
-function makeEngine(_host: ReturnType<typeof makeSteerHost>) {
+function makeEngine(_host: ReturnType<typeof makeSteerHost>, extra: Partial<AgentEngineOptions> = {}) {
   const engine = new AgentEngine({
     apiKey: 'test-key',
     baseURL: 'https://example.invalid',
@@ -177,6 +178,7 @@ function makeEngine(_host: ReturnType<typeof makeSteerHost>) {
     toolManager: new ToolManager() as never,
     skillManager: new SkillManager(),
     conversationId: 'conv_mid_stream_steer',
+    ...extra,
   } as unknown as AgentEngineOptions)
   engine.messages = [userMsg('原始任务')]
   const settleSpy = vi.fn()
@@ -371,6 +373,84 @@ describe('steer: redirect the live stream (the 方案 A core)', () => {
   })
 })
 
+// ── 图片随转向走（2026-11-29 补遗憾） ──
+// The steer is a real user message, so composer attachments ride it exactly
+// like a normal turn — through the SAME gate (gateTurnImages: vision door +
+// count cap), never a second implementation.
+describe('steer: images ride the steering message', () => {
+  const img = (n: number): ImageBlock => ({ type: 'image', path: `/tmp/shot-${n}.png`, mediaType: 'image/png' })
+
+  const streamingSetup = (
+    host: ReturnType<typeof makeSteerHost>,
+    engine: InstanceType<typeof AgentEngine>,
+  ): Promise<void> => {
+    engine.continueLoop = async (): Promise<void> => {
+      const second = runnerOf(engine).run(engine.opts, REQ)
+      await tick()
+      host.pump(steeredReplyStream())
+      host.complete()
+      await second
+      await tick()
+    }
+    engine.agentStatus = { status: 'streaming' }
+    const firstRun = runnerOf(engine).run(engine.opts, REQ)
+    host.pump(partialTextStream())
+    return firstRun
+  }
+
+  it('appends image blocks after the text block of the steering message', async () => {
+    const host = makeSteerHost()
+    setHost(host)
+    const { engine } = makeEngine(host)
+    const firstRun = streamingSetup(host, engine)
+    await tick()
+    const outcome = await engine.steer('看看这张图', [img(1), img(2)])
+    await firstRun
+    await tick()
+
+    expect(outcome).toEqual({ ok: true })
+    const steerMsg = engine.messages[2]
+    expect(steerMsg.role).toBe('user')
+    expect(steerMsg.contentBlocks.map((b) => b.type)).toEqual(['text', 'image', 'image'])
+    expect((steerMsg.contentBlocks[0] as { text: string }).text).toBe('看看这张图')
+    // Path is the persisted fact — the block carries path/mediaType only.
+    expect(steerMsg.contentBlocks.slice(1)).toEqual([img(1), img(2)])
+  })
+
+  it('drops every image when the profile has vision disabled (text markers still reach the model)', async () => {
+    const host = makeSteerHost()
+    setHost(host)
+    const { engine } = makeEngine(host, { vision: false })
+    const firstRun = streamingSetup(host, engine)
+    await tick()
+    const outcome = await engine.steer('看看这张图', [img(1)])
+    await firstRun
+    await tick()
+
+    expect(outcome).toEqual({ ok: true })
+    expect(engine.messages[2].contentBlocks.map((b) => b.type)).toEqual(['text'])
+  })
+
+  it('caps steering images at MAX_TURN_IMAGES (6)', async () => {
+    const host = makeSteerHost()
+    setHost(host)
+    const { engine } = makeEngine(host)
+    const firstRun = streamingSetup(host, engine)
+    await tick()
+    const outcome = await engine.steer('八张', Array.from({ length: 8 }, (_, i) => img(i + 1)))
+    await firstRun
+    await tick()
+
+    expect(outcome).toEqual({ ok: true })
+    const blocks = engine.messages[2].contentBlocks
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'image', 'image', 'image', 'image', 'image', 'image'])
+    expect(blocks.slice(1).map((b) => (b as ImageBlock).path)).toEqual([
+      '/tmp/shot-1.png', '/tmp/shot-2.png', '/tmp/shot-3.png',
+      '/tmp/shot-4.png', '/tmp/shot-5.png', '/tmp/shot-6.png',
+    ])
+  })
+})
+
 // ── The DONE-in-flight race (review_20261006 中1) ──
 // The round ends naturally; API_STREAM_DONE is already in the IPC queue when
 // the user's steer runs. The steer clears the canvas, aborts R1 and dispatches
@@ -514,7 +594,7 @@ describe('steer wiring', () => {
 
   it('the renderer sends steer through the engine-call channel and the UI gates it on streaming', () => {
     expect(readSrc('src/renderer/src/hooks/useConversationEngine.ts')).toContain("'steer'")
-    expect(readSrc('src/renderer/src/hooks/useChatController.ts')).toContain('steer: engine.steer')
+    expect(readSrc('src/renderer/src/hooks/useChatController.ts')).toContain('steer: steerWithImages')
     const input = readSrc('src/renderer/src/components/chat/InputArea.tsx')
     expect(input).toContain('canSteer')
     expect(input).toContain('submitSteer')
@@ -524,5 +604,31 @@ describe('steer wiring', () => {
     // onto one line — the CONTRACT is the gating, not the line breaks.
     expect(input).toMatch(/canSteer\s*&&\s*e\.key === 'Enter'/)
     expect(input).toContain('chatView.sender.steer')
+  })
+
+  // 2026-11-29 补遗憾：转向的图片必须一路带到底。三处最易丢的接缝各一条扫描，
+  // 其中第一条是负向守卫——导出的 steer 代理（useChatController 真正调用的
+  // 那一个）当初只发 [text]，图在到达 facade 之前就被丢了，运行时用例看不到
+  // 这条缝（它们直驱引擎）。
+  it('every steer hop forwards the images argument', () => {
+    const convEngine = readSrc('src/renderer/src/hooks/useConversationEngine.ts')
+    const calls = convEngine.match(/agentSessionEngineCall\([^)]*'steer'[^)]*\)/g) ?? []
+    // Two hops today: the exported proxy (used by the chat controller) and the
+    // per-conversation facade. Any new hop must forward images too.
+    expect(calls.length).toBeGreaterThanOrEqual(2)
+    for (const call of calls) expect(call).toContain('[text, images]')
+
+    expect(readSrc('src/main/agent/session-manager.ts')).toContain(
+      'engine.steer(args[0] as string, args[1] as ImageBlock[] | undefined)',
+    )
+    expect(readSrc('src/renderer/src/hooks/useChatController.ts')).toMatch(/engine\.steer\(text,\s*toImageBlocks\(images\)/)
+  })
+
+  it('the composer hands image paths to steer and to both staging branches', () => {
+    const input = readSrc('src/renderer/src/components/chat/InputArea.tsx')
+    expect(input).toMatch(/onSteer\(outgoing, imagePaths\)/)
+    // Steer 回落（暂存）与「流中 Enter 进暂存」两条分支都带同一份图片路径。
+    expect(input).toContain('stage(staging.convId, outgoing, imagePaths)')
+    expect(input).toContain('stage(staging.convId, outgoing, images.length > 0 ? images : undefined)')
   })
 })

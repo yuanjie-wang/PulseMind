@@ -21,6 +21,7 @@ import type { ExpertProfile } from '../../../shared/types/expert'
 import type { LlmAdapter } from '../llm/adapter'
 import type { AgentMessage } from '../types/agent'
 import type { AgentStatus } from '../types/agent'
+import type { ImageBlock } from '../types/agent'
 import { isWaitingOnUserStatus } from '../agent/engine/turn-clock'
 import { MAX_TURN_IMAGES } from '../agent/engine/engine-constants'
 import { imageMediaTypeForPath } from '../../../shared/types/agent'
@@ -48,6 +49,18 @@ export type SendResult = { ok: true } | { ok: false; reasonCode: SendBailReason 
 /** Conversation cap without auto-cleanup — the same number the sidebar's
  *  新建任务 gate (AppLayout canCreateNew) and the eviction use; /new honors it. */
 const MAX_SESSIONS = 100
+
+/** Path strings → engine ImageBlocks (PLAN-0.5.3 二). The vision gate lives
+ *  engine-side, so the renderer always builds the blocks; only path+mediaType
+ *  ride (data is hydrated by the engine's ensureImageData at request assembly).
+ *  Shared by every composed-send path — direct send, staged drain, resend,
+ *  steer — so none of them can ship the [file:] marker without its image. */
+function toImageBlocks(paths?: string[]): ImageBlock[] | null {
+  if (!paths || paths.length === 0) return null
+  return paths
+    .slice(0, MAX_TURN_IMAGES)
+    .map((p) => ({ type: 'image' as const, path: p, mediaType: imageMediaTypeForPath(p) ?? 'image/png' }))
+}
 
 interface UseChatControllerOptions {
   apiKey: string | null
@@ -524,11 +537,8 @@ export function useChatController(options: UseChatControllerOptions) {
       // profile 物化——这里的 settings.activeProfileId 可能不是这条会话的模型）。
       // 关闭时引擎只丢图片块，文本里的 [file:path] 引用仍在，模型可用 ocr 读图；
       // 此处只带 path+mediaType，data 由引擎的 ensureImageData 在请求装配时补。
-      const imageBlocks = !images?.length
-        ? null
-        : images
-            .slice(0, MAX_TURN_IMAGES)
-            .map((p) => ({ type: 'image' as const, path: p, mediaType: imageMediaTypeForPath(p) ?? 'image/png' }))
+      // 映射在 toImageBlocks（与暂存区/重发/转向同源，2026-11-29）。
+      const imageBlocks = toImageBlocks(images)
 
       // First-message title generation. The /init rewrite above makes
       // `content` the canned English prompt — a terrible llmFallback title —
@@ -670,8 +680,10 @@ export function useChatController(options: UseChatControllerOptions) {
     if (!item) return
     const restore = (): void => restoreStaged(convId, item, 0)
     // A failed send (all-@ text, missing key, …) restores the head in place —
-    // the message stays visible in the strip instead of evaporating.
-    void handleRequest(item.text).then((result) => {
+    // the message stays visible in the strip instead of evaporating. Images
+    // staged with the row ride along (2026-11-29): the drain must reproduce the
+    // send the user composed, not a text-only shadow of it.
+    void handleRequest(item.text, item.images).then((result) => {
       if (!result.ok) {
         // The row comes back either way, but the reason is what answers a
         // 「我的消息为什么没发出去」 report without a repro.
@@ -745,14 +757,22 @@ export function useChatController(options: UseChatControllerOptions) {
    *  (killing processes, settling the sub-agent tree as aborted), prepareTurn
    *  then clears isCancelled and the new turn opens clean. */
   const sendStagedNow = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, images?: string[]): Promise<boolean> => {
       engine.stopExecution()
       // The strip only asks "did it leave?" — the reason is logged at the
       // source. SendResult stops at this boundary, so ChatView's onSendStaged
       // keeps its boolean shape.
-      return (await handleRequest(text)).ok
+      return (await handleRequest(text, images)).ok
     },
     [engine, handleRequest],
+  )
+
+  /** 流中转向（PLAN-mid-stream-steer M1）：图片随行（2026-11-29）——路径先铸成
+   *  ImageBlock，视觉门与张数帽仍在引擎的 gateTurnImages（与新回合发送同源）。
+   *  引擎拒绝（非流式相位）时调用方回落暂存，文本与图片一起进暂存行。 */
+  const steerWithImages = useCallback(
+    (text: string, images?: string[]) => engine.steer(text, toImageBlocks(images) ?? undefined),
+    [engine],
   )
 
   // 运行中回合的 live 总时长（2026-11-20「处理时间偏差太大」）。主进程托管的
@@ -865,8 +885,8 @@ export function useChatController(options: UseChatControllerOptions) {
     seedSessionSnapshot: engine.seedSessionSnapshot,
     seedSessionHistory: engine.seedSessionHistory,
     /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：resolve 引擎的结构化
-     *  outcome，false = 调用方回落暂存/发送，文本不许丢。 */
-    steer: engine.steer,
+     *  outcome，false = 调用方回落暂存/发送，文本与图片都不许丢。 */
+    steer: steerWithImages,
     stopExecution: engine.stopExecution,
     resumeExecution: engine.resumeExecution,
     tools: managers.tools,

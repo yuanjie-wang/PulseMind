@@ -24,6 +24,12 @@ export interface StagedMessage {
   id: string
   text: string
   createdAt: string
+  /** Image attachment paths that rode the same composer batch (2026-11-29):
+   *  staging used to keep only the text, so a queued message sent on drain
+   *  arrived with the [file:] marker but no image block. Paths round-trip
+   *  through localStorage fine (no base64 here — same discipline as storage).
+   *  Absent/empty on anything staged without images. */
+  images?: string[]
   /** Came back from disk after a restart: the auto-drain must leave it alone.
    *  Absent on anything staged in this session. */
   restored?: true
@@ -33,7 +39,7 @@ interface PendingMessageState {
   /** FIFO per conversation id; an absent key is an empty queue. */
   queues: Record<string, StagedMessage[]>
   /** Append to a conversation's queue. Blank text is not worth a slot. */
-  stage: (convId: string, text: string) => StagedMessage | null
+  stage: (convId: string, text: string, images?: string[]) => StagedMessage | null
   /** Pop the head — the auto-send drain. Atomic: a second call sees the next
    *  message (or null), so a double-fired effect cannot send twice. */
   takeHead: (convId: string) => StagedMessage | null
@@ -111,6 +117,15 @@ function isStagedMessage(value: unknown): value is StagedMessage {
   )
 }
 
+/** localStorage rows also carry image paths (user-writable): keep only a
+ *  string[] of non-empty entries and drop the field when nothing survives, so a
+ *  corrupted list costs the thumbnails and the image blocks, not the message. */
+function sanitizeImagePaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const paths = value.filter((p): p is string => typeof p === 'string' && p.length > 0)
+  return paths.length > 0 ? paths : undefined
+}
+
 /** Whole-queue replacement, not a per-row merge: `restored` wins and whatever
  *  `current` holds for that conversation is discarded. That is only safe because
  *  the storage below reads SYNCHRONOUSLY (localStorage), so hydrate has already
@@ -125,7 +140,12 @@ function mergePersisted(persisted: unknown, current: PendingMessageState): Pendi
   const restored: Record<string, StagedMessage[]> = {}
   for (const [convId, raw] of Object.entries(queues as Record<string, unknown>)) {
     if (!convId || !Array.isArray(raw)) continue
-    const rows = raw.filter(isStagedMessage).map((m) => ({ ...m, restored: true as const }))
+    // `images` is re-validated here instead of in isStagedMessage: a bad image
+    // list must not throw away an otherwise readable message.
+    const rows = raw.filter(isStagedMessage).map(({ images, ...rest }): StagedMessage => {
+      const cleaned = sanitizeImagePaths(images)
+      return { ...rest, restored: true as const, ...(cleaned ? { images: cleaned } : {}) }
+    })
     if (rows.length > 0) restored[convId] = rows
   }
   return { ...current, queues: restored }
@@ -136,7 +156,9 @@ const newId = (): string => `staged_${Date.now()}_${(seq += 1)}`
 
 /** trim here so a whitespace-only Enter never opens a queue slot the strip
  *  would then render. The buildMessage pass (attachments) runs BEFORE staging,
- *  so text and [file:] markers ride the same string a direct send would use. */
+ *  so text and [file:] markers ride the same string a direct send would use —
+ *  and since 2026-11-29 the image paths ride alongside as `images`, so the
+ *  drain reproduces the send the user actually composed (text + image blocks). */
 const normalize = (text: string): string => text.trim()
 
 // `get` — the StateCreator's own reader — replaces the
@@ -150,10 +172,16 @@ export const usePendingMessageStore = create<PendingMessageState>()(
   persist(
     (set, get) => ({
       queues: {},
-      stage: (convId, text) => {
+      stage: (convId, text, images) => {
         const trimmed = normalize(text)
         if (!convId || !trimmed) return null
-        const item: StagedMessage = { id: newId(), text: trimmed, createdAt: new Date().toISOString() }
+        const imagePaths = images && images.length > 0 ? [...images] : undefined
+        const item: StagedMessage = {
+          id: newId(),
+          text: trimmed,
+          createdAt: new Date().toISOString(),
+          ...(imagePaths ? { images: imagePaths } : {}),
+        }
         set((s) => ({ queues: { ...s.queues, [convId]: [...(s.queues[convId] ?? []), item] } }))
         return item
       },

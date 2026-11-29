@@ -137,6 +137,40 @@ describe('takeById + restore (the 立即发送 round-trip)', () => {
   })
 })
 
+describe('images ride staged rows (2026-11-29)', () => {
+  // A message composed with attachments staged mid-turn used to keep only the
+  // text: the drain then sent a [file:] marker with no image block. The paths
+  // now ride the row, so the drain reproduces the composed send.
+  it('stores a copy of the paths — mutating the caller array does not reach the row', () => {
+    const paths = ['/tmp/a.png', '/tmp/b.png']
+    const item = usePendingMessageStore.getState().stage('conv_a', 'look', paths)!
+    paths.push('/tmp/late.png')
+    expect(item.images).toEqual(['/tmp/a.png', '/tmp/b.png'])
+    expect(queue('conv_a')[0].images).toEqual(['/tmp/a.png', '/tmp/b.png'])
+  })
+
+  it('round-trips the paths through takeHead (the drain)', () => {
+    usePendingMessageStore.getState().stage('conv_a', 'look', ['/tmp/a.png'])
+    expect(takeStagedHead('conv_a')?.images).toEqual(['/tmp/a.png'])
+  })
+
+  it('omits the field entirely for a text-only stage or an empty list', () => {
+    const textOnly = stage('conv_a', 'plain')
+    expect(textOnly).not.toBeNull()
+    expect('images' in textOnly!).toBe(false)
+    const emptyList = usePendingMessageStore.getState().stage('conv_a', 'also plain', [])
+    expect('images' in emptyList!).toBe(false)
+  })
+
+  it('takeById + restore keep the paths attached', () => {
+    usePendingMessageStore.getState().stage('conv_a', 'one')
+    const two = usePendingMessageStore.getState().stage('conv_a', 'two', ['/tmp/two.png'])!
+    const taken = usePendingMessageStore.getState().takeById('conv_a', two.id)!
+    restoreStaged('conv_a', taken.item, taken.index)
+    expect(queue('conv_a')[1].images).toEqual(['/tmp/two.png'])
+  })
+})
+
 describe('remove / clear (the strip and teardown)', () => {
   it('remove drops exactly that row', () => {
     stage('conv_a', 'one')

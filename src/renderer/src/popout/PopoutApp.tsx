@@ -881,7 +881,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
       onSendMessage={handleRequest}
       onBrowserTaskStart={handleBrowserTaskStart}
       onSendStaged={sendStagedNow}
-      onSteer={(text: string) => steer(text) as Promise<SteerOutcome>}
+      onSteer={(text: string, images?: string[]) => steer(text, images) as Promise<SteerOutcome>}
       onCancel={abort}
       onApproveTool={approveTool}
       onRejectTool={rejectTool}

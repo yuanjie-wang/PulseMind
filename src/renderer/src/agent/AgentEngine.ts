@@ -566,6 +566,25 @@ export class AgentEngine implements EngineCore {
   setTurnImages = (blocks: ImageBlock[]): void => {
     this.stagedTurnImages = blocks.length > 0 ? blocks : null
   }
+  /** 图片上线的唯一闸口（prepareTurn 与 steer 共用）：视觉门 + 张数帽只在这里
+   *  判，两条入口（新回合发送 / 流中转向）不可能漂移。
+   *
+   *  视觉门在引擎侧判（模型级 vision，session-manager 从会话实际钉住的 profile
+   *  物化）：渲染端总是带上图片，因为它眼里的激活模型可能不是这条会话的模型。
+   *  显式 false 只丢图片块，文本里 [file:path] 引用还在，模型仍可走 ocr。 */
+  private gateTurnImages(images: ImageBlock[] | null | undefined, where: 'turn' | 'steer'): ImageBlock[] {
+    if (!images || images.length === 0) return []
+    if (this.opts.vision === false) {
+      console.warn(
+        `[AgentEngine] vision disabled for profile ${this.opts.profileId ?? '<none>'}; dropped ${images.length} ${where} image(s)`
+      )
+      return []
+    }
+    if (images.length > MAX_TURN_IMAGES) {
+      console.warn(`[AgentEngine] ${where} images capped at ${MAX_TURN_IMAGES} (dropped ${images.length - MAX_TURN_IMAGES})`)
+    }
+    return images.slice(0, MAX_TURN_IMAGES)
+  }
   // Public access to plan (delegated to PlanManager)
   get plan(): Plan | null { return this.planManager.plan }
   // Managers for extracted concerns
@@ -1266,24 +1285,12 @@ export class AgentEngine implements EngineCore {
 
     // PLAN-0.5.3 二：暂存图片随这条用户消息上线（text 之后），消费即清——
     // 早退（无 key / 空文本）在上方 return，暂存留给下一次真正开回合的发送。
-    // 视觉门在引擎侧判（模型级 vision，session-manager 从会话实际钉住的
-    // profile 物化）：渲染端总是暂存，因为它眼里的激活模型可能不是这条会话
-    // 的模型。显式 false 只丢图片块，文本里 [file:path] 引用还在，模型仍可走 ocr。
     const stagedImages = this.stagedTurnImages
     this.stagedTurnImages = null
-    const contentBlocks: ContentBlock[] = [{ type: 'text', text: userMessage }]
-    if (stagedImages && stagedImages.length > 0) {
-      if (this.opts.vision === false) {
-        console.warn(
-          `[AgentEngine] vision disabled for profile ${this.opts.profileId ?? '<none>'}; dropped ${stagedImages.length} staged image(s)`
-        )
-      } else {
-        contentBlocks.push(...stagedImages.slice(0, MAX_TURN_IMAGES))
-        if (stagedImages.length > MAX_TURN_IMAGES) {
-          console.warn(`[AgentEngine] turn images capped at ${MAX_TURN_IMAGES} (dropped ${stagedImages.length - MAX_TURN_IMAGES})`)
-        }
-      }
-    }
+    const contentBlocks: ContentBlock[] = [
+      { type: 'text', text: userMessage },
+      ...this.gateTurnImages(stagedImages, 'turn')
+    ]
     const userMsg: AgentMessage = {
       id: generateMsgId(),
       role: 'user',
@@ -2036,7 +2043,7 @@ export class AgentEngine implements EngineCore {
    * no IPC event (stream-done → onStreamComplete) can interleave and
    * double-append the round.
    */
-  steer = async (text: string): Promise<SteerOutcome> => {
+  steer = async (text: string, images?: ImageBlock[]): Promise<SteerOutcome> => {
     const trimmed = (text ?? '').trim()
     // Phase guard: only a live LLM stream can be steered. Every other status
     // keeps today's semantics — executing tools are committed, awaiting_* has
@@ -2084,7 +2091,13 @@ export class AgentEngine implements EngineCore {
     this.messages = [...this.messages, {
       id: generateMsgId(),
       role: 'user',
-      contentBlocks: [{ type: 'text', text: clipped }],
+      // 转向也是一条真实用户消息：图片随行（2026-11-29 补遗憾——此前 steer
+      // 只带文本，附件 chip 在 composer 里被 clear，图只活在用户的记忆里）。
+      // 闸口与新回合发送共用 gateTurnImages（vision 门 + 张数帽同源）。
+      contentBlocks: [
+        { type: 'text', text: clipped },
+        ...this.gateTurnImages(images, 'steer')
+      ],
       createdAt: new Date().toISOString()
     } satisfies AgentMessage]
     // The steer opens a fresh sampling window (the same reset a new turn gets).

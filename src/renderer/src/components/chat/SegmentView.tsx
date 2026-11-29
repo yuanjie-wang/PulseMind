@@ -52,7 +52,7 @@ export interface SegmentViewProps {
   /** 重发 on the user bubble's hover toolbar (see MessageGroup). Optional: only
    *  hosts with a send channel (ChatView) pass it; everything else renders the
    *  copy button alone. */
-  onResendUserMessage?: (text: string) => void
+  onResendUserMessage?: (text: string, images?: string[]) => void
   onApproveTool: (toolUseId: string, alwaysAllow?: boolean) => void
   onRejectTool: (toolUseId: string) => void
   onKillTool?: (toolUseId: string) => void

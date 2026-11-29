@@ -391,7 +391,7 @@ describe('image wiring contract (source scans)', () => {
     expect(controller).toContain('imageMediaTypeForPath(p)')
     const engine = read('src/renderer/src/agent/AgentEngine.ts')
     expect(engine).toContain('this.opts.vision === false')
-    expect(engine).toContain('dropped ${stagedImages.length} staged image(s)')
+    expect(engine).toContain('dropped ${images.length} ${where} image(s)')
     const manager = read('src/main/agent/session-manager.ts')
     // 建会话与刷新两条 options 袋都带 vision（updateOptions 整体替换，漏一处即漂移）
     expect(manager.match(/vision: profile\.vision/g)?.length).toBe(2)
@@ -502,5 +502,24 @@ describe('image wiring contract (source scans)', () => {
     const css = read('src/extension/ui/styles.css')
     expect(css).toContain('max-width: 160px;')
     expect(css).toContain('max-height: 160px;')
+  })
+
+  it('重发链路：原消息的图片路径一路带到 sendMessageAndPin (2026-11-29)', () => {
+    // 存储文本仍带 [file:] 标记；重发若只带 text，新回合会得到一串指向
+    // 「本回合并不包含」的图片指针。路径必须从气泡自己的 image block 取。
+    const group = read('src/renderer/src/components/chat/MessageGroup.tsx')
+    expect(group).toContain('const userImagePaths = isUser')
+    expect(group).toContain('onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)')
+    const segment = read('src/renderer/src/components/chat/SegmentView.tsx')
+    expect(segment).toContain('onResendUserMessage?: (text: string, images?: string[]) => void')
+    expect(segment).toContain('onResendUserMessage={onResendUserMessage}')
+    const view = read('src/renderer/src/components/layout/ChatView.tsx')
+    expect(view).toContain('onResendUserMessage={handleResendUserMessage}')
+    const handler = view.slice(
+      view.indexOf('const handleResendUserMessage'),
+      view.indexOf('// ── Windowed rendering ──'),
+    )
+    // 恰好一次发送，且带 images——回退成 text-only 的写法当场红
+    expect(handler.match(/sendMessageAndPin\([^)]*\)/g)).toEqual(['sendMessageAndPin(text, images)'])
   })
 })

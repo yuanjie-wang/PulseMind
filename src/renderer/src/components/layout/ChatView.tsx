@@ -66,10 +66,11 @@ interface ChatViewProps {
   /** 立即发送 (staged strip): stop the running turn and send this text as a new
    *  turn; false = the send never left (the row restores itself). Absent (or
    *  no conversationId) = the staged queue is off for this view. */
-  onSendStaged?: (text: string) => Promise<boolean>
+  onSendStaged?: (text: string, images?: string[]) => Promise<boolean>
   /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：streaming 相位下提交
-   *  语义改为转向；resolve 的 outcome 为 false 时 InputArea 回落暂存/发送。 */
-  onSteer?: (text: string) => Promise<SteerOutcome>
+   *  语义改为转向；resolve 的 outcome 为 false 时 InputArea 回落暂存/发送。
+   *  `images` 随转向消息上送（2026-11-29，引擎侧统一做 vision 门与 6 张帽）。 */
+  onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
   onCancel: () => void
   onApproveTool: (toolUseId: string) => void
   onRejectTool: (toolUseId: string) => void
@@ -374,14 +375,17 @@ function ChatView({
   // engine would accept the ask, and the same prompt answered twice is never
   // what 重发 means.
   const handleResendUserMessage = useCallback(
-    (text: string) => {
+    (text: string, images?: string[]) => {
       if (!text.trim()) return
       const busy = isRequesting || agentStatus.status === 'awaiting_approval' || agentStatus.status === 'awaiting_user_input'
       if (busy) {
         antdMessage.open({ key: 'resend-busy', type: 'warning', content: t('chatView.resendBusy') })
         return
       }
-      sendMessageAndPin(text)
+      // The original message's own image blocks ride along (2026-11-29): its
+      // stored text still carries the [file:] markers, so a text-only resend
+      // would ship pointers to pictures the new turn does not include.
+      sendMessageAndPin(text, images)
     },
     [isRequesting, agentStatus.status, antdMessage, t, sendMessageAndPin],
   )

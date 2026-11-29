@@ -62,7 +62,7 @@ describe('InputArea: Enter mid-run stages instead of silently dropping', () => {
     const sendNow = INPUT_AREA.indexOf('sendStagedRowById')
     expect(sendNow).toBeGreaterThan(-1)
     expect(INPUT_AREA).toContain('data-staged-sendnow')
-    expect(INPUT_AREA).toContain('staging.onSendNow(item.text).then(')
+    expect(INPUT_AREA).toContain('staging.onSendNow(item.text, item.images).then(')
     // The send never left (ok=false or rejection) → the row comes back.
     expect(INPUT_AREA).toContain('if (!ok) restore()')
     // The take IS the commit: removed before the send.
@@ -74,11 +74,11 @@ describe('InputArea: Enter mid-run stages instead of silently dropping', () => {
     // directly, which would jump the queue.
     const fresh = INPUT_AREA.indexOf('if (staging && stagedCount > 0)')
     expect(fresh).toBeGreaterThan(-1)
-    const body = INPUT_AREA.slice(fresh, INPUT_AREA.indexOf('onSendMessage(outgoing)', fresh))
-    expect(body).toContain('.stage(staging.convId, outgoing)')
+    const body = INPUT_AREA.slice(fresh, INPUT_AREA.indexOf('onSendMessage(outgoing', fresh))
+    expect(body).toContain('.stage(staging.convId, outgoing, stagedImages)')
     expect(body).toContain('sendStagedHead()')
     // Order inside the branch: stage first, then drain the head.
-    expect(body.indexOf('.stage(staging.convId, outgoing)')).toBeLessThan(body.indexOf('sendStagedHead()'))
+    expect(body.indexOf('.stage(staging.convId, outgoing, stagedImages)')).toBeLessThan(body.indexOf('sendStagedHead()'))
   })
 
   it('the feature is off entirely when the staging prop is absent', () => {
@@ -136,7 +136,7 @@ describe('useChatController: the drain effect and 立即发送', () => {
     expect(dep).toBeGreaterThan(-1)
     const body = CONTROLLER.slice(from, dep)
     const stop = body.indexOf('engine.stopExecution()')
-    const ask = body.indexOf('handleRequest(text)')
+    const ask = body.indexOf('handleRequest(text, images)')
     expect(stop).toBeGreaterThan(-1)
     expect(ask).toBeGreaterThan(-1)
     // prepareTurn only aborts the LLM stream — starting a turn onto a running
@@ -158,7 +158,7 @@ describe('useChatController: the drain effect and 立即发送', () => {
 
 describe('ChatView / App: the strip reaches both composers', () => {
   it('ChatView accepts the interrupt path and hands staging to BOTH InputArea sites', () => {
-    expect(CHAT_VIEW).toContain('onSendStaged?: (text: string) => Promise<boolean>')
+    expect(CHAT_VIEW).toContain('onSendStaged?: (text: string, images?: string[]) => Promise<boolean>')
     expect(CHAT_VIEW).toContain('onSendStaged,')
     // One shared expression, keyed by the open conversation.
     expect(CHAT_VIEW).toContain('onSendStaged && conversationId')

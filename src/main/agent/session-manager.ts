@@ -1293,8 +1293,9 @@ export class AgentSessionManagerImpl {
         // go through sendUserMessage: the loop semaphore would park the ask
         // behind the very turn it is trying to redirect. The engine's own
         // phase guard rejects what it cannot steer, so a stale client cannot
-        // double-dispatch a turn here.
-        return engine.steer(args[0] as string)
+        // double-dispatch a turn here. `images` (2026-11-29) ride the steering
+        // message; the engine gates them (vision + cap) like a normal turn.
+        return engine.steer(args[0] as string, args[1] as ImageBlock[] | undefined)
       case 'stopExecution':
         // A stop aimed at a turn still parked on the loop queue cannot cancel
         // a loop — there is none yet — so mark the parked ask instead: when

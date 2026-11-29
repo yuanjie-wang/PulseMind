@@ -62,6 +62,14 @@ describe('what reaches localStorage', () => {
     usePendingMessageStore.getState().stage('conv1', 'fresh')
     expect(queuesOf().conv1?.[0]?.restored).toBeUndefined()
   })
+
+  it('persists image paths alongside the text (2026-11-29)', async () => {
+    usePendingMessageStore.getState().stage('conv1', 'look', ['/tmp/a.png', '/tmp/b.png'])
+    const raw = (await disk.getItem(STORAGE_KEY)) as { state?: { queues?: Record<string, unknown> } }
+    expect((raw.state?.queues as Record<string, unknown>).conv1).toMatchObject([
+      { text: 'look', images: ['/tmp/a.png', '/tmp/b.png'] },
+    ])
+  })
 })
 
 describe('what comes back from disk', () => {
@@ -96,6 +104,36 @@ describe('what comes back from disk', () => {
     expect(queuesOf().live?.[0]?.text).toBe('still here')
     await restartWith({ state: { queues: 'nope' }, version: 1 })
     expect(queuesOf().live?.[0]?.text).toBe('still here')
+  })
+
+  it('restores image paths and still marks the row restored (2026-11-29)', async () => {
+    await restartWith({
+      state: { queues: { conv1: [{ ...row('staged_1', 'look'), images: ['/tmp/a.png', '/tmp/b.png'] }] } },
+      version: 1,
+    })
+    expect(peekStagedHead('conv1')?.images).toEqual(['/tmp/a.png', '/tmp/b.png'])
+    expect(peekStagedHead('conv1')?.restored).toBe(true)
+  })
+
+  it('sanitizes a corrupted image list instead of dropping the message', async () => {
+    await restartWith({
+      state: { queues: { conv1: [{ ...row('a', 'keep me'), images: ['/tmp/a.png', 42, '', null, '/tmp/b.png'] }] } },
+      version: 1,
+    })
+    // The text survives — a bad list costs thumbnails and image blocks, not the
+    // message the user typed.
+    expect(peekStagedHead('conv1')?.text).toBe('keep me')
+    expect(peekStagedHead('conv1')?.images).toEqual(['/tmp/a.png', '/tmp/b.png'])
+  })
+
+  it('drops a non-array image field while keeping the text', async () => {
+    await restartWith({
+      state: { queues: { conv1: [{ ...row('a', 'still readable'), images: 'nope' }] } },
+      version: 1,
+    })
+    const head = peekStagedHead('conv1')
+    expect(head?.text).toBe('still readable')
+    expect(head && 'images' in head).toBe(false)
   })
 })
 
@@ -134,6 +172,32 @@ describe('peeking before taking', () => {
     expect(peekAt).toBeGreaterThan(-1)
     expect(guardAt).toBeGreaterThan(peekAt)
     expect(takeAt).toBeGreaterThan(guardAt)
+  })
+})
+
+describe('the drain and send-now forward the staged image paths (2026-11-29)', () => {
+  it('the auto-drain sends text and images together', () => {
+    const src = read('src', 'renderer', 'src', 'hooks', 'useChatController.ts')
+    expect(src).toContain('handleRequest(item.text, item.images)')
+  })
+
+  it('立即发送 sends text and images together', () => {
+    const src = read('src', 'renderer', 'src', 'hooks', 'useChatController.ts')
+    expect(src).toContain('await handleRequest(text, images)')
+    const view = read('src', 'renderer', 'src', 'components', 'layout', 'ChatView.tsx')
+    expect(view).toContain('onSendStaged?: (text: string, images?: string[]) => Promise<boolean>')
+    expect(view).toContain('onSendNow: onSendStaged')
+    const popout = read('src', 'renderer', 'src', 'popout', 'PopoutApp.tsx')
+    expect(popout).toContain('onSendStaged={sendStagedNow}')
+    const area = read('src', 'renderer', 'src', 'components', 'chat', 'InputArea.tsx')
+    expect(area).toContain('staging.onSendNow(item.text, item.images)')
+  })
+
+  it('the strip renders a thumbnail of the first staged image', () => {
+    const area = read('src', 'renderer', 'src', 'components', 'chat', 'InputArea.tsx')
+    expect(area).toContain('data-staged-images')
+    expect(area).toContain('localFileUrl(item.images[0])')
+    expect(area).toContain('×{item.images.length}')
   })
 })
 

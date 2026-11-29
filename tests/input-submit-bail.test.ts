@@ -18,11 +18,12 @@ const INPUT_AREA = read('src', 'renderer', 'src', 'components', 'chat', 'InputAr
 const CHAT_VIEW = read('src', 'renderer', 'src', 'components', 'layout', 'ChatView.tsx')
 const CHAT_BODY = read('src', 'renderer', 'src', 'components', 'chat', 'ChatBody.tsx')
 
-/** The guarded lines, verbatim. Two shapes since PLAN-0.5.3 二: submit()
- *  forwards the attachment images alongside the text; submitSteer()'s race
- *  fallback forwards text only. Both must keep the ack gate. */
+/** The guarded lines, verbatim. Both send sites forward the attachment images
+ *  alongside the text since 2026-11-29 (the steer race fallback used to be
+ *  text-only — a fallback that drops the pictures is the bug, not the spec).
+ *  Both must keep the ack gate. */
 const BAIL_SUBMIT = 'if (!didSend(await onSendMessage(outgoing, images.length > 0 ? images : undefined))) return'
-const BAIL_FALLBACK = 'if (!didSend(await onSendMessage(outgoing))) return'
+const BAIL_FALLBACK = 'if (!didSend(await onSendMessage(outgoing, imagePaths))) return'
 
 describe('InputArea: a refused send leaves the draft in the box', () => {
   it('gates the clear() at BOTH send sites on the ack', () => {

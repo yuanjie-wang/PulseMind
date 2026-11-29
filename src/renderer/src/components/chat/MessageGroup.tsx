@@ -410,7 +410,7 @@ export const MessageGroup = React.memo(function MessageGroup({
    *  so this APPENDS a turn rather than rewinding one. A true rewind would need
    *  an engine primitive — session-manager's whitelist only offers
    *  retryLastTurn, which covers the last turn alone. */
-  onResendUserMessage?: (text: string) => void
+  onResendUserMessage?: (text: string, images?: string[]) => void
   /** 流式尾段 (2026-11-13, step 2): the round is still streaming this text, so
    *  the block body renders through AssistantMarkdown's live path. The point of
    *  routing the tail through THIS component instead of giving it its own
@@ -846,7 +846,10 @@ export const MessageGroup = React.memo(function MessageGroup({
             <button
               data-testid="user-msg-resend"
               style={userToolBtnStyle}
-              onClick={() => onResendUserMessage(messageText)}
+              // Images the message already carried ride the resend (2026-11-29):
+              // the stored text keeps the [file:] markers, so a text-only resend
+              // would send a message that points at pictures it no longer ships.
+              onClick={() => onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)}
               title={t('chatView.resend')}
               aria-label={t('chatView.resend')}
               onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}

@@ -33,6 +33,7 @@ import { modelLabel } from '../../../../shared/agent-protocol'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { fileUrlToPath, mergeAttachments, isImageFile } from '../../utils/quick-attach'
 import { isImageFilePath } from '../../../../shared/types/agent'
+import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { notifyFailure } from '../../utils/notify'
 import { CHAT_COMMANDS } from '../../agent/chat-commands'
@@ -171,8 +172,9 @@ function InputAreaImpl({
    *  语义改为转向——Enter 承担（antd-x Sender 在 loading 态吞 Enter，但
    *  onKeyDown 会透传进 textarea），提交钮保持停止钮（2026-09-29 单停止按钮
    *  裁定不破）。resolve false = 引擎拒绝（回合恰好收尾/相位已变），文本
-   *  回落暂存/发送，不丢字。 */
-  onSteer?: (text: string) => Promise<SteerOutcome>
+   *  回落暂存/发送，不丢字。images 是随行图片路径（2026-11-29）——引擎侧
+   *  转成 ImageBlock 并与新回合发送共用 vision 门与张数帽。 */
+  onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
   onCancel: () => void
   profiles?: LlmProfile[]
   activeProfileId?: string
@@ -270,8 +272,10 @@ function InputAreaImpl({
     /** The conversation this queue is keyed by. */
     convId: string
     /** Stop the running turn (if any) and send this text as a new turn.
-     *  Resolves false when the send never left — the row restores in place. */
-    onSendNow: (text: string) => Promise<boolean>
+     *  Resolves false when the send never left — the row restores in place.
+     *  `images` are the paths staged with the row (2026-11-29): the drain must
+     *  reproduce the composed send, not a text-only shadow of it. */
+    onSendNow: (text: string, images?: string[]) => Promise<boolean>
   }
   /** Reports how much bottom padding the transcript must reserve for the
    *  above-card slot's PERSISTENT content (topSlot + staged strip), already
@@ -958,6 +962,10 @@ function InputAreaImpl({
   const canSteer = Boolean(onSteer) && isStreaming
   const submitSteer = async (text: string): Promise<void> => {
     const outgoing = buildMessage(text)
+    // 图片随转向走（2026-11-29）：与新回合发送同一份路径口径，引擎侧过
+    // gateTurnImages（vision 门 + 张数帽）。回落路径（暂存/直接发送）带同一份。
+    const images = selectedFiles.filter((p) => isImageFilePath(p))
+    const imagePaths = images.length > 0 ? images : undefined
     history.push(outgoing)
     const clear = (): void => {
       setInputValue('')
@@ -965,7 +973,7 @@ function InputAreaImpl({
       setSelectedFolders([])
       setQuotes([])
     }
-    const outcome = onSteer ? await onSteer(outgoing) : { ok: false as const, reason: 'not_streaming' as const }
+    const outcome = onSteer ? await onSteer(outgoing, imagePaths) : { ok: false as const, reason: 'not_streaming' as const }
     if (outcome?.ok) {
       clear()
       return
@@ -973,12 +981,12 @@ function InputAreaImpl({
     // 竞态回落：按键与引擎调用之间回合恰好收尾（或相位已变）——文本不许丢，
     // 走今天的中途提交路径（暂存条在场进暂存，否则作为新消息发送）。
     if (staging) {
-      usePendingMessageStore.getState().stage(staging.convId, outgoing)
+      usePendingMessageStore.getState().stage(staging.convId, outgoing, imagePaths)
       clear()
       return
     }
     // 连最后一道门也没收下：草稿留着，别把刚打的字连同附件一起清掉。
-    if (!didSend(await onSendMessage(outgoing))) return
+    if (!didSend(await onSendMessage(outgoing, imagePaths))) return
     clear()
   }
 
@@ -1049,7 +1057,9 @@ function InputAreaImpl({
       e.preventDefault()
       const outgoing = buildMessage(inputValue.trim())
       history.push(outgoing)
-      usePendingMessageStore.getState().stage(staging.convId, outgoing)
+      // 暂存行也带图片路径（2026-11-29）：drain / 立即发送时图片随行上线。
+      const images = selectedFiles.filter((p) => isImageFilePath(p))
+      usePendingMessageStore.getState().stage(staging.convId, outgoing, images.length > 0 ? images : undefined)
       setInputValue('')
       setSelectedFiles([])
       setSelectedFolders([])
@@ -1089,7 +1099,7 @@ function InputAreaImpl({
   const sendStagedRow = (item: StagedMessage, index: number): void => {
     if (!staging) return
     const restore = (): void => usePendingMessageStore.getState().restore(staging.convId, item, index)
-    void staging.onSendNow(item.text).then((ok) => {
+    void staging.onSendNow(item.text, item.images).then((ok) => {
       if (!ok) restore()
     }, restore)
   }
@@ -1126,13 +1136,14 @@ function InputAreaImpl({
     // Belt: the Sender routes submits through its loading flag, so this branch
     // is unreachable in practice — but a submit during a run must stage, never
     // race the in-flight turn.
+    const stagedImages = images.length > 0 ? images : undefined
     if (staging && isRequesting) {
-      usePendingMessageStore.getState().stage(staging.convId, outgoing)
+      usePendingMessageStore.getState().stage(staging.convId, outgoing, stagedImages)
       clear()
       return
     }
     if (staging && stagedCount > 0) {
-      usePendingMessageStore.getState().stage(staging.convId, outgoing)
+      usePendingMessageStore.getState().stage(staging.convId, outgoing, stagedImages)
       clear()
       sendStagedHead()
       return
@@ -1261,6 +1272,25 @@ function InputAreaImpl({
                       </div>
                       {(stagedQueue ?? []).map((item) => (
                         <div key={item.id} data-staged-item style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 4px' }}>
+                          {/* Images ride the row since 2026-11-29 — show them, or
+                              the strip promises a send the transcript will render
+                              with pictures the queue silently lacks. */}
+                          {item.images && item.images.length > 0 && (
+                            <span
+                              data-staged-images
+                              title={item.images.map((p) => getFileName(p)).join(', ')}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+                            >
+                              <img
+                                src={localFileUrl(item.images[0])}
+                                alt=""
+                                style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'cover', background: 'var(--pm-pill)' }}
+                              />
+                              {item.images.length > 1 && (
+                                <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>×{item.images.length}</span>
+                              )}
+                            </span>
+                          )}
                           <div
                             title={item.text}
                             style={{
@@ -1495,7 +1525,28 @@ function InputAreaImpl({
                     fontSize: 12,
                   }}
                 >
-                  <FileOutlined style={{ fontSize: 12, color: 'var(--pm-text-secondary)' }} />
+                  {/* Image files show their own thumbnail (2026-11-29, the
+                      「附件 chip 无缩略图」regret): a paperclip glyph says
+                      nothing about WHICH picture rides the message. src goes
+                      through localFileUrl — hand-built file:// breaks on paths
+                      carrying % / # / ? (serve side fails closed). */}
+                  {isImageFilePath(fp) ? (
+                    <img
+                      src={localFileUrl(fp)}
+                      alt=""
+                      data-chip-thumb
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 4,
+                        objectFit: 'cover',
+                        flexShrink: 0,
+                        background: 'var(--pm-pill)',
+                      }}
+                    />
+                  ) : (
+                    <FileOutlined style={{ fontSize: 12, color: 'var(--pm-text-secondary)' }} />
+                  )}
                   <span style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' }}>
                     {getFileName(fp)}
                   </span>

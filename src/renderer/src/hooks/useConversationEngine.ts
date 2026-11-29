@@ -105,8 +105,10 @@ export interface SessionEngineHandle {
   respondToTool(toolUseId: string, response: string): void
   extendLoop(): void
   /** Mid-stream steering (PLAN-mid-stream-steer M1): resolve with the engine's
-   *  structured outcome — false means the caller must fall back (stage/send). */
-  steer(text: string): Promise<SteerOutcome>
+   *  structured outcome — false means the caller must fall back (stage/send).
+   *  `images` (2026-11-29) ride the steering message; the engine gates them
+   *  (vision + cap) with the same helper a normal turn uses. */
+  steer(text: string, images?: ImageBlock[]): Promise<SteerOutcome>
   stopExecution(): void
   resumeExecution(): void
   clearError(): void
@@ -315,8 +317,8 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       window.electronAPI.agentSessionEngineCall(convId, 'promoteToolToBackground', [toolUseId]) as Promise<{ ok: boolean; error?: string }>,
     respondToTool: (toolUseId, response) => { void window.electronAPI.agentSessionEngineCall(convId, 'respondToTool', [toolUseId, response]) },
     extendLoop: () => { void window.electronAPI.agentSessionEngineCall(convId, 'extendLoop', []) },
-    steer: (text: string) =>
-      window.electronAPI.agentSessionEngineCall(convId, 'steer', [text]) as Promise<SteerOutcome>,
+    steer: (text: string, images?: ImageBlock[]) =>
+      window.electronAPI.agentSessionEngineCall(convId, 'steer', [text, images]) as Promise<SteerOutcome>,
     stopExecution: () => { void window.electronAPI.agentSessionEngineCall(convId, 'stopExecution', []) },
     resumeExecution: () => { void window.electronAPI.agentSessionEngineCall(convId, 'resumeExecution', []) },
     clearError: () => { void window.electronAPI.agentSessionEngineCall(convId, 'clearError', []) },
@@ -686,11 +688,14 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   const respondToTool = useCallback((toolUseId: string, response: string) => callActive('respondToTool', toolUseId, response), [callActive])
   const extendLoop = useCallback(() => callActive('extendLoop'), [callActive])
   /** Mid-stream steering needs the OUTCOME back (the UI stages the text when
-   *  the engine rejected), so it cannot ride the fire-and-forget callActive. */
-  const steer = useCallback((text: string): Promise<SteerOutcome> => {
+   *  the engine rejected), so it cannot ride the fire-and-forget callActive.
+   *  Images ride the same IPC args (2026-11-29): this proxy is what the chat
+   *  controller actually calls, so a text-only signature here would drop every
+   *  steering attachment before it ever reaches the facade above. */
+  const steer = useCallback((text: string, images?: ImageBlock[]): Promise<SteerOutcome> => {
     const convId = activeEngineIdRef.current
     if (!convId) return Promise.resolve({ ok: false, reason: 'not_streaming' })
-    return window.electronAPI.agentSessionEngineCall(convId, 'steer', [text]) as Promise<SteerOutcome>
+    return window.electronAPI.agentSessionEngineCall(convId, 'steer', [text, images]) as Promise<SteerOutcome>
   }, [activeEngineIdRef])
   const stopExecution = useCallback(() => callActive('stopExecution'), [callActive])
   const resumeExecution = useCallback(() => callActive('resumeExecution'), [callActive])
