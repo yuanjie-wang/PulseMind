@@ -259,6 +259,26 @@ describe('execReadOnlyTools — read 的三个通道', () => {
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.epub', offset: 2, limit: 1 })])
     expect(h.results[1].content).toContain('Range: lines 2-2')
     expect(h.results[1].content).toContain('Content converted from original file to markdown.')
+    // 单数形态与转换通道同一条出口：b 之后还有 1 行
+    expect(h.results[1].content).toContain('…[truncated: 1 more line — continue with offset=3]')
+  })
+
+  it('截断出口不在越界页/行数未知时凭空出现', async () => {
+    // offset 越过 EOF：readLen 0，没有可续的行 —— 一句「还有 N 行」纯属捏造
+    let h = makeHarness()
+    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ code: 0, output: '' })
+      .mockResolvedValueOnce({ code: 0, output: '10 /a.txt' })
+    await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', offset: 50 })])
+    expect(h.results[0].content).not.toContain('[truncated:')
+
+    // wc -l 失败（totalLines=0）：总行数不可知，不得猜剩余
+    h = makeHarness()
+    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ code: 0, output: 'only' })
+      .mockResolvedValueOnce({ code: 1, output: '' })
+    await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt' })])
+    expect(h.results[0].content).not.toContain('[truncated:')
   })
 
   it('size 三档格式化 + stat 失败显示 ?', async () => {
@@ -300,6 +320,8 @@ describe('execReadOnlyTools — read 的三个通道', () => {
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt' })])
     expect(h.results[0].content).toContain('(42 lines)')
     expect(h.results[0].content).toContain('Range: lines 1-42')
+    // 整文件一次读完 —— 不得凭空多出「还有 N 行」的截断出口
+    expect(h.results[0].content).not.toContain('[truncated:')
 
     h = makeHarness()
     ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 1, output: 'partial but shown' })
@@ -333,6 +355,9 @@ describe('execReadOnlyTools — read 的三个通道', () => {
     expect(h.results[0].content).toContain('(3000 lines)')
     expect(h.results[0].content).toContain('Range: lines 1-500')
     expect(h.results[0].content).not.toContain('Range: lines 1-1000')
+    // 截断出口（dogfood 2026-11-29）：Range 只说本页覆盖到哪，页尾再给一句
+    // 显式出口 + 下一跳 offset —— 模型曾把「读完这页」当「读完文件」。
+    expect(h.results[0].content).toContain('…[truncated: 2500 more lines — continue with offset=501]')
   })
 
   it('read 分页诚实性·行尾换行（2026-10-29 自检发现）：不得把末尾换行算成一行', async () => {

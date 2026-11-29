@@ -594,6 +594,15 @@ export class ToolExecutor implements ToolExecContext {
     if (extraNote) lines.push(`  Note: ${extraNote}`)
     // Presentation applied LAST, on the way out — never before a count above.
     lines.push('--- End File Metadata ---', '', numberReadLines(rawContent, offset))
+    // 截断出口（dogfood 2026-11-29）：header 的 `Range:` 只说本页覆盖到哪，
+    // 页尾没有一句话，模型就把「读完这一页」当成「读完文件」（实测漏读整个
+    // 尾部还自述已读）。只在真被截断时补一行显式出口 + 下一跳 offset；
+    // totalLines===0（行数取不到）或 offset 已越过 EOF（readLen 0）都没有可续
+    // 的行，不打——否则就是一句凭空多出来的「还有 N 行」。
+    if (totalLines > 0 && readLen > 0 && totalLines > offset + readLen - 1) {
+      const remaining = totalLines - (offset + readLen - 1)
+      lines.push('', `…[truncated: ${remaining} more line${remaining === 1 ? '' : 's'} — continue with offset=${offset + readLen}]`)
+    }
     return lines.join('\n')
   }
 
