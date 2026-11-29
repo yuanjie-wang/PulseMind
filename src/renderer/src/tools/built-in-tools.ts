@@ -1185,13 +1185,15 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // 模型把多步工具循环打包成一段 JS：主进程 node:vm 沙盒执行，脚本经 agent.*
   // facade 直调既有工具服务（路径监狱/审计/白名单全部继承），中间数据留在脚本
   // 内，只回精简结果。always-on 同 browser 裁定（schema ~0.6K 不值得 gated）；
-  // 手册住内置技能 script（pick_skill 按需），瘦指针指过去。审批按 exec 档
-  // 整脚本一次（tierOfTool 未命中回落），_allowKey='script-mode' 解锁第三键。
+  // 核心手册自足在 instructions（2026-11-29 刀2：旧的「先 pick_skill」把首用
+  // 变成三步、成本先付，实测几乎无人用），内置技能 script 只剩高级形态（background
+  // 轮询/重试/browser 域/安全细节）。审批按 exec 档整脚本一次（tierOfTool 未命中
+  // 回落），_allowKey='script-mode' 解锁第三键。
   // 空 code = 活能力清单自检（live walk 派生，永不漂移——browser A4-r 同款）。
   {
     name: 'script',
     description:
-      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. Full manual: pick_skill(name=\'script\') — load it before the first script call of a session. Self-check: omit `code` to dump the live capability manifest.',
+      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Self-check: omit `code` to dump the live capability manifest.',
     category: 'script',
     input_schema: {
       type: 'object',

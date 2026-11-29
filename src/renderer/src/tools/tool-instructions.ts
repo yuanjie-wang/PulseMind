@@ -629,8 +629,25 @@ Run JavaScript in the current page and get the value back — the escape hatch f
 The FULL calling convention is the built-in skill \`browser\` — pick_skill(name='browser') before the first browser call of a session (snapshot ref addressing, diff snapshots, one action per observation, favorites, canvas real-input). Until then the shape is: \`const tabs = await browsers.tabs.list()\` → \`browsers.tabs.get(id)\` → \`tab.domSnapshot()\` → address elements ONLY by the snapshot's \`[ref=eN]\` (or frame-prefixed \`[ref=f7e74]\`, verbatim). NEVER guess labels/selectors/URLs.
 `,
 
+  // 2026-11-29（刀2，发现路径修复）：这条从「瘦指针 + 先 pick_skill」改成
+  // 自足的速查。旧形态让首用先付三步（pick_skill → 空 code 清单 → 真脚本），
+  // 而 pick_skill 回来的完整手册 ~1.5K tokens —— 成本先付、收益后置，实测
+  // 587 个会话里只有 3 个（全是试跑）用过。核心 facade 内联后第一次就能写对；
+  // pick_skill 降为「高级形态」入口（background 轮询/重试/browser 域/安全细节）。
+  // 篇幅纪律：这里每加一行都进每个请求的地板，速查只放「不写就会错」的东西。
   script: `## script
 
-One JavaScript program instead of a multi-turn tool loop — serial chains await, independent work Promise.all, filter/extract/retry in plain JS; intermediate data NEVER enters the conversation, return only the distilled result. The FULL calling convention is the built-in skill \`script\` — pick_skill(name='script') before the first script call of a session (agent.workspace / agent.shell / agent.git / agent.browsers API, batch and background-poll patterns, safety semantics). Self-check: omit \`code\` to dump the live capability manifest.
+Run ONE JavaScript program (\`code\`) instead of a multi-turn tool loop — \`await\` serial steps, \`Promise.all\` the independent ones, filter/loop/retry in plain JS. Intermediate data stays in your variables: only the returned value (plus console.log's first 20 lines) enters the conversation. Reach for it when the intermediate output is large or needs computing; a single small step is cheaper with read/write/exec.
+
+\`code\` is an async function body over \`agent\` (top-level \`await\` and \`return\` work):
+
+- \`await agent.workspace.listDir(dir?)\` → \`[{ name, path, isDir }]\` · \`read(path)\` → text (throws if missing — usable as a try/catch probe) · \`write(path, content)\` → \`{ path, kind }\` · \`edit(path, oldStr, newStr)\` → \`{ path, replacements }\` · \`searchContent(q, { dir? })\` → \`{ ok, lines: ['path:line:text', …] }\`
+- \`await agent.shell.exec(cmd, { cwd?, timeoutMs? })\` → output text. Shell redirection / heredoc / tee is REFUSED — write files through \`agent.workspace.write\`.
+- \`await agent.shell.background(cmd, { cwd?, name? })\` → \`{ pid }\`, then \`logs(pid)\` / \`kill(pid)\` / \`list()\`; \`await agent.sleep(ms)\` (single call ≤30s) — there is no setTimeout.
+- \`agent.git.*\` (status/diff/log/commit/restore) · \`agent.browsers.*\` (browser domain; manual: \`await agent.browsers.documentation()\`).
+
+Shape: enumerate → filter in JS → loop read/write → \`return\` a summary (\`{ count, file }\`), never the raw dump; a big result goes to a file whose path you return. The whole script is ONE exec-tier approval card — no per-call prompts inside it, so keep anything needing user input outside; paths follow the same workspace jail and audit as the write tool; the return is capped at ~256KB.
+
+Self-check: omit \`code\` to dump the live capability manifest. Advanced patterns (background polling, retries, browser domain, safety details): \`pick_skill(name='script')\`.
 `,
 }

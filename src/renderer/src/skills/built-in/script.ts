@@ -1,17 +1,19 @@
 /**
- * The script skill — the full calling convention for the `script` tool
- * (PLAN-code-mode). Mirrors the browser skill's role: the tool stays always-on
- * with a slim instructions pointer; this built-in skill carries the manual and
- * is loaded on demand via pick_skill (one copy on disk, re-read on every
- * pick). The prompt must NOT end with a newline (builtin seed round-trip).
+ * The script skill — the ADVANCED manual for the `script` tool (PLAN-code-mode).
+ * The tool stays always-on and (since 2026-11-29, 刀2) its `instructions` carry
+ * a self-sufficient facade cheatsheet, so the first script call needs no
+ * pick_skill round: this skill is the deeper layer (background polling, retry
+ * patterns, browser domain, safety details) and is loaded on demand. One copy
+ * on disk, re-read on every pick. The prompt must NOT end with a newline
+ * (builtin seed round-trip).
  */
 export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's tools as ONE JavaScript program
 
 把多步工具循环打包成一段 JS：串行依赖用 await 链起来，独立调用用 Promise.all 并行，过滤/提取/分支/重试都是普通 JavaScript。**中间数据留在你的变量里**——海量日志、无关中间输出在脚本内被消化，只有 return 的精简结果（和 console）进入对话上下文。适用：批量文件处理、多命令编排、搜索后过滤、读→算→写流水线。不适用：单次小操作（直接用 read/write/exec 更省）、需要用户中途拍板的流程。
 
-## Bootstrap（首次必做）
+## Bootstrap（核心 facade 已在工具协议里；拿不准或要用高级形态时）
 
-- 先发一次**空 code**：返回沙盒的活能力清单（从真实 facade 实例派生，方法名永不会漂移）。
+- **空 code** 返回沙盒的活能力清单（从真实 facade 实例派生，方法名永不会漂移）——比这份手册更权威。
 - \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'patterns')\` 按需取分域手册。
 - 未知成员不会给你裸 TypeError——报错会列出该对象实际有什么。读菜单，不要猜第二遍。
 

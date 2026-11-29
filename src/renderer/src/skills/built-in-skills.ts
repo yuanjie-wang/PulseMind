@@ -221,11 +221,13 @@ The \`install\` tool registers an MCP server straight from a config object — n
 
   {
     // PLAN-code-mode（2026-11-28）：script 工具的手册住在这里——同 browser 的
-    // 技能化裁定。工具 always-on（schema ~0.6K），瘦 instructions 指针 +
-    // 关键词触发把模型引到 pick_skill。
+    // 技能化裁定。工具 always-on（schema ~0.6K）。
+    // 2026-11-29 刀2（发现路径修复）：核心 facade 已内联进 tool-instructions，
+    // 「首调前先 pick_skill」的必经要求撤销——那三步让首用成本先付、收益后置，
+    // 587 个真实会话里只有 3 个（全是试跑）用过。这里只剩高级形态，触发词不变。
     name: 'script',
     description:
-      'The full calling convention for the script tool: the agent.* facade (workspace/shell/git/browsers), batch and parallel patterns, background+logs polling, distill-before-return, and the safety/approval semantics. Pick it before the first script call of a session.',
+      'The deeper manual for the script tool — batch/parallel patterns, background+logs polling, retry loops, the browser domain and the safety/approval semantics. Load it only for those advanced shapes: the tool protocol already carries the core facade.',
     category: 'script',
     builtIn: true,
     triggers: ['脚本', '批量', '批处理', '并行', 'code mode', 'script'],

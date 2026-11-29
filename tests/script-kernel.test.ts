@@ -153,15 +153,24 @@ describe('script wiring contract (source scans)', () => {
     expect(exec).toContain('await this.execScript(t)')
   })
 
-  it('工具定义：always-on + 空 code 自检指引 + 瘦指针', () => {
+  it('工具定义：always-on + 空 code 自检指引 + 自足速查（不再要求先 pick_skill）', () => {
     const tools = read('src/renderer/src/tools/built-in-tools.ts')
     expect(tools).toContain("name: 'script'")
-    expect(tools).toContain("pick_skill(name=\\'script\\')")
     expect(tools).toContain('omit `code` to dump the live capability manifest')
     // always-on：工具块内无 availability 字段（gated 会藏进 pick_tool）
     const block = tools.slice(tools.indexOf("name: 'script'"), tools.indexOf("name: 'script'") + 2200)
     expect(block).not.toContain('availability')
-    expect(read('src/renderer/src/tools/tool-instructions.ts')).toContain('pick_skill(name=\'script\')')
+    // 2026-11-29 刀2：核心 facade 内联进协议，首用零前置调用；
+    // pick_skill 只剩高级形态入口（触发词与手册正文不变）。
+    const manual = read('src/renderer/src/tools/tool-instructions.ts')
+    expect(manual).toContain('agent.workspace.listDir')
+    expect(manual).toContain('agent.workspace.write')
+    expect(manual).toContain('agent.shell.exec')
+    expect(manual).toContain('agent.sleep')
+    expect(manual).toContain('REFUSED')
+    expect(manual).toContain("pick_skill(name='script')")
+    expect(manual).not.toContain('before the first script call')
+    expect(block).not.toContain('before the first script call')
   })
 
   it('技能：script 手册住内置技能（triggers + systemPrompt + 无尾换行）', () => {

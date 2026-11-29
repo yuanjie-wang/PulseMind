@@ -6,8 +6,10 @@
  * probe-coding-behavior.mjs 的活模型底座 + probe-script-mode.mjs 的生产装配：
  *
  *   - 真实 `buildSystemPrompt`（真 toolProtocols 通道）+ 真实 `script`/`pick_skill`
- *     工具 schema；`pick_skill(name='script')` 返回真实内置技能正文（生产里
- *     模型要先拉手册，探针照给这条通道）；
+ *     工具 schema；`script` 的 `instructions` 自 2026-11-29 刀2 起自带核心
+ *     facade 速查（首调不必先拉手册），`pick_skill(name='script')` 只剩高级
+ *     形态通道，探针两条都照给——`script` 臂因此量的是「不付出前置调用也能
+ *     不能直接写对」；
  *   - `script` 调用的 code 交给生产 `runScript`（真 kernel + 真 facade + 真
  *     svc*），包在真实 `sessionSandbox.run` 里，工作区是 throwaway fixture；
  *   - 对照组 = 同一任务、同一 prompt、去掉 `script` 与 `pick_skill` 的工具集：
@@ -144,7 +146,7 @@ const TASKS = [
     id: 'extract-errors',
     files: LOGS,
     prompt:
-      '请批量处理：把 logs/ 下每个 .log 文件里以 "ERROR" 开头那一段（行内出现 ERROR）的行按文件分组、文件内去重，' +
+      '请批量处理：把 logs/ 下每个 .log 文件里含 "ERROR" 的行按文件分组，去重只按「整行完全相同」判，' +
       '写成 errors.md：每个文件一个 "## <文件名>" 小节，行原样输出（保留时间戳）。只含实际出现的行，不要编造。',
     output: 'errors.md',
     verify(files) {
@@ -159,7 +161,10 @@ const TASKS = [
           sections[current] = []
           continue
         }
-        if (current && line.trim()) sections[current].push(line.trim())
+        // 代码块围栏不是内容行：模型常把日志行包进 ``` 里，数进去会把
+        // 「2 行 + 两个围栏」判成 4 行（2026-11-29 实测的假红）。
+        const t = line.trim()
+        if (current && t && !/^```/.test(t)) sections[current].push(t)
       }
       const diffs = []
       for (const [name, want] of Object.entries(LOGS_EXPECTED)) {
@@ -252,8 +257,12 @@ async function phaseMain() {
   // 一次）+ opts.skillManager.getEnabledSkills()。mcp-cache 没有 setter，
   // 唯一入口就是 setHost(stub) + ensureCache()——不喂这两处，matchSkills
   // 恒返回 null，模型永远看不到关键词 hint，那才是最大的保真缺口。
+  // 2026-11-29 刀2：描述随内置技能改口（pick_skill 不再是首用必经），
+  // tests/script-mode-live-probe.test.ts 逐字钉住这份字节与定义同源。
+  // 注意：定义侧是单引号串，串里出现撇号会被转义成 \'，而该测试的针取的是
+  // 未反转义的原文——所以这条描述刻意不用撇号。
   const SCRIPT_SKILL_DESC =
-    'The full calling convention for the script tool: the agent.* facade (workspace/shell/git/browsers), batch and parallel patterns, background+logs polling, distill-before-return, and the safety/approval semantics. Pick it before the first script call of a session.'
+    'The deeper manual for the script tool — batch/parallel patterns, background+logs polling, retry loops, the browser domain and the safety/approval semantics. Load it only for those advanced shapes: the tool protocol already carries the core facade.'
   const SCRIPT_TRIGGERS = ['脚本', '批量', '批处理', '并行', 'code mode', 'script']
   setHost({
     mcpListServers: async () => [],
@@ -381,7 +390,7 @@ async function phaseMain() {
       mkdirSync(join(fixture, name.split('/').slice(0, -1).join('/')), { recursive: true })
       writeFileSync(join(fixture, name), content)
     }
-    const { defs, schemas, protocols } = toolDefsFor(arm)
+    const { schemas, protocols } = toolDefsFor(arm)
     const instructedHint =
       arm === 'script-instructed'
         ? '\n\n【验收要求】本次必须使用 script 工具完成：把所有批量读/算/写放进一段 JS 里，只回精简结果。不要用 exec/read/write 逐个文件处理。'
