@@ -206,7 +206,19 @@ describe('exec idle-timeout notice names the rule and the escape hatch', () => {
   })
 
   it('the wall-clock death keeps its own distinct line (the two deaths stay tellable apart)', () => {
-    expect(term).toContain('wall-clock limit (total duration)')
-    expect(term.match(/wall-clock limit \(total duration\)/g)).toHaveLength(3)
+    // dogfood 2026-11-29 P3: the text lives in one factory now (three timers
+    // call it), the probe anchor stays verbatim inside it, and — the point of
+    // the fix — the notice names the escape hatch that the old one-liner
+    // lacked, so the model re-runs a dev server in the background instead of
+    // reading the kill as unexplained and retrying the same shape.
+    const start = term.indexOf('export function wallClockNotice(')
+    expect(start).toBeGreaterThan(-1)
+    const body = term.slice(start, term.indexOf('\n}\n', start))
+    expect(body).toContain('wall-clock limit (total duration)') // scripts/probe-terminal-limits.mjs matches on this
+    expect(body).toContain('background: true')
+    expect(body).toContain('exec_logs')
+    expect(body).toContain('exec_kill')
+    // minus the one in the definition line itself
+    expect((term.match(/wallClockNotice\(\)/g) ?? []).length - 1).toBe(3)
   })
 })

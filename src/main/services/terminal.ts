@@ -77,6 +77,19 @@ export function idleTimeoutNotice(timeoutMs: number): string {
   return `\n[Command timed out after ${s}s with no output — idle timeout: nothing reached stdout/stderr for ${s}s, so the process was killed; it may have been working quietly. For long-running or quiet jobs use background: true]`
 }
 
+/** The wall-clock death notice, shared by the three foreground timers (dogfood
+ *  2026-11-29 P3). The dogfood run's item 3 watched a model start a dev server
+ *  in the foreground, sit out the whole 900s cap, and read the old one-liner as
+ *  an unexplained kill — it retried the same shape. The notice now names the
+ *  escape hatch (the idle notice has carried the same pointer since
+ *  2026-10-28): `background: true` gives a pid, `exec_logs` reads it,
+ *  `exec_kill` stops it. Probes and tests match on `wall-clock limit (total
+ *  duration)`; that anchor stays verbatim. */
+export function wallClockNotice(): string {
+  const s = WALL_CLOCK_MAX_MS / 1000
+  return `\n[Command exceeded the ${s}s wall-clock limit (total duration): a foreground command is killed after ${s}s no matter how chatty it is, so a server or watcher cannot survive here. Re-run it with background: true — you get a pid immediately, then exec_logs to read it and exec_kill to stop it]`
+}
+
 /**
  * Absolute cap on a FOREGROUND command's total lifetime (PLAN-coding-contract
  * #4, ruling D2). The idle timer resets on every stdout/stderr data event, so a
@@ -520,7 +533,7 @@ function beginCommand(
   inFlightByProcessId.set(processId, shell)
   f.resetIdle()
   f.wallTimer = setTimeout(
-    () => killInFlight(shell, `\n[Command exceeded the ${WALL_CLOCK_MAX_MS / 1000}s wall-clock limit (total duration)]`, true),
+    () => killInFlight(shell, wallClockNotice(), true),
     WALL_CLOCK_MAX_MS,
   )
   try {
@@ -732,7 +745,7 @@ export async function svcExecuteCommand(
       }
       const errTail = errDecoder.flush()
       if (errTail) entrySink.current.output(processId, 'stderr', errTail)
-      entrySink.current.output(processId, 'stderr', `\n[Command exceeded the ${WALL_CLOCK_MAX_MS / 1000}s wall-clock limit (total duration)]`)
+      entrySink.current.output(processId, 'stderr', wallClockNotice())
       entrySink.current.exit(processId, null, 'SIGKILL')
       processes.delete(processId)
     }
@@ -916,7 +929,7 @@ export async function svcExecSync(command: string, cwd?: string, timeoutMs?: num
       if (idleTimer) clearTimeout(idleTimer)
       killProcess({ process: child } as ProcessEntry, true)
       flushDecoders()
-      output += `\n[Command exceeded the ${WALL_CLOCK_MAX_MS / 1000}s wall-clock limit (total duration)]`
+      output += wallClockNotice()
       resolve({ output, code: null })
     }, WALL_CLOCK_MAX_MS)
 

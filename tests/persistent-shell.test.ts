@@ -212,7 +212,11 @@ describe('wiring', () => {
 
   it('timers reuse the exact death notices probes match on, and the cap keeps its text', () => {
     expect(terminal).toContain('killInFlight(shell, idleTimeoutNotice(effectiveTimeout), false)')
-    expect(terminal).toMatch(/killInFlight\(shell, `\\n\[Command exceeded the \$\{WALL_CLOCK_MAX_MS \/ 1000\}s wall-clock limit \(total duration\)\]`, true\)/)
+    // The wall-clock text moved into a shared factory (dogfood 2026-11-29 P3):
+    // the persistent-shell timer, svcExecuteCommand's timer and svcExecSync all
+    // call it, so the anchor phrase cannot drift between the three deaths.
+    expect(terminal).toContain('killInFlight(shell, wallClockNotice(), true)')
+    expect(terminal).toContain('wall-clock limit (total duration)')
     expect((terminal.match(/\[Output limit exceeded: 1MB — the process was stopped/g) ?? []).length).toBe(2)
   })
 
