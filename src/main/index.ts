@@ -641,8 +641,8 @@ function createWindow(): void {
   // error anywhere. These hooks persist the frame-navigation lifecycle for
   // local-file URLs into main.log, so the next occurrence says exactly which
   // link broke: start without commit = delivery problem; no start at all =
-  // the renderer never dispatched the navigation. Main frame and app-origin
-  // traffic stays out of the log.
+  // the renderer never dispatched the navigation. Successful main-frame and
+  // app-origin traffic stays out of the log (its failures do not — see below).
   const isPreviewNav = (url: string): boolean => url.startsWith('local-file://')
   mainWindow.webContents.on('did-start-navigation', (details) => {
     if (isPreviewNav(details.url)) writeLog('INFO', `preview-nav start frame=${details.isMainFrame ? 'main' : 'sub'} ${details.url.slice(0, 160)}`)
@@ -654,7 +654,46 @@ function createWindow(): void {
     if (isPreviewNav(url)) writeLog('INFO', `preview-nav COMMIT frame=${isMainFrame ? 'main' : 'sub'} ${url.slice(0, 160)}`)
   })
   mainWindow.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
-    if (isPreviewNav(url)) writeLog('WARN', `preview-nav FAIL code=${code} ${description} frame=${isMainFrame ? 'main' : 'sub'} ${url.slice(0, 160)}`)
+    if (isPreviewNav(url)) {
+      writeLog('WARN', `preview-nav FAIL code=${code} ${description} frame=${isMainFrame ? 'main' : 'sub'} ${url.slice(0, 160)}`)
+      return
+    }
+    // A failed MAIN-frame load is the white-window signature itself (dev
+    // server down, app:// URL unreachable → Electron leaves an empty error
+    // page and nothing else in the log said "startup: complete" was a lie).
+    // -3 = ERR_ABORTED: a superseded navigation (reload while loading), benign.
+    if (isMainFrame && code !== -3) writeLog('WARN', `load-fail code=${code} ${description} ${url.slice(0, 200)}`)
+  })
+
+  // ── Renderer error surface (2026-11-29 启动白屏) ──
+  // The white window produced no line anywhere: startup completed, the
+  // document loaded, no crash, no watchdog — a renderer exception before
+  // React mounts (e.g. window.electronAPI missing because the preload failed)
+  // only ever existed in devtools, which nobody opens on a white screen. Mirror
+  // warning/error console output and preload failures into main.log; GUI
+  // launches have no terminal, so console.* is write-only there (same reason
+  // hooks gained logMain). Capped per window so an error path that logs in a
+  // render loop cannot bloat the file.
+  const RENDERER_LOG_CAP = 40
+  let rendererLogged = 0
+  // Electron 33 still emits the positional form (level, message, line, sourceId);
+  // the MessageDetails object is a later-major signature, not this one.
+  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    if (level < 2) return // 0 verbose / 1 info / 2 warning / 3 error
+    if (rendererLogged >= RENDERER_LOG_CAP) {
+      if (rendererLogged++ === RENDERER_LOG_CAP) writeLog('WARN', `renderer console: further messages suppressed (cap ${RENDERER_LOG_CAP}/window)`)
+      return
+    }
+    const msg = String(message ?? '').replace(/\s+/g, ' ').trim().slice(0, 600)
+    if (!msg) return
+    // Electron's own dev-mode "Security Warning" prelude is not app evidence —
+    // it would be the loudest line in every log we are trying to read.
+    if (msg.startsWith('%cElectron Security Warning')) return
+    rendererLogged++
+    writeLog('WARN', `renderer console ${level === 3 ? 'error' : 'warn'} ${msg} (${sourceId || '?'}:${line})`)
+  })
+  mainWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
+    writeLog('ERROR', `preload-error ${preloadPath}: ${String(error?.stack || error).replace(/\s+/g, ' ').slice(0, 600)}`)
   })
 
   // ── Unresponsive-renderer recovery ──
@@ -689,7 +728,24 @@ function createWindow(): void {
   installRendererHealth(mainWindow)
 
   if (process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+    // Dev-only cache purge (2026-11-29 白屏): vite serves optimized deps with
+    // `Cache-Control: max-age=31536000, immutable` at a `?v=` URL whose hash is
+    // derived from the lockfile + config + dep SET — not from the chunk file
+    // names inside. A re-optimization can therefore keep the same URL while
+    // rewriting the chunks it imports; Chromium's persistent cache then replays
+    // an importer naming a chunk this pass never emitted, the import 404s, the
+    // whole type="module" graph dies and #root never mounts — a white window
+    // that SURVIVES `npm run dev` restarts, because the poison is on disk. The
+    // purge must happen before the first load in this process (clearCache does
+    // not evict Blink's in-process resource cache, so a reload cannot heal).
+    // scripts/probe-dev-cache-guard.cjs reproduces all three arms: stale
+    // replay, restart-still-broken, purge-heals. Dev only — packaged builds
+    // load file:// and touch no HTTP cache.
+    void mainWindow.webContents.session.clearCache().then(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL as string)
+      }
+    })
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }

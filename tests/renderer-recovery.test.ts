@@ -260,4 +260,78 @@ describe('renderer recovery wiring', () => {
     expect(IPC_CHANNELS.APP_RENDERER_PING).not.toBe(IPC_CHANNELS.APP_RENDERER_PONG)
     expect(IPC_CHANNELS.APP_RENDERER_PING).not.toBe(IPC_CHANNELS.APP_SYSTEM_RESUMED)
   })
+
+  // 2026-11-29 启动白屏: the white window left no trace anywhere — startup
+  // "completed", the document "loaded", no crash, no watchdog — because a
+  // renderer exception / failed app load only ever existed in devtools. These
+  // three surfaces are what make the next occurrence self-explaining in
+  // logs/main.log; they have no other runtime coverage (a broken preload or a
+  // dead dev server is not something vitest can boot).
+  describe('white-screen evidence reaches main.log', () => {
+    const errorSurface = index.slice(
+      index.indexOf("mainWindow.webContents.on('did-fail-load'"),
+      index.indexOf('if (process.env.ELECTRON_RENDERER_URL)'),
+    )
+
+    it('a failed main-frame load is logged, benign ERR_ABORTED is not', () => {
+      expect(errorSurface).toContain('if (isMainFrame && code !== -3)')
+      expect(errorSurface).toContain('load-fail code=')
+      // Preview failures keep their own line and return early.
+      expect(errorSurface).toContain("writeLog('WARN', `preview-nav FAIL")
+    })
+
+    it('renderer warnings and errors are mirrored, capped and truncated', () => {
+      expect(errorSurface).toContain("on('console-message'")
+      // Level 0/1 ("verbose"/"info") is every console.log; only 2+ is evidence.
+      expect(errorSurface).toContain('if (level < 2) return')
+      expect(errorSurface).toContain('RENDERER_LOG_CAP')
+      expect(errorSurface).toContain('further messages suppressed')
+      expect(errorSurface).toContain('.slice(0, 600)')
+      // Newlines in a stack would split one line into many in main.log.
+      expect(errorSurface).toContain(".replace(/\\s+/g, ' ')")
+      // Electron's own dev-mode banner would drown the signal.
+      expect(errorSurface).toContain("msg.startsWith('%cElectron Security Warning')")
+    })
+
+    it('a failed preload is named as such instead of staying silent', () => {
+      expect(errorSurface).toContain("on('preload-error'")
+      expect(errorSurface).toContain('preload-error ${preloadPath}')
+    })
+  })
+
+  // 2026-11-29 白屏 (second occurrence): the window was pure white through a
+  // `npm run dev` restart. Cause: vite stamps optimized-dep bodies `immutable`
+  // at a `?v=` URL whose hash does not move when a re-optimization rewrites the
+  // chunk names, so Chromium's persistent cache replays an importer naming a
+  // deleted chunk -> 404 -> the module graph dies -> #root never mounts. The
+  // user's own Cache_Data held 108 such ghost chunk names. The heal is a dev
+  // purge before the first load; scripts/probe-dev-cache-guard.cjs pins the
+  // mechanism end to end (replay / restart-still-broken / purge-heals).
+  describe('dev-only cache purge before the first load', () => {
+    const devArm = index.slice(
+      index.indexOf('if (process.env.ELECTRON_RENDERER_URL) {'),
+      index.indexOf('} else {\n    mainWindow.loadFile'),
+    )
+
+    it('purges the session cache before the dev load, not after', () => {
+      const purge = devArm.indexOf('session.clearCache()')
+      const load = devArm.indexOf('mainWindow.loadURL')
+      expect(purge).toBeGreaterThan(-1)
+      expect(load).toBeGreaterThan(purge)
+      // clearCache does not evict Blink's in-process resource cache, so this
+      // ordering is the whole fix: it must run before the document exists.
+      expect(devArm).toContain('.then(() => {')
+    })
+
+    it('re-checks the window before loading (createWindow is not async)', () => {
+      expect(devArm).toContain('mainWindow.isDestroyed()')
+    })
+
+    it('stays out of the packaged path', () => {
+      // Packaged builds load file:// and own no HTTP cache; a purge there would
+      // be dead code that also widens the blast radius of a future refactor.
+      expect(index.match(/clearCache\(\)/g)?.length).toBe(1)
+      expect(index).toContain("mainWindow.loadFile(join(__dirname, '../renderer/index.html'))")
+    })
+  })
 })

@@ -8,11 +8,14 @@ import eslintConfigPrettier from 'eslint-config-prettier'
 export default tseslint.config(
   // scripts/.tmp is gitignored ad-hoc scratch (see .gitignore); scripts/*.js
   // are the CommonJS build entrypoints (build.js etc.), linted by nothing.
+  // scripts/*.cjs are the CommonJS probes (probe-dev-cache-guard.cjs) — the
+  // same Node-builtin prelude triggers the same require/no-undef rules, so the
+  // same exclusion applies.
   // probe-panel-ask-user.mjs is valid ESM — `node --check` and espree both
   // accept it — but typescript-eslint's parser rejects it (its error location
   // points into a block that parses fine in isolation, i.e. a parser bug, not
   // a syntax error). Excluded until that probe is fixed or retired.
-  { ignores: ['out/', 'node_modules/', 'scripts/*.js', 'scripts/.tmp/', 'scripts/probe-panel-ask-user.mjs'] },
+  { ignores: ['out/', 'node_modules/', 'scripts/*.js', 'scripts/*.cjs', 'scripts/.tmp/', 'scripts/probe-panel-ask-user.mjs'] },
 
   // Base recommended rules
   eslint.configs.recommended,
