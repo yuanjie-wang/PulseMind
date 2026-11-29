@@ -1,6 +1,6 @@
-import type { ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, RedactedThinkingBlock } from '../../../shared/types/agent'
+import type { ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, RedactedThinkingBlock, ImageBlock } from '../../../shared/types/agent'
 
-export type { ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, RedactedThinkingBlock }
+export type { ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, RedactedThinkingBlock, ImageBlock }
 
 // --- Agent Loop Status ---
 

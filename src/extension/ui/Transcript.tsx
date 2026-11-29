@@ -26,9 +26,10 @@
 
 import { useRef } from 'react'
 import { useTailFollow } from '../../shared/ui/useTailFollow'
-import type { ContentBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
+import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
 import type { SessionState } from '../../shared/agent-session/mirror'
 import { collectTurnMessageStats, type TurnMessageStats } from '../../shared/agent-session/message-stats'
+import { stripImageFileRefs } from '../../shared/image-refs'
 import { ActionRow, AskUserBatchBlock, CursorRow, ErrorCard, MarkdownBlock, ThinkingBlock, ToolBlock } from './MessageBlocks'
 
 type Message = SessionState['messages'][number]
@@ -48,6 +49,9 @@ function hasDisplayable(msg: Message): boolean {
   return (msg.contentBlocks ?? []).some(
     (b) =>
       b.type === 'text' ||
+      // 用户图片附件（PLAN-0.5.3 二）：纯图片消息没有 text 块，缺这条臂整条
+      // 消息被丢——桌面 MessageGroup.hasDisplayableContent 已含 image。
+      b.type === 'image' ||
       b.type === 'tool_use' ||
       b.type === 'thinking' ||
       b.type === 'redacted_thinking' ||
@@ -206,14 +210,27 @@ function Message({ message, handlers, showRow, turnStats }: {
     // 文字结果（clips）只在这条消息本就可显示时才跟着出现——hasDisplayable 已
     // 把纯工具结果的载体消息整条挡住，这里的 clips 只会伴随截图或用户正文。
     const images = blocks.filter((b) => b.type === 'tool_result' && (b as ToolResultBlock).imageData) as ToolResultBlock[]
+    // 用户图片附件（PLAN-0.5.3 二）：镜像里的 ImageBlock 只有 path+mediaType
+    // ——data 是桌面的运行期 base64，永不落库也不进事件流；面板读不了桌面
+    // 文件系统，所以渲染成文件名占位（图片本体在桌面窗口里）。纯图片消息
+    // 必须活过下面的空判定，否则桌面能看到的图在面板里整条消失。
+    const attachments = blocks.filter((b) => b.type === 'image') as ImageBlock[]
     const clips = blocks.filter(
       (b) => b.type === 'tool_result' && !(b as ToolResultBlock).imageData && !!(b as ToolResultBlock).content,
     ) as ToolResultBlock[]
-    if (!text && images.length === 0 && clips.length === 0) return null
+    // 同一张图已经渲染成附件 chip：文本里同路径的 [file:] 标记是第二张脸，
+    // 显示侧剥掉（存储与 wire 保留——非 vision 模型靠它回落 ocr/read）。
+    const shownText = stripImageFileRefs(text, attachments.map((b) => b.path))
+    if (!text && images.length === 0 && attachments.length === 0 && clips.length === 0) return null
     return (
       <div className="pm-row-user">
         <div className="pm-bubble">
-          {text ? <MarkdownBlock text={text} className="" /> : null}
+          {shownText ? <MarkdownBlock text={shownText} className="" /> : null}
+          {attachments.map((img, i) => (
+            <span key={`att-${i}`} className="pm-user-image-ref" title={img.path}>
+              {`[图片] ${img.path.split(/[/\\]/).pop() || img.path}`}
+            </span>
+          ))}
           {images.map((img, i) => (
             <img
               key={`img-${i}`}

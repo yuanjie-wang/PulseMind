@@ -1,4 +1,4 @@
-import type { AgentMessage, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock } from '../types/agent'
+import type { AgentMessage, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, ImageBlock } from '../types/agent'
 import type { ToolDefinition } from '../tools/types'
 import type { LlmAdapter } from './adapter'
 import type { LlmRequestParams } from './types'
@@ -313,7 +313,27 @@ function buildApiMessages(messages: AgentMessage[], systemPrompt: string): unkno
         ...textBlocks.map(b => b.text),
         ...(orphanedText.length > 0 ? [`\n\n${orphanedText.join('\n\n')}`] : [])
       ].join('\n')
-      if (allText) {
+
+      // Images (PLAN-0.5.3 二): the OpenAI wire carries them as content PARTS
+      // on the user message (data URLs). A message with no images keeps the
+      // plain string form — the shape every OpenAI-compatible gateway has
+      // always accepted. tool-result images are NOT promoted here: the spec's
+      // tool messages take string content only, so a strict gateway would 400
+      // on parts there (the Anthropic adapter owns that promotion).
+      const imageBlocks = msg.contentBlocks.filter((b): b is ImageBlock => b.type === 'image')
+      if (imageBlocks.length > 0) {
+        const parts: Array<Record<string, unknown>> = []
+        if (allText) parts.push({ type: 'text', text: allText })
+        for (const img of imageBlocks) {
+          if (img.data) {
+            parts.push({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.data}` } })
+          } else {
+            // ensureImageData failed upstream — degrade to text, never 400.
+            parts.push({ type: 'text', text: `[image unavailable: ${img.path}]` })
+          }
+        }
+        result.push({ role: 'user', content: parts })
+      } else if (allText) {
         result.push({ role: 'user', content: allText })
       }
     } else if (msg.role === 'assistant') {

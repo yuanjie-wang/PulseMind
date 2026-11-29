@@ -1,4 +1,5 @@
 import React from 'react'
+import { isImageUnsupportedError } from '../../../../shared/image-errors'
 import { useTranslation } from '../../i18n/useTranslation'
 
 export function ErrorDisplay({
@@ -11,6 +12,9 @@ export function ErrorDisplay({
   onRetry?: () => void
 }): React.ReactElement {
   const { t } = useTranslation()
+  // 拒图引导（PLAN-0.5.3 二）：vision 缺席 = 乐观发送，真支持与否只有供应商
+  // 说了算；命中「图片 + 拒绝」特征时补一条可操作的出路，原始错误原样保留。
+  const imageUnsupported = isImageUnsupportedError(message)
   return (
     <div
       style={{
@@ -25,6 +29,9 @@ export function ErrorDisplay({
     >
       <div style={{ fontWeight: 600, marginBottom: 4 }}>{t('chatView.errorDisplay.title')}</div>
       <div>{message}</div>
+      {imageUnsupported && (
+        <div style={{ marginTop: 6, lineHeight: 1.6 }}>{t('chatView.errorDisplay.imageUnsupportedHint')}</div>
+      )}
       <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
         <button
           onClick={onDismiss}

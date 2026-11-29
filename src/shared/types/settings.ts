@@ -31,6 +31,11 @@ export interface LlmModelConfig {
    *  缺席/undefined = 执行（缺省开，升级已部署脚本的机器行为不变）；
    *  显式 false = 忽略脚本。 */
   llmHookEnabled?: boolean
+  /** 视觉（图片输入）能力标记（2026-11-28，PLAN-0.5.3 二）：该模型能否消费
+   *  随消息发送的图片。缺席/undefined = 支持（乐观发送——主流模型几乎都带
+   *  视觉，缺省关闭会让多数用户图片永远发不出）；显式 false = 不产图片块，
+   *  附件回落纯 [file:路径] 文本（模型仍可用 ocr 工具事后读图）。 */
+  vision?: boolean
 }
 
 /** 供应商（连接层）：baseURL / apiKey / headers 被名下所有模型共享。 */
@@ -74,6 +79,8 @@ export interface LlmProfile {
   earlyStopGuard?: boolean
   /** 物化自所属供应商名下模型条目的 llmHookEnabled（缺席 = 执行 llm-request 钩子）。 */
   llmHookEnabled?: boolean
+  /** 物化自所属供应商名下模型条目的 vision（缺席 = 模型支持图片输入）。 */
+  vision?: boolean
   /** 物化自所属供应商的 promptCache（连接层字段；缺席 = Anthropic 系打缓存断点）。 */
   promptCache?: boolean
   apiKey?: string

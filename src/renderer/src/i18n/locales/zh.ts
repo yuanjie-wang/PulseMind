@@ -280,6 +280,8 @@ const zh = {
       retry: '重试',
     },
     selectModel: '选择模型',
+      imageUnsupportedHint:
+        '当前模型（或网关）不接受图片输入。可在设置 → 模型里关闭该模型的「视觉」开关后重试——图片会改为文件路径文本发送，模型仍可用 OCR 工具读取；或切换到支持图片的模型。',
     model: {
       followDefault: '跟随默认模型',
     },
@@ -509,6 +511,8 @@ const zh = {
     apiKey: 'API 密钥',
     promptCache: '提示词缓存',
     promptCacheHint: 'Anthropic 系默认开启：给请求打缓存断点，长会话命中后输入费用约降一个数量级；仅当网关拒绝未知字段报错时才需要关闭',
+    vision: '图片输入（视觉）',
+    visionHint: '开启后附件图片以图像内容随消息发送给模型；关闭则附件只保留路径引用（模型仍可用 ocr 工具读图）',
     saveProfile: '保存配置',
     saved: '已保存',
     unsavedHint: '有未保存的更改',

@@ -62,7 +62,7 @@ interface ChatViewProps {
   streamingBlocks: ContentBlock[]
   hasApiKey: boolean
   /** 应答原样上抛给 InputArea：`{ ok: false }` 时它保留草稿（含附件）。 */
-  onSendMessage: (content: string) => void | Promise<SendAck>
+  onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
   /** 立即发送 (staged strip): stop the running turn and send this text as a new
    *  turn; false = the send never left (the row restores itself). Absent (or
    *  no conversationId) = the staged queue is off for this view. */
@@ -334,10 +334,10 @@ function ChatView({
   // 两个 InputArea 挂载点共用的发送包装（先钉回底部跟随再上抛）——稳定引用是
   // InputArea 的 memo 生效的前提。
   const sendMessageAndPin = useCallback(
-    (content: string) => {
+    (content: string, images?: string[]) => {
       follow.resume()
       // 应答原样上抛：InputArea 靠它决定这次提交之后要不要清草稿。
-      return onSendMessage(content)
+      return onSendMessage(content, images)
     },
     [follow, onSendMessage],
   )

@@ -166,6 +166,32 @@ describe('LLM request dump', () => {
     expect(readFileSync(join(LLM_DUMP_DIR, dumpFiles().at(-1)!), 'utf-8')).toBe('not json at all')
   })
 
+  it('collapses image base64 but leaves redacted_thinking data intact, and counts both wire forms', async () => {
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const b64 = 'A'.repeat(2048) // 1536 bytes → 2KB 标记
+    const redacted = 'B'.repeat(2048)
+    const body = JSON.stringify({
+      model: 'm',
+      messages: [
+        { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } }] },
+        { role: 'assistant', content: [{ type: 'redacted_thinking', data: redacted }] },
+        { role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } }] },
+      ],
+    })
+
+    await dumpLlmRequest({ requestId: 'api_vision', url: 'u', method: 'POST', body })
+
+    const dumped = readFileSync(join(LLM_DUMP_DIR, dumpFiles().at(-1)!), 'utf-8')
+    // 两种图片 wire 形态都折叠成确定性标记
+    expect(dumped).toContain('"media_type":"image/png","data":"<image 2KB elided>"')
+    expect(dumped).toContain('"url":"data:image/jpeg;base64,<image 2KB elided>"')
+    // redacted_thinking 的 data 也是大段 base64，但不是图片——不许被改写成 <image …>
+    expect(dumped).toContain(`"type":"redacted_thinking","data":"${redacted}"`)
+    expect(dumped).not.toContain(b64)
+    // images=N 把 image 与 image_url 都计入（旧者只数前者）
+    expect(metaLine(spy)).toContain('images=2')
+  })
+
   it('is on in dev without any setting', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     writeSettings({}) // no debugLlmRequests key at all

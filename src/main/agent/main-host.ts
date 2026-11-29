@@ -202,6 +202,7 @@ export const mainHost: PulseHost = {
   copyFileToTmp: (sourcePath) => fileOps.svcCopyFileToTmp(sourcePath),
   saveBase64Image: (data) => fileOps.svcSaveBase64Image(data),
 
+  prepareImageForModel: (sourcePath) => fileOps.svcPrepareImageForModel(sourcePath),
   // ── Git ──
   gitInvoke: (action) => invokeGitAction(action),
 

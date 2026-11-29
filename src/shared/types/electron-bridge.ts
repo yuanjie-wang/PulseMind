@@ -647,6 +647,9 @@ export interface ElectronAPI {
   deleteMemory: (id: string) => Promise<void>
   countMemories: (types: string[]) => Promise<number>
   searchMemories: (data: MemorySearchInput) => Promise<MemoryEntry[]>
+  /** 图片 → 模型输入（PLAN-0.5.3 二）：base64 + mediaType，超线（长边
+   *  >1568px 或 >5MB）时 resize/重编码，命中 tmp/img-out 内容哈希缓存。 */
+  prepareImageForModel: (sourcePath: string) => Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }>
   getMemoryMd: () => Promise<string>
   saveMemoryMd: (content: string) => Promise<void>
   appendMemoryMd: (data: { sectionHeading: string; entry: string }) => Promise<void>

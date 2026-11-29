@@ -569,6 +569,18 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                     <Text type="secondary" style={{ fontSize: 12 }}>{t('settingsDrawer.llmHookHint')}</Text>
                   </div>
                 </Field>
+
+                <Field label={t('settingsDrawer.vision')}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Switch
+                      size="small"
+                      checked={draftModel.vision !== false}
+                      onChange={(v) => updateDraftModel(draftProvider.id, draftModel.id, { vision: v ? undefined : false })}
+                      aria-label={t('settingsDrawer.vision')}
+                    />
+                    <Text type="secondary" style={{ fontSize: 12 }}>{t('settingsDrawer.visionHint')}</Text>
+                  </div>
+                </Field>
               </div>
             )}
           </section>

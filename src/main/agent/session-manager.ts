@@ -7,7 +7,7 @@
  */
 import { platform, release, arch } from 'node:os'
 import { AgentEngine, type AgentEngineOptions } from '../../renderer/src/agent/AgentEngine'
-import type { AgentMessage, AgentStatus, ContentBlock, Plan } from '../../renderer/src/types/agent'
+import type { AgentMessage, AgentStatus, ContentBlock, ImageBlock, Plan } from '../../renderer/src/types/agent'
 import { ToolManager } from '../../renderer/src/tools/ToolManager'
 import { SkillManager } from '../../renderer/src/skills/SkillManager'
 import { BUILT_IN_SKILLS } from '../../renderer/src/skills/built-in-skills'
@@ -979,6 +979,9 @@ export class AgentSessionManagerImpl {
       // 连接层缓存开关（2026-11-14）：缺席 = Anthropic 系打 cache_control 断点，
       // 显式 false = 逃生舱（严格网关拒绝未知字段）。openai 规范不消费该参数。
       promptCache: profile.promptCache,
+      // 视觉门（PLAN-0.5.3 二）：按会话实际钉住的模型物化，引擎在 prepareTurn
+      // 判定。渲染端的 settings.activeProfileId 可能不是这条会话的模型。
+      vision: profile.vision,
       myName: settings.myName,
       soul: settings.soul,
       yourName: settings.yourName,
@@ -1306,6 +1309,9 @@ export class AgentSessionManagerImpl {
       case 'clearError': return engine.clearError()
       case 'retryLastTurn': return engine.retryLastTurn()
       case 'getHistorySummary': return engine.getHistorySummary()
+      // 图片附件（PLAN-0.5.3 二）：发送前暂存到引擎，prepareTurn 消费进下一条
+      // 用户消息（与 stagedKnowledgeBaseScope 同款 one-turn 语义）。
+      case 'setTurnImages': engine.setTurnImages(args[0] as ImageBlock[]); return undefined
       // 运行中「转入后台」（PLAN-background-tasks A）：把一个在飞的前台 exec
       // 迁到 pid 键控后台通道。审批发生在工具派发之前，转后台不新增也不放松
       // 任何门（background:true 与转后台都买不到绕过 write 门——同一不变量）。
@@ -1475,6 +1481,9 @@ export class AgentSessionManagerImpl {
       adapter: createLlmAdapter(profile.provider ?? 'anthropic'),
       // Same connection-layer cache switch as the constructor path above.
       promptCache: profile.promptCache,
+      // 视觉门（PLAN-0.5.3 二）：按会话实际钉住的模型物化，引擎在 prepareTurn
+      // 判定。渲染端的 settings.activeProfileId 可能不是这条会话的模型。
+      vision: profile.vision,
       myName: settings.myName,
       soul: settings.soul,
       yourName: settings.yourName,

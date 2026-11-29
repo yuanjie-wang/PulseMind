@@ -183,6 +183,14 @@ export const MAX_TOOL_INPUT_JSON_BYTES = 1_000_000 // 1 MB safety net for any to
 // MAX_READ_RESULT_TOKENS.
 export const MAX_USER_INPUT_CHARS = 4_000
 
+// ── Per-turn image cap (PLAN-0.5.3 二) ──────────────────────────────────
+// A user message carries at most this many ImageBlocks; excess attachments
+// keep their [file:path] text refs (a vision model that needs more reads
+// them via ocr/read). Six keeps one turn's image bill bounded (~10K tokens
+// at the estimator's 1600/image) without making multi-screenshot flows
+// awkward.
+export const MAX_TURN_IMAGES = 6
+
 // ── Live terminal-output cap ───────────────────────────────────────────
 // The engine-side accumulation of a RUNNING process's output (execution-flow's
 // shell path and domain-tools' exec executor) used to be unbounded: a `tail

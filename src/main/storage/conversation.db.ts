@@ -1,5 +1,5 @@
 import type { Conversation, ConversationIndexEntry, Message } from '../../shared/types/conversation'
-import type { ContentBlock, ToolResultBlock } from '../../shared/types/agent'
+import type { ContentBlock, ImageBlock, ToolResultBlock } from '../../shared/types/agent'
 import type { CompactionEvent } from '../../shared/agent-protocol/payloads'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
@@ -269,6 +269,16 @@ function sanitizeToolResults(
   return modified ? out : blocks
 }
 
+/** ImageBlocks persist as path + mediaType only (PLAN-0.5.3 二): `data` is the
+ *  run-time base64 the engine re-fills per request (ensureImageData) — its
+ *  bytes would balloon the content_blocks JSON (and with it every load) for a
+ *  value that is DERIVABLE from the path. Returns the same array when nothing
+ *  needed stripping. */
+export function stripImageBlockData(blocks: ContentBlock[] | undefined): ContentBlock[] | undefined {
+  if (!blocks?.some((b) => b.type === 'image' && !!(b as ImageBlock).data)) return blocks
+  return blocks.map((b) => (b.type === 'image' ? { ...b, data: undefined } : b))
+}
+
 // ── Conversation CRUD ──
 
 /**
@@ -458,9 +468,9 @@ function saveConversationInner(conversation: Conversation): void {
     const savedIds: string[] = []
     for (const msg of conversation.messages || []) {
       const msgId = msg.id || `msg_${conversation.id}_${now}_${savedIds.length}`
-      const sanitized = sanitizeToolResults(msg.contentBlocks, conversation.id, msgId, (refId, convId, msgId2, blockIdx, toolUseId, content, isErr) => {
+      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, conversation.id, msgId, (refId, convId, msgId2, blockIdx, toolUseId, content, isErr) => {
         insertToolResult.run(refId, convId, msgId2, blockIdx, toolUseId, content, isErr)
-      })
+      }))
       upsertMsg.run(
         msgId,
         conversation.id, msg.role, msg.content || '',
@@ -521,9 +531,9 @@ export function appendConversationMessages(
   const save = database.transaction(() => {
     upsertConv.run(convId, title || '新对话', now, newestMessageAt(messages, now), deriveConvType(convId), deriveRectId(convId))
     for (const msg of messages) {
-      const sanitized = sanitizeToolResults(msg.contentBlocks, convId, msg.id, (refId, convId2, msgId, blockIdx, toolUseId, content, isErr) => {
+      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, convId, msg.id, (refId, convId2, msgId, blockIdx, toolUseId, content, isErr) => {
         insertToolResult.run(refId, convId2, msgId, blockIdx, toolUseId, content, isErr)
-      })
+      }))
       upsertMsg.run(
         msg.id,
         convId, msg.role, msg.content || '',

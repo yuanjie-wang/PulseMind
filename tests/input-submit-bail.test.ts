@@ -18,15 +18,20 @@ const INPUT_AREA = read('src', 'renderer', 'src', 'components', 'chat', 'InputAr
 const CHAT_VIEW = read('src', 'renderer', 'src', 'components', 'layout', 'ChatView.tsx')
 const CHAT_BODY = read('src', 'renderer', 'src', 'components', 'chat', 'ChatBody.tsx')
 
-/** The guarded line, verbatim — both submit sites (plain submit + steer fallback). */
-const BAIL = 'if (!didSend(await onSendMessage(outgoing))) return'
+/** The guarded lines, verbatim. Two shapes since PLAN-0.5.3 二: submit()
+ *  forwards the attachment images alongside the text; submitSteer()'s race
+ *  fallback forwards text only. Both must keep the ack gate. */
+const BAIL_SUBMIT = 'if (!didSend(await onSendMessage(outgoing, images.length > 0 ? images : undefined))) return'
+const BAIL_FALLBACK = 'if (!didSend(await onSendMessage(outgoing))) return'
 
 describe('InputArea: a refused send leaves the draft in the box', () => {
   it('gates the clear() at BOTH send sites on the ack', () => {
-    // Two sites, not one: submit() and submitSteer()'s race fallback. A third
-    // send path added later without the gate would not be caught here, but the
-    // type chain below makes the ack impossible to ignore at both known sites.
-    expect(INPUT_AREA.split(BAIL).length - 1).toBe(2)
+    // Two sites, not one: submit() (with images) and submitSteer()'s race
+    // fallback (text only). A third send path added later without the gate
+    // would not be caught here, but the type chain below makes the ack
+    // impossible to ignore at both known sites.
+    expect(INPUT_AREA.split(BAIL_SUBMIT).length - 1).toBe(1)
+    expect(INPUT_AREA.split(BAIL_FALLBACK).length - 1).toBe(1)
   })
 
   it('never clears an outgoing message whose send was not acked', () => {
@@ -35,7 +40,8 @@ describe('InputArea: a refused send leaves the draft in the box', () => {
     expect(INPUT_AREA).not.toMatch(/onSendMessage\(outgoing\)\n\s+clear\(\)/)
     // In the surviving shape the clear follows the bail, i.e. is reachable only
     // when the send WAS acked.
-    for (const at of [INPUT_AREA.indexOf(BAIL), INPUT_AREA.indexOf(BAIL, INPUT_AREA.indexOf(BAIL) + 1)]) {
+    for (const BAIL of [BAIL_SUBMIT, BAIL_FALLBACK]) {
+      const at = INPUT_AREA.indexOf(BAIL)
       expect(at).toBeGreaterThan(-1)
       const after = INPUT_AREA.slice(at + BAIL.length, at + BAIL.length + 40)
       expect(after).toContain('clear()')
@@ -49,13 +55,16 @@ describe('InputArea: a refused send leaves the draft in the box', () => {
   })
 
   it('declares the ack through all three layers so the plumbing cannot be dropped silently', () => {
-    const SIGNATURE = 'onSendMessage: (content: string) => void | Promise<SendAck>'
+    // images 参数（PLAN-0.5.3 二）随签名一起穿三层——中间层少收一个参数就是
+    // 附件悄悄丢失。
+    const SIGNATURE = 'onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>'
     expect(INPUT_AREA).toContain(SIGNATURE)
     expect(CHAT_BODY).toContain(SIGNATURE)
     expect(CHAT_VIEW).toContain(SIGNATURE)
     // ChatView's pin wrapper must FORWARD the ack, not swallow it: it is the
-    // only hop between App's handleRequest and InputArea's gate.
-    expect(CHAT_VIEW).toContain('return onSendMessage(content)')
+    // only hop between App's handleRequest and InputArea's gate. The images
+    // ride the same hop.
+    expect(CHAT_VIEW).toContain('return onSendMessage(content, images)')
   })
 
   it('keeps submit async — the ack is only knowable after the await', () => {

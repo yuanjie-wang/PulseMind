@@ -119,6 +119,9 @@ function normalizeModels(raw: unknown): LlmModelConfig[] {
       // llm-request 钩子按模型开关：缺席 = 开（缺省开，升级兼容），只有显式
       // false 才关；显式 true 归一为缺席（true 与 undefined 语义相同）。
       llmHookEnabled: m.llmHookEnabled === false ? false : undefined,
+      // vision 能力标记（PLAN-0.5.3 二）：缺席 = 支持（乐观发送），显式 false
+      // 才关；显式 true 归一为缺席（与 llmHookEnabled 同款）。
+      vision: m.vision === false ? false : undefined,
     }
     out.push(entry as unknown as LlmModelConfig)
   }
@@ -206,6 +209,7 @@ function materializeProfiles(providers: LlmProviderConfig[]): LlmProfile[] {
         contextLength: m.contextLength,
         earlyStopGuard: m.earlyStopGuard,
         llmHookEnabled: m.llmHookEnabled,
+        vision: m.vision,
       })
     }
   }

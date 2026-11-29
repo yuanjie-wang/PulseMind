@@ -18,19 +18,47 @@ function contentBlocksToApi(blocks: ContentBlock[]): string | Array<Record<strin
       switch (block.type) {
         case 'text':
           return { type: 'text', text: block.text }
+        case 'image':
+          // PLAN-0.5.3 二：user-supplied image as a native content block.
+          // `data` is filled by the engine's ensureImageData just before the
+          // request ships; a block that arrives here still empty means the
+          // read failed upstream and should have been replaced with a text
+          // placeholder — degrade to text rather than 400 on data:undefined.
+          if (!block.data) return { type: 'text', text: `[image unavailable: ${block.path}]` }
+          return {
+            type: 'image',
+            source: { type: 'base64', media_type: block.mediaType, data: block.data }
+          }
         case 'thinking':
           return { type: 'thinking', thinking: (block as any).thinking }
         case 'redacted_thinking':
           return { type: 'redacted_thinking', data: (block as any).data }
         case 'tool_use':
           return { type: 'tool_use', id: block.id, name: block.name, input: block.input }
-        case 'tool_result':
+        case 'tool_result': {
+          // PLAN-0.5.3 二：the browser-screenshot side channel (imageData,
+          // raw base64 PNG) rides the tool_result as a native image block —
+          // a vision model sees what the agent captured instead of reading
+          // about it. OpenAI-format tool messages take string content only,
+          // so that adapter keeps the field dropped (status quo there).
+          if (block.imageData) {
+            return {
+              type: 'tool_result',
+              tool_use_id: block.tool_use_id,
+              content: [
+                { type: 'text', text: block.content || '' },
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: block.imageData } }
+              ],
+              ...(block.is_error ? { is_error: true } : {})
+            }
+          }
           return {
             type: 'tool_result',
             tool_use_id: block.tool_use_id,
             content: block.content,
             ...(block.is_error ? { is_error: true } : {})
           }
+        }
         default:
           return { type: 'text', text: '' }
       }

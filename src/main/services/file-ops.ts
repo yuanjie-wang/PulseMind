@@ -4,11 +4,14 @@
  * main-process agent host call the same functions.
  */
 import { readFile, writeFile, appendFile, stat, mkdir, readdir, unlink } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
 import type { Dirent } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as path from 'node:path'
 import { patchContent, parseUnifiedDiff } from '../../shared/diff/patch-utils'
 import { editAmbiguousError, editMissError } from '../../shared/diff/edit-similarity'
+import { imageMediaTypeForPath } from '../../shared/types/agent'
 import { DATA_DIR } from '../storage'
 import { getOrConvert } from '../storage/read-cache'
 import { guardFsTarget, checkFsTarget, normalizeUserPath } from '../sandbox/guard'
@@ -78,15 +81,18 @@ async function getSharp(): Promise<any> {
   return mod.default || mod
 }
 
+// `.rotate()`（无参）= 按 EXIF orientation 摆正并抹掉该标签。sharp 不会自动
+// 应用它：不调用时重编码产物是「存储方向」——手机竖拍的照片（orientation
+// 6/8）进气泡/进模型都是横躺的，而重编码又恰好把 EXIF 丢了，下游无从补救。
 async function compressImage(sourcePath: string, destPath: string): Promise<void> {
   const s = await getSharp()
-  await s(sourcePath).jpeg({ quality: 65 }).toFile(destPath)
+  await s(sourcePath).rotate().jpeg({ quality: 65 }).toFile(destPath)
 }
 
 async function compressBase64(data: string, destPath: string): Promise<void> {
   const s = await getSharp()
   const buffer = Buffer.from(data, 'base64')
-  await s(buffer).jpeg({ quality: 65 }).toFile(destPath)
+  await s(buffer).rotate().jpeg({ quality: 65 }).toFile(destPath)
 }
 
 export async function svcSaveBase64Image(data: string): Promise<{ success: boolean; path: string }> {
@@ -128,6 +134,128 @@ export async function svcCopyFileToTmp(sourcePath: string): Promise<{ success: b
       success: false,
       path: `Error: ${err instanceof Error ? err.message : 'Unknown'}`,
     }
+  }
+}
+
+// ── Model-bound image preparation (PLAN-0.5.3 二) ─────────────────────────
+// Turns an on-disk image into the base64 + mediaType pair the adapters embed
+// in a request. The two wire formats are comfortable with a ≤1568px long edge
+// and ≤5MB per image (Anthropic's documented recommendation + hard cap), so
+// anything over either bound is resized/re-encoded into tmp/img-out under a
+// content-hash name — a repeat send of the same bytes reuses the work, and
+// the ORIGINAL path stays the persisted fact on the ImageBlock (this service
+// never rewrites what the block carries).
+
+export interface PreparedImage {
+  success: boolean
+  mediaType?: string
+  base64?: string
+  error?: string
+}
+
+const IMAGE_MODEL_MAX_EDGE = 1568
+const IMAGE_MODEL_MAX_BYTES = 5 * 1024 * 1024
+
+function mediaTypeForExt(ext: string): string {
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
+  if (ext === 'webp') return 'image/webp'
+  return 'image/png'
+}
+
+/** 流式 sha1（P3：大图不整份驻留）——按块喂哈希，堆占用只与块大小有关。 */
+async function sha1File(filePath: string): Promise<string> {
+  const h = createHash('sha1')
+  for await (const chunk of createReadStream(filePath)) h.update(chunk as Buffer)
+  return h.digest('hex')
+}
+
+export async function svcPrepareImageForModel(sourcePath: string): Promise<PreparedImage> {
+  try {
+    const mediaType = imageMediaTypeForPath(sourcePath)
+    if (!mediaType) return { success: false, error: 'unsupported image type' }
+    // Same exposure as svcCopyFileToTmp (review 2026-09-26 中2): this IPC
+    // transcodes an arbitrary sharp-decodable file to base64, so deny-roots
+    // apply even with no agent session attached.
+    const guard = await checkFsTarget(sourcePath, 'read')
+    if (!guard.ok) return { success: false, error: guard.reason }
+    const info = await stat(sourcePath)
+    if (!info.isFile()) return { success: false, error: 'not a file' }
+
+    const s = await getSharp()
+    // 先只读文件头判尺寸，再决定是否整份读：sharp 的 metadata() 只解头部，
+    // 而 readFile 会把一张几百 MB 的原图一次性搬进堆——5MB/1568px 的门就在
+    // 这一步判掉（超限的注定要重编码，没有一处需要源字节常驻）。
+    const meta = await s(sourcePath).metadata()
+    // 显示方向的宽高：orientation 5–8 是带 90° 旋转的四种，宽高互换后才是
+    // 模型/用户看到的那张图。长边不变，所以下面的尺寸门判据无需改。
+    const orientation = meta.orientation ?? 1
+    const swaps = orientation >= 5 && orientation <= 8
+    const dispWidth = (swaps ? meta.height : meta.width) ?? 0
+    const dispHeight = (swaps ? meta.width : meta.height) ?? 0
+    const longEdge = Math.max(dispWidth, dispHeight)
+    let raw: Buffer | null = null
+    // orientation !== 1 时即便尺寸合规也走重编码：原样转发保留的 EXIF 只有
+    // 尊重该标签的解码器才认，而重编码会抹掉它——统一的契约是「发出去的
+    // 字节已经是摆正后的像素」，两条臂都得成立。
+    if (orientation === 1 && info.size <= IMAGE_MODEL_MAX_BYTES && longEdge > 0 && longEdge <= IMAGE_MODEL_MAX_EDGE) {
+      // In spec: ship the original bytes untouched — no re-encode, no tmp copy.
+      raw = await readFile(sourcePath)
+      // stat 与 read 之间被写大的罕见情形：按硬上限再兜一次，超了就走重编码
+      // 臂（这份字节直接复用，不白读）。
+      if (raw.byteLength <= IMAGE_MODEL_MAX_BYTES) {
+        return { success: true, mediaType, base64: raw.toString('base64') }
+      }
+    }
+
+    // Over the edge: content-hash the SOURCE bytes, reuse a previous encode.
+    // 大文件走流式哈希：hash 与编码两次按路径读之间有被改写的窗口——这里
+    // 处理的是 tmp 里的附件副本，不改写；真被原地改，最坏只污染这一条缓存。
+    const hash = raw ? createHash('sha1').update(raw).digest('hex') : await sha1File(sourcePath)
+    const outExt = mediaType === 'image/gif' ? 'png' : mediaType === 'image/jpeg' ? 'jpg' : mediaType.split('/')[1]
+    const outDir = path.join(DATA_DIR, 'tmp', 'img-out')
+    await mkdir(outDir, { recursive: true })
+    // Either previous encode counts as a hit: the native-format one, or the
+    // JPEG fallback twin a previous pass had to produce for a stubborn PNG.
+    const nativePath = path.join(outDir, `${hash}.${outExt}`)
+    const fallbackPath = path.join(outDir, `${hash}.jpg`)
+    for (const [p, mt] of [
+      [nativePath, mediaTypeForExt(outExt)],
+      [fallbackPath, 'image/jpeg'],
+    ] as const) {
+      try {
+        const cached = await readFile(p)
+        return { success: true, mediaType: mt, base64: cached.toString('base64') }
+      } catch {
+        /* not cached */
+      }
+    }
+
+    // `.rotate()` 必须排在 resize 之前：先按 EXIF 摆正，再按显示方向的宽高
+    // 缩放（反序会把宽高用在存储方向上，rotate 后长边/短边互换，缩放比错）。
+    let pipe = s(raw ?? sourcePath).rotate()
+    if (longEdge > IMAGE_MODEL_MAX_EDGE) {
+      const scale = IMAGE_MODEL_MAX_EDGE / longEdge
+      pipe = pipe.resize(Math.max(1, Math.round(dispWidth * scale)), Math.max(1, Math.round(dispHeight * scale)))
+    }
+    let encoded: Buffer =
+      mediaType === 'image/jpeg'
+        ? await pipe.jpeg({ quality: 82 }).toBuffer()
+        : mediaType === 'image/webp'
+          ? await pipe.webp({ quality: 82 }).toBuffer()
+          : // PNG — and GIF flattened to its first frame (an oversized animated GIF
+            // is not something a vision model reads as animation anyway).
+            await pipe.png({ compressionLevel: 9 }).toBuffer()
+    if (encoded.byteLength > IMAGE_MODEL_MAX_BYTES && mediaType !== 'image/jpeg') {
+      // Still over the hard cap (a photo-grade PNG): flatten onto white and
+      // go JPEG — a lossy frame beats a 400.
+      encoded = await s(encoded).flatten({ background: '#ffffff' }).jpeg({ quality: 82 }).toBuffer()
+      await writeFile(fallbackPath, encoded)
+      return { success: true, mediaType: 'image/jpeg', base64: encoded.toString('base64') }
+    }
+    await writeFile(nativePath, encoded)
+    return { success: true, mediaType, base64: encoded.toString('base64') }
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unknown' }
   }
 }
 

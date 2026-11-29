@@ -32,12 +32,14 @@ import { isBackgroundNoticeText, backgroundNoticeBody } from '../../../../shared
 import { describeSentAtText, describeSentAtTitle } from '../../utils/relative-time'
 import { cacheHitRate, formatTokenCount } from '../../../../shared/ui/message-stats'
 import type { TurnMessageStats } from '../../../../shared/agent-session/message-stats'
-import type { AgentMessage, ToolUseBlock, ToolResultBlock, ThinkingBlock } from '../../types/agent'
+import type { AgentMessage, ToolUseBlock, ToolResultBlock, ThinkingBlock, ImageBlock } from '../../types/agent'
 import CommandCard, { AskUserBatchCard } from '../terminal/CommandCard'
 import { ApprovalArea } from './ApprovalArea'
 import { toolDetailSummary, toolDisplayName, subAgentSessionTitle } from './tool-summary'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { localFileUrl } from '../../../../shared/preview/local-file-url'
+import { stripImageFileRefs } from '../../../../shared/image-refs'
 import { AssistantMarkdown } from './assistant-markdown'
 import { ThinkingBlockView, ThinkingRedactedRow } from './ThinkingBlockView'
 import { FileRefChip } from './FileRefChip'
@@ -106,7 +108,7 @@ const USER_MD_CONFIG: React.ComponentProps<typeof XMarkdown>['config'] = { break
 
 function hasDisplayableContent(msg: AgentMessage): boolean {
   return msg.contentBlocks.some(
-    (b) => b.type === 'text' || b.type === 'tool_use' || b.type === 'thinking' || b.type === 'redacted_thinking' || (b.type === 'tool_result' && b.imageData)
+    (b) => b.type === 'text' || b.type === 'tool_use' || b.type === 'thinking' || b.type === 'redacted_thinking' || b.type === 'image' || (b.type === 'tool_result' && b.imageData)
   )
 }
 
@@ -634,6 +636,13 @@ export const MessageGroup = React.memo(function MessageGroup({
     ? msg.contentBlocks.findIndex((b) => b.type === 'tool_use' && (b as ToolUseBlock).name === 'ask_user')
     : -1
 
+  // 图片附件在气泡里已经有预览（下面的 image 分支）；buildMessage 为每个附件
+  // 拼的同路径 [file:] 文本是同一个附件的第二张脸，显示侧剥掉（存储文本与
+  // wire 保留——非 vision 模型靠它回落 ocr/read）。见 shared/image-refs。
+  const userImagePaths = isUser
+    ? msg.contentBlocks.filter((b) => b.type === 'image').map((b) => (b as ImageBlock).path)
+    : []
+
   // 发送时间 (2026-11-06): the hover toolbar's leading item — 日期＋时分,
   // "11月6日 18:02". A pure function of the message, so this render path needs
   // no clock: react-hooks purity rejects Date.now() during render, and the
@@ -670,6 +679,10 @@ export const MessageGroup = React.memo(function MessageGroup({
             // (including the trailing \n the Parser adds after </p>), eliminating
             // the ~22px gap without changing content or breaking markdown
             const flexCol = { display: 'flex' as const, flexDirection: 'column' as const }
+            const shownText = stripImageFileRefs(block.text, userImagePaths)
+            // 纯图片消息：文本块只剩被剥掉的 [file:] 标记，连空 markdown 容器
+            // 一起省掉（autoSummary 标签还要用它，不能跳）。
+            if (!shownText.trim() && !msg.autoSummary) return null
             return (
               <div key={i} className={mdClass} style={{ padding: 0, whiteSpace: 'normal' }}>
                 {msg.autoSummary && (
@@ -677,7 +690,28 @@ export const MessageGroup = React.memo(function MessageGroup({
                     {t('autoSummary.label') || 'Auto Summary'}
                   </div>
                 )}
-                <FileRefChip text={block.text} xmarkdownStyle={flexCol} config={USER_MD_CONFIG} textRenderer={(t) => <XMarkdown content={t} style={flexCol} components={{ code: CodeBlock, img: LocalImage }} config={USER_MD_CONFIG} />} />
+                <FileRefChip text={shownText} xmarkdownStyle={flexCol} config={USER_MD_CONFIG} textRenderer={(t) => <XMarkdown content={t} style={flexCol} components={{ code: CodeBlock, img: LocalImage }} config={USER_MD_CONFIG} />} />
+              </div>
+            )
+          }
+          if (isUser && block.type === 'image') {
+            // PLAN-0.5.3 二：随消息上线的图片附件。LocalImage 支持 local-file://
+            // （经 IPC 读盘）与 data:（带 data 缓存时直渲染），点击进 ImageViewer。
+            // 路径必须走 localFileUrl 构造：手拼 `file://${path}` 在含 % 的路径上
+            // 触发 serve 端 fail-closed 遍历门（403）、含 #/? 的路径被切进
+            // fragment/query 读错文件（图片附件路径来自任意用户目录，不是只读
+            // 我们自己的 tmp）。
+            const img = block as ImageBlock
+            return (
+              <div key={i} style={{ margin: '8px 0', maxWidth: '100%' }}>
+                {/* 预览是缩略图（2026-11-28 user「有点大」再「320还是有点大」）：宽高
+                    双向钳在 160，点开进 ImageViewer 看原图。LocalImage 默认在前、
+                    这里在后覆盖。 */}
+                <LocalImage
+                  src={img.data ? `data:${img.mediaType};base64,${img.data}` : localFileUrl(img.path)}
+                  alt={img.path.split(/[\\/]/).pop() || 'image'}
+                  style={{ maxWidth: 160, maxHeight: 160, borderRadius: 8, border: '1px solid var(--pm-border-soft)' }}
+                />
               </div>
             )
           }
@@ -692,7 +726,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                   <LocalImage
                     src={`data:image/png;base64,${tr.imageData}`}
                     alt="Screenshot"
-                    style={{ maxWidth: '100%', borderRadius: 8, border: '1px solid var(--pm-border-soft)' }}
+                    style={{ maxWidth: 160, maxHeight: 160, borderRadius: 8, border: '1px solid var(--pm-border-soft)' }}
                   />
                 </div>
               )

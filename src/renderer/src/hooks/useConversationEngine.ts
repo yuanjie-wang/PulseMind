@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentMessage, AgentStatus, ContentBlock, Plan, SteerOutcome } from '../types/agent'
+import type { AgentMessage, AgentStatus, ContentBlock, ImageBlock, Plan, SteerOutcome } from '../types/agent'
 import type { AgentEngineOptions } from '../agent/AgentEngine'
 import type { AgentEventData } from '../../../shared/agent-protocol'
 import type { ToolManager } from '../tools/ToolManager'
@@ -86,6 +86,9 @@ export interface SessionEngineHandle {
   seedHistorySummary(text?: string, firstKeptId?: string): void
   loadPlan(convId: string): void
   startLoop(userMessage: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void>
+  /** 图片附件（PLAN-0.5.3 二）：发送前暂存，prepareTurn 消费进下一条用户
+   *  消息。one-turn 语义——消费即清，prepareTurn 早退不消费。 */
+  setTurnImages(blocks: ImageBlock[]): void
   /** @-summon (召唤专家): the same ask carrying the turn's expert roster. One
    *  name delegates to that expert (whose conclusion comes back verbatim as the
    *  turn's own answer), several enter plan mode. Main decides which — the
@@ -298,6 +301,9 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     },
     startLoop(userMessage: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
       return ask(userMessage, undefined, knowledgeBase, forcedSkills)
+    },
+    setTurnImages(blocks: ImageBlock[]) {
+      void window.electronAPI.agentSessionEngineCall(convId, 'setTurnImages', [blocks])
     },
     startSummonedLoop(userMessage: string, experts: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
       return ask(userMessage, experts, knowledgeBase, forcedSkills)

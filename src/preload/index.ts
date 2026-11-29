@@ -498,6 +498,8 @@ const electronAPI = {
   saveMemory: (data: { id: string; content: string; type: string; category: string; source?: string | null }): Promise<MemoryEntry> =>
     ipcRenderer.invoke(IPC_CHANNELS.MEMORY_SAVE, data),
   deleteMemory: (id: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_DELETE, id),
+  prepareImageForModel: (sourcePath: string): Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, sourcePath),
   countMemories: (types: string[]): Promise<number> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_COUNT, types),
   searchMemories: (data: MemorySearchInput): Promise<MemoryEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_SEARCH, data),
   getMemoryMd: (): Promise<string> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_GET_MD),

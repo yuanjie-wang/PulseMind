@@ -199,6 +199,7 @@ export const IPC_CHANNELS = {
   UTIL_SEARCH_OFFICE: 'util:search-office',
   UTIL_EXPORT_DOCUMENT: 'util:export-document',
   UTIL_SAVE_BASE64_IMAGE: 'util:save-base64-image',
+  UTIL_PREPARE_IMAGE_FOR_MODEL: 'util:prepare-image-for-model',
   UTIL_COPY_FILE_TO_TMP: 'util:copy-file-to-tmp',
   UTIL_COPY_FILE: 'util:copy-file',
   UTIL_CONVERT_TO_MARKDOWN: 'util:convert-to-markdown',

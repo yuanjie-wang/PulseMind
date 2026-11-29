@@ -51,13 +51,29 @@ export function estimateTextTokens(text: string): number {
  *  ignored. Report-less messages estimate block by block. */
 const REPORT_UNDERPRICE_FACTOR = 1.5
 
+/** Fixed token price for one image block (PLAN-0.5.3 二). Images ship
+ *  resized to a ≤1568px long edge, where Anthropic's own formula
+ *  (≈(w×h)/750) lands at 1100–1600 tokens; 1600 is the honest ceiling and a
+ *  KNOWN approximation — the exact number depends on each image's real
+ *  dimensions, which the estimator does not read. User messages never carry
+ *  an outputTokens report, so this price always applies. Exported so the
+ *  compactor's per-block reader (nanoBlockPrice) charges screenshots the same
+ *  price instead of text-only. */
+export const IMAGE_BLOCK_TOKEN_ESTIMATE = 1600
+
 function estimateBlocksTokens(blocks: AgentMessage['contentBlocks']): number {
   let total = 0
   for (const block of blocks) {
     if (block.type === 'text') total += estimateTextTokens(block.text)
     else if (block.type === 'tool_use') total += estimateTextTokens(JSON.stringify(block.input) + block.name)
-    else if (block.type === 'tool_result') total += estimateTextTokens((block as ToolResultBlock).content)
-    else if (block.type === 'thinking') total += estimateTextTokens((block as ThinkingBlock).thinking)
+    // 截图随 tool_result 一起上线（Anthropic 规范的 content 数组）时同样是
+    // 一笔图片价：只数文本会让带截图的工具轮在定价里近乎免费——压制线因此
+    // 迟迟不触发，预览的占用也系统性偏低。
+    else if (block.type === 'tool_result') {
+      const tr = block as ToolResultBlock
+      total += estimateTextTokens(tr.content) + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)
+    } else if (block.type === 'thinking') total += estimateTextTokens((block as ThinkingBlock).thinking)
+    else if (block.type === 'image') total += IMAGE_BLOCK_TOKEN_ESTIMATE
   }
   return total
 }

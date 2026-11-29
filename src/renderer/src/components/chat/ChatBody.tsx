@@ -123,7 +123,7 @@ interface ChatBodyProps {
    *  segment 时渲染——消息一到就让位给转录，不参与滚动高度之外的布局。 */
   emptySlot?: React.ReactNode
   navTopSlot: React.ReactNode
-  onSendMessage: (content: string) => void | Promise<SendAck>
+  onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
   onSteer?: (text: string) => Promise<SteerOutcome>
   onCancel: () => void
   staging?: Staging

@@ -194,6 +194,19 @@ describe('the html card opens in the browser; user images render', () => {
     expect(TRANSCRIPT).toContain('className="pm-user-image"')
   })
 
+  it('user image blocks survive the empty guard and render as a filename chip', () => {
+    // PLAN-0.5.3 二：镜像里的 ImageBlock 只有 path+mediaType——data 是桌面
+    // 运行期的 base64，永不落库也不进事件流；面板读不了桌面文件系统，所以
+    // 渲染文件名占位。纯图片消息（无 text 块）必须活过 hasDisplayable 与
+    // 用户臂的空判定，否则桌面看得见的图在面板里整条消息消失。
+    // Non-vacuous: dropping the hasDisplayable arm fails the first scan; the
+    // attachments map/guard scan fails if the chip or the guard term goes.
+    expect(TRANSCRIPT).toMatch(/b\.type === 'image' \|\|\s*\n\s*b\.type === 'tool_use'/)
+    expect(TRANSCRIPT).toContain("const attachments = blocks.filter((b) => b.type === 'image')")
+    expect(TRANSCRIPT).toContain('className="pm-user-image-ref"')
+    expect(TRANSCRIPT).toMatch(/if \(!text && images\.length === 0 && attachments\.length === 0 && clips\.length === 0\) return null/)
+  })
+
   it('the user-arm counts imageData ONLY — a text tool_result carrier is not a user bubble', () => {
     // 2026-11-02 user report（tool use 的结果那块展示有问题）：引擎每轮把工具结果
     // 作为一条 user 消息追加（result-ingestion.ts），contentBlocks 全是带 content

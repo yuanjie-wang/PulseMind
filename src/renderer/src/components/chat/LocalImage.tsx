@@ -43,13 +43,16 @@ export function LocalImage(props: React.ImgHTMLAttributes<HTMLImageElement> & Re
         {...rest}
         src={resolvedSrc}
         style={{
-          ...(rest.style || {}),
+          // 默认在前、调用方 style 在后——顺序就是契约。首版反序把 MessageGroup
+          // 传的尺寸帽全部吞掉，气泡里的图片一律渲染到 50vh（user 实报
+          // 「有点大」的根因）。圆角/描边同理：调用方给了就以调用方为准。
           maxWidth: '100%',
           maxHeight: '50vh',
           border: '1px solid var(--pm-frame)',
           borderRadius: '4px',
           cursor: 'pointer',
-          transition: 'opacity 0.15s'
+          transition: 'opacity 0.15s',
+          ...(rest.style || {}),
         }}
         onClick={() => setViewerOpen(true)}
         onMouseEnter={(e) => { e.currentTarget.style.opacity = '0.85' }}

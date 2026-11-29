@@ -32,6 +32,7 @@ import { DEFAULT_APPROVAL_MODE } from '../../../../shared/sandbox/policy'
 import { modelLabel } from '../../../../shared/agent-protocol'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { fileUrlToPath, mergeAttachments, isImageFile } from '../../utils/quick-attach'
+import { isImageFilePath } from '../../../../shared/types/agent'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { notifyFailure } from '../../utils/notify'
 import { CHAT_COMMANDS } from '../../agent/chat-commands'
@@ -165,7 +166,7 @@ function InputAreaImpl({
   hidden?: boolean
   /** 返回 `{ ok: false }` = 这次提交没被收下，草稿（文本+附件+引用）留在输入框，
    *  不再像从前那样无条件 clear。返回 `void` 的宿主按旧语义处理。 */
-  onSendMessage: (content: string) => void | Promise<SendAck>
+  onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
   /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：streaming 相位下提交
    *  语义改为转向——Enter 承担（antd-x Sender 在 loading 态吞 Enter，但
    *  onKeyDown 会透传进 textarea），提交钮保持停止钮（2026-09-29 单停止按钮
@@ -1112,6 +1113,9 @@ function InputAreaImpl({
     const text = raw.trim()
     if (!text && !hasAttachments) return
     const outgoing = buildMessage(text)
+    // 图片附件随消息上线（PLAN-0.5.3 二）：路径引用保留在文本里（非 vision
+    // 模型照旧走 ocr），ImageBlocks 由 handleRequest 铸造。
+    const images = selectedFiles.filter((p) => isImageFilePath(p))
     history.push(outgoing)
     const clear = (): void => {
       setInputValue('')
@@ -1135,7 +1139,7 @@ function InputAreaImpl({
     }
     // 未收下就保留草稿。这里从前是无条件 clear：一次 bail 就静默吃掉了用户的
     // 消息（只剩一个 toast 陪跑），正是 B3 要根除的那类丢消息。
-    if (!didSend(await onSendMessage(outgoing))) return
+    if (!didSend(await onSendMessage(outgoing, images.length > 0 ? images : undefined))) return
     clear()
   }
 

@@ -35,6 +35,8 @@
     "src/renderer/src/types/agent.ts",
     "src/shared/sandbox/policy.ts",
     "src/shared/sandbox/command-allowlist.ts",
+    "src/shared/image-errors.ts",
+    "src/shared/image-refs.ts",
     "src/shared/tool-display/result-summary.ts",
     "src/shared/tool-display/edit-diff.ts",
     "src/shared/preview/html-inject.ts",

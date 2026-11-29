@@ -116,10 +116,35 @@ async function pruneOldest(): Promise<void> {
 function summarizeBody(body: string): string {
   try {
     const parsed = JSON.parse(body) as { messages?: unknown[]; tools?: unknown[] }
-    return `msgs=${parsed.messages?.length ?? 0} tools=${parsed.tools?.length ?? 0}`
+    // PLAN-0.5.3 二追加：图片块计数（images=N）——一见 dump 知道这发带了几张图。
+    // 两种 wire 形态都算：Anthropic 的 `type:"image"` 与 OpenAI 的
+    // `type:"image_url"`（后者此前漏计，dump 头行会把带图请求报成无图）。
+    const images = (body.match(/"type"\s*:\s*"(?:image|image_url)"/g) ?? []).length
+    return `msgs=${parsed.messages?.length ?? 0} tools=${parsed.tools?.length ?? 0}${images > 0 ? ` images=${images}` : ''}`
   } catch {
     return 'msgs=? tools=?'
   }
+}
+
+/** PLAN-0.5.3 二: image base64 has zero debug value and megabyte bulk — every
+ *  vision turn would otherwise write a dump no `jq` session can read and no
+ *  diff can align. The DUMP collapses both wire forms' data to a byte-count
+ *  marker; the WIRE keeps the real bytes (this runs at dump time only). The
+ *  markers are deterministic, so the file's other contract — two dumps diff to
+ *  the byte where a prompt prefix diverged — survives intact; a changed image
+ *  changes only its own marker line.
+ *
+ *  Anthropic 的 `data` 只在 `media_type:"image/…"` 之后折叠：`redacted_thinking`
+ *  块也带一个 `data` 字段（加密思考原文，同样是大段 base64），泛匹配会把它
+ *  改写成 `<image NKB elided>`——既不真实（不是图），又销毁了唯一的调试证据。 */
+function collapseImageBase64(body: string): string {
+  const kb = (b64: string): string => `${Math.max(1, Math.round((b64.length * 3) / 4 / 1024))}KB`
+  return body
+    .replace(
+      /("media_type":"image\/[^"]*","data":)"([A-Za-z0-9+/=]{512,})"/g,
+      (_m, prefix: string, b64: string) => `${prefix}"<image ${kb(b64)} elided>"`
+    )
+    .replace(/"url":"data:([a-z/+.-]+);base64,([A-Za-z0-9+/=]{512,})"/g, (_m, mt: string, b64: string) => `"url":"data:${mt};base64,<image ${kb(b64)} elided>"`)
 }
 
 /** The usage fields the two wire shapes carry — OpenAI-style prompt/completion
@@ -196,6 +221,9 @@ export function summarizeResponseUsage(body: string): string {
  * The body is written verbatim — no envelope, no re-serialization — so
  * `jq .system`, `jq .tools` and `jq '.messages|length'` read the real payload
  * and two dumps can be diffed to find the byte where a prompt prefix diverged.
+ * ONE deliberate exception (PLAN-0.5.3 二): image base64 collapses to a
+ * deterministic byte-count marker in the dump only — the wire bytes are
+ * untouched, and a diff still localizes every other change exactly.
  * Returns the file path, so this call's response dump can pair with it.
  */
 export async function dumpLlmRequest(req: LlmRequestDump): Promise<string | null> {
@@ -204,7 +232,7 @@ export async function dumpLlmRequest(req: LlmRequestDump): Promise<string | null
     await mkdir(LLM_DUMP_DIR, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const file = join(LLM_DUMP_DIR, `${stamp}-${req.requestId}.request.txt`)
-    await writeFile(file, req.body, 'utf-8')
+    await writeFile(file, collapseImageBase64(req.body), 'utf-8')
     console.log(`[LLM Dump] ${file}`)
     console.log(`[LLM Dump] ${req.method} ${req.url} bytes=${req.body.length} ${summarizeBody(req.body)} headers=${JSON.stringify(maskSecrets(req.headers))}`)
     await pruneOldest()

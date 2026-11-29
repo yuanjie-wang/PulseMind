@@ -58,9 +58,47 @@ export interface RedactedThinkingBlock {
   data: string
 }
 
+/** Media types an ImageBlock may carry — the intersection both wire formats
+ *  accept (Anthropic Messages API + OpenAI Chat Completions image_url). */
+export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+export type ImageMediaType = (typeof IMAGE_MEDIA_TYPES)[number]
+
+/** Extensions that map to IMAGE_MEDIA_TYPES (leading dot, lowercase). The
+ *  single source both the attachment entry (InputArea) and the main-process
+ *  preparer gate on. */
+export const IMAGE_FILE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'] as const
+
+export function isImageFilePath(path: string): boolean {
+  const lower = path.toLowerCase()
+  return IMAGE_FILE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+export function imageMediaTypeForPath(path: string): ImageMediaType | null {
+  const lower = path.toLowerCase()
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  return null
+}
+
+/** A user-supplied image riding inline in a message (PLAN-0.5.3 二). `path`
+ *  is the persisted fact — the file on disk every entry path (dialog / paste /
+ *  drag / browser screenshot) produces — and the ONLY thing that survives
+ *  persistence (sanitizers strip `data`). `data` is a run-time base64 cache
+ *  filled just before a request ships (engine's ensureImageData) and never
+ *  serialized to disk or the DB. */
+export interface ImageBlock {
+  type: 'image'
+  path: string
+  mediaType: ImageMediaType
+  data?: string
+}
+
 export type ContentBlock =
   | TextBlock
   | ToolUseBlock
   | ToolResultBlock
   | ThinkingBlock
   | RedactedThinkingBlock
+  | ImageBlock

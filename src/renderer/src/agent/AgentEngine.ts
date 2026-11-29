@@ -4,6 +4,7 @@ import type {
   AgentMessage,
   AgentStatus,
   ContentBlock,
+  ImageBlock,
   SteerOutcome,
   ToolUseBlock,
   ToolResultBlock,
@@ -41,7 +42,7 @@ import { TurnClock, stampTurnDuration, isWaitingOnUserStatus } from './engine/tu
 import { mintTurnId, countUserTurns } from './engine/turn-identity'
 import { releaseQueuedSubAgents, subAgentBudgetKey } from './engine/subagent-limiter'
 import { ContextCompactor, EPOCH_MANUAL_TARGET_RATIO, evaluateRefillBreaker, makeCompactTracking, REFILL_TOOL_TURN_THRESHOLD, NANO_TIER3_NAMES, NANO_PROTECTION_WINDOW, type CompactTracking, type DirectCutResult } from './engine/context-compactor'
-import { MAX_TOOL_RESULT_TOKENS, MAX_USER_INPUT_CHARS } from './engine/engine-constants'
+import { MAX_TOOL_RESULT_TOKENS, MAX_USER_INPUT_CHARS, MAX_TURN_IMAGES } from './engine/engine-constants'
 import { estimateTextTokens as estimateTokens, copyTokensOf } from './engine/context-estimate'
 import { applyToolResultBudget } from './engine/result-ingestion'
 import { promoteForegroundExec } from './executors/foreground-exec'
@@ -106,6 +107,15 @@ export interface AgentEngineOptions {
    *  escape hatch for strict gateways that reject unknown fields. OpenAI-format
    *  adapters never consume it (their prefix caching is automatic). */
   promptCache?: boolean
+  /** Per-model image-input switch (PLAN-0.5.3 二): absent/undefined = the
+   *  model supports images (optimistic send); explicit false = prepareTurn
+   *  drops the staged turn images, leaving only the `[file:path]` text refs
+   *  the composer prepends (the model can still reach the file via ocr).
+   *  Materialized from LlmModelConfig.vision by the session manager; the
+   *  judgment point lives in prepareTurn alone — the renderer always stages,
+   *  because only the main side knows which profile this conversation is
+   *  actually pinned to (settings.activeProfileId can differ). */
+  vision?: boolean
   myName: string
   soul: string
   yourName: string
@@ -546,6 +556,16 @@ export class AgentEngine implements EngineCore {
   setForcedSkills = (names: string[] | null): void => {
     this.stagedForcedSkills = names
   }
+  /** PLAN-0.5.3 二：下一回合随行的图片块（composer 附件）。同一暂存语义：
+   *  调用方在 startLoop 之前 stage，prepareTurn 消费进那条用户消息的
+   *  contentBlocks（text 之后）——晚发的、不带图的发送不会带上旧图（消费即清）。
+   *  prepareTurn 的早退（无 key / 空文本）不消费，与 stagedKnowledgeBaseScope
+   *  同款「失败的下一次发送仍带上」。块内只带 path/mediaType，data 由
+   *  ensureImageData 在每次请求装配时补。 */
+  stagedTurnImages: ImageBlock[] | null = null
+  setTurnImages = (blocks: ImageBlock[]): void => {
+    this.stagedTurnImages = blocks.length > 0 ? blocks : null
+  }
   // Public access to plan (delegated to PlanManager)
   get plan(): Plan | null { return this.planManager.plan }
   // Managers for extracted concerns
@@ -874,6 +894,7 @@ export class AgentEngine implements EngineCore {
       source: 'tool',
       instruction,
       notes,
+      fitLine: line,
     })
     // ④ nothing droppable (light-only semantics: what remains is text the
     // automatic layers only cut under real pressure)
@@ -894,7 +915,6 @@ export class AgentEngine implements EngineCore {
       notesKept: notes ? this.compactor.lastNotesLanded : false,
     }
   }
-      fitLine: line,
 
   constructor(opts: AgentEngineOptions, callbacks?: AgentEngineCallbacks) {
     this.opts = opts
@@ -1244,10 +1264,30 @@ export class AgentEngine implements EngineCore {
     }
     this.cleanupTerminalListeners()
 
+    // PLAN-0.5.3 二：暂存图片随这条用户消息上线（text 之后），消费即清——
+    // 早退（无 key / 空文本）在上方 return，暂存留给下一次真正开回合的发送。
+    // 视觉门在引擎侧判（模型级 vision，session-manager 从会话实际钉住的
+    // profile 物化）：渲染端总是暂存，因为它眼里的激活模型可能不是这条会话
+    // 的模型。显式 false 只丢图片块，文本里 [file:path] 引用还在，模型仍可走 ocr。
+    const stagedImages = this.stagedTurnImages
+    this.stagedTurnImages = null
+    const contentBlocks: ContentBlock[] = [{ type: 'text', text: userMessage }]
+    if (stagedImages && stagedImages.length > 0) {
+      if (this.opts.vision === false) {
+        console.warn(
+          `[AgentEngine] vision disabled for profile ${this.opts.profileId ?? '<none>'}; dropped ${stagedImages.length} staged image(s)`
+        )
+      } else {
+        contentBlocks.push(...stagedImages.slice(0, MAX_TURN_IMAGES))
+        if (stagedImages.length > MAX_TURN_IMAGES) {
+          console.warn(`[AgentEngine] turn images capped at ${MAX_TURN_IMAGES} (dropped ${stagedImages.length - MAX_TURN_IMAGES})`)
+        }
+      }
+    }
     const userMsg: AgentMessage = {
       id: generateMsgId(),
       role: 'user',
-      contentBlocks: [{ type: 'text', text: userMessage }],
+      contentBlocks,
       createdAt: new Date().toISOString()
     }
     this.messages = [...this.messages, userMsg]
@@ -1523,6 +1563,64 @@ export class AgentEngine implements EngineCore {
     }
   }
 
+  // ── Image data fill (PLAN-0.5.3 二) ────────────────────────────────────
+  // ImageBlocks persist as path+mediaType only (`data` never reaches disk or
+  // the DB), so EVERY request must re-fill the base64 before the adapter
+  // serializes. Runs on the request copy — the returned array shares nothing
+  // with engine state for messages it touched (a fresh wrapper per touched
+  // message), so filled data never leaks into this.messages or the frozen
+  // epoch base. Per-path cache keeps repeat turns at one Map lookup; a file
+  // that disappeared (tmp sweep, user cleanup) degrades to a text marker the
+  // model can still act on.
+  private imageDataCache = new Map<string, { mediaType: ImageBlock['mediaType']; base64: string }>()
+
+  private ensureImageData = async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
+    const visionOff = this.opts.vision === false
+    // vision:false 只挡当轮暂存是不够的：会话可能在支持图片的模型下聊过图，
+    // 之后被 setSessionProfile 切到 vision:false 的模型——历史 ImageBlock 与
+    // tool_result 截图仍会随请求上线。这里统一降级为路径文本（截图剥离并
+    // 注明），模型仍可走 ocr/read；只改请求副本，this.messages 一字不动。
+    const needsWork = (m: AgentMessage): boolean =>
+      m.contentBlocks.some(
+        (b) =>
+          (b.type === 'image' && (visionOff || !b.data)) ||
+          (visionOff && b.type === 'tool_result' && !!b.imageData),
+      )
+    if (!messages.some(needsWork)) return messages
+    return Promise.all(
+      messages.map(async (m) => {
+        if (!needsWork(m)) return m
+        const blocks: ContentBlock[] = await Promise.all(
+          m.contentBlocks.map(async (b): Promise<ContentBlock> => {
+            if (visionOff) {
+              if (b.type === 'image') return { type: 'text' as const, text: `[image: ${b.path}]` }
+              if (b.type === 'tool_result' && b.imageData) {
+                const note = b.content ? '\n[screenshot omitted: vision disabled]' : '[screenshot omitted: vision disabled]'
+                return { ...b, imageData: undefined, content: `${b.content}${note}` }
+              }
+            }
+            if (b.type !== 'image' || b.data) return b
+            const cached = this.imageDataCache.get(b.path)
+            if (cached) return { ...b, mediaType: cached.mediaType, data: cached.base64 }
+            const res = await getHost().prepareImageForModel(b.path).catch(() => null)
+            if (res?.success && res.base64) {
+              const mediaType = (res.mediaType as ImageBlock['mediaType']) || b.mediaType
+              this.imageDataCache.set(b.path, { mediaType, base64: res.base64 })
+              if (this.imageDataCache.size > 40) {
+                const oldest = this.imageDataCache.keys().next().value
+                if (oldest !== undefined) this.imageDataCache.delete(oldest)
+              }
+              return { ...b, mediaType, data: res.base64 }
+            }
+            console.warn(`[AgentEngine] image unavailable to the model: ${b.path}${res?.error ? ` (${res.error})` : ''}`)
+            return { type: 'text' as const, text: `[image unavailable: ${b.path}]` }
+          }),
+        )
+        return { ...m, contentBlocks: blocks }
+      }),
+    )
+  }
+
   /**
    * Build the loop's LLM request: system prompt, tool schemas, compaction
    * pipeline and hook processing. Returns transport-ready request parts.
@@ -1691,10 +1789,17 @@ export class AgentEngine implements EngineCore {
     let pipelineMessages = apiMessages
     let cut: DirectCutResult | null = null
     if (cutTarget != null) {
+      // Manual / overflow keep the single-tier promise at `cutTarget`; the
+      // passive and tool arms are TWO-tier and land shallow at T, letting the
+      // upgrade gate decide whether the head has to move too.
+      const twoTier = overflowLimit == null && !manualForce
+      const source = overflowLimit != null ? 'overflow' : manualForce ? 'manual' : toolForce ? 'tool' : 'passive'
       cut = await this.compactor.directCut(cutTarget, {
         allowHard: overflowLimit != null || !toolForce,
         overhead: fixedOverhead,
         copy: apiMessages,
+        source,
+        ...(twoTier ? { shallowTokens: line } : {}),
       })
       if (cut.cut) pipelineMessages = cut.messages
     }
@@ -1795,17 +1900,10 @@ export class AgentEngine implements EngineCore {
         tokensAfter: this.compactor.priceFullCopy(finalMessages, fixedOverhead),
         summary: summaryChanged ? summaryAfter : undefined,
       }
-      // Manual / overflow keep the single-tier promise at `cutTarget`; the
-      // passive and tool arms are TWO-tier and land shallow at T, letting the
-      // upgrade gate decide whether the head has to move too.
-      const twoTier = overflowLimit == null && !manualForce
-      const source = overflowLimit != null ? 'overflow' : manualForce ? 'manual' : toolForce ? 'tool' : 'passive'
       this.emitCompaction(event)
     }
 
     // The state block is appended AFTER compaction: it is per-turn context, not
-        source,
-        ...(twoTier ? { shallowTokens: line } : {}),
     // history — it must never be summarized, truncated or moved off the end.
     // Its gauge section swaps in NOW: finalMessages is what this request
     // actually ships, so copyTokensOf(finalMessages, fixedOverhead) — the
@@ -1845,6 +1943,9 @@ export class AgentEngine implements EngineCore {
         }
       : null
     const requestMessages: AgentMessage[] = stateBlock ? [...finalMessages, stateBlock] : finalMessages
+    // 图片 data 补齐在 buildRequest 之前（PLAN-0.5.3 二）：计价按固定值走，
+    // 与 data 无关；补齐只作用于发出去的这份副本。
+    const wireMessages = await this.ensureImageData(requestMessages)
 
     const { url: apiUrl, headers, body } = opts.adapter.buildRequest(opts.baseURL, opts.apiKey ?? '', {
       model: opts.model,
@@ -1853,7 +1954,7 @@ export class AgentEngine implements EngineCore {
       // 无关 —— 所以它必须按本版请求的真实输入价钳住，否则小窗口配置（如
       // 50K/32K）会把每条请求都打成 400。宽窗口下它等于改动前那个不加钳的算式。
       maxTokens: wireMaxTokens(opts.maxTokens, opts.contextLength || 128_000, requestPrice),
-      messages: requestMessages,
+      messages: wireMessages,
       tools: enabledTools,
       systemPrompt,
       // Anthropic path only: undefined = default-on breakpoints, false = the

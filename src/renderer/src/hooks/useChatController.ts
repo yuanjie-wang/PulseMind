@@ -22,6 +22,8 @@ import type { LlmAdapter } from '../llm/adapter'
 import type { AgentMessage } from '../types/agent'
 import type { AgentStatus } from '../types/agent'
 import { isWaitingOnUserStatus } from '../agent/engine/turn-clock'
+import { MAX_TURN_IMAGES } from '../agent/engine/engine-constants'
+import { imageMediaTypeForPath } from '../../../shared/types/agent'
 import type { CompactionEvent } from '../../../shared/agent-protocol'
 import type { HooksConfig } from '../types/hooks'
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
@@ -286,7 +288,7 @@ export function useChatController(options: UseChatControllerOptions) {
 
   // ── 7. handleRequest (send message) ──
   const handleRequest = useCallback(
-    async (content: string): Promise<SendResult> => {
+    async (content: string, images?: string[]): Promise<SendResult> => {
       if (!apiKey) {
         console.warn('[ChatController] handleRequest blocked: no API key')
         return { ok: false, reasonCode: 'no_api_key' }
@@ -517,6 +519,17 @@ export function useChatController(options: UseChatControllerOptions) {
       if (import.meta.env.DEV) console.log(`[ChatController] handleRequest: model=${options.model} baseURL=${options.baseURL}`)
       pendingTitleGenRef.current = convId
 
+      // 图片附件（PLAN-0.5.3 二）：渲染端总是把图片铸成 ImageBlock 暂存到引擎，
+      // 视觉门在引擎 prepareTurn 判（模型级 vision 由主进程按会话实际钉住的
+      // profile 物化——这里的 settings.activeProfileId 可能不是这条会话的模型）。
+      // 关闭时引擎只丢图片块，文本里的 [file:path] 引用仍在，模型可用 ocr 读图；
+      // 此处只带 path+mediaType，data 由引擎的 ensureImageData 在请求装配时补。
+      const imageBlocks = !images?.length
+        ? null
+        : images
+            .slice(0, MAX_TURN_IMAGES)
+            .map((p) => ({ type: 'image' as const, path: p, mediaType: imageMediaTypeForPath(p) ?? 'image/png' }))
+
       // First-message title generation. The /init rewrite above makes
       // `content` the canned English prompt — a terrible llmFallback title —
       // so the command branch pins a human phrase instead.
@@ -540,6 +553,7 @@ export function useChatController(options: UseChatControllerOptions) {
       // full thread (the first-message title only ever saw message #1).
       const userMsgCountBefore = engineHandle.messages.filter((m) => m.role === 'user').length
       if (userMsgCountBefore + 1 === 3) titleRefinePendingRef.current.add(convId)
+      if (imageBlocks) engineHandle.setTurnImages(imageBlocks)
       if (mentioned.length > 0) engineHandle.startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)
       else engineHandle.startLoop(content, knowledgeBase, forcedSkills)
       // ok = the turn left. Every early `ok: false` above is a bail the caller

@@ -48,6 +48,8 @@ export const HOST_METHOD_KEYS = [
   'ocrImage',
   'copyFileToTmp',
   'saveBase64Image',
+  // 图片 → 模型输入（PLAN-0.5.3 二）：ensureImageData 按 ImageBlock.path 补 data
+  'prepareImageForModel',
   // git
   'gitInvoke',
   // mcp

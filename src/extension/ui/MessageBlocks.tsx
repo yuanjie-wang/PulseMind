@@ -17,6 +17,7 @@
 
 import { memo, useEffect, useRef, useMemo, useState } from 'react'
 import type { ThinkingBlock as ThinkingBlockType, ToolUseBlock } from '../../shared/types/agent'
+import { isImageUnsupportedError } from '../../shared/image-errors'
 import { Icon } from './icons'
 import { describeSentAt, formatTokenCount, cacheHitRate, thinkingPreview, toolDetailSummary, toolDisplayName, toolObjectSummary } from './format'
 import type { TurnMessageStats } from '../../shared/agent-session/message-stats'
@@ -749,10 +750,18 @@ function downloadText(text: string, filename: string): void {
 // ── error / cursor ───────────────────────────────────────────────────
 
 export function ErrorCard({ message, onDismiss }: { message: string; onDismiss: () => void }): React.JSX.Element {
+  // 拒图引导（PLAN-0.5.3 二）：与桌面 ErrorDisplay 同一判据（shared/image-errors），
+  // 面板没有 i18n 层所以文案直接写中文。设置入口在桌面窗口，这里只说去哪调。
+  const imageUnsupported = isImageUnsupportedError(message)
   return (
     <div className="pm-error">
       <div className="pm-error-title">错误</div>
       <div>{message}</div>
+      {imageUnsupported && (
+        <div className="pm-error-hint">
+          当前模型（或网关）不接受图片输入：可在桌面端 设置 → 模型 里关闭该模型的「视觉」开关后重试，或切换到支持图片的模型。
+        </div>
+      )}
       <div className="pm-error-actions">
         <button className="pm-error-btn" onClick={onDismiss}>关闭</button>
       </div>

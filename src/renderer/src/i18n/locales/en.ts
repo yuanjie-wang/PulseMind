@@ -286,6 +286,8 @@ const en: TranslationDict = {
       retry: 'Retry',
     },
     selectModel: 'Select model',
+      imageUnsupportedHint:
+        'The current model (or gateway) rejected the image input. Turn off "Vision" for this model in Settings → Models and retry — attachments will then be sent as file-path text and the model can still read them with the OCR tool — or switch to a vision-capable model.',
     model: {
       followDefault: 'Follow default model',
     },
@@ -519,6 +521,9 @@ const en: TranslationDict = {
     apiKey: 'API Key',
     promptCache: 'Prompt Caching',
     promptCacheHint:
+    vision: 'Image Input (Vision)',
+    visionHint:
+      'When on, attached images ship to the model as native image content. Off = attachments fall back to path references only (the model can still read them via the ocr tool)',
       'On by default for Anthropic-format providers: attaches cache breakpoints so long sessions read back their prefix at ~10x lower input cost. Only turn off if a gateway rejects the unknown fields',
     saveProfile: 'Save Configuration',
     saved: 'Saved',

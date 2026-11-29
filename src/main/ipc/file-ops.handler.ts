@@ -15,6 +15,7 @@ import {
   svcConvertToMarkdown,
   svcOcrImage,
   svcSaveBase64Image,
+  svcPrepareImageForModel,
   svcCopyFileToTmp,
   svcCopyFile,
   svcListDir,
@@ -68,6 +69,10 @@ function withRawResponse<R>(fn: (...args: any[]) => R | Promise<R>) {
 export function registerFileOpsHandlers(): void {
   // ── Save base64 image to ~/.pulsemind/tmp/screenshot/ ──────────────
   ipcMain.handle(IPC_CHANNELS.UTIL_SAVE_BASE64_IMAGE, (_event, data: string) => svcSaveBase64Image(data))
+
+  // ── Prepare an image for the model (PLAN-0.5.3 二): base64 + mediaType,
+  //    resized/re-encoded when it exceeds the wire limits ──────────────
+  ipcMain.handle(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, (_event, sourcePath: string) => svcPrepareImageForModel(sourcePath))
 
   // ── Copy file to ~/.pulsemind/tmp/screenshot/ ─────────────────────
   ipcMain.handle(IPC_CHANNELS.UTIL_COPY_FILE_TO_TMP, (_event, sourcePath: string) => svcCopyFileToTmp(sourcePath))
