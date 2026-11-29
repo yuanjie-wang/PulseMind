@@ -36,6 +36,9 @@ function makeHost() {
     onTerminalExit: (cb: (d: { processId: string, code: number }) => void) => { exitCbs.push(cb); return () => { const i = exitCbs.indexOf(cb); if (i !== -1) exitCbs.splice(i, 1) } },
     onTerminalError: (cb: (d: { processId: string, message: string }) => void) => { errCbs.push(cb); return () => { const i = errCbs.indexOf(cb); if (i !== -1) errCbs.splice(i, 1) } },
     executeCommand: vi.fn(async () => 'pid-1'),
+    // 后台臂（dogfood 2026-11-29 项 3）：released `{background:true}` 必须走这条，
+    // 不再掉进 executeCommand 等 900s 墙钟。
+    executeBackground: vi.fn(async () => ({ pid: 4242 })),
     killCommand: vi.fn(),
     execKill: vi.fn(async () => {}),
     apiAbortStream: vi.fn(),
@@ -119,6 +122,7 @@ function makeCore(over: {
     isSpawnedSubAgent: over.isSpawnedSubAgent ?? false,
     onSpawnProgress: over.onSpawnProgress,
     notify: vi.fn(() => { calls.notifies++ }),
+    registerBackgroundCommand: vi.fn(),
     notifyCoalesced: vi.fn(),
     notifyStreamingCoalesced: vi.fn(),
     addToolResult: (id: string, content: string, isError: boolean) => {
@@ -243,6 +247,25 @@ describe('ExecutionFlow approveTool 路由表', () => {
     expect(ask.status).toBe('running')
   })
 
+  it('后台进程族 exec_list / exec_logs / exec_kill 在放行路径也回到自动路（不落 shell 假回执）', async () => {
+    // dogfood 2026-11-29 项 3 复跑：exec_kill 是 exec 档、会被持卡，而放行路径
+    // 原先没有它的分支——{pid} 掉进 shell 默认，buildCommandFromSkillInput 的
+    // default 臂吐出 `echo "Unrecognized tool: exec_kill (…)"` 且 Exit 0，一次
+    // 真实的 kill 变成静默成功的假回执。与 P1 同一缺陷类（放行路能力 ≠ 自动路
+    // 能力），三条一起钉：必须回到 execSkillCommand 的同一实现。
+    for (const [name, input] of [
+      ['exec_list', {}],
+      ['exec_logs', { pid: 4242, tail: 20 }],
+      ['exec_kill', { pid: 4242 }],
+    ] as const) {
+      const ctx = makeCore()
+      ctx.raw.messages.push(msg([toolUse('t1', name, input)]))
+      await ctx.flow.approveTool('t1')
+      expect(ctx.calls.executor).toEqual([['execOtherTool', name]])
+      expect(ctx.host.executeCommand).not.toHaveBeenCalled()
+    }
+  })
+
   it('shell 默认：exit 事件收尾，无输出给 (no output)，exitCode 0 非错误', async () => {
     const { raw, flow, calls, host } = makeCore()
     const block = toolUse('t1', 'exec', { command: 'echo hi' })
@@ -309,6 +332,47 @@ describe('ExecutionFlow approveTool 路由表', () => {
     raw.messages.push(msg([toolUse('t1', 'exec', { command: 'x', timeout: 5 })]))
     await flow.approveTool('t1')
     expect(host.executeCommand).toHaveBeenCalledWith('x', undefined, 5000, 'conv_exec_flow')
+  })
+
+  // ── released 路径的 background 臂（dogfood 2026-11-29 项 3）──
+  // 放行的 `exec {background:true}` 曾无条件走 executeCommand 前台等墙钟（实测
+  // 900s），与 auto 路径的 background 臂分叉。这三条钉住分叉已收口。
+  it('released + {background:true} → 走 executeBackground、不触 executeCommand、block 带 backgroundPid', async () => {
+    const { raw, flow, calls, host } = makeCore()
+    const block = toolUse('t1', 'exec', { command: 'npm run dev', background: true, name: 'dev server' })
+    raw.messages.push(msg([block]))
+    await flow.approveTool('t1')
+    expect(host.executeBackground).toHaveBeenCalledWith('npm run dev', undefined, 'conv_exec_flow', 'dev server')
+    expect(host.executeCommand).not.toHaveBeenCalled()
+    expect(raw.registerBackgroundCommand).toHaveBeenCalledWith(4242, 'dev server')
+    expect(block.status).toBe('completed')
+    expect(block.exitCode).toBe(0)
+    expect(block.backgroundPid).toBe(4242)
+    // 结算即回执：一行后台开始通知，非错误；前台标量不占（不会有 onExit 收尾）
+    expect(calls.results).toHaveLength(1)
+    expect(calls.results[0]).toMatchObject({ id: 't1', isError: false })
+    expect(calls.results[0]?.content).toContain('4242')
+    expect(raw.executingProcessId).toBeNull()
+    expect(calls.notifies).toBeGreaterThan(0)
+  })
+
+  it('released 无 background → 仍走 executeCommand（负向防回退）', async () => {
+    const { raw, flow, host } = makeCore()
+    raw.messages.push(msg([toolUse('t1', 'exec', { command: 'npm test' })]))
+    await flow.approveTool('t1')
+    expect(host.executeCommand).toHaveBeenCalledTimes(1)
+    expect(host.executeBackground).not.toHaveBeenCalled()
+  })
+
+  it('file-write gate 先于 background 臂：background:true 不豁免写文件拦截', async () => {
+    const { raw, flow, calls, host } = makeCore()
+    const block = toolUse('t1', 'exec', { command: 'echo x > out.txt', background: true })
+    raw.messages.push(msg([block]))
+    await flow.approveTool('t1')
+    expect(host.executeBackground).not.toHaveBeenCalled()
+    expect(host.executeCommand).not.toHaveBeenCalled()
+    expect(block.exitCode).toBe(1)
+    expect(calls.results[0]?.isError).toBe(true)
   })
 
   it('terminalError 只吃第一个，后续忽略', async () => {

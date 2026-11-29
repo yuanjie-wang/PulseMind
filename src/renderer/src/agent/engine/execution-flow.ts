@@ -185,6 +185,19 @@ export class ExecutionFlow {
       return
     }
 
+    // 后台进程族（dogfood 2026-11-29 项 3 复跑）：exec_kill 是 exec 档、会被
+    // 持卡，而放行路径原先没有它的分支——{pid} 掉进下面的 shell 默认路径，
+    // buildCommandFromSkillInput 的 default 臂吐出
+    // `echo "Unrecognized tool: exec_kill (…)"`（Exit 0），一次真实的 kill
+    // 变成静默成功的假回执。与 P1 同一缺陷类：放行路能力 ≠ 自动路能力。
+    // 三条都回到自动路的同一实现（execSkillCommand 的 exec_list/exec_logs/
+    // exec_kill 臂）；exec_logs/exec_list 是 read 档、正常不会被持卡，这里
+    // 是防御——任何审批模式放行它们都不得走 shell。
+    if (targetBlock.name === 'exec_list' || targetBlock.name === 'exec_logs' || targetBlock.name === 'exec_kill') {
+      await this.engine.toolExecutor.execOtherTool(targetBlock)
+      return
+    }
+
     // ask_user — no tool_result yet, wait for respondToTool
     if (targetBlock.name === 'ask_user') {
       targetBlock.status = 'running'; this.engine.notify(); return
@@ -229,6 +242,41 @@ export class ExecutionFlow {
       if (key) {
         try { await getHost().addExecAllowlist(key) } catch { /* no session context or old host — plain approval */ }
       }
+    }
+
+    // Background spawn (dogfood 2026-11-29 项 3): a RELEASED `exec
+    // {background:true}` used to fall through to the foreground executeCommand
+    // below and hold the loop for the whole wall clock (900s) — the auto path
+    // (execSkillCommand in executors/domain-tools.ts) has had this arm all
+    // along, so approving the same input changed what it did. Same envelope as
+    // that arm: register the pid in the ledger, settle inline with the start
+    // note, let addToolResult's tail continue the loop. The file-write gate
+    // above stays FIRST — approval releases execution, and `background: true`
+    // buys no bypass of that scan either.
+    if (targetBlock.input?.background === true) {
+      try {
+        const { pid } = await getHost().executeBackground(
+          resolvedCommand,
+          resolvedCwd || undefined,
+          this.engine.opts.conversationId,
+          typeof targetBlock.input?.name === 'string' ? targetBlock.input.name : undefined,
+        )
+        this.engine.registerBackgroundCommand(pid, String(targetBlock.input?.name || resolvedCommand))
+        targetBlock.exitCode = 0
+        targetBlock.status = 'completed'
+        targetBlock.backgroundPid = pid
+        const note = backgroundStartNote(pid, 'started')
+        targetBlock.output = note
+        this.engine.addToolResult(toolUseId, note, false)
+      } catch (err) {
+        targetBlock.exitCode = -1
+        targetBlock.status = 'completed'
+        const msg = `Error: ${err instanceof Error ? err.message : 'Failed to start background process'}`
+        targetBlock.output = msg
+        this.engine.addToolResult(toolUseId, msg, true)
+      }
+      this.engine.notify()
+      return
     }
 
     // Terminal events broadcast by channel, so another engine's concurrent
