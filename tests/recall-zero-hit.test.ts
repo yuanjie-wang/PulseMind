@@ -91,4 +91,9 @@ describe('④ recall 失败源记账：异常与无数据分家', () => {
     expect(fn).not.toContain('for (const probe of')
     expect(fn).not.toMatch(/Single-keyword probes/i)
   })
+  it('当前会话不召回（2026-11-28 裁定）：conversation 源按 ex.opts.conversationId 过滤', () => {
+    // 本会话的内容模型本来就有，conversation 源只做跨会话找回——否则旧会话
+    // 继续聊时 summary/keywords 命中会把自己召回回来。
+    expect(fn).toContain('rs.filter((r) => r.id !== ex.opts.conversationId)')
+  })
 })

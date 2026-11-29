@@ -204,7 +204,12 @@ export async function execRecallTool(ex: ToolExecContext, t: ToolUseBlock): Prom
     const [memoryPages, conversations, rawMatches, wikiMatches] = await Promise.all([
       // 经验与 recall 彻底隔离（PLAN-capability-followups E6/E7）：列表召回排除 experience
       getHost().searchMemoryPages({ query, limit: limit * 2 }).then((rs) => rs.filter((r) => r.type !== 'experience')).catch(swallowSource('memory')),
-      getHost().searchConversationsByKeyword(query).catch(swallowSource('conversations')),
+      // 当前会话不召回（2026-11-28 裁定）：本会话的内容模型本来就有，conversation
+      // 源只做跨会话找回——否则旧会话继续聊时 summary/keywords 命中会把自己召回
+      // 回来。conversationId 缺席（测试桩）时全保留。
+      getHost().searchConversationsByKeyword(query)
+        .then((rs) => rs.filter((r) => r.id !== ex.opts.conversationId))
+        .catch(swallowSource('conversations')),
       km ? km.searchContent(query, scopeBaseId).catch(swallowSource('knowledge (raw)')) : Promise.resolve([]),
       km ? km.searchWiki(query, scopeBaseId).catch(swallowSource('knowledge (wiki)')) : Promise.resolve([]),
     ])
