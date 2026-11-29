@@ -50,7 +50,13 @@ const NORMALIZED = {
 // 相对链接解析成指向 Playwright 缓存的**绝对路径**，随包浏览器因此依赖构建机的
 // 那个缓存目录，且 codesign --deep 会以 "invalid destination for symbolic link
 // in bundle" 拒签。改成保留原样的相对链接后，包自包含。
-const COPY_VERSION = 2
+// v2 → v3（2026-11-29）：marker 带上**原始 flavor 目录名**（chrome-mac-x64 与
+// chrome-mac-arm64 归一化后同名、revision 也同名，旧 tag 因此架构盲）。后果是
+// 交叉架构构建静默拿错包：arm64 宿主上带 PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=mac14
+// 取到 x64 CFT 后，本脚本按旧 tag `chrome-mac@chromium-1243@v2` 认定"已是最新"
+// 直接跳过 → x64 dmg 里装的是 arm64 浏览器（AGENTS.md「mac x64 dmg 不能在 arm64
+// 宿主上直接产出」的缺陷 ③）；反向恢复 arm64 时同样被跳过。
+const COPY_VERSION = 3
 
 function readMarker(path) {
   try {
@@ -86,7 +92,10 @@ function main() {
   }
 
   const normalized = NORMALIZED[basename(dir)] ?? basename(dir)
-  const sourceTag = `${normalized}@${basename(dirname(dir))}@v${COPY_VERSION}` // e.g. chrome-mac@chromium-1234@v2
+  // tag 必须带原始 flavor 名（chrome-mac-x64 / chrome-mac-arm64）：两者归一化后
+  // 同为 chrome-mac、revision 也同为 chromium-1243，只写归一化名就是架构盲的
+  // marker —— 见 COPY_VERSION v3 注释。
+  const sourceTag = `${normalized}@${basename(dir)}@${basename(dirname(dir))}@v${COPY_VERSION}` // e.g. chrome-mac@chrome-mac-arm64@chromium-1243@v3
   const marker = join(base, '.source')
   if (readMarker(marker) === sourceTag && existsSync(join(base, normalized))) {
     console.log(`[ensure-chromium] resources/chromium up to date (${sourceTag})`)
