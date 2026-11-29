@@ -248,6 +248,8 @@ const en: TranslationDict = {
     routineExtractFailed: 'Distillation failed, please retry',
     routineExtractNoKey: 'Configure an API key in Settings first',
     turnElapsed: 'Turn running for {{time}}',
+    turnElapsedPaused: 'Paused after {{time}}',
+    turnThinking: 'Thinking… please wait',
     inputTokens: 'Input tokens',
     outputTokens: 'Output tokens',
     promptCacheHit: 'Cache hit rate',
@@ -284,10 +286,10 @@ const en: TranslationDict = {
       title: 'Error',
       dismiss: 'Dismiss',
       retry: 'Retry',
-    },
-    selectModel: 'Select model',
       imageUnsupportedHint:
         'The current model (or gateway) rejected the image input. Turn off "Vision" for this model in Settings → Models and retry — attachments will then be sent as file-path text and the model can still read them with the OCR tool — or switch to a vision-capable model.',
+    },
+    selectModel: 'Select model',
     model: {
       followDefault: 'Follow default model',
     },
@@ -435,9 +437,9 @@ const en: TranslationDict = {
     page_back: 'Go back',
     page_execute_js: 'Run page script',
     browser: 'Open web page',
+    script: 'Run script',
     ask_user: 'Ask you',
   },
-    script: 'Run script',
 
   deliverables: {
     turnTitle: 'Delivered this turn',
@@ -519,12 +521,12 @@ const en: TranslationDict = {
     llmHook: 'Hooks Script',
     llmHookHint:
       'When on, each LLM request for this model first runs ~/.pulsemind/hooks/llm-request.js (may rewrite URL/headers/body); takes effect after saving. Off = the script is ignored',
-    apiKey: 'API Key',
-    promptCache: 'Prompt Caching',
-    promptCacheHint:
     vision: 'Image Input (Vision)',
     visionHint:
       'When on, attached images ship to the model as native image content. Off = attachments fall back to path references only (the model can still read them via the ocr tool)',
+    apiKey: 'API Key',
+    promptCache: 'Prompt Caching',
+    promptCacheHint:
       'On by default for Anthropic-format providers: attaches cache breakpoints so long sessions read back their prefix at ~10x lower input cost. Only turn off if a gateway rejects the unknown fields',
     saveProfile: 'Save Configuration',
     saved: 'Saved',

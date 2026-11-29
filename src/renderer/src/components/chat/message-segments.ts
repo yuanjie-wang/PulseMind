@@ -101,6 +101,30 @@ export function hasLiveTextTail(segs: readonly Segment[]): boolean {
   return segs.some((s) => s.type === 'single' && s.live !== undefined && s.live.toolsStarted !== true && lastLiveTextIndex(s.msg.contentBlocks) >= 0)
 }
 
+/** The live turn has produced nothing yet — its only segment is the user's own
+ *  send (2026-11-28 user report: 刚发送消息、模型还未开始响应时，转录里只剩
+ *  「执行中，已运行 X」徽章，没有任何「在干活」的占位，像卡住了).
+ *
+ *  Same turn-start rule as `isTurnStart` in deliverables.ts (a user message
+ *  with no tool_result) so "last turn" means the same thing everywhere. Scan
+ *  backwards; the first thing we meet decides:
+ *   - execution / assistant segment → the turn has output, not the gap;
+ *   - a turn-start user message → the gap only if it is the LAST segment
+ *     (anything after it was already ruled out above).
+ *  A turn longer than the render window (PAGE_SIZE) never reaches its own
+ *  turn-start within the slice, so it answers false — it has output by
+ *  construction. */
+export function liveTurnAwaitingFirstOutput(segs: readonly Segment[]): boolean {
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const seg = segs[i]
+    if (seg.type === 'execution') return false
+    const isTurnStart = seg.msg.role === 'user' && !seg.msg.contentBlocks.some((b) => b.type === 'tool_result')
+    if (isTurnStart) return i === segs.length - 1
+    return false
+  }
+  return false
+}
+
 /** Same segment, and unchanged content: reused by the structural-sharing cache
  *  (cached segment objects keep their identity so React.memo can skip them). */
 export function matchSegment(a: Segment, b: Segment): boolean {

@@ -436,6 +436,30 @@ const skipped = () => page.getByText('已由用户跳过', { exact: false })
     return firstChild ? getComputedStyle(firstChild).borderRadius === '50%' : false
   })
   check('接收中组头转圈', spinning)
+  // 展开箭头紧跟文本，不贴右缘（user 2026-11-28：「每一轮 loop 第一个 segment 的
+  // 展开箭头都是右对齐的，但之后都不是」）。量的是文本墨迹右缘（Range over the
+  // contents）：尾巴 span 曾是 `flex: 1`，元素边缘贴着箭头、文字却在半路就结束，
+  // 量元素边缘会得到假的 4px。头宽 1000 - insets、尾巴只有「…末 40 字 (N chars)」，
+  // 右边天然留白，所以箭头一旦贴着右缘（gap 大）就是回归。
+  const chevFollows = await page.evaluate(() => {
+    const head = document.querySelector('[data-segment-head]')
+    const chev = head?.querySelector('.anticon-right')
+    const tail = chev?.previousElementSibling
+    if (!chev || !tail) return null
+    const range = document.createRange()
+    range.selectNodeContents(tail)
+    const ink = range.getBoundingClientRect()
+    const inkRight = ink.width === 0 ? tail.getBoundingClientRect().right : ink.right
+    return {
+      gap: Math.round(chev.getBoundingClientRect().left - inkRight),
+      freeRight: Math.round(head.getBoundingClientRect().right - inkRight)
+    }
+  })
+  check(
+    '直播思考组头：展开箭头紧跟文本（不贴右缘）',
+    !!chevFollows && chevFollows.gap <= 12 && chevFollows.freeRight > 100,
+    JSON.stringify(chevFollows)
+  )
 
   // Live-ness: more deltas → the tail rotates to the new count within the
   // rotation clock (~700ms), not per tick (per tick was the flicker report).

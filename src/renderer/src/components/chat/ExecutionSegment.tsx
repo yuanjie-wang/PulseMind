@@ -335,7 +335,11 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                   minWidth: 0,
-                  flex: 1,
+                  // 不涨、只在放不下时收缩（user 2026-11-28：每一轮开头新开的思考段，
+                  // 展开箭头被顶到最右边，而后面各段的箭头都紧跟文本）。这里原是
+                  // `flex: 1`，尾巴 span 会吃掉整行剩余空间，箭头因此永远贴右缘；
+                  // 改成与下面 settled 分支同一个 `flexShrink: 1`，箭头回到文本之后。
+                  flexShrink: 1,
                   fontSize: 13,
                   color: 'var(--pm-text-muted)',
                   lineHeight: '22px',

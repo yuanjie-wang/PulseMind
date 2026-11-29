@@ -30,7 +30,7 @@ import type { LlmProfile } from '../../types/settings'
 import type { CompactionEvent } from '../../../../shared/agent-protocol'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import type { Segment } from './message-segments'
-import { getSegmentKey } from './message-segments'
+import { getSegmentKey, liveTurnAwaitingFirstOutput } from './message-segments'
 import { ErrorDisplay } from './ErrorDisplay'
 import { ExtensionPrompt, SubAgentStopPrompt } from './ExtensionPrompt'
 import { TurnDeliverablesCard } from './TurnDeliverablesCard'
@@ -63,6 +63,12 @@ export const CHAT_SCROLLER_EDGE_GAP = 10
  *  height — it only keeps the last line off the strip's rounded corner and
  *  drop shadow. */
 const TRANSCRIPT_TAIL_GAP = 8
+
+/** 徽章退场 linger（2026-11-28 四刀 user「消失时要带过渡动画」）：回合收口时
+ *  `turnElapsedMs` 变 null，徽章块必须先在原位把 opacity 走到 0，再（这么久
+ *  之后）卸载——与 CentersPage 导入进度条同一套 linger 语义：透明期仍在 DOM，
+ *  卸载才让位。 */
+const TURN_BADGE_FADE_MS = 260
 
 /** staging 载荷（ChatView memo 后传入；与 InputArea 的 props 同形）。 */
 interface Staging {
@@ -263,9 +269,57 @@ function ChatBody({
   // Badge 共用 segment header 的圆环/淡入动画——keyframes 的模块副作用挂在
   // ChatView 的 SegmentBlock 链上，这里显式兜底（无 segment 的宿主也有动画）。
   useEffect(() => { ensureSegmentKeyframes() }, [])
-  // live 时长徽章的上间距按前驱自适应：execution segment 自带 margin 8px 0，
-  // 只补 2px（合计 10）；md 转写（assistant 消息 marginBottom 0）补足 10px。
+  // live 时长徽章的上间距按前驱自适应（2026-11-28 三刀起：执行段前紧贴、其他前驱
+  // 保持 10px 常规留白，见徽章块的负外边距注释）。
   const prevIsExecutionSegment = renderedSegments.length > 0 && renderedSegments[renderedSegments.length - 1].type === 'execution'
+  // 发送后的空窗期（2026-11-28 user report）：模型首个 token 到达之前转录里只有
+  // 用户消息，屏幕上只剩时长徽章，没有任何「在干活」的痕迹。自动重试有自己的
+  // 横幅当占位，不叠加第二行提示。
+  // 引擎被用户按住时不算空窗（2026-11-28 五刀 user「手动停止后【正在思考中，
+  // 请稍候】还在，让人以为任务没停」）：手动停止是**冻结而非收口**（2026-09-29
+  // 裁定，cancelLoop → pauseExecution），`turnMs` 故意保持存活，所以光看 prop
+  // 分不出「在等模型」与「在等你」。这些状态（停止 / 审批 / 提问 / 扩展）各自
+  // 已经渲染自己的卡片，再写「正在思考中」就是谎话。
+  const parkedOnUser = isWaitingOnUserStatus(agentStatus.status)
+  const awaitingFirstOutput =
+    turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying' && liveTurnAwaitingFirstOutput(renderedSegments)
+
+  // ── 徽章退场（2026-11-28 四刀 user「消失时要带过渡动画」）──
+  // 回合收口那一帧 `turnElapsedMs` 直接变 null，徽章块会整块瞬间消失。`shownMs`
+  // 是读数镜面：收口那一帧没有 prop 可画，靠它把最后读数冻在屏幕上，opacity
+  // 走到 0 后再卸载（TURN_BADGE_FADE_MS）。它每秒随 tick 更新带来的额外一帧只
+  // 重渲染本组件的骨架（segment 树是 memo 的），换来退场不必在渲染期读 ref /
+  // setState——react-hooks 7 把两者都当反模式。
+  const [shownMs, setShownMs] = useState<number | null>(turnElapsedMs ?? null)
+  useEffect(() => {
+    if (turnElapsedMs != null) {
+      setShownMs(turnElapsedMs)
+      return
+    }
+    if (shownMs == null) return
+    // cleanup 同时兜住「淡出中又开始新回合」与组件卸载（计时器不留在身后）。
+    const timer = setTimeout(() => setShownMs(null), TURN_BADGE_FADE_MS)
+    return () => clearTimeout(timer)
+  }, [turnElapsedMs, shownMs])
+  const badgeMs = turnElapsedMs ?? shownMs
+  const badgeFading = turnElapsedMs == null && shownMs != null
+
+  // ── 占位行退场（2026-11-28 五刀）──
+  // 手动停止把状态切到 awaiting_continue，占位判据当帧就关掉；但「任务已暂停」
+  // 卡片排在徽章块下方，34px 的占位行若同帧消失，卡片会突然上跳一格。与徽章
+  // 同一套 linger：镜面 `shownPlaceholder` 让行留在场上，opacity 走到 0 的同一条
+  // transition 顺带把行高 34 → 0 收掉，卡片平滑跟进。
+  const [shownPlaceholder, setShownPlaceholder] = useState(awaitingFirstOutput)
+  useEffect(() => {
+    if (awaitingFirstOutput) {
+      setShownPlaceholder(true)
+      return
+    }
+    if (!shownPlaceholder) return
+    const timer = setTimeout(() => setShownPlaceholder(false), TURN_BADGE_FADE_MS)
+    return () => clearTimeout(timer)
+  }, [awaitingFirstOutput, shownPlaceholder])
+  const placeholderFading = !awaitingFirstOutput && shownPlaceholder
 
   // ── Above-card reserve (2026-11-04) ──
   // The floating composer's aboveCard slot (stage strip, plan strip) is
@@ -501,8 +555,81 @@ function ChatBody({
               tail-follow 的 pre-paint snap（settle() 同步钉尾，见
               shared/tail-follow.ts）——stale 帧在机制上不出现，徽章与整段
               转录一起钉在尾部。 */}
-          {turnElapsedMs != null && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: `${prevIsExecutionSegment ? 2 : 10}px 24px 4px` }}>
+          {badgeMs != null && (
+            <div
+              data-pm-turn-status
+              style={{
+                maxWidth: 1000,
+                // 段→徽章的距离 = 占位行→徽章的距离（2026-11-28 三刀 user「这两行
+                // 的间距很棒，需要将【execution segment】和徽章的间距也调整为这个
+                // 距离」）：占位与徽章是两条紧贴的 34px 行（间距 0），所以上方是执行
+                // 段时也要紧贴——段根自带 `margin: '8px 0'`（ExecutionSegment.tsx 根
+                // 节点，经 SegmentBlock 塌出到本块之前），用 -8 的负上外边距抵掉它、
+                // 上内边距归零；两数同源，动段的边距这里必须跟着动（钉子见
+                // tests/turn-placeholder.test.ts）。
+                margin: prevIsExecutionSegment ? '-8px auto 0' : '0 auto',
+                // 非执行段收尾（刚发出的用户消息等）保持 10px 常规留白，与旧的
+                // 「上方是段时收窄」语义方向一致，只是收窄到头。
+                padding: prevIsExecutionSegment ? '0 24px 4px' : '10px 24px 4px',
+                // 收口退场（2026-11-28 四刀）：冻住最后读数、fade 到 0，计时器到点
+                // 才整块卸载——见上方 shownMs 的说明。
+                opacity: badgeFading ? 0 : 1,
+                transition: `opacity ${TURN_BADGE_FADE_MS}ms ease`,
+                pointerEvents: badgeFading ? 'none' : undefined,
+              }}
+            >
+              {/* 空窗期占位（2026-11-28）：首个 token 之前没有任何 segment 承载
+                  「正在等模型」，只剩徽章的数字在走。**行式与 segment 收起头
+                  逐项一致**（2026-11-28 二刀 user「样式应该和 segment 头一致，
+                  需要有个 loading 的图标，另外应该在执行时长的上方」）：34px
+                  行高、0 10px 内边距、14×14 圆环 spinner（同款 two-tone 边框 +
+                  pulsemind-spin）、13px/22px muted 文本。排在徽章上方——先
+                  「我在等」，再「等了多久」。
+                  退场（2026-11-28 五刀）：手动停止那一帧判据关掉，行不是硬删——
+                  opacity 与高度（34 → 0）同一条 260ms transition 一起走，见上方
+                  shownPlaceholder 的说明。 */}
+              {(awaitingFirstOutput || shownPlaceholder) && (
+                <div
+                  data-pm-turn-placeholder
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    height: placeholderFading ? 0 : 34,
+                    padding: '0 10px',
+                    overflow: 'hidden',
+                    opacity: placeholderFading ? 0 : 1,
+                    transition: `opacity ${TURN_BADGE_FADE_MS}ms ease, height ${TURN_BADGE_FADE_MS}ms ease`
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 14,
+                      height: 14,
+                      border: '2px solid var(--pm-border-soft)',
+                      borderTopColor: 'var(--pm-ink)',
+                      borderRadius: '50%',
+                      animation: 'pulsemind-spin 1s linear infinite',
+                      flexShrink: 0,
+                      marginRight: 6,
+                      willChange: 'transform'
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: 13,
+                      lineHeight: '22px',
+                      color: 'var(--pm-text-muted)',
+                      animation: 'pulsemind-fade-in 0.25s ease-out',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0
+                    }}
+                  >
+                    {t('chatView.turnThinking')}
+                  </span>
+                </div>
+              )}
               <div
                 style={{
                   display: 'flex',
@@ -522,7 +649,11 @@ function ChatBody({
                   }}
                   data-pm-turn-elapsed
                 >
-                  {t('chatView.turnElapsed', { time: formatDurationHms(turnElapsedMs, locale) })}
+                  {/* 被用户按住时改口径（2026-11-28 五刀）：时钟冻结、图标已停，
+                      文案还写「执行中」就是第三处谎话。与「任务已暂停」卡片对齐。 */}
+                  {t(parkedOnUser ? 'chatView.turnElapsedPaused' : 'chatView.turnElapsed', {
+                    time: formatDurationHms(badgeMs, locale)
+                  })}
                 </span>
               </div>
             </div>

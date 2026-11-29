@@ -409,8 +409,12 @@ describe('turn duration: user send → last output character', () => {
     expect(ctl).toContain('window.setInterval(')
     expect(ctl).toContain('isWaitingOnUserStatus(anchor.status.status)')
     const body = read('../src/renderer/src/components/chat/ChatBody.tsx')
-    expect(body).toContain("t('chatView.turnElapsed'")
-    expect(body).toContain('formatDurationHms(turnElapsedMs, locale)')
+    // 2026-11-28 五刀：口径二选一——被用户按住（停止/审批/提问/扩展）时时钟冻结，
+    // 文案换成「已暂停」，否则仍是「执行中」。
+    expect(body).toContain("t(parkedOnUser ? 'chatView.turnElapsedPaused' : 'chatView.turnElapsed'")
+    // 2026-11-28 四刀：读数走 `badgeMs` 镜面（收口时冻住最后一句读数，淡出后再
+    // 卸载），不再是 `turnElapsedMs`——名字一变，退场动画的承重面就没了。
+    expect(body).toContain('formatDurationHms(badgeMs, locale)')
     // 存档面：快照传入 turnMs。
     expect(read('../src/renderer/src/hooks/useConversationPersistence.ts')).toContain('engine.turnMs)')
     // 序钉（2026-11-21 空窗期）：时钟必须先于 streaming 播报启动，否则
