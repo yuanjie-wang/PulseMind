@@ -8,12 +8,12 @@
  * → 落库剥 data（path 是唯一持久化事实）→ 切割时过期图片降级为文本指针。
  * 纯逻辑全部真驱动；跨进程接线的契约用源码扫描钉住（house style）。
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openaiAdapter } from '../src/renderer/src/llm/OpenAIAdapter'
 import { anthropicAdapter } from '../src/renderer/src/llm/AnthropicAdapter'
-import { IMAGE_ARCHIVE_KEEP_USER_TURNS, ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
+import { IMAGE_ARCHIVE_KEEP_USER_TURNS, IMAGE_ARCHIVE_OCR_CHAR_CAP, IMAGE_ARCHIVE_OCR_MAX_FILES, IMAGE_ARCHIVE_OCR_TOTAL_MS, imageArchiveTextOf, imagePlaceholderOf, ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
 import { estimateMessagesTokens } from '../src/renderer/src/agent/engine/context-estimate'
 import { stripImageBlockData } from '../src/main/storage/conversation.db'
 import { isImageUnsupportedError } from '../src/shared/image-errors'
@@ -177,41 +177,65 @@ describe('archiveStaleImages (directCut step)', () => {
     getMessages: () => [],
   })
 
+  /** 首轮带图，之后每轮一条 assistant + 一条用户文本——用来量保鲜窗的边界。 */
+  function withFollowUps(n: number): AgentMessage[] {
+    const msgs: AgentMessage[] = [msg('user', [text('首轮'), image('/one.png', 'image/png', 'QQ==')], 'u0')]
+    for (let k = 1; k <= n; k++) {
+      msgs.push(msg('assistant', [text('答')], `a${k}`))
+      msgs.push(msg('user', [text(`第${k}轮`)], `u${k}`))
+    }
+    return msgs
+  }
+
   function thread(): AgentMessage[] {
-    // 3 个用户回合 + 中间的 assistant：只有第 1 回合带图（已过期），
-    // 第 3 回合带图（保鲜窗内）。
+    // 4 个真实用户回合：第 1 回合的图已过期（自身 + 3 个后续回合），
+    // 第 4 回合的图在保鲜窗内。
     return [
       msg('user', [text('第一轮'), image('/old.png', 'image/png', 'QQ==')], 'u1'),
       msg('assistant', [text('答')], 'a1'),
       msg('user', [text('第二轮')], 'u2'),
       msg('assistant', [text('答')], 'a2'),
-      msg('user', [text('第三轮'), image('/new.png')], 'u3'),
+      msg('user', [text('第三轮')], 'u3'),
+      msg('assistant', [text('答')], 'a3'),
+      msg('user', [text('第四轮'), image('/new.png')], 'u4'),
     ]
   }
 
-  it('保鲜窗外的用户图降级为 [image: path] 文本，窗内原样', () => {
-    const out = compactor.archiveStaleImages(thread())
-    const u1 = out[0].contentBlocks
-    expect(u1).toEqual([text('第一轮'), { type: 'text', text: '[image: /old.png]' }])
-    // 保鲜窗：最近 2 个用户回合（u2/u3）原样——u3 的图必须还在
-    expect(out[4].contentBlocks).toEqual([text('第三轮'), image('/new.png')])
+  it('KEEP 是保底：图片之后还有 2 个用户回合时整条线程原样返回', async () => {
+    // 用户 2026-11-29 裁定：KEEP=2 是保底，不是「一到阈值就丢」——
+    // 图片在自身回合 + 之后 2 个回合内必须还能被看到。
+    const msgs = withFollowUps(IMAGE_ARCHIVE_KEEP_USER_TURNS)
+    expect(await compactor.archiveStaleImages(msgs)).toBe(msgs)
   })
 
-  it('窗外的 tool_result imageData 同窗剥离并注明', () => {
+  it('第 KEEP+1 个后续用户回合起才降级为带 ocr 提示的路径文本', async () => {
+    const out = await compactor.archiveStaleImages(withFollowUps(IMAGE_ARCHIVE_KEEP_USER_TURNS + 1))
+    expect(out[0].contentBlocks).toEqual([text('首轮'), { type: 'text', text: imagePlaceholderOf('/one.png') }])
+  })
+
+  it('窗外的用户图降级为路径文本，窗内原样', async () => {
+    const out = await compactor.archiveStaleImages(thread())
+    expect(out[0].contentBlocks).toEqual([text('第一轮'), { type: 'text', text: imagePlaceholderOf('/old.png') }])
+    // 保鲜窗内（第 4 回合）的图必须还在
+    expect(out[6].contentBlocks).toEqual([text('第四轮'), image('/new.png')])
+  })
+
+  it('窗外的 tool_result imageData 同窗剥离并注明', async () => {
     const msgs: AgentMessage[] = [
       msg('assistant', [{ type: 'tool_use', id: 't1', name: 'browser', input: {} }], 'a1'),
       msg('user', [{ type: 'tool_result', tool_use_id: 't1', content: '截图完成', imageData: 'AAA=' }, text('第二轮回执')], 'u1'),
       msg('user', [text('第三轮')], 'u2'),
       msg('user', [text('第四轮')], 'u3'),
+      msg('user', [text('第五轮')], 'u4'),
     ]
-    const out = compactor.archiveStaleImages(msgs)
+    const out = await compactor.archiveStaleImages(msgs)
     const tr = out[1].contentBlocks[0] as { imageData?: string; content: string }
     expect(tr.imageData).toBeUndefined()
     expect(tr.content).toContain('截图完成')
     expect(tr.content).toContain('[screenshot archived]')
   })
 
-  it('保鲜窗按真实用户回合数：tool_result 回执不占窗（旧判据的回归钉）', () => {
+  it('保鲜窗按真实用户回合数：tool_result 回执不占窗（旧判据的回归钉）', async () => {
     // 一个回合里跑几轮工具就会插几条 user 角色的 tool_result 回执；把它们
     // 当回合，只有 2 个真实回合的线程也会触发归档——第一轮明明在保鲜窗内，
     // 图却被降级成路径文本（模型正看着的图当场消失）。
@@ -223,10 +247,10 @@ describe('archiveStaleImages (directCut step)', () => {
       carrier('t3'),
       msg('user', [text('第二轮'), image('/two.png')], 'u2'),
     ]
-    expect(compactor.archiveStaleImages(msgs)).toBe(msgs)
+    expect(await compactor.archiveStaleImages(msgs)).toBe(msgs)
   })
 
-  it('三轮之间夹回执：窗 = 最后 2 个真实回合，回执不挪 keepFrom', () => {
+  it('四轮之间夹回执：回执不占窗、不挪 keepFrom（只归档第 1 回合的图）', async () => {
     const carrier = (id: string): AgentMessage => msg('user', [{ type: 'tool_result', tool_use_id: id, content: 'ok' }], id)
     const msgs: AgentMessage[] = [
       msg('user', [text('一'), image('/one.png')], 'u1'),
@@ -234,22 +258,131 @@ describe('archiveStaleImages (directCut step)', () => {
       msg('user', [text('二'), image('/two.png')], 'u2'),
       carrier('b'),
       msg('user', [text('三'), image('/three.png')], 'u3'),
+      carrier('c'),
+      msg('user', [text('四'), image('/four.png')], 'u4'),
     ]
-    const out = compactor.archiveStaleImages(msgs)
-    expect(out[0].contentBlocks[1]).toEqual(text('[image: /one.png]'))
+    const out = await compactor.archiveStaleImages(msgs)
+    expect(out[0].contentBlocks[1]).toEqual(text(imagePlaceholderOf('/one.png')))
     expect(out[2].contentBlocks[1]).toEqual(image('/two.png'))
     expect(out[4].contentBlocks[1]).toEqual(image('/three.png'))
+    expect(out[6].contentBlocks[1]).toEqual(image('/four.png'))
   })
 
-  it('确定性：同一线程两次归档字节一致；没有可归档图时原数组返回', () => {
-    const once = compactor.archiveStaleImages(thread())
-    expect(compactor.archiveStaleImages(once)).toEqual(once)
+  it('确定性：同一线程两次归档字节一致；没有可归档图时原数组返回', async () => {
+    const once = await compactor.archiveStaleImages(thread())
+    expect(await compactor.archiveStaleImages(once)).toEqual(once)
     const noImages = [msg('user', [text('a')], 'u1'), msg('user', [text('b')], 'u2'), msg('user', [text('c')], 'u3')]
-    expect(compactor.archiveStaleImages(noImages)).toBe(noImages)
+    expect(await compactor.archiveStaleImages(noImages)).toBe(noImages)
   })
 
   it('保鲜窗常量为 2（正在讨论的截图必须还能被看到）', () => {
     expect(IMAGE_ARCHIVE_KEEP_USER_TURNS).toBe(2)
+  })
+})
+
+// ── 归档时补 OCR 文本（2026-11-29）────────────────────────────────────
+// 视觉负责当下的理解，OCR 负责长期可查：像素离开请求后，同一张图的内容
+// 仍以文字留在上下文里，模型不必为已看过的截图再跑一趟 ocr 工具。
+
+describe('archiveStaleImages + OCR 文本', () => {
+  const withReader = (reader: (path: string) => Promise<string | null>): ContextCompactor =>
+    new ContextCompactor({ runHistorySummary: async () => 's', getMessages: () => [], imageOcrText: reader })
+
+  // KEEP=2 是保底（图片自身回合 + 之后 2 个真实用户回合），要归档第 1 回合的图
+  // 后面必须有 3 个用户回合。
+  const fourTurns = (blocks: ContentBlock[]): AgentMessage[] => [
+    msg('user', blocks, 'u1'),
+    msg('assistant', [text('答')], 'a1'),
+    msg('user', [text('二')], 'u2'),
+    msg('assistant', [text('答')], 'a2'),
+    msg('user', [text('三')], 'u3'),
+    msg('assistant', [text('答')], 'a3'),
+    msg('user', [text('四')], 'u4'),
+  ]
+
+  it('取到 OCR 文本时归档块 = 指针 + 正文（模型不必再跑工具）', async () => {
+    const compactor = withReader(async (p) => (p === '/old.png' ? '按钮文字：提交' : null))
+    const out = await compactor.archiveStaleImages(fourTurns([text('看图'), image('/old.png')]))
+    expect(out[0].contentBlocks[1]).toEqual(text(imageArchiveTextOf('/old.png', '按钮文字：提交')))
+    const archived = (out[0].contentBlocks[1] as { text: string }).text
+    expect(archived).toContain('/old.png')
+    expect(archived).toContain('按钮文字：提交')
+    expect(archived).toContain('pixels dropped from context')
+  })
+
+  it('OCR 缺席/抛错/空文本 → 回落带 ocr 提示的路径指针（绝不静默丢图）', async () => {
+    const noReader = new ContextCompactor({ runHistorySummary: async () => 's', getMessages: () => [] })
+    const throwing = withReader(async () => {
+      throw new Error('OCR 模型未安装')
+    })
+    const empty = withReader(async () => '   ')
+    for (const compactor of [noReader, throwing, empty]) {
+      const out = await compactor.archiveStaleImages(fourTurns([text('看图'), image('/old.png')]))
+      expect(out[0].contentBlocks[1]).toEqual(text(imagePlaceholderOf('/old.png')))
+    }
+  })
+
+  it('OCR 文本按字数帽截断（归档省下的图价不能被万言 OCR 立刻还回去）', async () => {
+    const long = 'x'.repeat(IMAGE_ARCHIVE_OCR_CHAR_CAP + 500)
+    const compactor = withReader(async () => long)
+    const out = await compactor.archiveStaleImages(fourTurns([image('/big.png')]))
+    const archived = (out[0].contentBlocks[0] as { text: string }).text
+    expect(archived).toContain('…[ocr truncated]')
+    expect(archived.length).toBeLessThan(IMAGE_ARCHIVE_OCR_CHAR_CAP + 200)
+  })
+
+  it('窗内图片不跑 OCR；同一路径只跑一次；超过张数帽的图只拿指针', async () => {
+    let calls = 0
+    const compactor = withReader(async () => {
+      calls++
+      return 'T'
+    })
+    // 第 1 回合两张同一路径的图：窗内，reader 一次都不该被调用。
+    const inWindow = await compactor.archiveStaleImages([
+      msg('user', [image('/same.png'), image('/same.png')], 'u1'),
+      msg('user', [text('二')], 'u2'),
+      msg('user', [text('三')], 'u3'),
+    ])
+    expect(inWindow[0].contentBlocks).toEqual([image('/same.png'), image('/same.png')])
+    expect(calls).toBe(0)
+
+    // 过期回合里 6 个不同路径：只前 IMAGE_ARCHIVE_OCR_MAX_FILES 张跑 OCR。
+    calls = 0
+    const many: ContentBlock[] = Array.from({ length: 6 }, (_, k) => image(`/p${k}.png`))
+    const out = await compactor.archiveStaleImages(fourTurns(many))
+    expect(calls).toBe(IMAGE_ARCHIVE_OCR_MAX_FILES)
+    const texts = out[0].contentBlocks.map((b) => (b as { text: string }).text)
+    expect(texts[0]).toContain('OCR text follows')
+    expect(texts[IMAGE_ARCHIVE_OCR_MAX_FILES]).toBe(imagePlaceholderOf(`/p${IMAGE_ARCHIVE_OCR_MAX_FILES}.png`))
+  })
+
+  it('整刀总预算到点就放弃剩余图（陈年截图不能把首字延迟拖到 40s）', async () => {
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      // 第一张永不返回：只能靠总预算把它掐掉，后面的图直接拿指针。
+      const compactor = withReader(() => {
+        calls++
+        return new Promise<string | null>(() => {})
+      })
+      const pending = compactor.archiveStaleImages(fourTurns([image('/a.png'), image('/b.png'), image('/c.png')]))
+      await vi.advanceTimersByTimeAsync(IMAGE_ARCHIVE_OCR_TOTAL_MS + 10)
+      const out = await pending
+      expect(calls).toBe(1)
+      expect(out[0].contentBlocks).toEqual([
+        text(imagePlaceholderOf('/a.png')),
+        text(imagePlaceholderOf('/b.png')),
+        text(imagePlaceholderOf('/c.png')),
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('imageArchiveTextOf 纯函数：无正文回落指针，有正文加头指纹', () => {
+    expect(imageArchiveTextOf('/a.png', null)).toBe(imagePlaceholderOf('/a.png'))
+    expect(imageArchiveTextOf('/a.png', '  ')).toBe(imagePlaceholderOf('/a.png'))
+    expect(imageArchiveTextOf('/a.png', ' 正文 ')).toBe('[image: /a.png — pixels dropped from context; OCR text follows]\n正文')
   })
 })
 
@@ -353,7 +486,7 @@ describe('image wiring contract (source scans)', () => {
     const engine = read('src/renderer/src/agent/AgentEngine.ts')
     // prepareTurn 只挡当轮暂存；历史图在 ensureImageData 的发送前补齐这一站降级
     expect(engine).toContain('const visionOff = this.opts.vision === false')
-    expect(engine).toContain('`[image: ${b.path}]`')
+    expect(engine).toContain('imagePlaceholderOf(b.path)')
     expect(engine).toContain('[screenshot omitted: vision disabled]')
     // 降级必须只落在副本上：ensureImageData 的返回是 ...m 的新包装，
     // 且不得出现 this.messages 的赋值（该函数体内）
@@ -437,8 +570,25 @@ describe('image wiring contract (source scans)', () => {
     const db = read('src/main/storage/conversation.db.ts')
     expect(db.match(/stripImageBlockData\(/g)?.length).toBe(3) // 定义 + 两条 save 路径
     const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
-    expect(compactor).toContain('const archivedImages = this.archiveStaleImages(working)')
+    expect(compactor).toContain('const archivedImages = await this.archiveStaleImages(working)')
     expect(compactor).toContain("strategies.push('images')")
+    // 占位文案与 vision:false 降级共用一条：必须带「文件还在盘上、可用 ocr」提示，
+    // 只说路径的占位会被模型读成「本会话没有视觉通道」。
+    expect(compactor).toContain('imageArchiveTextOf(b.path, ocrByPath.get(b.path) ?? null)')
+    expect(compactor).toContain('use ocr to read it')
+  })
+
+  it('OCR 归档接线：引擎经宿主 ocrImage 取文本（缓存 + 时限），compactor 只消费注入的 reader', () => {
+    const engine = read('src/renderer/src/agent/AgentEngine.ts')
+    expect(engine).toContain('imageOcrText: (path) => this.imageOcrTextForArchive(path)')
+    expect(engine).toContain('getHost().ocrImage(path)')
+    expect(engine).toContain('IMAGE_ARCHIVE_OCR_TIMEOUT_MS')
+    expect(engine).toContain('this.imageOcrCache')
+    // 宿主 seam 已含 ocrImage（这两处任一漂移都要在 tsc/此处先红）
+    const hostTypes = read('src/renderer/src/agent/host/types.ts')
+    expect(hostTypes).toContain("'ocrImage',")
+    const mainHost = read('src/main/agent/main-host.ts')
+    expect(mainHost).toContain('ocrImage: (filePath, opts) => fileOps.svcOcrImage(filePath, opts)')
   })
 
   it('llm-requests dump：base64 折叠只落 dump 侧，确定性标记保可 diff', () => {

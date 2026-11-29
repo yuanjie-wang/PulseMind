@@ -267,10 +267,67 @@ export function makeCompactTracking(): CompactTracking {
  *  same change or leave it alone. (review_20261025 低3) */
 export const NANO_PLACEHOLDER_COST = 45
 
-/** PLAN-0.5.3 二：图片归档的保鲜窗——最近 N 个用户回合内的图片保持原样
- *  上线（正在讨论的截图/粘贴图必须还能被看到），更早的降级为文本指针。
+/** PLAN-0.5.3 二：图片归档的保鲜窗。KEEP 是**保底**——图片在自身回合之后的
+ *  KEEP 个真实用户回合内原样上线（正在讨论的截图/粘贴图必须还能被看到），
+ *  从第 KEEP+1 个后续用户回合起才降级；而且降级只发生在真的切割时
+ *  （archiveStaleImages 只挂在 directCut 里，不按请求重推导）。
  *  每张在线图 ≈1600 tokens（真实 wire 价），不归档就是每请求永久重付。 */
 export const IMAGE_ARCHIVE_KEEP_USER_TURNS = 2
+
+/** 图片像素离开上下文后的请求副本占位（归档步与 AgentEngine 的 vision:false
+ *  降级共用这一条文案）。**必须写明文件还在盘上、可以用 ocr 补看**——只给
+ *  路径的占位会被模型读成「当前会话没有视觉通道」，实际只是像素没随请求
+ *  发送；`[image:` 前缀保留，模型既有的标记先验不被打断。 */
+export function imagePlaceholderOf(path: string): string {
+  return `[image: ${path} — not in context; the file is on disk, use ocr to read it]`
+}
+
+/** 归档时能拿到 OCR 文本的单张图字数帽（约 1K–1.4K tokens，仍在 1600 的
+ *  图片价之下）。OCR 一张截图能吐出上万字，不封顶会把「归档省下的图价」
+ *  立刻用文字还回去，还可能把切割落点顶过线。 */
+export const IMAGE_ARCHIVE_OCR_CHAR_CAP = 2000
+
+/** 单次切割最多为一几张图跑 OCR：OCR 是秒级 CPU 推理，切割又卡在请求
+ *  路径上，一堆陈年截图不能把这一刀拖成半分钟。超出的图只拿路径指针。 */
+export const IMAGE_ARCHIVE_OCR_MAX_FILES = 4
+
+/** 单张图的 OCR 时限（引擎侧 Promise.race 的帽）。OCR 模型缺失会快速抛
+ *  （回落指针），只有异常大图/卡死才会撞这个上限。 */
+export const IMAGE_ARCHIVE_OCR_TIMEOUT_MS = 10_000
+
+/** 一整刀的 OCR 总预算。单图有 10s 帽，但 4 张串行撞满会把这一回合的首字
+ *  延迟拖到 40s——切割卡在请求路径上，宁可放弃后面的图（只留指针），
+ *  也别让陈年截图拖死当前回合。被放弃的 OCR 仍在引擎里跑完并进缓存，
+ *  下一次切割直接命中。 */
+export const IMAGE_ARCHIVE_OCR_TOTAL_MS = 12_000
+
+/** 归档块文案：有 OCR 文本就把「像素已离开上下文」和文本一起交给模型——
+ *  视觉负责当下的理解，OCR 负责长期可查（2026-11-29 用户裁定方向）。
+ *  取不到（未装模型/超时/空文本）回落成带 ocr 提示的路径指针，绝不静默
+ *  消失，也不伪装成「本会话没有视觉通道」。 */
+export function imageArchiveTextOf(path: string, ocrText: string | null): string {
+  const body = ocrText?.trim()
+  if (!body) return imagePlaceholderOf(path)
+  const clipped =
+    body.length > IMAGE_ARCHIVE_OCR_CHAR_CAP
+      ? `${body.slice(0, IMAGE_ARCHIVE_OCR_CHAR_CAP)}\n…[ocr truncated]`
+      : body
+  return `[image: ${path} — pixels dropped from context; OCR text follows]\n${clipped}`
+}
+
+/** 给 OCR 读取套一层时限（到点解出 null）。被放弃的 promise 继续在后台跑完，
+ *  结果仍会进引擎缓存，下一次切割直接命中。 */
+function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ms)
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
 
 /** nano tier quotas, shared by nanoCompact and the ring-side projection
  *  (estimateAfterNanoTokens) — ONE constant: a drifted copy in the projection
@@ -1044,6 +1101,10 @@ export interface ContextCompactorDeps {
    *  summary absorption — first build AND extension — is skipped and the
    *  cached text rides as-is; nano/light/hard/emergency are unaffected. */
   isSummarySuspended?(): boolean
+  /** 归档图片时的 OCR 读取（PLAN-0.5.3 二修订，2026-11-29）：返回文件正文，
+   *  取不到就 null。宿主由引擎注入（host.ocrImage + 缓存 + 时限）；缺席
+   *  （单测/无宿主）时归档只落路径指针。处理失败/抛错一律当 null。 */
+  imageOcrText?(path: string): Promise<string | null>
 }
 
 export class ContextCompactor {
@@ -1994,6 +2055,78 @@ export class ContextCompactor {
     })
   }
 
+  /** PLAN-0.5.3 二：切割步——过期图片降级为文本。保鲜窗按**真实用户
+   *  回合**计（isRealUserTurn；tool_result 回执虽是 user 角色但不算回合），
+   *  KEEP 是保底：图片在自身回合 + 之后 KEEP 个用户回合内原样上线，从第
+   *  KEEP+1 个后续回合起才换成文本。有宿主 OCR 时文本 = `imageArchiveTextOf`
+   *  的「指针 + OCR 正文」（2026-11-29 修订：像素走了，读图能力以文字形式
+   *  留着，模型不必为已经看过的图再跑一趟工具）；取不到就只是路径指针（见
+   *  imagePlaceholderOf）。tool_result 的截图侧信道（imageData）同窗剥离并
+   *  在正文尾注明——它没有盘上路径，无处 OCR。
+   *
+   *  只在 directCut 里跑：转换会改 base 字节，而切割本来就在付这次 head
+   *  move——按请求重推导（wedge 形态）会让冻结 base 的前缀缓存逐请求失效，
+   *  正是 epoch 设计要避免的形状。OCR 也只在这一刻跑一次，结果随冻结 base
+   *  固定下来；同一切内字节稳定。 */
+  async archiveStaleImages(messages: AgentMessage[]): Promise<AgentMessage[]> {
+    const userIdx: number[] = []
+    messages.forEach((m, i) => {
+      if (isRealUserTurn(m)) userIdx.push(i)
+    })
+    // `- 1` 就是保底的一轮：keepFrom 落在图片回合之后第 KEEP 个回合，而不是
+    // 倒数第 KEEP 个回合——后者会让图片在「自身 + 1 个后续回合」后就被归档，
+    // 与 KEEP=2（讨论还在进行时图必须可见）的字面承诺差一轮。
+    if (userIdx.length <= IMAGE_ARCHIVE_KEEP_USER_TURNS) return messages
+    const keepFrom = userIdx[userIdx.length - IMAGE_ARCHIVE_KEEP_USER_TURNS - 1]
+
+    // OCR 前置：先把窗外图片路径去重收齐，一张图只跑一次（同一路径可能在
+    // 多条消息里出现，例如重发）。数量/字数/时限三道帽见上方常量——切割卡在
+    // 请求路径上，不能为陈年截图付出无界时间。
+    const stalePaths: string[] = []
+    for (let i = 0; i < keepFrom; i++) {
+      for (const b of messages[i].contentBlocks) {
+        if (b.type === 'image' && !stalePaths.includes(b.path)) stalePaths.push(b.path)
+      }
+    }
+    const ocrByPath = new Map<string, string | null>()
+    const reader = this.deps.imageOcrText
+    if (reader) {
+      const deadline = Date.now() + IMAGE_ARCHIVE_OCR_TOTAL_MS
+      for (const path of stalePaths.slice(0, IMAGE_ARCHIVE_OCR_MAX_FILES)) {
+        const left = deadline - Date.now()
+        if (left <= 0) break
+        try {
+          ocrByPath.set(path, (await raceTimeout(reader(path), left)) ?? null)
+        } catch {
+          // 未装模型 / 文件没了 / 超时：都只回落路径指针，归档照做。
+          ocrByPath.set(path, null)
+        }
+      }
+    }
+
+    let changed = false
+    const out = messages.map((m, i) => {
+      if (i >= keepFrom) return m
+      const hasImage = m.contentBlocks.some((b) => b.type === 'image' || (b.type === 'tool_result' && !!(b as ToolResultBlock).imageData))
+      if (!hasImage) return m
+      const blocks = m.contentBlocks.map((b) => {
+        if (b.type === 'image') {
+          changed = true
+          return { type: 'text' as const, text: imageArchiveTextOf(b.path, ocrByPath.get(b.path) ?? null) }
+        }
+        if (b.type === 'tool_result' && (b as ToolResultBlock).imageData) {
+          changed = true
+          const tr = b as ToolResultBlock
+          const note = tr.content ? '\n[screenshot archived]' : '[screenshot archived]'
+          return { ...tr, imageData: undefined, content: `${tr.content}${note}` }
+        }
+        return b
+      })
+      return { ...m, contentBlocks: blocks }
+    })
+    return changed ? out : messages
+  }
+
   /** Strip thinking off assistant messages behind the turn anchor. Step 3 of a
    *  cut and deliberately UNCONDITIONAL there: the retired usage gate existed
    *  to decide whether a per-request pass was worth a head move, and it needed
@@ -2013,44 +2146,6 @@ export class ContextCompactor {
    *  UNDER-reads for that one request until the next real report — the safer
    *  error, and the backstop readers absorb it. Untouched messages keep their
    *  identity. */
-  /** PLAN-0.5.3 二：切割步——过期图片降级为文本指针。最近 KEEP 个**真实用户
-   *  回合**（isRealUserTurn；tool_result 回执虽是 user 角色但不算回合）之外的
-   *  图片不再随每个请求上线：用户 ImageBlock 换成 `[image: <path>]` 文本
-   *  （模型可用 ocr/read 补看），tool_result 的截图侧信道（imageData）
-   *  同窗剥离并在正文尾注明。只在 directCut 里跑：转换会改 base 字节，而
-   *  切割本来就在付这次 head move——按请求重推导（wedge 形态）会让冻结
-   *  base 的前缀缓存逐请求失效，正是 epoch 设计要避免的形状。确定性规则，
-   *  同一切内字节稳定。 */
-  archiveStaleImages(messages: AgentMessage[]): AgentMessage[] {
-    const userIdx: number[] = []
-    messages.forEach((m, i) => {
-      if (isRealUserTurn(m)) userIdx.push(i)
-    })
-    if (userIdx.length <= IMAGE_ARCHIVE_KEEP_USER_TURNS) return messages
-    const keepFrom = userIdx[userIdx.length - IMAGE_ARCHIVE_KEEP_USER_TURNS]
-    let changed = false
-    const out = messages.map((m, i) => {
-      if (i >= keepFrom) return m
-      const hasImage = m.contentBlocks.some((b) => b.type === 'image' || (b.type === 'tool_result' && !!(b as ToolResultBlock).imageData))
-      if (!hasImage) return m
-      const blocks = m.contentBlocks.map((b) => {
-        if (b.type === 'image') {
-          changed = true
-          return { type: 'text' as const, text: `[image: ${b.path}]` }
-        }
-        if (b.type === 'tool_result' && (b as ToolResultBlock).imageData) {
-          changed = true
-          const tr = b as ToolResultBlock
-          const note = tr.content ? '\n[screenshot archived]' : '[screenshot archived]'
-          return { ...tr, imageData: undefined, content: `${tr.content}${note}` }
-        }
-        return b
-      })
-      return { ...m, contentBlocks: blocks }
-    })
-    return changed ? out : messages
-  }
-
   stripStaleThinking(messages: AgentMessage[]): AgentMessage[] {
     const anchor = lastTextUserMessageIndex(messages)
     if (anchor < 0) return messages
@@ -2324,10 +2419,11 @@ export class ContextCompactor {
     working = this.nanoCompact(working, stepTarget, overhead)
     if ((this.lastNanoArchive?.archived ?? 0) > 0) strategies.push('nano')
 
-    // PLAN-0.5.3 二：过期图片 → 文本指针（保鲜窗外的用户图与 tool_result
+    // PLAN-0.5.3 二：过期图片 → 文本（保鲜窗外的用户图与 tool_result
     // 截图）。排在 nano 之后：同为占位替换，且 nano 已动过同一区域时两者
-    // 合并进同一次 head move。
-    const archivedImages = this.archiveStaleImages(working)
+    // 合并进同一次 head move。async 只为 OCR（一次切割至多几张图）；无宿主
+    // 时退化成纯占位，与旧行为逐字节相同。
+    const archivedImages = await this.archiveStaleImages(working)
     if (archivedImages !== working) {
       strategies.push('images')
       working = archivedImages

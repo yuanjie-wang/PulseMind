@@ -41,7 +41,7 @@ import { fitLineOf, outputAsk, wireMaxTokens } from './engine/window-budget'
 import { TurnClock, stampTurnDuration, isWaitingOnUserStatus } from './engine/turn-clock'
 import { mintTurnId, countUserTurns } from './engine/turn-identity'
 import { releaseQueuedSubAgents, subAgentBudgetKey } from './engine/subagent-limiter'
-import { ContextCompactor, EPOCH_MANUAL_TARGET_RATIO, evaluateRefillBreaker, makeCompactTracking, REFILL_TOOL_TURN_THRESHOLD, NANO_TIER3_NAMES, NANO_PROTECTION_WINDOW, type CompactTracking, type DirectCutResult } from './engine/context-compactor'
+import { ContextCompactor, EPOCH_MANUAL_TARGET_RATIO, evaluateRefillBreaker, IMAGE_ARCHIVE_OCR_TIMEOUT_MS, imagePlaceholderOf, makeCompactTracking, REFILL_TOOL_TURN_THRESHOLD, NANO_TIER3_NAMES, NANO_PROTECTION_WINDOW, type CompactTracking, type DirectCutResult } from './engine/context-compactor'
 import { MAX_TOOL_RESULT_TOKENS, MAX_USER_INPUT_CHARS, MAX_TURN_IMAGES } from './engine/engine-constants'
 import { estimateTextTokens as estimateTokens, copyTokensOf } from './engine/context-estimate'
 import { applyToolResultBudget } from './engine/result-ingestion'
@@ -609,7 +609,45 @@ export class AgentEngine implements EngineCore {
     // compactor consumes the flag per pass; the state itself lives here, next
     // to the other request-loop knobs.
     isSummarySuspended: () => this.compactTracking.summarySuspended,
+    // 归档图片时的 OCR 文本（PLAN-0.5.3 二修订）：像素离开请求后，模型还能
+    // 就同一张图继续推理，不必为已看过的截图再跑一次工具。闭包而不是直接
+    // 传方法引用——类字段按声明序初始化，就地取值会踩到 TDZ。
+    imageOcrText: (path) => this.imageOcrTextForArchive(path),
   })
+
+  // ── 归档图片的 OCR 读取（PLAN-0.5.3 二修订，2026-11-29） ──────────────
+  // 只被「切割归档过期图片」调用：一张图在生命周期里至多付一次 OCR，换来
+  // 之后每一请求都不必重发像素（~1600 tokens/次）也不必让模型再跑一趟 ocr。
+  // 缓存按 path：附件副本由 svcCopyFileToTmp 写一次就不变（时间戳+随机名），
+  // 因此 (path → 文本) 在本进程内是稳定映射；失败也缓存（null）——切割卡在
+  // 请求路径上，OCR 模型没装/大图超时不该在每一刀上重付一次等待，用户装好
+  // 模型后重启即回到成功臂。
+  private imageOcrCache = new Map<string, string | null>()
+  private async imageOcrTextForArchive(path: string): Promise<string | null> {
+    if (this.imageOcrCache.has(path)) return this.imageOcrCache.get(path) ?? null
+    let text: string | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const result = await Promise.race([
+        getHost().ocrImage(path),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), IMAGE_ARCHIVE_OCR_TIMEOUT_MS)
+        }),
+      ])
+      text = (result?.text ?? '').trim() || null
+    } catch {
+      // 未装 OCR 模型 / 文件已不在 / 超限：回落路径指针，归档照做。
+      text = null
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    if (this.imageOcrCache.size >= 32) {
+      const oldest = this.imageOcrCache.keys().next().value
+      if (oldest !== undefined) this.imageOcrCache.delete(oldest)
+    }
+    this.imageOcrCache.set(path, text)
+    return text
+  }
 
   /** Refill-breaker state (PLAN-context-zcode-benchmarks P1): tool rounds
    *  since the last compaction drop, consecutive fast refills, and whether
@@ -1600,7 +1638,7 @@ export class AgentEngine implements EngineCore {
         const blocks: ContentBlock[] = await Promise.all(
           m.contentBlocks.map(async (b): Promise<ContentBlock> => {
             if (visionOff) {
-              if (b.type === 'image') return { type: 'text' as const, text: `[image: ${b.path}]` }
+              if (b.type === 'image') return { type: 'text' as const, text: imagePlaceholderOf(b.path) }
               if (b.type === 'tool_result' && b.imageData) {
                 const note = b.content ? '\n[screenshot omitted: vision disabled]' : '[screenshot omitted: vision disabled]'
                 return { ...b, imageData: undefined, content: `${b.content}${note}` }
