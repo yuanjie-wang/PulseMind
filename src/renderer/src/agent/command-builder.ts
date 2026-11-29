@@ -372,7 +372,15 @@ export function buildCommandFromSkillInput(toolName: string, input: Record<strin
     default: {
       if (typeof input.command === 'string' && input.command.trim()) return input.command.trim()
       const entries = Object.entries(input).map(([k, v]) => `${k}=${String(v)}`).join(' ')
-      return `echo "Unrecognized tool: ${toolName} (${entries})"`
+      // 未知工具名失败退出，不得静默成功（dogfood 2026-11-29 项 3 复跑）：
+      // 旧的 `echo "Unrecognized tool: …"` 以 Exit 0 收场——放行路径缺少
+      // 分支的 exec_kill 因此变成「已杀死」的假回执，模型与用户都看不出
+      // 这次调用根本没执行。整句（含参数）走单引号转义后仍原样进正文，供
+      // 诊断；`exit 1` 让两条路径都按失败结算（isError = code !== 0）。
+      // PowerShell 5.1 没有 `&&`，用 `;` 分隔。
+      const detail = `Unrecognized tool: ${toolName} (${entries})`
+      if (isWin) return `Write-Output '${psEscape(detail)}'; exit 1`
+      return `echo ${shSingleQuote(detail)}; exit 1`
     }
   }
 }

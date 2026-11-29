@@ -397,3 +397,39 @@ describe('withDefaultSearchDir（search/find 的目录坐标）', () => {
     expect(withDefaultSearchDir({ query: 'x', search_dir: 'src' }, 'C:\\ws')).toEqual({ query: 'x', search_dir: 'C:\\ws\\src' })
   })
 })
+
+describe('未知工具名回落：失败退出，不再静默成功', () => {
+  // dogfood 2026-11-29 项 3 复跑：放行路径缺 exec_kill 分支时，{pid} 掉进
+  // default 臂，旧的 `echo "Unrecognized tool: …"` 以 Exit 0 收场 —— 一次真实
+  // 的 kill 变成静默成功的假回执（isError = code !== 0，Exit 0 即成功）。
+  // 现在整句仍原样进正文（供诊断），但以 `exit 1` 结算；输入不可信，所以
+  // 整句照旧走单引号转义——失败路径不得成为注入面。
+
+  it('POSIX：detail 整句被单引号包住，并以 exit 1 收尾', () => {
+    const cmd = buildCommandFromSkillInput('some_unknown_tool', { payload: PAYLOAD }, 'darwin', null)
+    expect(cmd.startsWith('echo ')).toBe(true)
+    expect(cmd.endsWith('; exit 1')).toBe(true)
+    expect(cmd).toContain('Unrecognized tool: some_unknown_tool')
+    expect(needleQuoting(cmd, NEEDLE)).toEqual({ occurred: true, allInside: true })
+  })
+
+  it.runIf(process.platform !== 'win32')('真 /bin/sh：退出码 1，诊断文本仍进 stdout', () => {
+    const cmd = buildCommandFromSkillInput('some_unknown_tool', { pid: 4242 }, 'darwin', null)
+    const r = spawnSync('/bin/sh', ['-c', cmd], { encoding: 'utf-8' })
+    expect(r.status).toBe(1)
+    expect(r.stdout).toContain('Unrecognized tool: some_unknown_tool (pid=4242)')
+  })
+
+  it('Windows：Write-Output + 撇号翻倍，并以 ; exit 1 收尾（PS 5.1 没有 &&）', () => {
+    const cmd = buildCommandFromSkillInput('bad_tool', { name: "it's" }, 'win32', null)
+    expect(cmd.startsWith('Write-Output \'')).toBe(true)
+    expect(cmd.endsWith("'; exit 1")).toBe(true)
+    expect(cmd).toContain("Unrecognized tool: bad_tool (name=it''s)")
+    expect(cmd).not.toContain('&&')
+  })
+
+  it('input.command 的直通逃生口不受影响：原样返回，不追加 exit 1', () => {
+    const cmd = buildCommandFromSkillInput('some_unknown_tool', { command: 'echo hi' }, 'darwin', null)
+    expect(cmd).toBe('echo hi')
+  })
+})

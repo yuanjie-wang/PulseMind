@@ -7,7 +7,8 @@ import type { ToolUseBlock } from '../src/renderer/src/types/agent'
 /**
  * tool_result_search 的执行器（conv_20261026154702 A4/B4 改源）：压缩管线的
  * 取回半边此前从未接线——工具在系统提示词与压缩通知里被点名，调用却落进
- * shell 兜底路径，`echo "Unrecognized tool: …"` 以 Exit Code 0 假成功收场。
+ * shell 兜底路径的未知工具分支（当时是 Exit Code 0 的假成功；该分支已于
+ * 2026-11-29 改为 `exit 1` 结算，见 shell-quoting.test.ts）。
  * 这里钉四层：命中取回全文、miss 的逐 id 纠正（编造 id 不再是哑失败）、
  * 空 ids 拒绝、以及 execOtherTool 分发链的接线本身（走 execOtherTool 而非
  * 直接调执行器，门没接等于没修）。
