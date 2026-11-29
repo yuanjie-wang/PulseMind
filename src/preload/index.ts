@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc-channels'
 import { resolveWindowControlsLayout } from '../shared/window-chrome'
 import type { WindowControlsLayout } from '../shared/window-chrome'
-import type { BrowserPaneState } from '../shared/browser/pane'
+import type { BrowserPaneState, PaneDisplayInput } from '../shared/browser/pane'
 import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from '../shared/types/conversation'
 import type { ProjectCreateInput, ProjectUpdateInput } from '../shared/types/project'
 import type { AppSettings } from '../shared/types/settings'
@@ -116,6 +116,8 @@ const electronAPI = {
   // Browser pane (A-M5): chrome state / width / user tab actions + live updates.
   browserPaneSetState: (state: BrowserPaneState) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_STATE, state),
   browserPaneSetWidth: (width: number) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_WIDTH, width),
+  // 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档，全局显示设置。
+  browserPaneSetDisplay: (display: PaneDisplayInput) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_DISPLAY, display),
   browserPaneAction: (action: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_ACTION, action),
   // 冻结帧（2026-11-21）：折叠原生 view 之前，先抓一帧当 DOM 底图。
   browserPaneFreezeFrame: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_FREEZE),
@@ -496,6 +498,8 @@ const electronAPI = {
   measurePreviewFrame: (frameName: string, centerX?: boolean): Promise<{ width: number; height: number } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_MEASURE_PREVIEW_FRAME, frameName, centerX === true),
   saveBase64Image: (data: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SAVE_BASE64_IMAGE, data),
+  prepareImageForModel: (sourcePath: string): Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, sourcePath),
   copyFileToTmp: (sourcePath: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_COPY_FILE_TO_TMP, sourcePath),
   copyFile: (input: { sourceUrl?: string; destination: string }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_COPY_FILE, input),
@@ -505,8 +509,6 @@ const electronAPI = {
   saveMemory: (data: { id: string; content: string; type: string; category: string; source?: string | null }): Promise<MemoryEntry> =>
     ipcRenderer.invoke(IPC_CHANNELS.MEMORY_SAVE, data),
   deleteMemory: (id: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_DELETE, id),
-  prepareImageForModel: (sourcePath: string): Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }> =>
-    ipcRenderer.invoke(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, sourcePath),
   countMemories: (types: string[]): Promise<number> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_COUNT, types),
   searchMemories: (data: MemorySearchInput): Promise<MemoryEntry[]> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_SEARCH, data),
   getMemoryMd: (): Promise<string> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_GET_MD),

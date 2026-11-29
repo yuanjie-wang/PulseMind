@@ -101,6 +101,11 @@ export interface BrowserPaneState {
    *  放——zoom 按原 width 计算，页面不 reflow），浮窗关闭即归零。absent = 0。 */
   leftOverlay?: number
   rightOverlay?: number
+  /** 底部工具条（2026-11-28）：chrome 在 webview 区域**下方**常驻一行工具条
+   *  （终端类型 + 缩放），WebContentsView 画在一切 DOM 之上，dock 必须从可
+   *  用区底部预留它的实测高度（ResizeObserver，展开自定义行时变高）。absent
+   *  /0 = 不预留（旧推送者/未挂载时，旧几何不变）。 */
+  bottomToolbarHeight?: number
 }
 
 /** One row in the pane's tab strip. */
@@ -117,6 +122,21 @@ export interface BrowserPaneUpdate {
   width: number
   conversationId: string | null
   tabs: PaneTabInfo[]
+  /** 窗口大小与缩放（2026-11-28）：全局显示设置的回显，chrome 的 popover
+   *  按它渲染选中态。main 是唯一生产者，字段恒有值。 */
+  viewportW: number
+  viewportH: number
+  /** null = 自适应（按面板宽 fit 视口宽）；number = 绝对 zoom 档。 */
+  zoom: number | null
+}
+
+/** Renderer → main: one display-settings change from the pane chrome's
+ *  窗口大小与缩放 popover. All fields optional — the service merges onto its
+ *  current globals (one chip = one field). */
+export interface PaneDisplayInput {
+  viewportW?: number
+  viewportH?: number
+  zoom?: number | null
 }
 
 /** User gestures from the pane chrome (tab strip, address bar, buttons). */
@@ -259,6 +279,72 @@ export function zoomForWidth(paneWidth: number): number {
   return Math.min(1, Math.max(0.2, paneWidth / PANE_DESIGN_WIDTH))
 }
 
+// ── 窗口大小与缩放（2026-11-28）──
+// 页面按多大「虚拟窗口」渲染 + 内容缩放档，全局显示设置（settings.browser，
+// paneWidth 同款）。默认视口 1280×720 与旧几何逐字节一致：720/1280 恰为
+// webviewBox 硬编码的 16:9，paneZoomFor 自适应分支与 zoomForWidth 同值。
+export interface PaneViewportPreset {
+  w: number
+  h: number
+}
+
+export const PANE_DEFAULT_VIEWPORT: PaneViewportPreset = { w: 1280, h: 720 }
+
+/** 终端类型（2026-11-28 工具条二刀，参考 ZCode 同款）：命名的设备档。 */
+export type PaneDeviceType = 'phone' | 'tablet' | 'desktop' | 'slide'
+
+/** 终端类型 → 视口（工具条预设下拉的选项集）。手机/平板给竖版（页面按移动/
+ *  平板布局渲染），桌面 = 默认档（与旧几何逐字节一致），幻灯片 = 16:9 全高清
+ *  （ZCode 同款档位语义）。自定义不进这张表——它由始终可见的宽×高输入框
+ *  承载（ZCode 同款：custom 只是「无预设命中」的显示态，不可点选）。 */
+export const PANE_DEVICE_PRESETS: Array<PaneViewportPreset & { type: PaneDeviceType }> = [
+  { type: 'desktop', w: 1280, h: 720 },
+  { type: 'phone', w: 390, h: 844 },
+  { type: 'tablet', w: 768, h: 1024 },
+  { type: 'slide', w: 1920, h: 1080 },
+]
+
+/** 当前视口命中的终端类型；不在设备档里（手输尺寸）= 'custom'。 */
+export function paneDeviceOf(w: number, h: number): PaneDeviceType | 'custom' {
+  for (const p of PANE_DEVICE_PRESETS) {
+    if (p.w === w && p.h === h) return p.type
+  }
+  return 'custom'
+}
+
+/** 自定义视口的合法区间（共享单一事实源：工具条输入框校验与主进程
+ *  validViewportDim 同源，改一处两边跟）。 */
+export const PANE_VIEWPORT_MIN = 240
+export const PANE_VIEWPORT_MAX = 7680
+
+/** 缩放档位（绝对 zoom；「自适应」= null，不在此列）。 */
+export const PANE_ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5]
+
+/** 面板底部工具条的固定高度（2026-11-28 二刀，参考 ZCode h-8 单行条）：
+ *  32px 控件行 + 1px border-top = 33。chrome DOM 画在 webview 区域**下方**，
+ *  dock 以此从可用区底部预留（BrowserPaneState.bottomToolbarHeight）；工具条
+ *  内的下拉菜单向上打开、盖进 webview 区域，其打开期间的实测高度随同一
+ *  字段追加（binding：常量 + 菜单实测高度）。 */
+export const PANE_TOOLBAR_HEIGHT = 33
+
+/** webviewBox 的显示框宽高比（h/w）。非正/非法输入回落 16:9——dock 手里的
+ *  视口值经过校验，这是最后一道兜底。 */
+export function webviewAspect(viewportW: number, viewportH: number): number {
+  if (!Number.isFinite(viewportW) || !Number.isFinite(viewportH) || viewportW <= 0) return 9 / 16
+  return Math.max(0.2, Math.min(4, viewportH / viewportW))
+}
+
+/** The zoom actually stamped on a pane page (single source of truth for the
+ *  dock's layout + did-navigate restamp): 自适应 = fit the whole viewport
+ *  width into the pane (zoomForWidth semantics, denominator swapped for the
+ *  chosen viewport); a fixed档 is absolute (1 = the page lays out at the
+ *  pane's own width, Chrome's Ctrl-0 semantics). */
+export function paneZoomFor(paneWidth: number, viewportWidth: number, zoomOverride?: number | null): number {
+  const fit = Math.min(1, Math.max(0.2, paneWidth / Math.max(1, viewportWidth)))
+  if (zoomOverride == null || !Number.isFinite(zoomOverride)) return fit
+  return Math.min(3, Math.max(0.25, zoomOverride))
+}
+
 /** 收藏键的规范化（PLAN-browser-favorites L3）：host 小写、去尾斜杠、去
  *  hash——`https://a.com/b` 与 `https://A.com/b/#top` 是同一条收藏。查询
  *  串保留（不同参数常常是不同页面）。非 http(s) 原样返回 trim 后的值，
@@ -370,20 +456,28 @@ function sameHref(a: string, b: string): boolean {
   }
 }
 
-/** WebView box for a pane: strict 16:9, vertically centered in the space
- *  below the chrome. The box is inset one px on EACH side (user ruling
+/** WebView box for a pane: 16:9 by default (the legacy hard-coded shape),
+ *  vertically centered in the space below the chrome — or the chosen virtual
+ *  viewport's aspect when one is set (`aspect` = h/w, from `webviewAspect`).
+ *  The box is inset one px on EACH side (user ruling
  *  2026-09-21, 「左右各缩进去1px，高度同比缩小」): the pane's 1px left border
  *  is renderer DOM and a native WebContentsView paints above all DOM, so a
  *  view flush against it read as covering the chat scrollbar's last pixel —
  *  the view now starts a full px past the divider and stops a px short of the
- *  window's right edge, and the height follows the width's 16:9. `x` is
+ *  window's right edge, and the height follows the width's aspect. `x` is
  *  relative to the pane's left edge — the dock adds the pane origin. When the
- *  window is too short for the box, it hugs the chrome (top-aligned) instead
- *  of overflowing. */
-export function webviewBox(paneWidth: number, paneTop: number, paneHeight: number, chromeHeight: number = PANE_CHROME_HEIGHT): PaneBox {
+ *  window is too short for the box (portrait viewports always are), it hugs
+ *  the chrome (top-aligned) instead of overflowing. */
+export function webviewBox(
+  paneWidth: number,
+  paneTop: number,
+  paneHeight: number,
+  chromeHeight: number = PANE_CHROME_HEIGHT,
+  aspect: number = 9 / 16,
+): PaneBox {
   // 1px divider + 1px clear on each side of the view: width = pane − 3.
   const width = Math.max(0, Math.round(paneWidth) - PANE_BORDER_WIDTH * 3)
-  const height = Math.round((width * 9) / 16)
+  const height = Math.round(width * aspect)
   const available = Math.max(0, paneHeight - chromeHeight)
   const top = paneTop + chromeHeight + Math.max(0, Math.floor((available - height) / 2))
   return { x: PANE_BORDER_WIDTH * 2, y: Math.max(paneTop + chromeHeight, top), width, height: Math.min(height, available) }

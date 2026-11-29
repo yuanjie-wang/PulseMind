@@ -7,7 +7,7 @@
 // bridge is available before any import).
 
 import { create } from 'zustand'
-import type { BrowserPaneUpdate, PaneFreezeFrame } from '../../../shared/browser/pane'
+import { PANE_DEFAULT_VIEWPORT, type BrowserPaneUpdate, type PaneFreezeFrame } from '../../../shared/browser/pane'
 
 interface BrowserPaneStore {
   update: BrowserPaneUpdate
@@ -23,6 +23,10 @@ interface BrowserPaneStore {
    *  dropdown) — rides the pane-state push so the dock can shift the
    *  WebContentsView down while it is open (PLAN-browser-pane-ux T3.5). */
   chromeOverlayHeight: number
+  /** 底部工具条下拉菜单打开时的实测高度（2026-11-28 二刀）：菜单向上打开、
+   *  盖进 webview 区域（原生 view 画在一切 DOM 之上），dock 必须在工具条
+   *  常量预留（PANE_TOOLBAR_HEIGHT）之外再让出这段；关闭即归零。 */
+  paneToolbarMenuHeight: number
   /** 沉浸窗口右卡的实测量宽（2026-10-31 三面板）——浏览器面板占满整卡，
    *  paneWidth 直通不带 chatArea clamp；主窗恒 null 走旧 clamp。 */
   immersiveCardWidth: number | null
@@ -49,6 +53,7 @@ interface BrowserPaneStore {
   setUpdate: (update: BrowserPaneUpdate) => void
   setOptimisticActive: (id: string | null) => void
   setChromeOverlayHeight: (px: number) => void
+  setPaneToolbarMenuHeight: (px: number) => void
   setChatAreaWidth: (width: number) => void
   setImmersiveCardWidth: (width: number | null) => void
   setPrimaryPaneWidth: (width: number | null) => void
@@ -59,10 +64,11 @@ interface BrowserPaneStore {
 }
 
 export const useBrowserPaneStore = create<BrowserPaneStore>((set) => ({
-  update: { visible: false, width: 380, conversationId: null, tabs: [] },
+  update: { visible: false, width: 380, conversationId: null, tabs: [], viewportW: PANE_DEFAULT_VIEWPORT.w, viewportH: PANE_DEFAULT_VIEWPORT.h, zoom: null },
   chatAreaWidth: Math.max(600, typeof window !== 'undefined' ? window.innerWidth - 240 : 800),
   optimisticActiveId: null,
   chromeOverlayHeight: 0,
+  paneToolbarMenuHeight: 0,
   immersiveCardWidth: null,
   primaryPaneWidth: null,
   floatOverlay: { left: 0, right: 0 },
@@ -72,6 +78,7 @@ export const useBrowserPaneStore = create<BrowserPaneStore>((set) => ({
   setUpdate: (update) => set({ update, optimisticActiveId: null }),
   setOptimisticActive: (id) => set({ optimisticActiveId: id }),
   setChromeOverlayHeight: (px) => set({ chromeOverlayHeight: px }),
+  setPaneToolbarMenuHeight: (px) => set({ paneToolbarMenuHeight: Math.max(0, Math.round(px)) }),
   setChatAreaWidth: (width) => set({ chatAreaWidth: width }),
   setImmersiveCardWidth: (immersiveCardWidth) => set({ immersiveCardWidth }),
   setPrimaryPaneWidth: (primaryPaneWidth) => set({ primaryPaneWidth }),

@@ -15,7 +15,7 @@ import type { MemoryEntry, MemorySearchInput } from './memory'
 import type { MemoryPageRecord, MemoryPageType, PageOp, PageOpResult } from '../memory-pages'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from './knowledge'
 import type { ExpertProfile } from './expert'
-import type { BrowserPaneState, PaneFreezeFrame } from '../browser/pane'
+import type { BrowserPaneState, BrowserPaneUpdate, PaneDisplayInput, PaneFreezeFrame } from '../browser/pane'
 import type { SummonedExpert } from '../expert-context'
 import type { GitAction, GitResult } from './git'
 import type { WindowControlsLayout } from '../window-chrome'
@@ -486,6 +486,9 @@ export interface ElectronAPI {
    *  native WebView while the workbench shows a non-browser tab. */
   browserPaneSetState: (state: BrowserPaneState) => Promise<void>
   browserPaneSetWidth: (width: number) => Promise<void>
+  /** 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档的全局显示设置；main
+   *  合并持久化后经 BrowserPaneUpdate 回显。 */
+  browserPaneSetDisplay: (display: PaneDisplayInput) => Promise<void>
   browserPaneAction: (action: Record<string, unknown>) => Promise<void>
   /** 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，取页面此刻的一帧 + 它的
    *  落位矩形；null = 没东西可定格（空页签 / view 已折 / 抓图失败），折叠照旧。 */
@@ -498,14 +501,7 @@ export interface ElectronAPI {
   browserFavoriteList: () => Promise<Array<{ url: string; title: string | null; createdAt: number; updatedAt: number }>>
   browserFavoriteQuery: (text: string, limit?: number) => Promise<Array<{ url: string; title: string | null; createdAt: number; updatedAt: number }>>
   browserFavoriteHas: (url: string) => Promise<boolean>
-  onBrowserPaneUpdate: (
-    cb: (update: {
-      visible: boolean
-      width: number
-      conversationId: string | null
-      tabs: Array<{ id: string; url: string; title: string; active: boolean }>
-    }) => void,
-  ) => () => void
+  onBrowserPaneUpdate: (cb: (update: BrowserPaneUpdate) => void) => () => void
   toolBridgeInvoke: (toolId: string, method: string, params: Record<string, unknown>) => Promise<unknown>
   getDataPaths: () => Promise<DataPaths>
   openFolder: (folderPath: string) => Promise<void>
@@ -651,6 +647,9 @@ export interface ElectronAPI {
    *  overflow. Null = frame not found or the in-frame read failed. */
   measurePreviewFrame: (frameName: string, centerX?: boolean) => Promise<{ width: number; height: number } | null>
   saveBase64Image: (data: string) => Promise<{ success: boolean; path: string }>
+  /** 图片 → 模型输入（PLAN-0.5.3 二）：base64 + mediaType，超线（长边
+   *  >1568px 或 >5MB）时 resize/重编码，命中 tmp/img-out 内容哈希缓存。 */
+  prepareImageForModel: (sourcePath: string) => Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }>
   copyFileToTmp: (sourcePath: string) => Promise<{ success: boolean; path: string }>
   copyFile: (input: { source?: string; sourceUrl?: string; destination: string }) => Promise<{ success: boolean; error?: string }>
 
@@ -660,9 +659,6 @@ export interface ElectronAPI {
   deleteMemory: (id: string) => Promise<void>
   countMemories: (types: string[]) => Promise<number>
   searchMemories: (data: MemorySearchInput) => Promise<MemoryEntry[]>
-  /** 图片 → 模型输入（PLAN-0.5.3 二）：base64 + mediaType，超线（长边
-   *  >1568px 或 >5MB）时 resize/重编码，命中 tmp/img-out 内容哈希缓存。 */
-  prepareImageForModel: (sourcePath: string) => Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }>
   getMemoryMd: () => Promise<string>
   saveMemoryMd: (content: string) => Promise<void>
   appendMemoryMd: (data: { sectionHeading: string; entry: string }) => Promise<void>

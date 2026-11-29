@@ -74,6 +74,11 @@ const reset = () => {
     ;(svc as unknown as Record<string, Map<unknown, unknown>>)[key] = new Map()
   }
   ;(svc as unknown as { paneWidth: number | null }).paneWidth = null
+  // 窗口大小与缩放（2026-11-28）：display 全局设置一并归零（默认 1280×720 / 自适应）。
+  const display = svc as unknown as { paneViewportW: number; paneViewportH: number; paneZoom: number | null }
+  display.paneViewportW = 1280
+  display.paneViewportH = 720
+  display.paneZoom = null
   ;(appViewDock as unknown as { docks: Map<number, unknown> }).docks.clear()
 }
 
@@ -285,6 +290,211 @@ describe('immersive pane contract: insets + paneWidth 直通', () => {
     const base = boxes[boxes.length - 1]
     expect(base.x).toBe(1280 - 500 + 2)
     expect(base.y).toBe(56 + 100 + Math.floor((800 - 56 - 100 - height) / 2))
+  })
+})
+
+// ── 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档的全局显示设置 ──────
+// chip 一击 = 一个字段；service 合并持久化 → 所有 dock setDisplay → 回显三
+// 字段（paneUpdateEquals 必须认识它们，否则仅 display 变化的 push 被吞）。
+describe('窗口大小与缩放（pane display）', () => {
+  it('handlePaneDisplay 合并持久化、落每个 dock 并回显三字段', async () => {
+    const winA = makeWindow(41)
+    const winB = makeWindow(42)
+    const senderA = makeSender()
+    const senderB = makeSender()
+    winBySender.set(senderA, winA)
+    winBySender.set(senderB, winB)
+    svc.handlePaneState(stateOf('conv_a'), senderA)
+    svc.handlePaneState(stateOf('conv_b'), senderB)
+    sent.length = 0
+
+    await svc.handlePaneDisplay({ viewportW: 390, viewportH: 844, zoom: 1.25 })
+
+    for (const win of [winA, winB]) {
+      const dock = appViewDock.dockFor(win) as unknown as { viewportW: number; viewportH: number; zoomOverride: number | null }
+      expect(dock.viewportW).toBe(390)
+      expect(dock.viewportH).toBe(844)
+      expect(dock.zoomOverride).toBe(1.25)
+    }
+    // 回显到达每个 sender，且三字段齐全（chrome popover 的选中态靠它）。
+    for (const sender of [senderA, senderB]) {
+      const pushes = sendsTo(sender)
+      expect(pushes.length).toBeGreaterThan(0)
+      const last = pushes[pushes.length - 1]
+      expect(last.viewportW).toBe(390)
+      expect(last.viewportH).toBe(844)
+      expect(last.zoom).toBe(1.25)
+    }
+    // 持久化到 settings.browser（paneWidth 同款）。
+    const { settingsStore } = await import('../src/main/storage/settings-store')
+    const settings = await settingsStore.get()
+    expect(settings.browser?.paneViewportW).toBe(390)
+    expect(settings.browser?.paneViewportH).toBe(844)
+    expect(settings.browser?.paneZoom).toBe(1.25)
+  })
+
+  it('缺席字段保持当前、zoom null 显式回自适应、垃圾输入被钳', async () => {
+    const win = makeWindow(43)
+    const sender = makeSender()
+    winBySender.set(sender, win)
+    svc.handlePaneState(stateOf('conv_a'), sender)
+    sent.length = 0
+
+    await svc.handlePaneDisplay({ viewportW: 768, viewportH: 1024, zoom: 1.25 })
+    await svc.handlePaneDisplay({ zoom: null }) // 只动 zoom；视口保持
+    const d = svc as unknown as { paneViewportW: number; paneViewportH: number; paneZoom: number | null }
+    expect(d.paneZoom).toBe(null)
+    expect(d.paneViewportW).toBe(768)
+    expect(d.paneViewportH).toBe(1024)
+    await svc.handlePaneDisplay({ viewportW: 10 }) // 非法维 → 回落当前
+    expect(d.paneViewportW).toBe(768)
+    await svc.handlePaneDisplay({ zoom: 9 }) // 档外绝对值 → clamp 到 paneZoomFor 的上限
+    expect(d.paneZoom).toBe(3)
+    await svc.handlePaneDisplay({ viewportW: 1440, viewportH: 900, zoom: undefined }) // 缺席 = 原地不动
+    expect(d.paneViewportW).toBe(1440)
+    expect(d.paneZoom).toBe(3)
+  })
+
+  it('新窗口首挂即拿到全局 display（syncPaneFor 随 pane 推送盖章）', async () => {
+    await svc.handlePaneDisplay({ viewportW: 768, viewportH: 1024, zoom: 0.75 })
+    const win = makeWindow(44)
+    const sender = makeSender()
+    winBySender.set(sender, win)
+    svc.handlePaneState(stateOf('conv_a'), sender)
+    const dock = appViewDock.dockFor(win) as unknown as { viewportW: number; viewportH: number; zoomOverride: number | null }
+    expect(dock.viewportW).toBe(768)
+    expect(dock.viewportH).toBe(1024)
+    expect(dock.zoomOverride).toBe(0.75)
+  })
+
+  it('display 回显不被 paneUpdateEquals 吞掉（仅三字段变化也推送）', async () => {
+    const win = makeWindow(45)
+    const sender = makeSender()
+    winBySender.set(sender, win)
+    seedTab('t1', 'conv_a')
+    svc.handlePaneState(stateOf('conv_a'), sender)
+    sent.length = 0
+    await svc.handlePaneDisplay({ zoom: 1.5 })
+    const pushes = sendsTo(sender)
+    expect(pushes.length).toBeGreaterThan(0)
+    expect(pushes[pushes.length - 1].zoom).toBe(1.5)
+  })
+
+  it('dock layout() 按视口比例落 bounds、按 paneZoomFor 盖 zoom（默认 1280×720 = 旧几何）', () => {
+    const win = makeWindow(46)
+    const dock = appViewDock.dockFor(win)
+    const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
+    const zooms: number[] = []
+    const view = {
+      setBounds: (b: { x: number; y: number; width: number; height: number }) => { boxes.push({ ...b }) },
+      webContents: { setZoomFactor: (z: number) => { zooms.push(z) } },
+    } as unknown as WebContentsView
+    const d = dock as unknown as {
+      attached: unknown
+      mounted: Set<unknown>
+      visible: boolean
+      width: number
+      setDisplay: (w: number, h: number, z: number | null) => void
+    }
+    d.attached = view
+    d.mounted = new Set([view])
+    d.visible = true
+    d.width = 500
+    // 1024×768 视口：显示框变 4:3（不是旧 16:9），自适应 zoom 分母换视口宽。
+    d.setDisplay(1024, 768, null)
+    const wide = boxes[boxes.length - 1]
+    expect(wide.width).toBe(497)
+    expect(wide.height).toBe(Math.round(497 * (768 / 1024)))
+    expect(zooms[zooms.length - 1]).toBeCloseTo(500 / 1024, 12)
+    // 固定档为绝对 zoom（100% = 页面按面板宽 1:1）。
+    d.setDisplay(1024, 768, 1.25)
+    expect(zooms[zooms.length - 1]).toBe(1.25)
+    // 默认视口 1280×720 回旧几何：720/1280 恰为 16:9，zoom 与旧 zoomForWidth 同值。
+    d.setDisplay(1280, 720, null)
+    const base = boxes[boxes.length - 1]
+    expect(base.height).toBe(Math.round((497 * 9) / 16))
+    expect(zooms[zooms.length - 1]).toBeCloseTo(500 / 1280, 12)
+  })
+
+  it('IPC 四件套接线：channel / preload / bridge / handler 同源', async () => {
+    const { readFileSync } = await import('node:fs')
+    const channels = readFileSync('src/shared/ipc-channels.ts', 'utf8')
+    expect(channels).toContain("BROWSER_PANE_DISPLAY: 'browser:pane-display'")
+    const preload = readFileSync('src/preload/index.ts', 'utf8')
+    expect(preload).toContain('browserPaneSetDisplay: (display: PaneDisplayInput) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_DISPLAY, display)')
+    const bridge = readFileSync('src/shared/types/electron-bridge.ts', 'utf8')
+    expect(bridge).toContain('browserPaneSetDisplay: (display: PaneDisplayInput) => Promise<void>')
+    const handler = readFileSync('src/main/ipc/browser.handler.ts', 'utf8')
+    expect(handler).toContain('IPC_CHANNELS.BROWSER_PANE_DISPLAY')
+    expect(handler).toContain('browserService.handlePaneDisplay(display)')
+  })
+
+  it('底部工具条实测高度随 pane 状态推送 → dock 底部预留（box 中心随预留上移）', () => {
+    const win = makeWindow(47)
+    const dock = appViewDock.dockFor(win)
+    const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
+    const view = {
+      setBounds: (b: { x: number; y: number; width: number; height: number }) => { boxes.push({ ...b }) },
+      webContents: { setZoomFactor: () => {} },
+    } as unknown as WebContentsView
+    const d = dock as unknown as {
+      attached: unknown
+      mounted: Set<unknown>
+      visible: boolean
+      width: number
+      setBottomReserve: (px: number) => void
+    }
+    d.attached = view
+    d.mounted = new Set([view])
+    d.visible = true
+    d.width = 500
+    d.setBottomReserve(36)
+    // 内容 1280×800：paneHeight = 800−56−36；可用 = −100 chrome。497×280 的
+    // 16:9 盒在其中垂直居中 → y = 56+100+floor((608−280)/2) = 320。
+    let box = boxes[boxes.length - 1]
+    expect(box.y).toBe(320)
+    // 归零回落：可用区多出 36，中心随之下移（预留确实参与几何，不是装饰）。
+    d.setBottomReserve(0)
+    box = boxes[boxes.length - 1]
+    expect(box.y).toBe(338)
+  })
+
+  it('handlePaneState 把 bottomToolbarHeight 路由到 dock；缺席 = 0（旧推送者几何不变）', () => {
+    const win = makeWindow(48)
+    const sender = makeSender()
+    winBySender.set(sender, win)
+    svc.handlePaneState({ ...stateOf('conv_a'), bottomToolbarHeight: 72 } as never, sender)
+    const dock = appViewDock.dockFor(win) as unknown as { bottomReserve: number }
+    expect(dock.bottomReserve).toBe(72)
+    const win2 = makeWindow(49)
+    const sender2 = makeSender()
+    winBySender.set(sender2, win2)
+    svc.handlePaneState(stateOf('conv_b'), sender2)
+    const dock2 = appViewDock.dockFor(win2) as unknown as { bottomReserve: number }
+    expect(dock2.bottomReserve).toBe(0)
+  })
+
+  it('chrome 底部工具条接线：单行常驻（设备下拉+宽高输入+缩放下拉），菜单走预留通道', async () => {
+    const { readFileSync } = await import('node:fs')
+    const chrome = readFileSync('src/renderer/src/components/browser/BrowserPaneChrome.tsx', 'utf8')
+    // ZCode 同款形态：单行常驻工具条 + 三个控件 + 向上开的 body-portal 菜单。
+    expect(chrome).toContain('data-pm-pane-toolbar')
+    expect(chrome).toContain('height: PANE_TOOLBAR_HEIGHT')
+    expect(chrome).toContain('data-pm-device-trigger')
+    expect(chrome).toContain('data-pm-custom-w')
+    expect(chrome).toContain('data-pm-custom-h')
+    expect(chrome).toContain('data-pm-zoom-trigger')
+    expect(chrome).toContain('data-pm-pane-toolbar-menu')
+    expect(chrome).toContain('setPaneToolbarMenuHeight')
+    expect(chrome).toContain('paneDeviceOf')
+    // 一刀 popover 形态 + 二刀过渡形态（chips/双行/步进器）的残留负扫。
+    expect(chrome).not.toContain('data-pane-display-trigger')
+    expect(chrome).not.toContain('data-pm-pane-display-menu')
+    expect(chrome).not.toContain('displayMenuOpen')
+    expect(chrome).not.toContain('MonitorSmartphone')
+    expect(chrome).not.toContain('pm-pane-display-chip')
+    expect(chrome).not.toContain('data-pm-zoom-step')
+    expect(chrome).not.toContain('customRowOpen')
   })
 })
 

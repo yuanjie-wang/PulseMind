@@ -26,9 +26,13 @@ import {
   historyVisitFor,
   isFreshTabUrl,
   normalizeAddressBarInput,
+  PANE_DEFAULT_VIEWPORT,
+  PANE_VIEWPORT_MAX,
+  PANE_VIEWPORT_MIN,
   type BrowserPaneAction,
   type BrowserPaneState,
   type BrowserPaneUpdate,
+  type PaneDisplayInput,
   type PaneFreezeFrame,
   type PaneTabInfo,
   type WindowOpenRoute,
@@ -133,6 +137,12 @@ export class BrowserService {
   private defaultTimeoutMs: number | undefined
   /** Persisted pane width (settings.browser.paneWidth); null = never dragged. */
   private paneWidth: number | null = null
+  /** 面板页面的虚拟视口 + 缩放档（settings.browser，2026-11-28 窗口大小与
+   *  缩放）：全局显示设置，dock 按它算显示框宽高比与 setZoomFactor；缺省
+   *  1280×720 / 自适应 = 旧几何逐字节不变。 */
+  private paneViewportW = PANE_DEFAULT_VIEWPORT.w
+  private paneViewportH = PANE_DEFAULT_VIEWPORT.h
+  private paneZoom: number | null = null
   /** The user's selected tab per conversation inside the pane. */
   private paneActiveTab = new Map<string, string>()
 
@@ -183,6 +193,9 @@ export class BrowserService {
       if (browser?.backend) this.defaultBackend = browser.backend
       if (browser?.timeoutMs) this.defaultTimeoutMs = browser.timeoutMs
       if (browser?.paneWidth) this.paneWidth = browser.paneWidth
+      if (browser?.paneViewportW) this.paneViewportW = browser.paneViewportW
+      if (browser?.paneViewportH) this.paneViewportH = browser.paneViewportH
+      if (typeof browser?.paneZoom === 'number' && Number.isFinite(browser.paneZoom)) this.paneZoom = browser.paneZoom
     } catch {
       /* defaults stand */
     }
@@ -218,6 +231,9 @@ export class BrowserService {
     // 沉浸窗口（2026-10-31）：三向卡片 inset 随 pane 状态推送更新——主窗与
     // popout 不带这些字段，全是 0，dock 几何逐字节不变。
     appViewDock.setInsets(win, state.topInset ?? 0, state.rightInset ?? 0, state.bottomInset ?? 0)
+    // 底部工具条（2026-11-28）：chrome 底部常驻工具条的实测高度，dock 从可用
+    // 区底部预留；缺省 0 = 旧推送者几何逐字节不变。
+    appViewDock.setBottomReserve(win, state.bottomToolbarHeight ?? 0)
     this.syncPaneFor(key)
   }
 
@@ -238,6 +254,35 @@ export class BrowserService {
     // 沉浸窗口的 paneWidth 直通（2026-10-31）——面板占满右卡，不走 chatArea clamp。
     for (const e of this.paneWindows.values()) {
       appViewDock.dockFor(e.win).setWidth(e.state.paneWidth ?? this.resolvePaneWidthFor(e.state.chatAreaWidth))
+    }
+    this.pushPaneUpdates(true)
+  }
+
+  /** 窗口大小与缩放（2026-11-28）：chrome popover 的一个 chip = 一个字段，
+   *  合并到全局显示设置并持久化，随后每个 dock 重排（显示框比例 + zoom
+   *  由 dock 的 setDisplay/layout 消费）并回显。display 是全局偏好，与
+   *  handlePaneWidth 不同——不需要 sender 窗口，也不做 per-window clamp。 */
+  async handlePaneDisplay(display: PaneDisplayInput): Promise<void> {
+    if (!display || typeof display !== 'object') return
+    const nextViewportW = validViewportDim(display.viewportW, this.paneViewportW)
+    const nextViewportH = validViewportDim(display.viewportH, this.paneViewportH)
+    // 缺席 = 保持当前；null = 显式回自适应；number = 绝对档（paneZoomFor 同 clamp）。
+    const nextZoom =
+      display.zoom === undefined ? this.paneZoom : display.zoom == null || !Number.isFinite(display.zoom) ? null : Math.min(3, Math.max(0.25, display.zoom))
+    if (nextViewportW === this.paneViewportW && nextViewportH === this.paneViewportH && nextZoom === this.paneZoom) return
+    this.paneViewportW = nextViewportW
+    this.paneViewportH = nextViewportH
+    this.paneZoom = nextZoom
+    try {
+      await settingsStore.update((s) => ({
+        ...s,
+        browser: { ...s.browser, paneViewportW: nextViewportW, paneViewportH: nextViewportH, paneZoom: nextZoom },
+      }))
+    } catch {
+      /* display stays session-only */
+    }
+    for (const e of this.paneWindows.values()) {
+      appViewDock.dockFor(e.win).setDisplay(this.paneViewportW, this.paneViewportH, this.paneZoom)
     }
     this.pushPaneUpdates(true)
   }
@@ -966,6 +1011,9 @@ export class BrowserService {
     const scope = viewKind === 'chat' ? conversationId : null
     const dock = appViewDock.dockFor(entry.win)
     dock.setWidth(entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth))
+    // 窗口大小与缩放（2026-11-28）：全局显示设置随每次 pane 推送重盖——新
+    // 窗口首挂 / 服务重载后都能拿到当前值（display 是全局的，无 per-window 形态）。
+    dock.setDisplay(this.paneViewportW, this.paneViewportH, this.paneZoom)
     const active = browserActive && scope ? this.activePaneEntry(scope) : null
     // T4.3: a never-navigated tab (''/about:blank) shows the renderer's empty
     // state instead of a white native page — fold exactly like "no tab"; the
@@ -1048,7 +1096,15 @@ export class BrowserService {
       // its scoped snapshot replaces this.
       const fallback = appViewDock.anyLiveWindow()?.webContents
       if (!fallback || fallback.isDestroyed()) return
-      const update: BrowserPaneUpdate = { visible: false, width: this.resolvePaneWidthFor(1300), conversationId: null, tabs: [] }
+      const update: BrowserPaneUpdate = {
+        visible: false,
+        width: this.resolvePaneWidthFor(1300),
+        conversationId: null,
+        tabs: [],
+        viewportW: this.paneViewportW,
+        viewportH: this.paneViewportH,
+        zoom: this.paneZoom,
+      }
       if (!paneUpdateEquals(update, this.lastPanePush.get(-1) ?? null)) {
         this.lastPanePush.set(-1, update)
         fallback.send(IPC_CHANNELS.BROWSER_PANE_UPDATE, update)
@@ -1072,6 +1128,9 @@ export class BrowserService {
         width: entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth),
         conversationId: scope,
         tabs,
+        viewportW: this.paneViewportW,
+        viewportH: this.paneViewportH,
+        zoom: this.paneZoom,
       }
       // Second line of defense against a render↔main loop: callers push on
       // every width write and tab activity without checking for change, and a
@@ -1227,6 +1286,15 @@ export class BrowserService {
   }
 }
 
+/** 视口维度的入参校验：非法/越界一律回落当前值——工具条输入框按同一区间
+ *  （PANE_VIEWPORT_MIN/MAX，shared 单一事实源）先拦一道，这里兜底手调 IPC
+ *  的垃圾输入，不替它猜一个最近的合法档。 */
+function validViewportDim(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const v = Math.round(value)
+  return v >= PANE_VIEWPORT_MIN && v <= PANE_VIEWPORT_MAX ? v : fallback
+}
+
 export const browserService = new BrowserService()
 
 /** Audit preview for an `evaluate` payload. It runs BEFORE the command, so it
@@ -1242,10 +1310,14 @@ function auditPreview(expression: PageExpression): string {
 
 /** Field equality over the small pane-update payload — no dependency, no
  *  serialization. Title/url can lag a page's own mutation until the backend
- *  reports activity; that freshness rides onTabActivity, not this gate. */
+ *  reports activity; that freshness rides onTabActivity, not this gate.
+ *  viewport/zoom（2026-11-28）must ride it too — a display-chip click often
+ *  changes nothing else, and an equality gate blind to them would swallow
+ *  the echo the popover's highlight needs. */
 function paneUpdateEquals(a: BrowserPaneUpdate, b: BrowserPaneUpdate | null): boolean {
   if (!b) return false
   if (a.visible !== b.visible || a.width !== b.width || a.conversationId !== b.conversationId) return false
+  if (a.viewportW !== b.viewportW || a.viewportH !== b.viewportH || a.zoom !== b.zoom) return false
   if (a.tabs.length !== b.tabs.length) return false
   return a.tabs.every((t, i) => {
     const o = b.tabs[i]

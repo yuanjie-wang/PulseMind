@@ -10,7 +10,8 @@
 // is zero bounds, never destruction — tabs and running agent tasks survive
 // panel switches (decision 2026-09-13: 折叠保留); `detach` is the destroy
 // path only. The chrome (tab strip + address bar) is renderer DOM; this side
-// only positions the native WebView below it, using the shared 16:9 layout.
+// only positions the native WebView below it, using the shared layout (16:9
+// legacy default; the chosen virtual viewport's aspect since 2026-11-28).
 //
 // ONE DOCK PER WINDOW (user ruling 2026-10-30: the popout window carries the
 // browser pane too). The exported `appViewDock` is a REGISTRY over per-window
@@ -24,7 +25,7 @@
 
 import { BrowserWindow, WebContentsView } from 'electron'
 import { TITLE_BAR_HEIGHT } from '../../shared/window-chrome'
-import { PANE_CHROME_HEIGHT, webviewBox, zoomForWidth, type PaneBox } from '../../shared/browser/pane'
+import { PANE_CHROME_HEIGHT, PANE_DEFAULT_VIEWPORT, paneZoomFor, webviewAspect, webviewBox, type PaneBox } from '../../shared/browser/pane'
 
 class AppViewDock {
   private window: BrowserWindow | null = null
@@ -32,6 +33,13 @@ class AppViewDock {
   private mounted = new Set<WebContentsView>()
   private attached: WebContentsView | null = null
   private width = 380
+  /** 页面的虚拟视口 + 缩放档（2026-11-28 窗口大小与缩放，全局设置经
+   *  BrowserService.setDisplay 下发）：视口决定显示框宽高比与自适应 zoom
+   *  的分母，档位为 null = 自适应。缺省 1280×720 / 自适应 = 旧几何逐字节
+   *  不变（720/1280 恰为下方 webviewBox 缺省的 16:9）。 */
+  private viewportW = PANE_DEFAULT_VIEWPORT.w
+  private viewportH = PANE_DEFAULT_VIEWPORT.h
+  private zoomOverride: number | null = null
   private visible = false
   /** Extra px the chrome's floating overlay (suggestion dropdown) needs —
    *  the webview shifts down while it is open (T3.5), because a
@@ -49,9 +57,13 @@ class AppViewDock {
   private bottomInset = 0
   // 浮窗让位（PLAN-layout-modes 十三期）：DOM 浮窗（侧边栏/工具面板的下拉
   // 菜单）画不过原生 view，浮窗打开期间把 view 的左/右缘临时内收让出浮窗。
-  // 裁剪不缩放——zoomForWidth 仍按 this.width 算，页面不 reflow。
+  // 裁剪不缩放——paneZoomFor 仍按 this.width 算，页面不 reflow。
   private leftOverlay = 0
   private rightOverlay = 0
+  /** 底部工具条预留（2026-11-28）：chrome 在 webview 区域下方常驻一行工具条，
+   *  WebContentsView 画在一切 DOM 之上——dock 从可用区底部扣掉它的实测高度
+   *  （渲染端 ResizeObserver 上报，展开自定义行时变高）。0 = 不预留。 */
+  private bottomReserve = 0
   /** layout() 最后一次真正写进 view 的矩形（窗口内容区坐标）。冻结帧抓图要
    *  按它铺回 DOM——折叠后 bounds 全零，抓图必须发生在折叠之前，且回的必须是
    *  同一个盒子；照公式再算一遍就多了一套几何。 */
@@ -114,6 +126,20 @@ class AppViewDock {
     this.layout()
   }
 
+  /** 窗口大小与缩放（2026-11-28）：全局显示设置落 dock——显示框比例随视口
+   *  变化（layout 里 webviewBox 的 aspect），页面 zoom 按 paneZoomFor 重盖。
+   *  任一变化即重排。 */
+  setDisplay(viewportW: number, viewportH: number, zoomOverride: number | null): void {
+    const w = Math.max(1, Math.round(viewportW))
+    const h = Math.max(1, Math.round(viewportH))
+    const z = zoomOverride != null && Number.isFinite(zoomOverride) ? zoomOverride : null
+    if (w === this.viewportW && h === this.viewportH && z === this.zoomOverride) return
+    this.viewportW = w
+    this.viewportH = h
+    this.zoomOverride = z
+    this.layout()
+  }
+
   setVisible(visible: boolean): void {
     if (visible === this.visible) return
     this.visible = visible
@@ -160,14 +186,23 @@ class AppViewDock {
     this.layout()
   }
 
-  /** Re-apply the pane-width zoom to `view` — the did-navigate hook. Chromium
+  /** 底部工具条预留（2026-11-28）：渲染端实测的 chrome 底部工具条高度，随
+   *  pane 状态推送更新（展开自定义行时变高）。任一变化即重排。 */
+  setBottomReserve(px: number): void {
+    const next = Math.max(0, Math.round(px))
+    if (next === this.bottomReserve) return
+    this.bottomReserve = next
+    this.layout()
+  }
+
+  /** Re-apply the pane zoom to `view` — the did-navigate hook. Chromium
    *  loads each navigation at the target host's OWN persisted zoom level, so
    *  without a re-stamp a new page renders at the previous host's scale (or
    *  1.0) until the next layout event. No-op unless the view is the visible
    *  one: hidden views are 0×0 and get stamped by layout() when shown. */
   restampZoom(view: WebContentsView): void {
     if (this.visible && this.attached === view && this.width > 0) {
-      view.webContents.setZoomFactor(zoomForWidth(this.width))
+      view.webContents.setZoomFactor(paneZoomFor(this.width, this.viewportW, this.zoomOverride))
     }
   }
 
@@ -178,8 +213,13 @@ class AppViewDock {
     if (showBox && this.attached) {
       const [w, h] = win.getContentSize()
       const paneTop = TITLE_BAR_HEIGHT + this.topInset
-      const paneHeight = Math.max(0, h - paneTop - this.bottomInset)
-      const box = webviewBox(this.width, paneTop, paneHeight, this.chromeBase + this.chromeOverlay)
+      // 底部工具条（2026-11-28）从可用区底部扣掉：chrome DOM 的工具条行画在
+      // 这段空间里，原生 view 不得压住它（它画在一切 DOM 之上）。
+      const paneHeight = Math.max(0, h - paneTop - this.bottomInset - this.bottomReserve)
+      // 显示框比例随虚拟视口（2026-11-28 窗口大小与缩放）：默认 1280×720 的
+      // aspect 恰为旧 16:9，缺省几何逐字节不变；竖版视口撑高后仍被可用高度
+      // 钳住、贴 chrome 顶（webviewBox 既有行为）。
+      const box = webviewBox(this.width, paneTop, paneHeight, this.chromeBase + this.chromeOverlay, webviewAspect(this.viewportW, this.viewportH))
       // webviewBox's x is pane-relative (inset past the DOM-drawn divider); the
       // pane spans the rightmost `width` px of the content area — pulled in by
       // rightInset for the immersive card (its border is absorbed by
@@ -193,9 +233,10 @@ class AppViewDock {
       }
       this.attached.setBounds(box)
       this.lastBox = box
-      // Pages lay out at the design width and scale down to fit the 16:9 box —
-      // the whole page stays visible (等比缩放) instead of cropping a 1:1 render.
-      this.attached.webContents.setZoomFactor(zoomForWidth(this.width))
+      // Pages lay out at the virtual viewport width and scale to fit — 自适应
+      // 缩放整页宽度可见（等比缩放）；固定档为绝对 zoom（100% = 页面按面板
+      // 实际宽度 1:1 渲染），横向溢出即真实浏览器的裁切语义。
+      this.attached.webContents.setZoomFactor(paneZoomFor(this.width, this.viewportW, this.zoomOverride))
     }
     // Everyone but the active view idles at 0×0; folded = active bounds zero.
     for (const view of this.mounted) {
@@ -274,6 +315,11 @@ class AppViewDockRegistry {
   /** 沉浸窗口的三向 inset（2026-10-31），按窗口路由。 */
   setInsets(win: BrowserWindow, top: number, right: number, bottom: number): void {
     this.dockFor(win).setInsets(top, right, bottom)
+  }
+
+  /** 底部工具条预留（2026-11-28），按窗口路由。 */
+  setBottomReserve(win: BrowserWindow, px: number): void {
+    this.dockFor(win).setBottomReserve(px)
   }
 
   /** 该窗口此刻可见的 view 盒子（冻结帧抓图用）；没有 dock/没在显示时 null。 */

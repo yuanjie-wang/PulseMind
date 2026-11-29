@@ -13,6 +13,8 @@ export function registerBrowserHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.BROWSER_RUN_CODE, (_event, payload: BrowserRunPayload) => browserService.handleRunCode(payload))
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_STATE, (event, state) => browserService.handlePaneState(state, event.sender))
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_WIDTH, (event, width: number) => browserService.handlePaneWidth(width, event.sender))
+  // 窗口大小与缩放（2026-11-28）：全局显示设置，不需要 sender 窗口。
+  ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_DISPLAY, (_event, display) => browserService.handlePaneDisplay(display))
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_ACTION, (event, action) => browserService.handlePaneAction(action, event.sender))
   // 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，渲染端先来要一帧当底图。
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_FREEZE, (event) => browserService.captureFreezeFrame(event.sender))

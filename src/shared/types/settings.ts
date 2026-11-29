@@ -183,6 +183,13 @@ export interface AppSettings {
     timeoutMs?: number
     /** In-app pane width in px (A-M5) — remembered globally across sessions. */
     paneWidth?: number
+    /** 面板页面的虚拟视口（2026-11-28，窗口大小与缩放）：页面按多大窗口
+     *  渲染 + 显示框宽高比随之变化。absent = 1280×720（旧几何逐字节一致）。 */
+    paneViewportW?: number
+    paneViewportH?: number
+    /** 面板页面的缩放档：null/absent = 自适应（按面板宽 fit 视口宽）；
+     *  number = 绝对 zoom（1 = 页面按面板实际宽度 1:1 渲染）。 */
+    paneZoom?: number | null
   }
   /** Rebound app-level shortcuts: action id → Electron accelerator. Only the
    *  overrides live here; defaults come from shared/shortcuts.ts, and both

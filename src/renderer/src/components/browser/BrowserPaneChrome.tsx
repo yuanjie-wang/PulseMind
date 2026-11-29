@@ -1,12 +1,15 @@
 // ── Browser pane chrome (A-M5; PLAN-workbench W1) ──
-// The in-app browser's user-facing controls: tab strip and address bar with
-// back/forward/reload + open-external. The actual page is the native
+// The in-app browser's user-facing controls: tab strip, address bar with
+// back/forward/reload + open-external, and the bottom toolbar (终端类型 +
+// 缩放档, 2026-11-28). The actual page is the native
 // WebContentsView positioned by the main-process dock BELOW this chrome —
 // heights must stay in sync via PANE_CHROME_HEIGHT (which includes the
-// workbench's own tool-tab strip). Positioning and the width drag handle
-// belong to WorkbenchPane; this component fills its parent. The tab strip's two
-// edges fade while a tab sits beyond them — the same affordance the file tab
-// strip carries (common/StripEdgeFades, 2026-10-30 用户裁定).
+// workbench's own tool-tab strip) and the toolbar's measured height (the dock
+// reserves it at the bottom — a WebContentsView paints above all DOM).
+// Positioning and the width drag handle belong to WorkbenchPane; this
+// component fills its parent. The tab strip's two edges fade while a tab sits
+// beyond them — the same affordance the file tab strip carries
+// (common/StripEdgeFades, 2026-10-30 用户裁定).
 //
 // The far-left ▾ quick-switcher (2026-11-01, 用户裁定「页面页签交互与文件页签
 // 一致」) mirrors WorkspaceTabStrip's: one dropdown listing every open tab,
@@ -18,19 +21,27 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowRight, RotateCw, ExternalLink, Globe, Plus, X, Clock, Trash2, Star, StarOff, ChevronDown } from 'lucide-react'
+import { ArrowLeft, ArrowRight, RotateCw, ExternalLink, Globe, Plus, X, Clock, Trash2, Star, StarOff, ChevronDown, Check } from 'lucide-react'
 import { StripEdgeFades, useStripFades } from '../common/StripEdgeFades'
 import {
+  PANE_DEFAULT_VIEWPORT,
+  PANE_DEVICE_PRESETS,
+  PANE_TOOLBAR_HEIGHT,
+  PANE_VIEWPORT_MAX,
+  PANE_VIEWPORT_MIN,
+  PANE_ZOOM_PRESETS,
   hostLabel,
   isFreshTabUrl,
   mergeSuggestions,
   normalizeAddressBarInput,
   normalizeFavoriteUrl,
+  paneDeviceOf,
   rankHistorySuggestions,
   type BrowserPaneAction,
   type BrowserPaneUpdate,
   type HistorySuggestionRow,
   type MergedSuggestion,
+  type PaneDeviceType,
 } from '../../../../shared/browser/pane'
 import { useBrowserPaneStore } from '../../stores/browserPaneStore'
 
@@ -50,6 +61,28 @@ const ICON_BUTTON: React.CSSProperties = {
   flexShrink: 0,
   cursor: 'pointer',
 }
+
+/** 设备档的中文标签（工具条触发钮与菜单行共用）。 */
+const DEVICE_LABELS: Record<PaneDeviceType, string> = { phone: '手机', tablet: '平板', desktop: '桌面', slide: '幻灯片' }
+
+/** 工具条下拉菜单（body portal，fixed 定位）的固定宽度。 */
+const PANE_TOOLBAR_MENU_WIDTH = 200
+
+/** 宽/高输入框样式：常态透明无边（ZCode 同款的极简数值框），非法红框示警。 */
+const dimInputStyle = (invalid: boolean): React.CSSProperties => ({
+  width: 52,
+  height: 24,
+  fontSize: 11,
+  textAlign: 'center',
+  padding: '0 4px',
+  borderRadius: 6,
+  border: invalid ? '1px solid var(--pm-danger, #e5484d)' : '1px solid transparent',
+  outline: 'none',
+  color: 'var(--pm-text-strong)',
+  background: 'transparent',
+  flexShrink: 0,
+  boxSizing: 'border-box',
+})
 
 export function BrowserPaneChrome({ pane, onAction }: Props) {
   const active = pane.tabs.find((t) => t.active) ?? null
@@ -305,6 +338,119 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     }
   }, [menuVisible])
 
+  // ── 窗口大小与缩放（2026-11-28 二刀：底部工具条，参考 ZCode 同款形态）──
+  // 面板底部居中的单行常驻工具条：终端类型下拉（手机/平板/桌面/幻灯片）+
+  // 宽×高输入框（自定义尺寸，恒可见——ZCode 同款：custom 只是「无预设命中」
+  // 的显示态）+ 缩放下拉（自适应 + 固定档）。当前值读 pane 回显（main 是
+  // 事实源）。工具条固定高度（PANE_TOOLBAR_HEIGHT）由 dock 从可用区底部预留；
+  // 下拉菜单**向上**打开、盖进 webview 区域——打开期间的实测高度经 store
+  // 随同一字段追加（关闭归零）。WebContentsView 画在一切 DOM 之上，不预留
+  // 就会被盖住。
+  const curViewportW = pane.viewportW ?? PANE_DEFAULT_VIEWPORT.w
+  const curViewportH = pane.viewportH ?? PANE_DEFAULT_VIEWPORT.h
+  const curZoom = pane.zoom ?? null
+  const pushDisplay = (patch: { viewportW?: number; viewportH?: number; zoom?: number | null }) => {
+    window.electronAPI.browserPaneSetDisplay(patch).catch(() => {
+      /* display 写失败不阻塞——控件亮态等下一次回显即可 */
+    })
+  }
+  const activeDevice = paneDeviceOf(curViewportW, curViewportH)
+  // 宽/高输入框（ZCode 同款契约）：本地草稿按回显 key 失效——回显一变（应用
+  // 成功或别处改了）草稿自动失效，输入框回到权威值。Enter/失焦应用该字段，
+  // Esc 还原；非整数或越 [PANE_VIEWPORT_MIN, MAX] = 红框示警且不应用（主进程
+  // 的 validViewportDim 用同一区间兜底）。
+  const [dimDraft, setDimDraft] = useState<{ key: string; w: string; h: string } | null>(null)
+  const dimKey = `${curViewportW}×${curViewportH}`
+  const dimWShown = dimDraft && dimDraft.key === dimKey ? dimDraft.w : String(curViewportW)
+  const dimHShown = dimDraft && dimDraft.key === dimKey ? dimDraft.h : String(curViewportH)
+  const dimInvalid = (v: string): boolean => {
+    if (v.trim() === '') return false
+    const n = Number(v)
+    return !Number.isInteger(n) || n < PANE_VIEWPORT_MIN || n > PANE_VIEWPORT_MAX
+  }
+  const applyDim = (field: 'w' | 'h') => {
+    if (!dimDraft || dimDraft.key !== dimKey) return
+    const raw = (field === 'w' ? dimDraft.w : dimDraft.h).trim()
+    if (!raw || dimInvalid(raw)) return
+    const v = Number(raw)
+    const cur = field === 'w' ? curViewportW : curViewportH
+    setDimDraft(null)
+    if (v === cur) return
+    pushDisplay(field === 'w' ? { viewportW: v } : { viewportH: v })
+  }
+  // 工具条下拉（预设 / 缩放）：同时只开一个。portaled 到 body（fixed 定位，
+  // ▾ 页签菜单同款），锚在触发钮**上方**——它的高度走**预留**通道而不是
+  // overlay 通道（overlay 是「webview 往下挪」，底部菜单要的是「底部再多留
+  // 一段」）。位置在开合那一拍取触发钮矩形，resize 即关（页签菜单同款）。
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false)
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
+  const deviceBtnRef = useRef<HTMLButtonElement | null>(null)
+  const zoomBtnRef = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [menuPos, setMenuPos] = useState({ left: 0, bottom: 0 })
+  const openMenu = (which: 'device' | 'zoom') => {
+    const r = (which === 'device' ? deviceBtnRef : zoomBtnRef).current?.getBoundingClientRect()
+    const maxLeft = typeof window !== 'undefined' ? window.innerWidth - PANE_TOOLBAR_MENU_WIDTH - 4 : 0
+    setMenuPos({ left: Math.max(0, Math.min(r?.left ?? 0, maxLeft)), bottom: r ? window.innerHeight - r.top + 4 : 0 })
+    setDeviceMenuOpen(which === 'device')
+    setZoomMenuOpen(which === 'zoom')
+  }
+  const closeMenus = () => {
+    setDeviceMenuOpen(false)
+    setZoomMenuOpen(false)
+  }
+  const toolbarMenuVisible = deviceMenuOpen || zoomMenuOpen
+  // 菜单打开 → 实测高度进 store（binding 随 pane 状态推给 dock 追加预留）；
+  // 两菜单全关 → 归零。offsetHeight 随菜单内容（行数固定，防御性观测）。
+  useEffect(() => {
+    const el = toolbarMenuVisible ? menuRef.current : null
+    if (!el) {
+      useBrowserPaneStore.getState().setPaneToolbarMenuHeight(0)
+      return
+    }
+    const report = () => useBrowserPaneStore.getState().setPaneToolbarMenuHeight(el.offsetHeight)
+    report()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [toolbarMenuVisible])
+  // 点外 / Esc / resize 关（tabMenu 同款）。
+  useEffect(() => {
+    if (!toolbarMenuVisible) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (deviceBtnRef.current?.contains(target) || zoomBtnRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      closeMenus()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenus()
+    }
+    const onResize = () => closeMenus()
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [toolbarMenuVisible])
+  // 单行工具条的滚轮横滑 + 两缘渐隐（页签条同款；窄面板放不下时横向滚动）。
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const rowFades = useStripFades(rowRef, `${activeDevice}:${String(curZoom)}`)
+  useEffect(() => {
+    const el = rowRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0 || el.scrollWidth <= el.clientWidth) return
+      e.preventDefault()
+      el.scrollLeft += e.deltaY
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
   // Report the open surface's actual height so the dock can make room for it.
   // ONE channel for BOTH floating surfaces (the dock holds a single shift
   // number; two writers would clobber each other whenever one closed after
@@ -392,7 +538,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       }}
     >
       {/* 滚动条隐藏写不了内联伪元素——组件自带一小段 style（Composer 先例）。 */}
-      <style>{`.pm-pane-tabstrip { scrollbar-width: none; } .pm-pane-tabstrip::-webkit-scrollbar { display: none; } .pm-pane-empty-item:hover { background: var(--pm-separator-faint); } .pm-pane-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-pane-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-tab-item:hover { background: var(--pm-tile-soft); }`}</style>
+      <style>{`.pm-pane-tabstrip { scrollbar-width: none; } .pm-pane-tabstrip::-webkit-scrollbar { display: none; } .pm-pane-toolbar-row { scrollbar-width: none; } .pm-pane-toolbar-row::-webkit-scrollbar { display: none; } .pm-pane-empty-item:hover { background: var(--pm-separator-faint); } .pm-pane-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-pane-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-tab-item:hover { background: var(--pm-tile-soft); } .pm-pane-toolbar-btn { height: 24px; padding: 0 8px; border: none; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; background: transparent; color: var(--pm-text-secondary); font-size: 11px; cursor: pointer; flex: none; white-space: nowrap; } .pm-pane-toolbar-btn:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-menu-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; } .pm-pane-menu-item:hover { background: var(--pm-tile-soft); }`}</style>
       {/* Tab strip (32px) */}
       <div
         style={{
@@ -800,6 +946,105 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           </div>
         ) : null}
       </div>
+
+      {/* 底部工具条（2026-11-28 二刀，参考 ZCode 同款形态）：终端类型下拉 +
+          宽×高输入框 + 缩放下拉，单行常驻居中。原生 view 画在一切 DOM 之上，
+          固定高度（PANE_TOOLBAR_HEIGHT）由 dock 从可用区底部预留；窄面板放不
+          下时横向滚动（页签条同款：滚轮横滑 + 两缘渐隐），放得下时 margin
+          auto 居中。下拉菜单 portaled 到 body（见文件尾），向上打开。 */}
+      <div
+        data-pm-pane-toolbar
+        style={{
+          flexShrink: 0,
+          height: PANE_TOOLBAR_HEIGHT,
+          boxSizing: 'border-box',
+          borderTop: '1px solid var(--pm-separator-faint)',
+          background: 'var(--pm-bg)',
+          display: 'flex',
+        }}
+      >
+        <div
+          ref={rowRef}
+          className="pm-pane-toolbar-row"
+          style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', overflowX: 'auto', overflowY: 'hidden' }}
+        >
+          <div style={{ margin: '0 auto', display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, padding: '0 8px' }}>
+            {/* 设备预设：触发钮显示当前命中档（无命中 = 自定义）；菜单向上开。 */}
+            <button
+              ref={deviceBtnRef}
+              type="button"
+              className="pm-pane-toolbar-btn"
+              data-pm-device-trigger
+              title="设备预设"
+              onClick={() => (deviceMenuOpen ? closeMenus() : openMenu('device'))}
+            >
+              <span>{activeDevice === 'custom' ? '自定义' : DEVICE_LABELS[activeDevice]}</span>
+              <ChevronDown size={11} />
+            </button>
+            {/* 宽 × 高（自定义尺寸恒可见；Enter/失焦应用、Esc 还原、非法红框）。 */}
+            <input
+              data-pm-custom-w
+              aria-label="浏览器视口宽度"
+              title="浏览器视口宽度"
+              value={dimWShown}
+              inputMode="numeric"
+              spellCheck={false}
+              onChange={(e) => setDimDraft({ key: dimKey, w: e.target.value.replace(/[^\d]/g, ''), h: dimHShown })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  applyDim('w')
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setDimDraft(null)
+                  e.currentTarget.blur()
+                }
+              }}
+              onBlur={() => applyDim('w')}
+              style={dimInputStyle(dimInvalid(dimWShown))}
+            />
+            <span aria-hidden="true" style={{ fontSize: 11, color: 'var(--pm-text-muted)', flexShrink: 0 }}>
+              ×
+            </span>
+            <input
+              data-pm-custom-h
+              aria-label="浏览器视口高度"
+              title="浏览器视口高度"
+              value={dimHShown}
+              inputMode="numeric"
+              spellCheck={false}
+              onChange={(e) => setDimDraft({ key: dimKey, w: dimWShown, h: e.target.value.replace(/[^\d]/g, '') })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  applyDim('h')
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setDimDraft(null)
+                  e.currentTarget.blur()
+                }
+              }}
+              onBlur={() => applyDim('h')}
+              style={dimInputStyle(dimInvalid(dimHShown))}
+            />
+            {/* 缩放：触发钮显示当前档（自适应 / 百分比）；菜单向上开。 */}
+            <button
+              ref={zoomBtnRef}
+              type="button"
+              className="pm-pane-toolbar-btn"
+              data-pm-zoom-trigger
+              title="缩放比例"
+              onClick={() => (zoomMenuOpen ? closeMenus() : openMenu('zoom'))}
+            >
+              <span>{curZoom === null ? '自适应' : `${Math.round(curZoom * 100)}%`}</span>
+              <ChevronDown size={11} />
+            </button>
+          </div>
+          <StripEdgeFades fades={rowFades} />
+        </div>
+      </div>
       {/* ▾ quick-switcher menu — portaled to body: the strip row clips
           overflow, and a fixed-positioned portal is immune to that and to any
           ancestor containing block. Its open height rides the unified overlay
@@ -876,6 +1121,115 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                 </div>
               )
             })}
+          </div>,
+          document.body,
+        )}
+      {/* 底部工具条的下拉菜单（设备预设 / 缩放，同时只开一个）——portaled 到
+          body：原生 view 画在一切 DOM 之上，菜单向上打开盖进 webview 区域，
+          其实测高度走**预留**通道（store.paneToolbarMenuHeight → binding →
+          dock），关掉即归零。位置在开合那一拍取触发钮矩形（tabMenu 同款），
+          resize 即关。 */}
+      {toolbarMenuVisible &&
+        createPortal(
+          <div
+            ref={menuRef}
+            data-pm-pane-toolbar-menu
+            style={{
+              position: 'fixed',
+              left: menuPos.left,
+              bottom: menuPos.bottom,
+              width: PANE_TOOLBAR_MENU_WIDTH,
+              padding: 4,
+              background: 'var(--pm-elevated)',
+              border: '1px solid var(--pm-pop-border)',
+              borderRadius: 10,
+              boxShadow: 'var(--pm-shadow-dropdown)',
+              zIndex: 1000,
+            }}
+          >
+            {deviceMenuOpen ? (
+              PANE_DEVICE_PRESETS.map((p) => {
+                const on = activeDevice === p.type
+                return (
+                  <div
+                    key={p.type}
+                    data-pm-device={p.type}
+                    className="pm-pane-menu-item"
+                    onClick={() => {
+                      closeMenus()
+                      pushDisplay({ viewportW: p.w, viewportH: p.h })
+                    }}
+                  >
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 12,
+                        fontWeight: on ? 600 : 400,
+                        color: on ? 'var(--pm-text-strong)' : 'var(--pm-text-secondary)',
+                      }}
+                    >
+                      {DEVICE_LABELS[p.type]}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                      {p.w}×{p.h}
+                    </span>
+                    {on && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                  </div>
+                )
+              })
+            ) : (
+              <>
+                <div
+                  data-pm-zoom="fit"
+                  className="pm-pane-menu-item"
+                  onClick={() => {
+                    closeMenus()
+                    pushDisplay({ zoom: null })
+                  }}
+                >
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 12,
+                      fontWeight: curZoom === null ? 600 : 400,
+                      color: curZoom === null ? 'var(--pm-text-strong)' : 'var(--pm-text-secondary)',
+                    }}
+                  >
+                    自适应
+                  </span>
+                  {curZoom === null && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                </div>
+                {PANE_ZOOM_PRESETS.map((z) => {
+                  const on = curZoom === z
+                  return (
+                    <div
+                      key={z}
+                      data-pm-zoom={z}
+                      className="pm-pane-menu-item"
+                      onClick={() => {
+                        closeMenus()
+                        pushDisplay({ zoom: z })
+                      }}
+                    >
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 12,
+                          fontWeight: on ? 600 : 400,
+                          color: on ? 'var(--pm-text-strong)' : 'var(--pm-text-secondary)',
+                        }}
+                      >
+                        {Math.round(z * 100)}%
+                      </span>
+                      {on && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                    </div>
+                  )
+                })}
+              </>
+            )}
           </div>,
           document.body,
         )}
