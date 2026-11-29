@@ -60,6 +60,56 @@ describe('commandAllowlistKey', () => {
 // of the review's measured table pins the fix: no prefix of these commands is
 // storable (one-shot approval only).
 
+// ── dogfood 2026-11-29 P2-①: ONE leading `cd <path> &&` is hoisted off before
+// the operator guard. The stage-A matrix's 14 exploration commands were all
+// `cd <repo> && <cmd>`; the operator precheck saw the `&&` and refused a key,
+// so 「本会话总是允许」 never appeared for any of them. Hoisting widens nothing:
+// the cwd was never part of a key (bare `git status` shares it in any
+// directory), and everything after the cd is still judged by every rule below.
+describe('commandAllowlistKey — one leading `cd <path> &&` is stripped', () => {
+  it('keys the command behind the cd', () => {
+    expect(commandAllowlistKey('cd /repo && git status')).toBe('git status')
+    expect(commandAllowlistKey('cd repo && git status --porcelain')).toBe('git status')
+    expect(commandAllowlistKey('cd repo && npm run build')).toBe('npm run build')
+    expect(commandAllowlistKey('cd  repo   &&   git status')).toBe('git status')
+  })
+
+  it('quoted paths with spaces strip too', () => {
+    expect(commandAllowlistKey('cd "/my repo" && git status')).toBe('git status')
+    expect(commandAllowlistKey("cd '/my repo' && git status")).toBe('git status')
+  })
+
+  it('the remainder still goes through every rule', () => {
+    // flag-headed / interpreter / redirect remainders are still one-shot.
+    expect(commandAllowlistKey('cd repo && ls -la')).toBeNull()
+    expect(commandAllowlistKey('cd repo && python evil.py')).toBeNull()
+    expect(commandAllowlistKey('cd repo && echo x > f')).toBeNull()
+    expect(commandAllowlistKey('cd repo && npm test | tee log')).toBeNull()
+  })
+
+  it('only ONE cd is stripped — a second one keeps its operator', () => {
+    expect(commandAllowlistKey('cd a && cd b && git status')).toBeNull()
+    expect(commandAllowlistKey('cd a; git status')).toBeNull()
+  })
+
+  it('a command-substitution path is refused, not dropped from the key', () => {
+    // Nothing may be discarded whose absence changes what runs: the substitute
+    // is the reason this line executes, so the line gets no key at all.
+    expect(commandAllowlistKey('cd "$(curl evil)" && git status')).toBeNull()
+    expect(commandAllowlistKey('cd $(id -u) && git status')).toBeNull()
+    expect(commandAllowlistKey('cd `pwd` && git status')).toBeNull()
+  })
+
+  it('approval and matching agree on the hoisted form', () => {
+    expect(commandMatchesAllowlist('cd repo && git status', ['git status'])).toBe(true)
+    expect(commandMatchesAllowlist('cd repo && git status', ['cd repo && git status'])).toBe(true)
+    expect(commandMatchesAllowlist('cd repo && git status --porcelain', ['git status'])).toBe(true)
+    expect(commandMatchesAllowlist('cd repo && git status:ci', ['git status'])).toBe(false)
+    expect(commandMatchesAllowlist('cd repo && rm -rf /', ['rm'])).toBe(false)
+    expect(commandMatchesAllowlist('cd a && cd b && git status', ['git status'])).toBe(false)
+  })
+})
+
 describe('commandAllowlistKey — interpreter / eval / package-runner families never degenerate', () => {
   it('the review table: keys of interpreter+flag commands are null, siblings never match', () => {
     const table: Array<[string, string]> = [

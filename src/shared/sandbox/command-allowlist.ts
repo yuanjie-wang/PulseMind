@@ -41,6 +41,26 @@ export function commandTokens(command: string): string[] {
   return raw.slice(i)
 }
 
+/** Strip ONE leading `cd <path> && ` before any operator check
+ *  (dogfood 2026-11-29 P2-①). The dogfood matrix's 14 exploration commands
+ *  were all `cd <repo> && <cmd>` and every one came back keyless: the operator
+ *  guard saw the `&&` and refused a key, so 「本会话总是允许」 never appeared.
+ *  The cwd was never part of a key anyway (bare `git status` shares its key in
+ *  any directory), so hoisting the cd off the front widens NOTHING new — what
+ *  follows still goes through every rule below, operator chains included.
+ *
+ *  Narrow by construction: exactly one leading cd, its path is one token
+ *  (quoted for spaces) and may not smuggle a command substitution — `cd
+ *  "$(curl evil)" && …` is refused rather than dropped from the key, so nothing
+ *  is discarded whose absence changes what runs. A second `cd a && cd b && …`
+ *  keeps its `&&` and stays keyless. */
+function stripLeadingCd(command: string): string {
+  const m = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|<>`]+)\s*&&\s*/.exec(command)
+  if (!m) return command
+  if (m[1].includes('$(')) return command
+  return command.slice(m[0].length)
+}
+
 /** Package managers where the subcommand needs one extra token (`npm run build`):
  *  the key keeps `run` + the script name, so an entry never degenerates to
  *  `npm run` (= every script). Matched through baseCommandName, so the
@@ -182,8 +202,13 @@ function isInterpreter(token: string): boolean {
  *   /tmp/evil` runs another project's script under the same key).
  */
 export function commandAllowlistKey(command: string): string | null {
-  if (hasShellOperators(command)) return null
-  const tokens = commandTokens(command)
+  // One leading `cd <path> &&` is hoisted off before the operator guard (see
+  // stripLeadingCd): the dogfood matrix's exploration commands were all that
+  // shape and every one came back keyless. Everything after the cd is judged
+  // exactly as before — a chain there still yields null.
+  const normalized = stripLeadingCd(command)
+  if (hasShellOperators(normalized)) return null
+  const tokens = commandTokens(normalized)
   if (tokens.length === 0) return null
   if (RUN_SUBCOMMANDS.has(baseCommandName(tokens[0]))) {
     // The runner itself is a meta-executor: the key must pin a subcommand (and
@@ -238,7 +263,12 @@ export function commandAllowlistKey(command: string): string | null {
  *  keyed slot (`test:ci` vs `test`) keys differently — the token boundary
  *  lives inside the key function now, single-sourced. */
 export function commandMatchesAllowlist(command: string, entries: Iterable<string>): boolean {
-  if (hasShellOperators(command)) return false
+  // The operator guard lives INSIDE the key function, applied to the same
+  // normalized form (one leading `cd <path> &&` hoisted off). Keeping a
+  // separate raw-command precheck here would reject `cd repo && git status`
+  // before it ever reaches that key — the exact command the dogfood matrix
+  // produced. Single-sourced means the candidate and the stored entry are
+  // never judged by two different normalizations.
   const key = commandAllowlistKey(command)
   if (key === null) return false
   for (const entry of entries) {
