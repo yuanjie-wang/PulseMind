@@ -202,8 +202,8 @@ export const mainHost: PulseHost = {
   ocrImage: (filePath, opts) => fileOps.svcOcrImage(filePath, opts),
   copyFileToTmp: (sourcePath) => fileOps.svcCopyFileToTmp(sourcePath),
   saveBase64Image: (data) => fileOps.svcSaveBase64Image(data),
-
   prepareImageForModel: (sourcePath) => fileOps.svcPrepareImageForModel(sourcePath),
+
   // ── Git ──
   gitInvoke: (action) => invokeGitAction(action),
 
