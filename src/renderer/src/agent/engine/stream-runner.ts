@@ -478,7 +478,7 @@ export class StreamRunner {
         }
         // Re-aim THIS session's automatic chain at the provider's real window
         // (0.4.2 「压缩机制不触发」排查): the epoch trigger and target derive
-        // from effectiveInputWindow(opts.contextLength, opts.maxTokens) and the
+        // from fitLineOf(opts.contextLength, opts.maxTokens) and the
         // ring and gauge display opts.contextLength — a stale or unset profile
         // number larger than the real window parks every trigger past it, so
         // nothing ever fires proactively and each growth cycle costs one 400 +

@@ -12,7 +12,10 @@
  *
  * 用法：
  *   node scripts/probe-compaction-replay.mjs [--conv conv_xxx] [--json]
- *   node scripts/probe-compaction-replay.mjs --replay 40 [--verbose]
+ *   node scripts/probe-compaction-replay.mjs --replay 40 [--verbose] [--budget Y] [--max-tokens N]
+ *     --budget 是上下文窗 y（缺省 117_232）；--max-tokens 是模型输出上限，缺省按
+ *     产品默认 16384 —— 触发线 T = y − floor(N×1.5) − 5000，深潜目标 T − Δ
+ *     （PLAN-compaction-fit-line D1/D6：增长样本只定 Δ，不再定 T）。
  *   node scripts/probe-compaction-replay.mjs --calibration-audit [--conv conv_xxx] [--replay 40]
  *   node scripts/probe-compaction-replay.mjs --resume-audit     [--conv conv_xxx] [--replay 40]
  *   node scripts/probe-compaction-replay.mjs --resume-bytes --request <dump.request.txt> [--cutoff-rowid N] [--fixed N]
@@ -176,6 +179,10 @@ const FIXED_AT = args.indexOf('--fixed')
 const FIXED = FIXED_AT >= 0 ? Number(args[FIXED_AT + 1]) : 18_176
 const BUDGET_AT = args.indexOf('--budget')
 const BUDGET = BUDGET_AT >= 0 ? Number(args[BUDGET_AT + 1]) : 117_232
+/** 输出上限，参与触发线：T = y − floor(N×1.5) − 5K。缺省不传 —— `fitLineOf()`
+ *  自己回落到产品默认（DEFAULT_OUTPUT_RESERVE = 16384），探针不另立字面量。 */
+const MAXTOKENS_AT = args.indexOf('--max-tokens')
+const MAX_TOKENS = MAXTOKENS_AT >= 0 ? Number(args[MAXTOKENS_AT + 1]) : undefined
 /** The measured system+tools floor: `cached_tokens` never drops below this in
  *  the real session (the prefix cache covers system+tools even when the whole
  *  message region is rewritten). Measured: the modal value of the session's
@@ -339,18 +346,32 @@ function cachedOf(prev, cur, m) {
   return acc
 }
 
+/** 现役的线系统（PLAN-compaction-fit-line D1/D6）：唯一的绝对触发线
+ *  `T = fitLineOf(y, maxTokens)`，深潜目标 `T − Δ`（Δ 由 `depthFor` 从增长样本
+ *  环里定，冷启动 = 12% y）。退役的 `epochLines()` 还暴露过 `growth`，新系统里
+ *  样本只喂 Δ，没有对应的线值 —— 探针改报 `overshoot`（实际越线多少），它正是
+ *  升格门 `overshoot > EPOCH_DEEP_BAR` 的输入，比 growth 更贴切。 */
+function fitLines(comp, budget) {
+  const trigger = R.fitLineOf(budget, MAX_TOKENS)
+  const depth = comp.depthFor(budget)
+  return { trigger, depth, target: Math.max(0, trigger - depth) }
+}
+
 /** One request through the shipped epoch chain. `live` is this request's
  *  history; the compactor's getMessages() closure must already point at it. */
 async function passEpoch(compactor, live, fixed, budget) {
-  const lines = compactor.epochLines(budget)
+  const lines = fitLines(compactor, budget)
   const copy = compactor.assembleCopy()
   // Books this request's growth sample — on EVERY request, cut or not: the
-  // curve is what positions T and sizes Δ (same reader as the engine).
+  // curve is what sizes Δ (same reader as the engine).
   const price = compactor.priceRequest(copy, fixed)
   let final = copy
   let cut = null
   if (price > lines.trigger) {
-    cut = await compactor.directCut(lines.target, { overhead: fixed, copy })
+    // 两档落点是 D2/D3 的核心：`shallowTokens` = T 是「浅档承诺线」，
+    // 缺了它 directCut 会把每次切割都当单档（直潜 T − Δ），浅档/ride
+    // 语义整个消失 —— 探针看到的就不再是线上那条链。
+    cut = await compactor.directCut(lines.target, { overhead: fixed, copy, shallowTokens: lines.trigger })
     if (cut.cut) final = cut.messages
   }
   return {
@@ -363,8 +384,9 @@ async function passEpoch(compactor, live, fixed, budget) {
       T: lines.trigger,
       delta: lines.depth,
       target: lines.target,
-      growth: lines.growth,
+      overshoot: price - lines.trigger,
       cut: !!cut?.cut,
+      deep: !!(cut?.cut && cut.deep),
       strategies: cut?.strategies ?? [],
       dropped: cut?.droppedMessages ?? 0,
       priceAfter: cut?.cut ? cut.priceAfter : price,
@@ -773,7 +795,7 @@ async function resumeBytes() {
   const { comp, state } = newCompactor(counters, meta, landedSummary)
   state.live = live
   if (FRONTIER_ID) comp.seedHistorySummary(meta.history_summary ?? '', FRONTIER_ID)
-  const lines = comp.epochLines(BUDGET)
+  const lines = fitLines(comp, BUDGET)
   const copy = comp.assembleCopy()
   // Overhead: explicit flag > the event's own price > the module default. See
   // `overheadFromEvent` for why the event is the honest source — and for the
@@ -789,7 +811,10 @@ async function resumeBytes() {
   let final = copy
   let cut = null
   if (price > lines.trigger) {
-    cut = await comp.directCut(lines.target, { overhead: fixed, copy })
+    // Byte fidelity is the whole point of this arm: a live SHALLOW cut re-derived
+    // as deep would rewrite heads that never moved, and every downstream byte
+    // would mismatch for a reason that is the probe's, not the engine's.
+    cut = await comp.directCut(lines.target, { overhead: fixed, copy, shallowTokens: lines.trigger })
     if (cut.cut) final = cut.messages
   }
 
@@ -827,6 +852,7 @@ async function resumeBytes() {
     trigger: Math.round(lines.trigger),
     target: Math.round(lines.target),
     cut: !!cut?.cut,
+    deep: !!(cut?.cut && cut.deep),
     strategies: cut?.strategies ?? [],
     droppedMessages: copy.length - final.length,
     summaryCalls: counters.summaryCalls,
@@ -1015,7 +1041,7 @@ if (RESUME_BYTES) {
           `${t.strategies.length ? t.strategies.join('+') : '—'} · ${t.dropped} 条 · ${t.summaryChars} · ${t.replays}`,
       )
       console.log(
-        `        ↳ 增长 ${k(t.growth)} · ${x.cut ? `切后 ${k(t.priceAfter)}` : '未切'} · ` +
+        `        ↳ 越线 ${k(Math.max(0, t.overshoot))} · ${x.cut ? `切后 ${k(t.priceAfter)} · ${t.deep ? '深潜' : '浅档'}` : '未切'} · ` +
           `校准 ${x.cal.toFixed(2)}（raw ${k(x.raw)} / wire ${k(x.wire)}）· 提醒 ${t.reminder} · 副本 ${x.api} 条`,
       )
     }

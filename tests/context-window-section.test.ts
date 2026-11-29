@@ -157,9 +157,10 @@ describe('wiring 扫描：引擎传数、节在钟前、续跑指令契约不动
     // silently dropped the gauge when a literal sentinel rode user bytes).
     expect(src).toContain('stateBlockText.lastIndexOf(CONTEXT_GAUGE_SENTINEL)')
     // 2026-11-22：这份价格被提成 `requestPrice` —— 表盘与 max_tokens 的钳制必须
-    // 读同一份（否则「告诉模型多大」与「按多大窗口发出去」会各算一次）。取数位
-    // 不变：仍是 finalMessages + fixedOverhead 的校准 copy 价。
-    expect(src).toContain('const requestPrice = this.compactor.copyTokens(finalMessages, fixedOverhead)')
+    // 读同一份（否则「告诉模型多大」与「按多大窗口发出去」会各算一次）。
+    // 2026-11-28 M1：取数位换锚定价 priceFullCopy——报告段精确、后缀校准，
+    // 「告诉模型多大」与真实 wire 收敛到一条刻度。
+    expect(src).toContain('const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
     expect(src).toContain('buildContextWindowSection({ tokens: requestPrice, window: this.opts.contextLength || 128_000 })')
     // 负扫：锚点读数不得回到 gauge/事件的取数位（触发链里 contextTokensOf
     // 住在 compactor.contextTokens，那里才是它的家）。
@@ -167,16 +168,17 @@ describe('wiring 扫描：引擎传数、节在钟前、续跑指令契约不动
     expect(src).not.toContain('contextTokensOf(apiMessages')
   })
 
-  it('CompactionEvent 的 before/after 同一口径（校准 copy 价），锚点毒化不可回归', () => {
+  it('CompactionEvent 的 before/after 同一口径（锚定 copy 价），锚点毒化不可回归', () => {
     const src = read(ENGINE)
     const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
-    // 请求路径两处（refill_breaker + 主事件）与 prewarm 路径一处，before/after
-    // 全走校准后的 copy 内容价 + overhead。
-    expect(src.match(/tokensBefore: this\.compactor\.copyTokens\(apiMessages, fixedOverhead\)/g)?.length).toBe(2)
-    expect(src.match(/tokensAfter: this\.compactor\.copyTokens\(finalMessages, fixedOverhead\)/g)?.length).toBe(2)
+    // 请求路径两处（refill_breaker + 主事件）的 before/after 走锚定读数
+    // priceFullCopy：位置有效性（报告只在 epochBase.length 之上的活尾可锚）
+    // 结构性排除「用切前报告给切后副本定价」的毒化（conv_20261120152212）。
+    expect(src.match(/tokensBefore: this\.compactor\.priceFullCopy\(apiMessages, fixedOverhead\)/g)?.length).toBe(2)
+    expect(src.match(/tokensAfter: this\.compactor\.priceFullCopy\(finalMessages, fixedOverhead\)/g)?.length).toBe(2)
     // 2026-11-21 epoch：prewarm 的事件数字直接从 directCut 的 copy 与 priceAfter
     // 取（同一口径；original/final 两个中间量已随四门流水线退役）。
-    expect(compactor).toContain('const tokensBefore = this.copyTokens(copy, overhead)')
+    expect(compactor).toContain('const tokensBefore = this.priceFullCopy(copy, overhead)')
     expect(compactor).toContain('tokensAfter: result.priceAfter')
     // 事件取数位不得残留锚点读法。
     expect(src).not.toContain('contextTokensOf(apiMessages')
@@ -188,9 +190,10 @@ describe('wiring 扫描：引擎传数、节在钟前、续跑指令契约不动
     const src = read(ENGINE)
     const runner = read('src/renderer/src/agent/engine/stream-runner.ts')
     const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
-    // 构建时记下 RAW 价（校准分母），刻度发校准后价。
+    // 构建时记下 RAW 价（校准分母——标定比继续学 raw→wire、只乘锚后缀），
+    // 刻度发锚定价。
     expect(src).toContain('this.lastBuildCopyEstimate = copyTokensOf(finalMessages, fixedOverhead)')
-    expect(src).toContain('this.compactor.copyTokens(finalMessages, fixedOverhead)')
+    expect(src).toContain('this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
     // usage 落地即喂校准（stream-runner 主回合路径；旁路 one-shot 不经此）。
     expect(runner).toContain('this.engine.noteCopyCalibration(usage.inputTokens)')
     expect(src).toContain('const wanted = measuredTokens / raw')

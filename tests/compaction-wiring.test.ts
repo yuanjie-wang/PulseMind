@@ -96,14 +96,15 @@ describe('compaction P0 wiring: engine → protocol → mirror → UI', () => {
 
   it('the chat surface projects the ring after compaction and renders the chip', () => {
     expectLines(ring, /export function projectContextUsed\(/, 'ContextRing.tsx')
-    // 两个分母都到投影：contextLength 是环的显示分母（方案 A），inputBudget
-    // 是引擎压缩真正除以的输入侧窗口；后者缺位时投影回落到前者。
-    expectLines(ring, /export function estimateContextUsed\(messages: AgentMessage\[\], contextLength\?: number, inputBudget\?: number, epochTarget\?: number\)/, 'ContextRing.tsx')
-    expectLines(ring, /export function projectContextUsed\([^)]*inputBudget\?: number, epochTarget\?: number\)/, 'ContextRing.tsx')
-    expectLines(ring, /const projectionWindow = inputBudget \?\? contextLength/, 'ContextRing.tsx')
+    // 两个分母都到投影：contextLength 是环的显示分母（方案 A），fitLine 是
+    // 引擎的绝对压缩线 T（= y − ask − 5K，PLAN-compaction-fit-line 把旧的
+    // 比例 inputBudget 换成了这条线）；缺位时投影回落到显示分母。
+    expectLines(ring, /export function estimateContextUsed\(messages: AgentMessage\[\], contextLength\?: number, fitLine\?: number, epochTarget\?: number\)/, 'ContextRing.tsx')
+    expectLines(ring, /export function projectContextUsed\([^)]*fitLine\?: number, epochTarget\?: number\)/, 'ContextRing.tsx')
+    expectLines(ring, /const projectionWindow = fitLine \?\? contextLength/, 'ContextRing.tsx')
     expectLines(ring, /estimateAfterNanoTokens\(messages\.slice\(i \+ 1\), projectionWindow, t, epochTarget\)/, 'ContextRing.tsx')
-    expectLines(chatView, /projectContextUsed\(messages, lastCompaction, contextLength, inputBudget, epochTarget\)/, 'ChatView.tsx')
-    expectLines(chatView, /\[messages, lastCompaction, contextLength, inputBudget, epochTarget\]/, 'ChatView.tsx')
+    expectLines(chatView, /projectContextUsed\(messages, lastCompaction, contextLength, fitLine, epochTarget\)/, 'ChatView.tsx')
+    expectLines(chatView, /\[messages, lastCompaction, contextLength, fitLine, epochTarget\]/, 'ChatView.tsx')
     expectLines(app, /lastCompaction=\{lastCompaction\}/, 'App.tsx')
     expectLines(chatView, /lastCompaction=\{lastCompaction\}/, 'ChatView.tsx', 2) // welcome + main composers
     expectLines(inputArea, /lastCompaction\?: CompactionEvent \| null/, 'InputArea.tsx')
@@ -128,12 +129,21 @@ describe('compaction P0 wiring: engine → protocol → mirror → UI', () => {
     // The compactor owns the two P0 mechanisms themselves.
     expectLines(compactor, /export function collectUserReplays/, 'context-compactor.ts')
     expectLines(compactor, /USER_REPLAY_BUDGET_TOKENS = 10_000/, 'context-compactor.ts')
-    // 2026-11-21 epoch 重写：固定比例 0.75 退役 —— post-turn prewarm 不再读
-    // 「用到几成」这个猜测，而是直接预测下一次切割的落点（`epochLines` 的
-    // target）；手动压缩是唯一例外（0.60 常量，用户要求「压到位」）。
+    // 2026-11-21 epoch 重写 / 2026-11-28 fit-line 重写：固定比例 0.75 与
+    // `epochLines` 的两条线都退役 —— post-turn prewarm 不再自己算线，而是吃
+    // 引擎给的 `fitLine`（T）并下潜一个 `depthFor(y)`，两档落点由 compactor
+    // 的升格门决定；手动压缩仍是唯一例外（0.60 常量，用户要求「压到位」）。
     expect(compactor).not.toContain('POST_TURN_COMPACT_USED_RATIO')
-    expectLines(compactor, /const lines = this\.epochLines\(contextLength\)/, 'context-compactor.ts')
-    expectLines(compactor, /EPOCH_MANUAL_TARGET_RATIO = 0\.60/, 'context-compactor.ts')
+    // 只说「代码里没有」：注释特意点名退役的机制（告诉后人别长回来），不该被
+    // 当成回潮的证据。
+    const compactorCode = compactor
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^[ \t]*\/\/.*$/gm, '')
+    expect(compactorCode).not.toContain('epochLines')
+    expectLines(compactor, /const target = line != null\s*\n?\s*\? Math\.max\(0, line - this\.depthFor\(contextLength\)\)/, 'context-compactor.ts')
+    // 数值等价两种写法都收：prettier 会把 `0.60` 归一成 `0.6`，钉死字面量会让
+    // 任何一次格式化把这条用例打红，而意图只是「手动压缩落 60%」。
+    expectLines(compactor, /EPOCH_MANUAL_TARGET_RATIO = 0\.6(?:0)?\b/, 'context-compactor.ts')
     // prewarm 只在后台，两处纪律：tool 触发是恢复路径不给 hard；一律不记账
     // （账本是请求路径的，prewarm 不写它 —— 见 compaction-wire-gate 的钉子）。
     expectLines(compactor, /allowHard: source !== 'tool'/, 'context-compactor.ts')

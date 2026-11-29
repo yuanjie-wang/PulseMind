@@ -8,8 +8,14 @@
 //      的 11-18%。
 //   C. prewarm 的 droppedCount 同病：light-only 丢弃时返回 null，摘要预热失灵。
 //   D. 摘要增量扩展（branch 3）每个前沿推进都发一次 LLM 调用。
+//
+// 2026-11-28（PLAN-compaction-fit-line D12）：摘要准入换成**叙事门槛**——
+// `worthSummarizing` 只数 assistant 的 text 块（`narrativeCharsOf`，thinking /
+// tool_use / tool_result / 用户文本全记 0），阈值 4K 字符。纯工具马拉松因此
+// 拿不到摘要（体积便宜、散文才稀缺），所以 A/C 的夹具必须带真实散文：不带
+// 散文的形态由 A 组末尾的**阴性钉**覆盖（正是「不该发就不发」）。
 import { describe, expect, it, vi } from 'vitest'
-import { ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
+import { ContextCompactor, SUMMARY_NARRATIVE_MIN_CHARS } from '../src/renderer/src/agent/engine/context-compactor'
 import { estimateMessagesTokens } from '../src/renderer/src/agent/engine/context-estimate'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
@@ -18,17 +24,19 @@ let seq = 0
 
 const text = (t: string): ContentBlock => ({ type: 'text', text: t })
 
-/** 一轮完整工具循环：assistant(thinking + tool_use) → user(tool_result)。
+/** 一轮完整工具循环：assistant(text? + thinking + tool_use) → user(tool_result)。
  *  用 tier-2 的 read（nano 每 20 个才压一档）：马拉松里 light 之所以是主力
- *  丢弃层，靠的正是 tier-2 工具 + 思考块只增不减，nano 压不完。 */
-function cycle(i: number, resultChars: number): AgentMessage[] {
+ *  丢弃层，靠的正是 tier-2 工具 + 思考块只增不减，nano 压不完。
+ *  `proseChars > 0` 时挂一段 assistant 散文——D12 叙事门槛只认它。 */
+function cycle(i: number, resultChars: number, proseChars = 0): AgentMessage[] {
+  const blocks: ContentBlock[] = []
+  if (proseChars > 0) blocks.push(text(`第${i}轮小结：` + '述'.repeat(proseChars)))
+  blocks.push({ type: 'thinking', thinking: `第${i}轮推理。`.padEnd(3000, '思') })
+  blocks.push({ type: 'tool_use', id: `tu${i}`, name: 'read', input: { file_path: `f-${i}.txt` } })
   return [
     {
       id: `a${++seq}`, role: 'assistant', createdAt: AT,
-      contentBlocks: [
-        { type: 'thinking', thinking: `第${i}轮推理。`.padEnd(3000, '思') },
-        { type: 'tool_use', id: `tu${i}`, name: 'read', input: { file_path: `f-${i}.txt` } },
-      ] as ContentBlock[],
+      contentBlocks: blocks,
     },
     {
       id: `u${++seq}`, role: 'user', createdAt: AT,
@@ -46,10 +54,14 @@ function makeCompactor(messages: AgentMessage[], summary = '摘要内容') {
 }
 
 /** 80 轮 × 5K 中文结果 ≈ 40 万 token 的转写：200K 窗口下 light 是唯一实际
- *  丢弃层（hard 的 0.9 线在 light 收完后永远够不到）——马拉松的稳定形态。 */
-function makeCycles(n: number, resultChars: number): AgentMessage[] {
+ *  丢弃层（hard 的 0.9 线在 light 收完后永远够不到）——马拉松的稳定形态。
+ *  散文每 `proseEvery` 轮一段（实测 48 轮被丢时 4 段 × 1.5K = 6K > 4K 门槛），
+ *  保留「散文稀疏、体积靠工具堆」的真实比例，而不是每轮都写总结。 */
+function makeCycles(n: number, resultChars: number, proseEvery = 10, proseChars = 1_500): AgentMessage[] {
   const msgs: AgentMessage[] = [{ id: `u0`, role: 'user', createdAt: AT, contentBlocks: [text('初始任务')] }]
-  for (let i = 0; i < n; i++) msgs.push(...cycle(i, resultChars))
+  for (let i = 0; i < n; i++) {
+    msgs.push(...cycle(i, resultChars, i % proseEvery === 0 ? proseChars : 0))
+  }
   return msgs
 }
 
@@ -102,6 +114,25 @@ describe('injectHistorySummaryInto: the dropped region spans light AND hard', ()
       m.id === 'u-intent' &&
       (m.contentBlocks[0] as { text?: string }).text?.includes('xlsx 而不是 csv'))
     expect(replayed).toBeDefined()
+  })
+
+  it('a prose-free tool marathon does NOT buy a summary — the narrative gate holds', async () => {
+    // 阴性钉（D12）：体积便宜、散文稀缺——整段被丢区只有 thinking 与
+    // tool_result，`narrativeCharsOf` 读 0，远在 4K 门槛下。此时不发 LLM、
+    // 不盖戳、不改缓存，区域继续累积（自愈臂），下一刀再判。
+    const msgs = makeCycles(80, 5000, 10, 0)
+    const { compactor, runHistorySummary } = makeCompactor(msgs)
+    const nano = compactor.nanoCompact(msgs)
+    const light = compactor.lightCompact(nano, 200_000, 0)
+    const truncated = compactor.hardTruncate(light, 200_000, 0)
+    expect(nano.length - light.length).toBeGreaterThan(0) // 确实丢了东西…
+    expect(SUMMARY_NARRATIVE_MIN_CHARS).toBe(4_000)        // …门槛本身没被悄悄下调
+
+    const final = await compactor.injectHistorySummary(msgs, truncated)
+    expect(runHistorySummary).toHaveBeenCalledTimes(0)
+    expect(compactor.getHistorySummary()).toBeNull()
+    expect(final.some((m) =>
+      (m.contentBlocks[0] as { text?: string }).text?.includes('【历史对话摘要】'))).toBe(false)
   })
 })
 
@@ -184,8 +215,10 @@ describe('prewarm: light-only drops seed the summary too', () => {
   it('returns an event (and seeds the cache) when light dropped and hard hit its MIN_KEEP floor', async () => {
     // 8 cycles × 25K = 200K transcript; light drops 3 cycles (kept 10 messages
     // = MIN_KEEP) and forced hardTruncate can drop nothing further.
+    // 每轮 1.5K 散文：被丢的 4 个 assistant 轮 = 6K 散文，过 D12 的 4K 门槛
+    // （实测这是「light-only + summary 落地」的最小可证形态）。
     const msgs: AgentMessage[] = []
-    for (let i = 0; i < 8; i++) msgs.push(...cycle(i, 25_000))
+    for (let i = 0; i < 8; i++) msgs.push(...cycle(i, 25_000, 1_500))
     const { compactor, runHistorySummary } = makeCompactor(msgs)
 
     const event = await compactor.prewarm({ contextLength: 200_000, source: 'post-turn' })
@@ -200,9 +233,11 @@ describe('prewarm: light-only drops seed the summary too', () => {
 
 describe('history-summary cache: frontier accrual bounds the LLM call rate', () => {
   function textPair(i: number): AgentMessage[] {
+    // 每对 1.2K 散文：2 对 = 2.4K < 4K 门槛 < 4 对 = 4.8K——阶梯因此是
+    // 1/1/1/2（D12 的摊销口径；散文再厚就会提前一拍开门）。
     return [
       { id: `tu${i}`, role: 'user', createdAt: AT, contentBlocks: [text(`用户指令 MARKER-${i}。` + '言'.repeat(2400))] },
-      { id: `ta${i}`, role: 'assistant', createdAt: AT, contentBlocks: [text(`回复 MARKER-${i}。` + '述'.repeat(2400))] },
+      { id: `ta${i}`, role: 'assistant', createdAt: AT, contentBlocks: [text(`回复 MARKER-${i}。` + '述'.repeat(1200))] },
     ]
   }
   const build = (n: number): AgentMessage[] => Array.from({ length: n }, (_, i) => textPair(i)).flat()
@@ -231,9 +266,9 @@ describe('history-summary cache: frontier accrual bounds the LLM call rate', () 
     await compactor.injectHistorySummary(msgs, msgs.slice(15))
     expect(runHistorySummary).toHaveBeenCalledTimes(1)
 
-    // 4th: the accrued slice (msgs 10-17 = pairs 5-8, ~16K chars of region
-    // text) crosses the line → exactly ONE call covering the whole accrual,
-    // frontier re-keyed.
+    // 4th: the accrued slice (msgs 10-17 = pairs 5-8, 4.8K chars of assistant
+    // prose) crosses the narrative bar → exactly ONE call covering the whole
+    // accrual, frontier re-keyed.
     const fourth = await compactor.injectHistorySummary(msgs, msgs.slice(18))
     expect(runHistorySummary).toHaveBeenCalledTimes(2)
     const accrued = runHistorySummary.mock.calls[1][0] as string

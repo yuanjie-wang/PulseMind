@@ -8,7 +8,7 @@
 // 机制：historySummary.covered 不落库（context-compactor.ts:1022-1023），重启后
 // cacheCovered() 按 `region.findIndex(frontier)` 位置重建。DB 只存最新 frontier，
 // 而新窗口的 dropped region 是另一段消息 —— findIndex 落空 ⇒ slice(0,0) ⇒ 空集
-// ⇒ uncovered = 整个 region ⇒ 越过 12K 累积线 ⇒ 一次摘要（还可能触发 20K roll）。
+// ⇒ uncovered = 整个 region ⇒ 越过 D12 叙事门 ⇒ 一次摘要（还可能触发 20K roll）。
 // seedWarm()（探针里）把 frontier 重锚到本窗口 drop boundary 才补上这一半；
 // 生产侧没有对应处理。review_20261103.md:171 待核实 5 / D11「用一次全价换账本」。
 //
@@ -29,7 +29,14 @@ import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent
 
 const AT = '2026-11-22T00:00:00.000Z'
 const SEED_TEXT = '【历史对话摘要】上一会话已压缩区间的总结文本'
-/** 1_500 CJK chars ≈ 1_500 tokens；编号让摘要输入里的来源可辨认。 */
+/** 1_500 CJK chars ≈ 1_500 tokens；编号让摘要输入里的来源可辨认。
+ *
+ *  D12（2026-11-28）：passive 摘要过叙事门（SUMMARY_NARRATIVE_MIN_CHARS = 4000，
+ *  只数助手正文）。助手行若只写「已阅」，丢弃区的叙事字符恒为 2 —— 这几条用例
+ *  会静默变成空转（断言「有一次调用」在实现上永远不成立，但会被当成红线）。
+ *  TARGET=5000 下 60 条转写切到 MIN_KEEP 地板留 10 条 ⇒ 丢 25 对，助手正文
+ *  ~238 字/条 ⇒ ~6 000 字，过门有余；而 test 3 的中段前沿只留 12 对未覆盖
+ *  （~2 900 字）仍在门内，正是那条用例需要的形状。 */
 function pair(i: number, chars = 1_500): AgentMessage[] {
   return [
     {
@@ -38,7 +45,10 @@ function pair(i: number, chars = 1_500): AgentMessage[] {
     },
     {
       id: `a${i}`, role: 'assistant', createdAt: AT,
-      contentBlocks: [{ type: 'text', text: '已阅' }] as ContentBlock[],
+      contentBlocks: [{
+        type: 'text',
+        text: `已阅第${i}条：字段口径与单位逐项核对完毕，与上游约定一致，未发现冲突。`.repeat(7),
+      }] as ContentBlock[],
     },
   ]
 }
@@ -83,7 +93,7 @@ describe('post-restart frontier-only summary cache', () => {
     expect(result.droppedMessages).toBeGreaterThan(0)
     expect(calls).toHaveLength(1)                       // ← 重启多付的那次
     expect(calls[0]).toContain('需求0：')              // 整个 region 从头重摘要
-    expect(calls[0].length).toBeGreaterThan(12_000)    // 越过 SUMMARY_EXTEND_MIN_CHARS
+    expect(calls[0].length).toBeGreaterThan(12_000)    // region 文本顶到 SUMMARY_INPUT_CAP(40K)
     // 前沿被推进到本刀最新 drop，旧 frontier 永久作废。
     expect(compactor.getHistorySummary()?.firstKeptId).not.toBe('regroup_msg_1795162492388_u7ym2ck')
   })
@@ -166,13 +176,24 @@ describe('post-restart frontier-only summary cache', () => {
  *  （保留 run 头的 id）+ `regroup_<run head>` 收集消息」。
  *
  *  一批塞 40 个结果，是因为摘要区域的单条工具结果只取 SUMMARY_RESULT_CAP=400
- *  字符 —— 一个收集消息要能单独越过 SUMMARY_EXTEND_MIN_CHARS(12K) 这条线，
- *  才能用「有没有触发摘要调用」区分「认领了哪些批」。 */
-function toolBatch(i: number, results: number): AgentMessage[] {
+ *  字符 —— 一个收集消息就能把摘要输入顶到 16K。
+ *
+ *  `proseChars > 0` 给 run 头 assistant 带上 D12 叙事（只数 assistant 正文）：
+ *  纯收集消息是 user 角色、叙事字符恒为 0，那样的 slice 按 D12 不开门 ——
+ *  「认领了哪些批」在门关时靠覆盖头计数读（8 vs 9），要真起一次调用就得让
+ *  某一批的助手行带够正文。 */
+function toolBatch(i: number, results: number, proseChars = 0): AgentMessage[] {
   const uses = Array.from({ length: results }, (_, k) => `toolu_${i}_${k}`)
+  const unit = `第${i}批逐条核对字段口径与单位，与上游约定一致，未发现冲突。`
   return [
     { id: `u${i}`, role: 'user', createdAt: AT, contentBlocks: [{ type: 'text', text: `继续${i}` }] as ContentBlock[] },
-    { id: `a${i}`, role: 'assistant', createdAt: AT, contentBlocks: [{ type: 'text', text: `已阅${i}` }] as ContentBlock[] },
+    {
+      id: `a${i}`, role: 'assistant', createdAt: AT,
+      contentBlocks: [{
+        type: 'text',
+        text: proseChars > 0 ? unit.repeat(Math.ceil(proseChars / unit.length)) : `已阅${i}`,
+      }] as ContentBlock[],
+    },
     {
       id: `b${i}`, role: 'assistant', createdAt: AT,
       contentBlocks: uses.map((id) => ({ type: 'tool_use', id, name: 'read', input: { path: `/p/${i}` } })) as ContentBlock[],
@@ -184,8 +205,9 @@ function toolBatch(i: number, results: number): AgentMessage[] {
   ]
 }
 
-function regrouped(batches: number, results = 40) {
-  const live = Array.from({ length: batches }, (_, i) => toolBatch(i, results)).flat()
+function regrouped(batches: number, results = 40, prose?: { at: number; chars: number }) {
+  const live = Array.from({ length: batches }, (_, i) =>
+    toolBatch(i, results, i === prose?.at ? prose.chars : 0)).flat()
   const copy = regroupToolResults(live)
   // 守卫：fixture 必须真的落进 regroup id 空间，否则这两条测试会在「合法历史
   // 原样返回」的形态下空转（断言照样绿，但什么都没钉住）。
@@ -229,16 +251,37 @@ describe('post-restart coverage rebuild across the regroup id space', () => {
     expect(coverageHeader(out)).toContain('已压缩 9 条消息')
   })
 
-  it('FIX: the frontier run’s own collector stays unclaimed — the prefix cannot vouch for results trailing it', async () => {
+  it('D12: a prose-free collector slice buys no summary call — the batch keeps accruing', async () => {
     // frontier 落在第 3 批的 tool_use assistant 上：run 头（也就是收集消息的名字）
-    // 到此为止，但该批结果在它之后 —— 前缀无权声明。于是只有这一个收集消息落进
-    // unexplained 区（一个就够越过 12K 线），摘要输入里应当只剩它。
+    // 到此为止，但该批结果在它之后 —— 前缀无权声明（positionalLedger 的
+    // `runEnd < end`）。于是 batch 2 的收集消息留作 uncovered。
+    // D12 只数助手正文：收集消息是 user 角色、叙事字符为 0 ⇒ 这一刀不打摘要
+    // （旧实现按 12K 体积线会为它买一次调用），缓存文本原样骑回、未覆盖的批
+    // 继续 accrue。边界证据在覆盖头：r2 那条用例是 9 条，这里是 8 条 —— 差的
+    // 那一条正是 batch 2 的收集消息。
     const { live, copy } = regrouped(4)
     const { compactor, calls } = collectorHarness(live, 'b2')
-    await compactor.injectHistorySummary(copy, copy.slice(-3))
+    const out = await compactor.injectHistorySummary(copy, copy.slice(-3))
+
+    expect(calls).toHaveLength(0)
+    expect(coverageHeader(out)).toContain('已压缩 8 条消息') // r2 是 9：收集消息没被认领
+    expect(compactor.getHistorySummary()?.text).toBe(SEED_TEXT) // 缓存未换
+    expect(compactor.getHistorySummary()?.firstKeptId).toBe('b2') // 前沿未动 ⇒ 继续累积
+  })
+
+  it('D12: once the uncovered slice carries prose, only the unclaimed batches reach the summarizer', async () => {
+    // 同一形状，但第 3 批的助手行带够叙述（> 4000 字）⇒ 叙事门开门，一次调用
+    // 吸收整个未覆盖区。前缀已认领的两批不得重新送给摘要器（那是重启多付的
+    // 那一半），边界批的结果必须在输入里（保守方向）。
+    const { live, copy } = regrouped(4, 40, { at: 2, chars: 4_200 })
+    const { compactor, calls } = collectorHarness(live, 'r1')
+    const out = await compactor.injectHistorySummary(copy, copy.slice(-3))
 
     expect(calls).toHaveLength(1)
     expect(calls[0]).not.toContain('结果0-0：')   // 修前：三批收集消息全部重摘要
-    expect(calls[0]).toContain('结果2-0：')       // 边界批仍要补摘要（保守方向）
+    expect(calls[0]).not.toContain('结果1-0：')   // 前缀认领的两批都不该重送
+    expect(calls[0]).toContain('结果2-0：')       // 边界批仍要补摘要
+    expect(coverageHeader(out)).toContain('已压缩 9 条消息') // 6 条前缀 + 3 条新吸收
+    expect(compactor.getHistorySummary()?.firstKeptId).toBe('regroup_a2')
   })
 })

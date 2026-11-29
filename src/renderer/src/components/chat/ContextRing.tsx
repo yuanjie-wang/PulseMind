@@ -29,14 +29,15 @@ export function ContextRing({
   total,
   diameter,
   cacheHit,
-  inputBudget,
+  fitLine,
   lastCompaction,
 }: {
   used: number
   total: number
   diameter?: number
   cacheHit?: CacheHitRate
-  inputBudget?: number
+  /** 压缩线 T（= `y − 输出申请 − 5K`），宿主用 `fitLineOf` 算好传入。 */
+  fitLine?: number
   /** 最近一次压缩 pass（与已压缩 chip 同源）。有才出「压缩策略」行。 */
   lastCompaction?: CompactionEvent | null
 }): React.ReactElement | null {
@@ -51,14 +52,15 @@ export function ContextRing({
   const offset = circ * (1 - pct)
   // The arc carries no label of its own; the tooltip is where the numbers are read out.
   const percent = Math.round(pct * 100)
-  // ── 输入预算刻度（方案 A，user 2026-11-17 拍板）──────────────────────
-  // 环的分母保持**总窗口** —— 那才是用户理解的「这个模型多大」——但引擎压缩
-  // 用的是扣掉输出预留的输入侧窗口：200K 窗口下两者差 32K，环显示 84% 时压缩
-  // 其实已经触发。刻度线画在引擎真正的边界上，让「才 84% 怎么就开始压缩」有个
-  // 看得见的解释，而不是靠用户去猜预留是多少。
-  // 只在 0 < budget < total 时画：等于 total 时刻度正落在顶点（无信息），大于
+  // ── 压缩线刻度（PLAN-compaction-fit-line M5）────────────────────────────
+  // 环的分母保持**总窗口 y** —— 那才是用户理解的「这个模型多大」——而引擎的
+  // 触发线是 `y − 输出申请 − 5K`：200K 窗口、16K 配置下两者差 29K，环显示 84%
+  // 时压缩其实已经触发。刻度线画在**触发线本身**上，让「才 84% 怎么就开始压缩」
+  // 有个看得见的解释。环分子已含 system prompt / tools / state block，所以环上
+  // 这根刻度就是引擎判据的同一条线 —— 不是另一套口径。
+  // 只在 0 < line < total 时画：等于 total 时刻度正落在顶点（无信息），大于
   // total 则说明宿主与本组件的口径不一致 —— 宁可不画，也不画一根与引擎不符的线。
-  const tick = inputBudget != null && Number.isFinite(inputBudget) && inputBudget > 0 && inputBudget < total ? inputBudget / total : null
+  const tick = fitLine != null && Number.isFinite(fitLine) && fitLine > 0 && fitLine < total ? fitLine / total : null
   // 刻度线的两个半径：内端进空腔、外端出描边 —— 线段因此横穿环身（见 TICK_* 常量）。
   const tickInnerRadius = r - RING_STROKE / 2 - TICK_INNER_REACH
   const tickOuterRadius = r + RING_STROKE / 2 + TICK_OUTER_REACH
@@ -70,18 +72,18 @@ export function ContextRing({
   // gauge and the stats row's formatTokenCount.
   const inK = (n: number) => `${(n / 1000).toFixed(1)}K`
   // 浮窗是 label/value 栅格（user 2026-11-21：一段文字 → 结构化展示）——
-  // 一个指标一行，标签列放问题（上下文使用 / 输入预算 / 缓存命中），
+  // 一个指标一行，标签列放问题（上下文使用 / 压缩线 / 缓存命中），
   // 值列放答案。首行是标题行：百分数加重，用量/窗口跟在后面
   //（user 同日三刀「上下文使用 59% · 86.3K / 146.5K」，单独的「已用」行退役）。
   const rows: { label: string; value: React.ReactNode; hint?: string }[] = [
     { label: t('chatView.contextRing.title'), value: <span className="pct">{percent}%</span>, hint: `${inK(used)} / ${inK(total)}` },
   ]
-  // 刻度行与环上那根线同条件：刻度不存在（无预算或口径不符）就不出现空行。
+  // 刻度行与环上那根线同条件：刻度不存在（无压缩线或口径不符）就不出现空行。
   if (tick != null) {
     rows.push({
-      label: t('chatView.contextRing.budget'),
-      value: inK(inputBudget as number),
-      hint: t('chatView.contextRing.budgetHint', { percent: Math.round(tick * 100) }),
+      label: t('chatView.contextRing.line'),
+      value: inK(fitLine as number),
+      hint: t('chatView.contextRing.lineHint', { percent: Math.round(tick * 100) }),
     })
   }
   // 缓存行缺席语义保持原样：没有计数 ≠ 0% 命中 —— sidecar-only 历史或不报
@@ -207,7 +209,7 @@ export function ContextRing({
  * quantities on purpose; the header of engine/context-estimate.ts carries the
  * full contract.
  */
-export function estimateContextUsed(messages: AgentMessage[], contextLength?: number, inputBudget?: number, epochTarget?: number): number {
+export function estimateContextUsed(messages: AgentMessage[], contextLength?: number, fitLine?: number, epochTarget?: number): number {
   if (!messages.length) return 0
   // Anchor + tail priced as the NEXT request would carry it: the tail's old
   // tool_results become nano placeholders before anything ships, and pricing
@@ -217,19 +219,19 @@ export function estimateContextUsed(messages: AgentMessage[], contextLength?: nu
   // quotas/protection over the tail slice alone, so a young tail prices whole
   // (nano compresses nothing below quota anyway) and the reading never drops
   // under what the request will really ship.
-  // `inputBudget` is the engine's INPUT-SIDE window (total − output reserve);
-  // the projection's epoch target divides by it, so the ring prices the tail
-  // against the same line the compressor will cut to. `contextLength` stays
-  // the total window and is the fallback for hosts that cannot resolve
-  // maxTokens (方案 A: those hosts draw NO tick rather than guess a boundary).
+  // `fitLine` is the trigger line T (`y − ask − 5K`): the projection's nano
+  // target IS that line, so the ring prices the tail against the same number
+  // the compressor cuts to. `contextLength` stays the total window and is the
+  // fallback for hosts that cannot resolve maxTokens (those hosts draw NO tick
+  // rather than guess a boundary).
   // The anchor `t` rides along because the target is whole-copy while the
   // slice is not — without it the tail alone would look small forever. Absent
-  // budget ⇒ no epoch target ⇒ raw pricing, the conservative direction this
+  // line ⇒ no projection target ⇒ raw pricing, the conservative direction this
   // reader already documents. The RING's display denominator is untouched.
-  // `epochTarget` is the engine's CURRENT cut line, refreshed every request;
-  // callers without it (hosted hosts) fall back to the cold-start line inside
+  // `epochTarget` is the engine's CURRENT shallow line, refreshed every request;
+  // callers without it (hosted hosts) fall back to the quota-only walk inside
   // estimateAfterNanoTokens — never a locally guessed depth.
-  const projectionWindow = inputBudget ?? contextLength
+  const projectionWindow = fitLine ?? contextLength
   for (let i = messages.length - 1; i >= 0; i--) {
     const t = messages[i].inputTokens
     if (t && t > 0) return t + estimateAfterNanoTokens(messages.slice(i + 1), projectionWindow, t, epochTarget)
@@ -247,8 +249,8 @@ export function estimateContextUsed(messages: AgentMessage[], contextLength?: nu
  * new turns from the compacted base. Any message without a timestamp (or no
  * event) falls back to the raw estimate.
  */
-export function projectContextUsed(messages: AgentMessage[], compaction: CompactionEvent | null | undefined, contextLength?: number, inputBudget?: number, epochTarget?: number): number {
-  const raw = estimateContextUsed(messages, contextLength, inputBudget, epochTarget)
+export function projectContextUsed(messages: AgentMessage[], compaction: CompactionEvent | null | undefined, contextLength?: number, fitLine?: number, epochTarget?: number): number {
+  const raw = estimateContextUsed(messages, contextLength, fitLine, epochTarget)
   if (!compaction || !messages.length) return raw
   // ts is the engine's Date.now() at the pass; message createdAt is ISO from
   // the same main-process clock, so plain comparison orders them.
@@ -262,9 +264,9 @@ export function projectContextUsed(messages: AgentMessage[], compaction: Compact
   }
   // Same nano pricing as the raw path — the tail's compressible results ride
   // the next request as placeholders, not whole — and the compacted copy's
-  // measured size is the baseline the epoch target judges against. Price the
-  // tail against the INPUT budget, not the total window's cold-start line.
-  const projected = compaction.tokensAfter + estimateAfterNanoTokens(tailMsgs, inputBudget ?? contextLength, compaction.tokensAfter, epochTarget)
+  // measured size is the baseline the fit line judges against. Price the tail
+  // against the trigger line T, not the total window's cold-start number.
+  const projected = compaction.tokensAfter + estimateAfterNanoTokens(tailMsgs, fitLine ?? contextLength, compaction.tokensAfter, epochTarget)
   // Estimates drift upward as the tail grows; a projection above the raw
   // number would mean the "compacted" copy is bigger than the history — fall
   // back to the raw reading rather than show a ring that grew on compaction.

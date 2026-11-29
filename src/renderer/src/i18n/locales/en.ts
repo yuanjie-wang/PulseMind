@@ -291,8 +291,8 @@ const en: TranslationDict = {
     },
     contextRing: {
       title: 'Context usage',
-      budget: 'Input budget',
-      budgetHint: 'Compaction starts past {{percent}}%',
+      line: 'Compaction line',
+      lineHint: 'Compaction starts past {{percent}}%',
       cache: 'Avg cache hit rate',
       cacheDetail: '{{count}} requests',
       cacheTentative: '{{count}} requests — few, indicative only',

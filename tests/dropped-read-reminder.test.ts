@@ -38,6 +38,17 @@ function readCycle(i: number, opts: {
   ]
 }
 
+/**
+ * D12（2026-11-28）：passive 摘要有叙事门槛（SUMMARY_NARRATIVE_MIN_CHARS = 4000，
+ * 只数助手正文）。纯 tool_use/tool_result 的丢弃区叙事字符恒为 0，摘要永远不开门——
+ * 这几条用例钉的是「提醒骑在补偿块里」的形状，所以丢弃区必须带够助手叙述。
+ * 它不进 replays（不是用户话）、也不在保留尾段（不改变 kinds 形状）。
+ */
+const narration = (i: number): AgentMessage => ({
+  id: `nar${++seq}`, role: 'assistant', createdAt: AT,
+  contentBlocks: [text(`第${i}批读取已逐条核对字段口径与单位，与上游约定一致，未发现冲突。`.repeat(10).padEnd(4_200, '核'))],
+})
+
 describe('buildDroppedReadReminder: pure function', () => {
   it('lists dropped successful reads newest-first with their tool_result_id', () => {
     const dropped = [
@@ -131,6 +142,7 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
   it('places the reminder after the summary and before the kept tail', async () => {
     const dropped = [
       ...readCycle(0, { resultContent: 'a'.repeat(300) }),
+      narration(0),
       ...readCycle(1, { resultContent: 'b'.repeat(300) }),
     ]
     const tail: AgentMessage[] = [
@@ -175,6 +187,7 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
     const dropped = [
       { id: `rp${++seq}`, role: 'user', createdAt: AT, contentBlocks: [text('被丢的用户意图')] },
       ...readCycle(0, { resultContent: 'c'.repeat(200) }),
+      narration(1),
     ]
     const tail: AgentMessage[] = [{ id: 'tail-user', role: 'user', createdAt: AT, contentBlocks: [text('当前指令')] }]
     const original = [...dropped, ...tail]

@@ -162,15 +162,17 @@ describe('tier 配额只剩上限语义', () => {
 
 describe('环投影 over-read，绝不 under-read', () => {
   it('prices planned placeholders at the documented constant, above the shipped copy', () => {
-    // 90K 副本 + 5K overhead：投影的整副目标 0.70b = 70K（冷启动 epoch 目标），
-    // 而真切割按调用方给的 60K 落——投影必须比真副本贵，比未压副本便宜。
+    // 90K 副本 + 5K overhead；真切割按 60K 落（浅档目标 T 的量级）。投影拿到
+    // **同一个目标**——两边归档同一个集合，差别只剩定价口径：投影按占位符
+    // 常数 45，实际发货的 `⟨archived: trN⟩` 只值个位数。所以投影必须比真副本
+    // 贵、比未压副本便宜。（旧注释里的 0.70b 是 epochLines 冷战时代的投影目标，
+    // 那条线已随 fit-line 退役；现在投影的深度就是引擎的浅档线 T，由 docblock
+    // `targetTokens` 一节钉住。）
     const messages = rounds(60, 'read', 1_500)
     const compactor = newCompactor()
     const shipped = compactor.nanoCompact(messages, 60_000, 5_000)
 
-    // 投影瞄准冷启动 epoch 目标（0.70b），占位符按 45 定价（实际发货的
-    // `⟨archived: trN⟩` 只值个位数）——所以投影必须高于真副本。
-    const projected = estimateAfterNanoTokens(messages, WINDOW, 5_000)
+    const projected = estimateAfterNanoTokens(messages, WINDOW, 5_000, 60_000)
     expect(projected).toBeLessThan(compactor.copyTokens(messages, 0))
     expect(projected).toBeGreaterThan(compactor.copyTokens(shipped, 0))
     // 占位符常数就是那条 over-read 的承重项。
@@ -214,11 +216,14 @@ describe('接线：nano 只有一个调用方，且它给的是步长目标', ()
     expect(compactor).toContain('this.nanoCompact(working, stepTarget, overhead)')
     expect(engine).not.toContain('nanoCompact(')
     // 环是投影的唯一消费方（两处：整段与压缩后的 tail）。投影分母是引擎的
-    // 输入侧预算，不是总窗口（方案 A 只管环的显示分母），否则环会按一条
-    // 压缩链永远不会切到的深度问 nano 要空间。
+    // 绝对压缩线 T（= y − ask − 5K，PLAN-compaction-fit-line 把旧的比例
+    // inputBudget 换成了这条线）——显示分母仍是 contextLength，两者只在缺位
+    // 时回落成同一个数。
     const ring = read('src/renderer/src/components/chat/ContextRing.tsx')
-    expect(ring).toContain('const projectionWindow = inputBudget ?? contextLength')
+    expect(ring).toContain('const projectionWindow = fitLine ?? contextLength')
     expect(ring).toContain('estimateAfterNanoTokens(messages.slice(i + 1), projectionWindow, t, epochTarget)')
-    expect(ring).toContain('estimateAfterNanoTokens(tailMsgs, inputBudget ?? contextLength, compaction.tokensAfter, epochTarget)')
+    expect(ring).toContain('estimateAfterNanoTokens(tailMsgs, fitLine ?? contextLength, compaction.tokensAfter, epochTarget)')
+    // 旧的分母（输入侧预算）不许长回来：它按比例算，与引擎的绝对线是两个口径。
+    expect(ring).not.toContain('inputBudget')
   })
 })

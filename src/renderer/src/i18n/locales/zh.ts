@@ -285,8 +285,8 @@ const zh = {
     },
     contextRing: {
       title: '上下文使用',
-      budget: '输入预算',
-      budgetHint: '越过 {{percent}}% 开始压缩',
+      line: '压缩线',
+      lineHint: '越过 {{percent}}% 开始压缩',
       cache: '平均缓存命中率',
       cacheDetail: '{{count}} 次请求',
       cacheTentative: '仅 {{count}} 次请求，仅供参考',

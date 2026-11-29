@@ -2,23 +2,24 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { resolveContextWindow, resolveMaxTokens } from '../src/renderer/src/utils/context-window'
-import { DEFAULT_OUTPUT_RESERVE, effectiveInputWindow } from '../src/renderer/src/agent/engine/window-budget'
-import { estimateAfterNanoTokens, epochLines } from '../src/renderer/src/agent/engine/context-compactor'
+import { DEFAULT_OUTPUT_RESERVE, EPOCH_TRIGGER_PAD, fitLineOf, outputAsk } from '../src/renderer/src/agent/engine/window-budget'
+import { estimateAfterNanoTokens } from '../src/renderer/src/agent/engine/context-compactor'
 import { applySessionEvent, freshSessionState, seedSessionState } from '../src/shared/agent-session/mirror'
 import type { AgentEventData } from '../src/shared/agent-protocol'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 /**
- * 输入预算刻度（方案 A，user 2026-11-17 拍板）。
+ * 环上的「压缩线」刻度（PLAN-compaction-fit-line M5，取代方案 A 的「输入预算」刻度）。
  *
- * 环的分母是**总窗口** —— 用户理解的「这个模型多大」；引擎压缩的分母是
- * `effectiveInputWindow`，扣掉了输出预留。200K 窗口配 32K 的 ask 时两者差
- * 32K：环显示 84% 时压缩其实已经触发。刻度线画在引擎真正的边界上，这一组
- * 断言钉的就是「刻度位置 == 引擎的边界」，而不是各算一套。
+ * 环的分母仍保持**总窗口 y** —— 用户理解的「这个模型多大」；引擎的触发线换成了一条
+ * 绝对线 `T = y − wire ask − 5K`（`price > T` ⟺ `price + ask + 5K > y`）。同一份
+ * 200K 窗口配 16K 配置时两者差 29K：环显示 84% 时压缩其实已经触发。刻度线画在
+ * **触发线本身**上，且与引擎判据是同一个数（同一个 `fitLineOf`）——这一组断言钉的
+ * 就是「刻度位置 == 引擎的边界」，而不是各算一套。
  *
  * 组件本身在 node 环境（无 jsdom）渲染不了，所以几何与接线走源码扫描 ——
  * 与本仓库对 hook/组件层的既定测法一致（staged-queue-wiring.test.ts 同款）。
- * 能直接算的那部分（解析链、刻度百分比）用真函数跑，不复制实现。
+ * 能直接算的那部分（解析链、刻度百分比、投影）用真函数跑，不复制实现。
  */
 
 const src = (rel: string): string => readFileSync(join(process.cwd(), rel), 'utf8')
@@ -34,8 +35,8 @@ describe('resolveMaxTokens — 解析链镜像主进程', () => {
   ]
 
   it('prefers the session-pinned model', () => {
-    // 会话钉在 A：拿 A 的预留。拿成 B 的 32K 就会把 A 的输入预算算小
-    // 28K —— 那正是 2026-10-18 报告的那类错。
+    // 会话钉在 A：拿 A 的 ask 画线。拿成 B 的 32K 会把 A 的线画低 42K
+    // （ask 49152 vs 6144）—— 那正是 2026-10-18 报告的那类错。
     expect(resolveMaxTokens(profiles, 'A', 'B')).toBe(4_000)
   })
 
@@ -44,9 +45,9 @@ describe('resolveMaxTokens — 解析链镜像主进程', () => {
     expect(resolveMaxTokens(profiles, undefined, undefined)).toBe(4_000)
   })
 
-  it('never borrows another model’s reserve when the hit entry has none', () => {
-    // 红线：命中的条目没设 maxTokens 时给 undefined（下游按缺省预留算：
-    // DEFAULT_OUTPUT_RESERVE = 32_768，镜像主进程装配缺省，见下方钉子），
+  it('never borrows another model’s ask when the hit entry has none', () => {
+    // 红线：命中的条目没设 maxTokens 时给 undefined（下游按缺省 ask 算：
+    // DEFAULT_OUTPUT_RESERVE = 16_384，镜像主进程装配缺省，见下方钉子），
     // 不顺延到 profiles[0]。这里 profiles[0] 恰好有 32_000，若实现写成
     // `?.maxTokens ?? profiles[0]?.maxTokens` 就会静默通过 —— 所以另配一组
     // 让「别人有、它有」的差异可见。
@@ -58,16 +59,17 @@ describe('resolveMaxTokens — 解析链镜像主进程', () => {
   })
 
   it('preserves an explicit zero instead of swallowing it', () => {
-    // 与主进程 `profile.maxTokens ?? 32_768` 同型：`??` 只吞 null/undefined。
+    // 与主进程 `profile.maxTokens ?? 16384` 同型：`??` 只吞 null/undefined。
     // 0 是显式值，这里只保证不被解析链吞掉；0 在下游被当成「无法表述」
-    // 而回落默认预留，那是 window-budget 的口径，已有单测覆盖。
+    // 而回落默认 ask，那是 window-budget 的口径，已有单测覆盖。
     expect(resolveMaxTokens([{ id: 'A', maxTokens: 0 }], 'A', undefined)).toBe(0)
   })
 
-  it('缺省预留镜像主进程装配缺省（session-manager 的 ?? 32768）', () => {
+  it('缺省 ask 镜像主进程装配缺省（session-manager 的 ?? 16384）', () => {
     // 渲染端刻度对「profile 没设 maxTokens」的回落值，必须与主进程喂给引擎
     // 的装配缺省是同一个数——两边各说各话时，刻度与引擎真实边界差 768
-    // tokens（32_000 vs 32_768，2026-11-17 评审钉死）。扫装配处的字面量：
+    // tokens（32_000 vs 32_768，2026-11-17 评审钉死；16K 数据门裁定后
+    // 同一个坑换成 16_000 vs 16_384）。扫装配处的字面量：
     // 将来改主进程缺省而忘了改 DEFAULT_OUTPUT_RESERVE（或反之），这里先红。
     const sessions = src('src/main/agent/session-manager.ts')
     const defaults = [...sessions.matchAll(/maxTokens: profile\.maxTokens \?\? (\d+)/g)].map((m) => m[1])
@@ -75,8 +77,8 @@ describe('resolveMaxTokens — 解析链镜像主进程', () => {
     expect(new Set(defaults)).toEqual(new Set([String(DEFAULT_OUTPUT_RESERVE)]))
   })
 
-  it('reads window and reserve off the SAME entry', () => {
-    // 拆成两份实现就会漂移：窗口取 A、预留取 B 时，预算会凭空多出 28K。
+  it('reads window and ask off the SAME entry', () => {
+    // 拆成两份实现就会漂移：窗口取 A、ask 取 B 时，线会凭空低 42K。
     const mixed = [
       { id: 'A', contextLength: 100_000 },
       { id: 'B', contextLength: 200_000, maxTokens: 32_000 },
@@ -89,43 +91,46 @@ describe('resolveMaxTokens — 解析链镜像主进程', () => {
   })
 })
 
-describe('刻度位置 == 引擎压缩的边界', () => {
-  it('200K 窗口配 32K ask：环上 84% 就是压缩点', () => {
-    // 这行断言就是这次功能的全部意义：用户看到指针越过刻度线（84%），
-    // 压缩开始 —— 不再对着「才 84% 怎么就压缩了」发懵。
+describe('刻度位置 == 引擎的触发线（同一个 fitLineOf）', () => {
+  it('200K 窗口配 16K ask：环上 86% 就是压缩点', () => {
+    // 这行断言就是这次功能的全部意义：用户看到指针越过刻度线（86%），
+    // 压缩开始 —— 不再对着「才 86% 怎么就压缩了」发懵。
     const total = 200_000
-    const budget = effectiveInputWindow(total, 32_000)
-    expect(budget).toBe(168_000)
-    expect(Math.round((budget / total) * 100)).toBe(84)
+    const line = fitLineOf(total, 16_000)
+    expect(line).toBe(171_000)
+    expect(Math.round((line / total) * 100)).toBe(86)
+    // 与引擎判据同式：线 + ask + 垫 == 窗口（越线即超窗）。
+    expect(line + outputAsk(16_000) + EPOCH_TRIGGER_PAD).toBe(total)
   })
 
   it('小窗口下刻度落在环的半途', () => {
-    // 65536 是 re-aim 收回来的真实值（400 振荡那一例）。这里刻度在 51%：
+    // 65536 是 re-aim 收回来的真实值（400 振荡那一例）。这里刻度在 56%：
     // 越早画出来越是好事，说明「环还很空就开始压缩」有可见的理由。
     const total = 65_536
-    const budget = effectiveInputWindow(total, 32_000)
-    expect(budget).toBe(33_536)
-    expect(Math.round((budget / total) * 100)).toBe(51)
+    const line = fitLineOf(total, 16_000)
+    expect(line).toBe(36_536)
+    expect(Math.round((line / total) * 100)).toBe(56)
   })
 
-  it('ask 未知时按默认预留画，与引擎同一回落', () => {
-    // 缺省预留 = 32_768（镜像主进程装配缺省），不再是 ZCode 的 32_000：
-    // 200_000 - 32_768 = 167_232，环上取整仍显示 84%，与显式 32K ask 的
-    // 那条刻度肉眼无差，但数值上与引擎边界严格同值。
+  it('ask 未知时按默认 ask 画，与引擎同一回落', () => {
+    // 缺省 ask = 16_384（镜像主进程装配缺省，PLAN-compaction-fit-line D8 的
+    // 16K 数据门裁定）：200_000 − 24_576 − 5_000 = 170_424，数值上与引擎
+    // 边界严格同值。
     const total = 200_000
-    expect(effectiveInputWindow(total, undefined)).toBe(167_232)
-    expect(effectiveInputWindow(total, 0)).toBe(167_232)
+    expect(fitLineOf(total, undefined)).toBe(170_424)
+    expect(fitLineOf(total, 0)).toBe(170_424)
+    expect(fitLineOf(total, Number.NaN)).toBe(170_424)
   })
 })
 
 describe('ContextRing — 刻度几何', () => {
   const ring = src(RING)
 
-  it('draws only for 0 < budget < total', () => {
+  it('draws only for 0 < fitLine < total', () => {
     // 等于 total 时刻度正落在顶点（无信息）；大于 total 说明宿主与本组件
-    // 口径不一致 —— 宁可不画，也不画一根与引擎不符的线。
-    expect(ring).toContain('inputBudget > 0 && inputBudget < total')
-    expect(ring).toContain('inputBudget / total')
+    // 口径不一致 —— 宁可不画，也不画一根与引擎不符的线。NaN 同挡。
+    expect(ring).toContain('fitLine != null && Number.isFinite(fitLine) && fitLine > 0 && fitLine < total')
+    expect(ring).toContain('fitLine / total')
   })
 
   it('places the tick by the same angle convention as the fill arc', () => {
@@ -182,17 +187,20 @@ describe('ContextRing — 刻度几何', () => {
     // 标题行自带用量（user 同日三刀「上下文使用 59% · 86.3K / 146.5K」，
     // 单独的已用行退役，used 键随删）。
     expect(ring).toContain('pm-ctx-tip')
-    for (const key of ['title', 'budget', 'cache', 'strategies']) {
+    for (const key of ['title', 'line', 'cache', 'strategies']) {
       expect(ring).toContain(`chatView.contextRing.${key}`)
     }
     expect(ring).toContain("hint: `${inK(used)} / ${inK(total)}`")
     expect(ring).not.toContain("t('chatView.contextRing.used')")
+    // 退役口径：刻度行的标签是「压缩线」，不是方案 A 的「输入预算」。
+    expect(ring).not.toContain('chatView.contextRing.budget')
   })
 
   it('刻度行与缓存行是条件行，hint 语义分档保留', () => {
-    // 刻度不存在（无预算或口径不符）不出现空行；无缓存计数不出 0% 误导。
+    // 刻度不存在（无压缩线或口径不符）不出现空行；无缓存计数不出 0% 误导。
     // 命中与「仅供参考」仍是两条文案 —— 少样本的数字必须带保留意见。
     expect(ring).toContain('if (tick != null)')
+    expect(ring).toContain('chatView.contextRing.lineHint')
     expect(ring).toContain('cacheHit.requestCount > 0')
     expect(ring).toContain("cacheHit.reliable ? 'chatView.contextRing.cacheDetail' : 'chatView.contextRing.cacheTentative'")
   })
@@ -236,33 +244,33 @@ describe('K 单位约定：token 显示一律十进制 K（/1000），/1024 是�
   })
 })
 
-describe('接线：分母与预算同源，四层贯通', () => {
-  it('App derives the budget through effectiveInputWindow, never a local subtraction', () => {
+describe('接线：分母与压缩线同源，四层贯通', () => {
+  it('App derives the line through fitLineOf, never a local subtraction', () => {
     const app = src(APP)
-    expect(app).toContain('effectiveInputWindow(displayContextLength, resolveMaxTokens(')
-    // 反证：不许在 App 层自己减一个常数 —— 那会与引擎的预留规则各走一套。
+    expect(app).toContain('fitLineOf(displayContextLength, resolveMaxTokens(')
+    // 反证：不许在 App 层自己减一个常数 —— 那会与引擎的线各走一套。
     expect(app).not.toMatch(/displayContextLength\s*-\s*[\d_]/)
-    expect(app).toContain('inputBudget={displayInputBudget}')
+    expect(app).toContain('fitLine={displayFitLine}')
   })
 
   it('PopoutApp uses the same derivation (popout must not drift)', () => {
     const popout = src(POPOUT)
-    expect(popout).toContain('effectiveInputWindow(displayContextLength, resolveMaxTokens(')
-    expect(popout).toContain('inputBudget={displayInputBudget}')
+    expect(popout).toContain('fitLineOf(displayContextLength, resolveMaxTokens(')
+    expect(popout).toContain('fitLine={displayFitLine}')
   })
 
   it('destructures the prop in every layer, not merely declares it', () => {
     // 这组断言来自一次真失败：类型块加了 `inputBudget?: number`、转发点也写了
     // `inputBudget={inputBudget}`，但三处**解构列表**都漏了它。上面的扫描全绿，
     // tsc 才报 `Cannot find name 'inputBudget'` —— 声明一个 prop 与在组件作用域
-    // 里拿到它是两件事，接线扫描必须钉后者。
+    // 里拿到它是两件事，接线扫描必须钉后者。改名 fitLine 时同一课重演过一次。
     // 解构项在本仓库的形态是 2 空格缩进的裸标识符行；类型块那条带 `?:`，不会误配。
     for (const rel of [
       'src/renderer/src/components/layout/ChatView.tsx',
       'src/renderer/src/components/chat/ChatBody.tsx',
       'src/renderer/src/components/chat/InputArea.tsx',
     ]) {
-      expect(src(rel), rel).toMatch(/^ {2}inputBudget,$/m)
+      expect(src(rel), rel).toMatch(/^ {2}fitLine,$/m)
     }
   })
 
@@ -270,18 +278,18 @@ describe('接线：分母与预算同源，四层贯通', () => {
     // 计数是刻意的：ChatView 与 ChatBody 各有**两条**渲染分支（主视图 /
     // popout 形态），漏掉一条就会在那种形态下静默少一根刻度。
     const view = src('src/renderer/src/components/layout/ChatView.tsx')
-    expect(view).toContain('inputBudget?: number')
-    expect((view.match(/inputBudget=\{inputBudget\}/g) ?? []).length).toBe(2)
+    expect(view).toContain('fitLine?: number')
+    expect((view.match(/fitLine=\{fitLine\}/g) ?? []).length).toBe(2)
 
     const body = src('src/renderer/src/components/chat/ChatBody.tsx')
-    expect(body).toContain('inputBudget?: number')
-    expect((body.match(/inputBudget=\{inputBudget\}/g) ?? []).length).toBe(2)
+    expect(body).toContain('fitLine?: number')
+    expect((body.match(/fitLine=\{fitLine\}/g) ?? []).length).toBe(2)
 
     const input = src('src/renderer/src/components/chat/InputArea.tsx')
-    expect(input).toContain('inputBudget?: number')
-    expect((input.match(/inputBudget=\{inputBudget\}/g) ?? []).length).toBe(1)
+    expect(input).toContain('fitLine?: number')
+    expect((input.match(/fitLine=\{fitLine\}/g) ?? []).length).toBe(1)
     // 唯一那处必须落在 ContextRing 上（非空性）。
-    expect(input).toMatch(/<ContextRing[^>]*inputBudget=\{inputBudget\}/)
+    expect(input).toMatch(/<ContextRing[^>]*fitLine=\{fitLine\}/)
   })
 
   it('strategies row rides the SAME lastCompaction the chip reads (single source)', () => {
@@ -302,16 +310,22 @@ describe('i18n — 浮窗标签与占位符齐全（两 locale）', () => {
   it.each([
     ['zh', zh],
     ['en', en],
-  ])('%s: budgetHint 带 percent，两档缓存文案都带 count', (_name, text) => {
+  ])('%s: lineHint 带 percent，两档缓存文案都带 count', (_name, text) => {
     // 少一个占位符不会报错，只会在浮窗里原样显示 {{percent}}。
     // 捕获限定在 contextRing 块内 —— 全文匹配会撞上 compaction/approval 的
     // 同名键（它们也有 tooltip: / 但语义无关）。
     const block = text.match(/contextRing: \{([\s\S]*?)\n {4}\},/)?.[1]
     expect(block).toBeDefined()
-    expect(block!).toContain("budgetHint: '")
-    expect(block!.match(/budgetHint: '([^']+)'/)?.[1]).toContain('{{percent}}')
+    expect(block!).toContain("lineHint: '")
+    expect(block!.match(/lineHint: '([^']+)'/)?.[1]).toContain('{{percent}}')
     expect(block!.match(/cacheDetail: '([^']+)'/)?.[1]).toContain('{{count}}')
     expect(block!.match(/cacheTentative: '([^']+)'/)?.[1]).toContain('{{count}}')
+  })
+
+  it('压缩线行的标签两 locale 都在册', () => {
+    // 刻度行了就有标签可读：zh「压缩线」/ en "Compaction line"。
+    expect(zh).toMatch(/line: '压缩线'/)
+    expect(en).toMatch(/line: 'Compaction line'/)
   })
 
   it.each([
@@ -331,107 +345,126 @@ describe('i18n — 浮窗标签与占位符齐全（两 locale）', () => {
     expect(block).not.toContain('strategiesApplied:')
   })
 
-  it('退役的行级键不再残留', () => {
+  it('退役的行级键不再残留（含方案 A 的 budget/budgetHint）', () => {
     // 结构化之后旧键留在 locale 里就是邀请 run-on 句/独立已用行长回来。
+    // budget: / budgetHint: 是「输入预算」刻度的两个键，随 PLAN-compaction-
+    // fit-line 换成 line / lineHint —— 残留会让下一个改组件的人以为还有两条线。
     for (const text of [zh, en]) {
       const block = text.match(/contextRing: \{([\s\S]*?)\n {4}\},/)?.[1] ?? ''
       expect(block).not.toContain('tooltip:')
       expect(block).not.toContain('cacheHit:')
       expect(block).not.toContain('cacheHitTentative:')
+      expect(block).not.toContain('budget:')
+      expect(block).not.toContain('budgetHint:')
       expect(block).not.toContain('inputBudget:')
       expect(block).not.toContain('used:')
     }
   })
 })
 
-// ── 投影分母（2026-11-22）──────────────────────────────────────────────
-// 方案 A 只裁定「环的显示分母」是总窗口；投影里 epochLines 的分母必须是引擎
-// 真正除以的 inputBudget。此前 ContextRing 把 contextLength（总窗口）喂给
-// estimateAfterNanoTokens，等于按一条压缩链永远不会切到的深度问 nano 要空间。
-// 这里用真函数钉住：同一个 tail、同一个 anchor，换成 budget 后归档更多。
-describe('投影分母 == 引擎的 inputBudget（方案 A 只管显示）', () => {
+// ── 投影口径（2026-11-28 随 fit-line 重写）─────────────────────────────
+// 环的显示分母是总窗口；投影里 nano 的**深度**是引擎的热态浅线 `epochTarget`
+// （= T，D9：nano 越过 T 就压、回到 T 以下就停，所以 T 才是投影该除的数）。
+// `inputWindow` 参数只当开关（quota 路径的 usedTokens 闸），数值不参与运算 ——
+// 这一点以前不被重视，方案 A 的测试甚至拿两个不同窗口断言读数不同；现在直接钉
+// 「两个窗口数值读数相等」，把语义写明白。
+describe('投影：线只做开关，深度来自引擎热态线', () => {
   const total = 200_000
-  const budget = effectiveInputWindow(total, 32_000) // 168_000
-  const anchor = 100_000
+  const line = fitLineOf(total, 16_000) // 171_000
+  const anchor = 130_000
 
   /** 24 个 tier-1 工具批（2500 CJK chars ≈ 2500 tokens each）。tier-1 帽 10
-   *  ⇒ 14 个可归档；保护窗 4 只挡最新四条，不改变可归档上限。 */
+   *  ⇒ 最多归档 14 个；保护窗 4 只挡最新四条，不改变可归档上限。 */
   const tail: AgentMessage[] = Array.from({ length: 24 }, (_, i) => [
     {
-      id: `a${i}`, role: 'assistant' as const, createdAt: '2026-11-22T00:00:00.000Z',
+      id: `a${i}`, role: 'assistant' as const, createdAt: '2026-11-28T00:00:00.000Z',
       contentBlocks: [{ type: 'tool_use', id: `tu${i}`, name: 'exec', input: {} }] as ContentBlock[],
     },
     {
-      id: `u${i}`, role: 'user' as const, createdAt: '2026-11-22T00:00:00.000Z',
+      id: `u${i}`, role: 'user' as const, createdAt: '2026-11-28T00:00:00.000Z',
       contentBlocks: [{ type: 'tool_result', tool_use_id: `tu${i}`, content: '果'.repeat(2_500) }] as ContentBlock[],
     },
   ]).flat()
 
-  it('冷启动线按输入侧预算算：0.70×168K < 0.70×200K', () => {
-    expect(epochLines(budget, []).target).toBe(117_600)
-    expect(epochLines(total, []).target).toBe(140_000)
+  it('窗口数值只当开关：两个不同窗口、无深度 → 同一个 quota 读数', () => {
+    const bySmall = estimateAfterNanoTokens(tail, 65_536, anchor)
+    const byLarge = estimateAfterNanoTokens(tail, total, anchor)
+    const noWindow = estimateAfterNanoTokens(tail, undefined, anchor)
+    expect(bySmall).toBe(byLarge)
+    expect(byLarge).toBe(noWindow)
+    // quota 路径真的归档了一部分（tier-1 两满批留最新一批 → 10 个）。
+    expect(byLarge).toBeLessThan(anchor + 24 * 2_500)
+    expect(byLarge).toBeGreaterThan(0)
   })
 
-  it('同一 tail 按 budget 投影会归档更多，读数严格更小', () => {
-    const byBudget = estimateAfterNanoTokens(tail, budget, anchor)
-    const byTotal = estimateAfterNanoTokens(tail, total, anchor)
-    expect(byTotal).toBeLessThan(anchor + 24 * 2_500) // 两条都真的开了归档
-    expect(byBudget).toBeLessThan(byTotal)
+  it('给了引擎热态线才定向：越 T 的部分被压回 T 以下', () => {
+    // used = anchor + raw = 190K > T = 171K → 定向归档到 T 以下。
+    const projected = estimateAfterNanoTokens(tail, line, anchor, line)
+    expect(projected).toBeLessThan(anchor + 24 * 2_500)
+    expect(anchor + projected).toBeLessThanOrEqual(line)
+    // 没给深度（hosted / RoutineWorkspace 宿主）时只剩 quota 路径：它按整批
+    // 拿走（tier-1 两满批 → 14 个），在这个只越线 19K 的 tail 上反而拿得比
+    // 定向需要的多 —— quota 保证「至少压掉一整批」，不保证贴线；定向贴线。
+    expect(projected).toBeGreaterThan(estimateAfterNanoTokens(tail, line, anchor))
   })
 
-  it('没有 inputBudget 的宿主回落到总窗口（保守，不猜边界）', () => {
-    // 源码层的回落接线：两个投影入口都写 `inputBudget ?? contextLength`，
-    // 所以 ChatView 传 undefined 时等价于传 total —— 而不是 0（关闭归档）。
+  it('深度越深归档越多（同一个 tail 单调，不是被忽略的参数）', () => {
+    const shallow = estimateAfterNanoTokens(tail, line, anchor, line) // T = 171K
+    const deep = estimateAfterNanoTokens(tail, line, anchor, 120_000)
+    expect(deep).toBeLessThan(shallow)
+    expect(deep).toBeGreaterThan(0)
+  })
+
+  it('负数/NaN 深度回落 quota 路径，0 是合法深度', () => {
+    const quota = estimateAfterNanoTokens(tail, line, anchor)
+    expect(estimateAfterNanoTokens(tail, line, anchor, Number.NaN)).toBe(quota)
+    expect(estimateAfterNanoTokens(tail, line, anchor, -1)).toBe(quota)
+    // 0 = 「压到空」：会把可归档的 tier-1 全压掉（帽 14），比 quota 的 10 更多。
+    expect(estimateAfterNanoTokens(tail, line, anchor, 0)).toBeLessThan(quota)
+  })
+
+  it('环侧接线：窗口回落顺序 + 深度透传（源码扫描）', () => {
     const ring = src(RING)
-    expect(ring).toContain('const projectionWindow = inputBudget ?? contextLength')
-    expect(ring).toContain('estimateAfterNanoTokens(tailMsgs, inputBudget ?? contextLength, compaction.tokensAfter, epochTarget)')
-    // 真函数侧的对照：完全不传预算时走 quota walk，与「按总窗口定向」读数不同，
-    // 说明回落确实是把一个窗口传下去，而不是把预算丢了。
-    expect(estimateAfterNanoTokens(tail, undefined))
-      .not.toBe(estimateAfterNanoTokens(tail, total, anchor))
-    expect(estimateAfterNanoTokens(tail, undefined)).toBeGreaterThan(0)
+    // 线缺席的宿主用总窗口开 quota 开关，而不是 0（关闭归档）。
+    expect(ring).toContain('const projectionWindow = fitLine ?? contextLength')
+    expect(ring).toContain('estimateAfterNanoTokens(messages.slice(i + 1), projectionWindow, t, epochTarget)')
+    expect(ring).toContain('estimateAfterNanoTokens(tailMsgs, fitLine ?? contextLength, compaction.tokensAfter, epochTarget)')
   })
 })
 
-describe('投影深度线 == 引擎的热态 epochTarget（冷热形态差，2026-11-22）', () => {
+describe('投影深度线 == 引擎热态 epochTarget（D9：浅线 T，不是 T − Δ）', () => {
   const total = 200_000
-  const budget = effectiveInputWindow(total, 32_000) // 168_000
-  const anchor = 100_000
+  const line = fitLineOf(total, 16_000)
+  const anchor = 130_000
   const tail: AgentMessage[] = Array.from({ length: 24 }, (_, i) => [
     {
-      id: `h${i}`, role: 'assistant' as const, createdAt: '2026-11-22T00:00:00.000Z',
+      id: `h${i}`, role: 'assistant' as const, createdAt: '2026-11-28T00:00:00.000Z',
       contentBlocks: [{ type: 'tool_use', id: `htu${i}`, name: 'exec', input: {} }] as ContentBlock[],
     },
     {
-      id: `v${i}`, role: 'user' as const, createdAt: '2026-11-22T00:00:00.000Z',
+      id: `v${i}`, role: 'user' as const, createdAt: '2026-11-28T00:00:00.000Z',
       contentBlocks: [{ type: 'tool_result', tool_use_id: `htu${i}`, content: '果'.repeat(2_500) }] as ContentBlock[],
     },
   ]).flat()
 
-  it('热态 target 真正替换冷启动线，而不是只多传一个被忽略的参数', () => {
-    const coldLine = epochLines(budget, []).target
-    expect(coldLine).toBe(117_600)
-    const cold = estimateAfterNanoTokens(tail, budget, anchor)
-    // 引擎 warming 后 p75 线可能比冷启动线浅（本例 140K > 117.6K）：定向
-    // 预算变小 → 归档变少 → 环读数变高。若第 4 参没接进 planNanoArchival，
-    // 这两个读数会完全相等。
-    const hot = estimateAfterNanoTokens(tail, budget, anchor, 140_000)
-    expect(hot).toBeGreaterThan(cold)
-    expect(hot).toBeLessThan(anchor + 24 * 2_500) // 仍真的归档了一部分
+  it('引擎把浅线 T 本身发出去（D9 的落点分歧已裁定）', () => {
+    // PLAN 原文写「投影到 T − Δ」，实现取 T：nano 是浅层族，越过 T 就压、
+    // 压到 T 以下就停 —— 投影到更深处会在升格门不放行时系统性低估占用。
+    // 低估是这个读数唯一不能走的方向，所以 engine 发布的必须是 line。
+    const engine = src('src/renderer/src/agent/AgentEngine.ts')
+    expect(engine).toContain('this.epochTarget = line')
+    // 重置点归零（会话切换/引擎重置）。
+    expect(engine).toContain('this.epochTarget = 0')
+    // 旧口径的两个来源都已退役，且不留调用形态。
+    expect(engine).not.toMatch(/epochLines\s*\(/)
+    expect(src('src/renderer/src/agent/engine/context-compactor.ts')).not.toMatch(/epochLines\s*\(/)
   })
 
-  it('非法 target 回落冷启动线：0 是合法值，NaN/负数不是', () => {
-    const cold = estimateAfterNanoTokens(tail, budget, anchor)
-    expect(estimateAfterNanoTokens(tail, budget, anchor, Number.NaN)).toBe(cold)
-    expect(estimateAfterNanoTokens(tail, budget, anchor, -1)).toBe(cold)
-    // 0 合法，但上面的 24 批 tail 已吃满 tier 帽（count − size = 14），
-    // 换成 12 批未触线的尾段：冷启动线根本不归档，显式 0 会归档到帽。
-    // 这样「0 被当成缺省忽略」会立刻红。
-    const smallTail = tail.slice(0, 24)
-    const smallAnchor = 80_000
-    const coldSmall = estimateAfterNanoTokens(smallTail, budget, smallAnchor)
-    expect(estimateAfterNanoTokens(smallTail, budget, smallAnchor, 0)).toBeLessThan(coldSmall)
-    expect(estimateAfterNanoTokens(smallTail, budget, smallAnchor, Number.NaN)).toBe(coldSmall)
+  it('深线（T − Δ）与浅线读数确实不同：取错口径会低估', () => {
+    // 同一个 tail：浅线 171K 压到线以下；深线（例如 T − 30K）压得更狠。
+    const shallow = estimateAfterNanoTokens(tail, line, anchor, line)
+    const deep = estimateAfterNanoTokens(tail, line, anchor, line - 30_000)
+    expect(deep).toBeLessThan(shallow)
   })
 
   it('status 事件折进 mirror，缺席即清掉（status 词不变也会更新）', () => {
@@ -453,10 +486,6 @@ describe('投影深度线 == 引擎的热态 epochTarget（冷热形态差，202
   })
 
   it('热态线四层贯通：引擎 → 协议 → mirror → 环', () => {
-    const engine = src('src/renderer/src/agent/AgentEngine.ts')
-    expect(engine).toContain('this.epochTarget = epochLines.target')
-    expect(engine).toContain('this.epochTarget = 0')
-
     const core = src('src/renderer/src/agent/engine/engine-core.ts')
     expect(core).toContain('epochTarget: number')
 
@@ -484,8 +513,8 @@ describe('投影深度线 == 引擎的热态 epochTarget（冷热形态差，202
     expect(src('src/renderer/src/hooks/useChatController.ts')).toContain('epochTarget: engine.epochTarget')
 
     const view = src('src/renderer/src/components/layout/ChatView.tsx')
-    expect(view).toContain('projectContextUsed(messages, lastCompaction, contextLength, inputBudget, epochTarget)')
-    expect(view).toContain('[messages, lastCompaction, contextLength, inputBudget, epochTarget]')
+    expect(view).toContain('projectContextUsed(messages, lastCompaction, contextLength, fitLine, epochTarget)')
+    expect(view).toContain('[messages, lastCompaction, contextLength, fitLine, epochTarget]')
     expect(src(APP)).toContain('epochTarget={epochTarget}')
     expect(src(POPOUT)).toContain('epochTarget={epochTarget}')
   })

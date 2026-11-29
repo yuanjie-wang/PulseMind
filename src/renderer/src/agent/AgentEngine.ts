@@ -36,7 +36,7 @@ import { persistUnsavedToolResults } from './engine/memory-extraction'
 import { ExecutionFlow } from './engine/execution-flow'
 import { PlanScheduler } from './engine/plan-scheduler'
 import { StreamRunner } from './engine/stream-runner'
-import { effectiveInputWindow, wireMaxTokens } from './engine/window-budget'
+import { fitLineOf, outputAsk, wireMaxTokens } from './engine/window-budget'
 import { TurnClock, stampTurnDuration, isWaitingOnUserStatus } from './engine/turn-clock'
 import { mintTurnId, countUserTurns } from './engine/turn-identity'
 import { releaseQueuedSubAgents, subAgentBudgetKey } from './engine/subagent-limiter'
@@ -665,7 +665,7 @@ export class AgentEngine implements EngineCore {
       `raw=${Math.round(raw)} wire=${Math.round(measuredTokens)} ` +
       `want=${wanted.toFixed(4)} applied=${applied.toFixed(4)} ` +
       `clamp=${Math.abs(applied - wanted) > 1e-9 ? 'hit' : 'no'} ` +
-      `b=${Math.round(this.inputWindow)} model=${this.opts.model}` +
+      `y=${Math.round(this.totalWindow)} line=${Math.round(this.fitLine)} model=${this.opts.model}` +
       (this.opts.conversationId ? ` conv=${this.opts.conversationId}` : '')
     console.log(`[ContextCalibration] ${line}`)
     try {
@@ -688,12 +688,21 @@ export class AgentEngine implements EngineCore {
    *  or paused (awaiting_continue) conversation is exactly when the user
    *  reaches for /compact. The gate made the command a silent no-op that
    *  reported the opposite of what happened (review0924 M1). */
-  /** The input-side budget every compaction gate and layer divides by (see
-   *  engine/window-budget.ts). `opts.contextLength` stays the provider's TOTAL
-   *  window — the context ring, the gauge and the request log keep showing that
-   *  — so the reduction to what input may spend happens here and nowhere else. */
-  private get inputWindow(): number {
-    return effectiveInputWindow(this.opts.contextLength || 128_000, this.opts.maxTokens)
+  /** The provider's TOTAL window (`y`): the denominator of every compaction
+   *  line (engine/window-budget.ts). It is also what the context ring, the
+   *  gauge and the request log keep showing — the ring's tick and the trigger
+   *  line are the SAME line, because the ring numerator already carries the
+   *  system prompt, the tool schemas and the state block. */
+  private get totalWindow(): number {
+    return this.opts.contextLength || 128_000
+  }
+
+  /** The trigger line T = `y − outputAsk(maxTokens) − 5K` (PLAN-compaction-
+   *  fit-line M4). `price > T` is the ONE compaction predicate; the engine
+   *  computes it and hands it to the compactor (D11) so there is exactly one
+   *  place that knows the formula. */
+  private get fitLine(): number {
+    return fitLineOf(this.totalWindow, this.opts.maxTokens)
   }
 
   compactNow = async (instruction?: string): Promise<CompactionEvent | null> => {
@@ -701,7 +710,7 @@ export class AgentEngine implements EngineCore {
     if (status === 'streaming' || status === 'executing' || status === 'retrying') return null
     this.manualCompactActive = true
     const event = await this.compactor.prewarm({
-      contextLength: this.inputWindow,
+      contextLength: this.totalWindow,
       source: 'manual',
       instruction: instruction || undefined,
     })
@@ -713,8 +722,8 @@ export class AgentEngine implements EngineCore {
    *  design): at turn end, materialize the SAME cut the next request would run
    *  — one line early — so the next build ships an already-frozen copy instead
    *  of paying for a summary mid-turn. The condition is the request path's own
-   *  (`price > T − Δ`, i.e. the copy would have to shrink before it can grow
-   *  again), not a fixed ratio. Fire-and-forget by contract — the turn is
+   *  (`price > T`, i.e. the copy would have to shrink before it can grow again),
+   *  not a fixed ratio. Fire-and-forget by contract — the turn is
    *  already closed when this runs, and a failure costs nothing (the request
    *  path cuts on its own). Spawned sub-agents are skipped: their engines die
    *  with the task, so the warmed base would never be read. */
@@ -722,14 +731,15 @@ export class AgentEngine implements EngineCore {
     if (this.isSpawnedSubAgent || this.isCancelled) return
     if (this.postTurnPrewarmInFlight || this.manualCompactActive) return
     if (!this.opts.contextLength) return
-    // Gate AND payload take the input budget: a prewarm that compressed against
-    // a different denominator than the request build would summarize too late.
-    const contextLength = this.inputWindow
-    const lines = this.compactor.epochLines(contextLength)
-    const price = this.compactor.copyTokens(this.compactor.assembleCopy(), this.compactor.lastRequestOverhead)
-    if (price <= lines.target) return
+    // Gate AND payload take the same window and the same line: a prewarm that
+    // compressed against a different denominator than the request build would
+    // summarize too late (or never).
+    const contextLength = this.totalWindow
+    const line = this.fitLine
+    const price = this.compactor.priceFullCopy(this.compactor.assembleCopy(), this.compactor.lastRequestOverhead)
+    if (price <= line) return
     this.postTurnPrewarmInFlight = true
-    void this.compactor.prewarm({ contextLength, source: 'post-turn' })
+    void this.compactor.prewarm({ contextLength, source: 'post-turn', fitLine: line })
       .then((event) => { if (event) this.emitCompaction(event) })
       .catch((err) => console.warn('[AgentEngine] post-turn compaction prewarm failed:', err))
       .finally(() => { this.postTurnPrewarmInFlight = false })
@@ -850,13 +860,13 @@ export class AgentEngine implements EngineCore {
       return { ok: false, reason: 'already_this_turn', freedResults, skippedIds }
     }
     // ③ cheap pre-check in the SAME units the prewarm will use: a copy already
-    // at or below the cut target (`T − Δ`) has nothing to shed, and the pass
-    // would idle. The old 0.55× window ratio was the retired force-light
-    // target's proxy — under one decision point the target IS the line.
-    const contextLength = this.inputWindow
-    const target = this.compactor.epochLines(contextLength).target
-    const tokens = this.compactor.copyTokens(this.compactor.assembleCopy(), this.compactor.lastRequestOverhead)
-    if (tokens <= target) {
+    // below the trigger line T has no compaction pressure at all, and the pass
+    // would idle. `free_results` (above) stays available without pressure — it
+    // is the pressure-free cleanup action.
+    const contextLength = this.totalWindow
+    const line = this.fitLine
+    const tokens = this.compactor.priceFullCopy(this.compactor.assembleCopy(), this.compactor.lastRequestOverhead)
+    if (tokens <= line) {
       return { ok: false, reason: 'not_worthwhile', tokens, window: contextLength, freedResults, skippedIds }
     }
     const event = await this.compactor.prewarm({
@@ -884,6 +894,7 @@ export class AgentEngine implements EngineCore {
       notesKept: notes ? this.compactor.lastNotesLanded : false,
     }
   }
+      fitLine: line,
 
   constructor(opts: AgentEngineOptions, callbacks?: AgentEngineCallbacks) {
     this.opts = opts
@@ -1629,24 +1640,27 @@ export class AgentEngine implements EngineCore {
     // in these units or their base diverges from what the next build ships —
     // see lastRequestOverhead.
     this.compactor.lastRequestOverhead = fixedOverhead
-    // The denominator is the INPUT budget, not the total window
-    // (engine/window-budget.ts — the output reservation is not spendable).
-    // `inputBudget` rather than `this.inputWindow` because `opts` here is this
-    // build's own copy, which may carry a re-aimed window.
-    const inputBudget = effectiveInputWindow(opts.contextLength || 128_000, opts.maxTokens)
+    // The trigger line T = y − ask − 5K (engine/window-budget.ts). `y` comes
+    // from `opts`, not `this.opts`: this build's own copy may carry a re-aimed
+    // window (stream-runner lowers contextLength to what the provider reports).
+    const totalWindow = opts.contextLength || 128_000
+    const line = fitLineOf(totalWindow, opts.maxTokens)
     // A prewarm in flight is about to freeze a base (review0924 M2's rule,
     // restated structurally): wait it out BEFORE assembling, or this build
     // prices a copy that is already obsolete, then cuts a second time and pays
     // two summarization calls for one head move.
     await this.compactor.awaitPrewarm()
-    const epochLines = this.compactor.epochLines(inputBudget)
-    // Publish the CURRENT build's cut target for the ring's nano projection.
-    // Every request — cut or not — so a warmed p75 line reaches the display;
-    // a cut-only event would go stale the moment directCut resets the samples.
-    this.epochTarget = epochLines.target
+    // Publish the CURRENT build's shallow line for the ring's nano projection.
+    // Every request — cut or not — so a moved line reaches the display; a
+    // cut-only event would go stale the moment directCut resets the samples.
+    // The projection targets the SHALLOW line rather than the deep landing: T
+    // is where nano actually stops under the fit-line design, and projecting
+    // deeper would under-read occupancy — the one direction the ring must never
+    // take (D9 divergence, documented in the PLAN's M5).
+    this.epochTarget = line
     const apiMessages = this.compactor.assembleCopy()
     // Price + book this request's growth sample — on EVERY request, cut or
-    // not: the curve is what positions T and sizes Δ.
+    // not: the curve is what sizes Δ.
     const price = this.compactor.priceRequest(apiMessages, fixedOverhead)
     const summaryBefore = this.compactor.getHistorySummary()
 
@@ -1658,7 +1672,8 @@ export class AgentEngine implements EngineCore {
     //     deeper than a passive cut;
     //   · context_compact — the model's one-shot, light depth only (no hard:
     //     D3's two-powers split kept alive — the model can't force a hard cut);
-    //   · the passive predicate — `price > T` → cut to `T − Δ`.
+    //   · the passive predicate — `price > T` → the two-tier cut (shallow at
+    //     T, deep at T − Δ only past the upgrade gate).
     // Both force flags are one-shot for THIS copy: prewarm already materialized
     // their base, so a flag only re-aims one build when that materialization
     // failed (or raced the build).
@@ -1669,9 +1684,9 @@ export class AgentEngine implements EngineCore {
     const overflowLimit = this.contextOverflowLimit
     let cutTarget: number | null = null
     if (overflowLimit != null) cutTarget = overflowLimit
-    else if (manualForce) cutTarget = inputBudget * EPOCH_MANUAL_TARGET_RATIO
-    else if (toolForce) cutTarget = epochLines.target
-    else if (price > epochLines.trigger) cutTarget = epochLines.target
+    else if (manualForce) cutTarget = totalWindow * EPOCH_MANUAL_TARGET_RATIO
+    else if (toolForce) cutTarget = line
+    else if (price > line) cutTarget = line
 
     let pipelineMessages = apiMessages
     let cut: DirectCutResult | null = null
@@ -1702,13 +1717,19 @@ export class AgentEngine implements EngineCore {
       }
     }
     // ── One line per request: the predicate's verdict and the cut's depth ──
-    // `price/T/Δ` is everything needed to reconstruct why this request did or
-    // did not move its head; without it the only way to see the rhythm is a
-    // post-hoc DB query on cached_tokens.
+    // `price/line/ask/overshoot/deep` is everything needed to reconstruct why
+    // this request did or did not move its head; without it the only way to see
+    // the rhythm is a post-hoc DB query on cached_tokens. `ask` and `overshoot`
+    // are printed because they are the two terms the trigger decision is made
+    // of (so is the fixed 5K pad, which the formula already folded into `line`).
+    const overshoot = Math.round(price - line)
     console.log(
-      `[AgentEngine] epoch price=${Math.round(price)}/T=${Math.round(epochLines.trigger)} Δ=${Math.round(epochLines.trigger - epochLines.target)} ` +
+      `[AgentEngine] fit price=${Math.round(price)} line=${Math.round(line)} ` +
+      `y=${totalWindow} ask=${outputAsk(opts.maxTokens)} ` +
+      `overshoot=${overshoot} Δ=${Math.round(this.compactor.depthFor(totalWindow))} ` +
+      `deep=${cut?.cut ? (cut.deep ? 'yes' : 'no') : '-'} ` +
       `cut=${cut?.cut ? 'yes' : 'no'}${manualForce ? '(manual)' : toolForce ? '(tool)' : overflowLimit != null ? '(overflow)' : ''} ` +
-      `target=${Math.round(cutTarget ?? epochLines.target)} → ${Math.round(this.compactor.copyTokens(pipelineMessages, fixedOverhead))}` +
+      `target=${Math.round(cutTarget ?? line)} → ${Math.round(this.compactor.priceFullCopy(pipelineMessages, fixedOverhead))}` +
       (cut?.cut ? ` [${cut.strategies.join('+')}]` : ''),
     )
     const finalMessages = pipelineMessages
@@ -1754,8 +1775,8 @@ export class AgentEngine implements EngineCore {
         strategies: ['refill_breaker'],
         droppedMessages: 0,
         replayedUserMessages: 0,
-        tokensBefore: this.compactor.copyTokens(apiMessages, fixedOverhead),
-        tokensAfter: this.compactor.copyTokens(finalMessages, fixedOverhead),
+        tokensBefore: this.compactor.priceFullCopy(apiMessages, fixedOverhead),
+        tokensAfter: this.compactor.priceFullCopy(finalMessages, fixedOverhead),
       })
     }
     if (compactStrategies.length > 0) {
@@ -1770,14 +1791,21 @@ export class AgentEngine implements EngineCore {
         strategies: compactStrategies,
         droppedMessages: apiMessages.length - finalMessages.length,
         replayedUserMessages: this.compactor.lastInjectReplayCount,
-        tokensBefore: this.compactor.copyTokens(apiMessages, fixedOverhead),
-        tokensAfter: this.compactor.copyTokens(finalMessages, fixedOverhead),
+        tokensBefore: this.compactor.priceFullCopy(apiMessages, fixedOverhead),
+        tokensAfter: this.compactor.priceFullCopy(finalMessages, fixedOverhead),
         summary: summaryChanged ? summaryAfter : undefined,
       }
+      // Manual / overflow keep the single-tier promise at `cutTarget`; the
+      // passive and tool arms are TWO-tier and land shallow at T, letting the
+      // upgrade gate decide whether the head has to move too.
+      const twoTier = overflowLimit == null && !manualForce
+      const source = overflowLimit != null ? 'overflow' : manualForce ? 'manual' : toolForce ? 'tool' : 'passive'
       this.emitCompaction(event)
     }
 
     // The state block is appended AFTER compaction: it is per-turn context, not
+        source,
+        ...(twoTier ? { shallowTokens: line } : {}),
     // history — it must never be summarized, truncated or moved off the end.
     // Its gauge section swaps in NOW: finalMessages is what this request
     // actually ships, so copyTokensOf(finalMessages, fixedOverhead) — the
@@ -1789,7 +1817,7 @@ export class AgentEngine implements EngineCore {
     // (older call sites, tests) keeps the block as built.
     // 这一版请求的**输入**价（校准后的 wire 单位；fixedOverhead 已含状态块）。
     // 下面两处共用一份：表盘要它，`max_tokens` 的钳制也要它（见 wireMaxTokens）。
-    const requestPrice = this.compactor.copyTokens(finalMessages, fixedOverhead)
+    const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)
     let stateBlockText: string | null = spResult.stateBlock
     if (stateBlockText !== null && stateBlockText.includes(CONTEXT_GAUGE_SENTINEL)) {
       // Swap the LAST occurrence, not String.replace's first match: every

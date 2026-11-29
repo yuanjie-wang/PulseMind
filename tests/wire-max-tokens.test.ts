@@ -1,8 +1,10 @@
 // ── wire 上的 max_tokens 钳制（2026-11-22）──
-// 病：`effectiveInputWindow` 按 `opts.maxTokens`（×1）留 reserve，而
-// `buildRequest` 发的是 `×1.5`。provider 校验 `input + max_tokens ≤ 窗口` 用的是
-// **请求里写的**那个数，与实际输出多长无关 —— 所以 0.5× 的缺口在小窗口下会把每
-// 条请求都打成 400（实测：50K 窗口 + 32K 上限，切到 17500 的请求仍要 49152 输出）。
+// 病：预算按 `opts.maxTokens`（×1）留 reserve，而 `buildRequest` 发的是 `×1.5`。
+// provider 校验 `input + max_tokens ≤ 窗口` 用的是**请求里写的**那个数，与实际输出多
+// 长无关 —— 所以 0.5× 的缺口在小窗口下会把每条请求都打成 400（实测：50K 窗口 +
+// 32K 上限，切到 17500 的请求仍要 49152 输出）。旧预算是按比例门限实现的
+// `effectiveInputWindow`，PLAN-compaction-fit-line 已把它退役（预留口径现在是
+// `fitLineOf` 的绝对压缩线，见文件末尾那组）。
 //
 // 这里钉三件事：宽窗口行为逐字节不变、小窗口钳到刚好装下、以及一条扫描式不变量
 // （任何 ctx/price 组合，钳完必须装得下）。最后一条同时钉住「不钳会怎样」——
@@ -11,7 +13,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DEFAULT_OUTPUT_RESERVE, OUTPUT_HEADROOM, effectiveInputWindow, wireMaxTokens } from '../src/renderer/src/agent/engine/window-budget'
+import { DEFAULT_OUTPUT_RESERVE, EPOCH_TRIGGER_PAD, OUTPUT_HEADROOM, fitLineOf, outputAsk, wireMaxTokens } from '../src/renderer/src/agent/engine/window-budget'
 
 const REPO = process.cwd()
 const read = (...p: string[]): string => readFileSync(join(REPO, ...p), 'utf-8')
@@ -98,18 +100,32 @@ describe('兜底路径', () => {
   })
 
   it('输出上限缺省/非法 → 用 DEFAULT_OUTPUT_RESERVE 那个数', () => {
-    expect(wireMaxTokens(undefined, 50000, 17500)).toBe(32500)
-    expect(wireMaxTokens(0, 50000, 17500)).toBe(32500)
-    expect(naive(DEFAULT_OUTPUT_RESERVE)).toBe(49152)
+    // 缺省 16_384（D8 数据门裁定）：asked = 24576；房间 32500 > asked → 不钳。
+    expect(wireMaxTokens(undefined, 50000, 17500)).toBe(24_576)
+    expect(wireMaxTokens(0, 50000, 17500)).toBe(24_576)
+    expect(naive(DEFAULT_OUTPUT_RESERVE)).toBe(24_576)
   })
 })
 
-describe('输入预算本身没被改小（不为钳制牺牲容量）', () => {
-  it('150K / 32K 的 reserve 仍是 ×1', () => {
-    expect(effectiveInputWindow(150000, 32768)).toBe(117232)
-    expect(effectiveInputWindow(50000, 32768)).toBe(25000)
-    // 比例守卫还在：预留不超过半窗。
-    expect(effectiveInputWindow(20000, 32768)).toBe(10000)
+describe('压缩线不靠钳制换容量：线 + wire ask + 垫 = 一窗', () => {
+  // 钳制是「请求已经超窗时的最后一道闸」，不是预算本身。预算（压缩线 T）由
+  // fitLineOf 给：T = y − ask − 5K，与 wireMaxTokens 用的是同一个 ask。
+  it('150K / 32Ki 配置：线 = 95848，加上 49152 ask 与 5K 垫正好一窗', () => {
+    const line = fitLineOf(150000, 32768)
+    expect(outputAsk(32768)).toBe(49152)
+    expect(line).toBe(95848)
+    expect(line + outputAsk(32768) + EPOCH_TRIGGER_PAD).toBe(150000)
+    // 旧口径（y − 32K 配置值）在 150K 处是 117232：它比线宽了 21384，正好是
+    // 「ask 用配置值而不是 wire 值」那段缺口加上 5K 垫 —— 线必须比它紧。
+    expect(line).toBeLessThan(117232)
+  })
+
+  it('窗口装不下 ask + 垫时线落 0，而不是钳出一个假预算', () => {
+    // 50K / 32K：48K ask + 5K 垫已经吃满窗口。线 = 0 = 「每条都压」，这才是
+    // 这组配置的诚实结论；旧口径给 25000，等于假装还有一半窗口可用。
+    expect(fitLineOf(50000, 32768)).toBe(0)
+    // 20K / 32K：同样落 0（旧口径的「预留不超过半窗」在这里给 10000）。
+    expect(fitLineOf(20000, 32768)).toBe(0)
   })
 })
 
@@ -123,7 +139,9 @@ describe('接线：请求构建点用的是钳制后的值', () => {
   })
 
   it('钳制读的是本版请求已经算好的输入价', () => {
-    expect(src).toContain('const requestPrice = this.compactor.copyTokens(finalMessages, fixedOverhead)')
+    // M1 起取数位是锚定读数 priceFullCopy（报告段精确、后缀校准）——钳制与
+    // 表盘继续读同一份，且那份与真实 wire 收敛。
+    expect(src).toContain('const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
     // 同一份价格还要喂表盘，别算第二遍（两处口径必须同一时刻同一份 copy）。
     expect(src).toMatch(/buildContextWindowSection\(\{ tokens: requestPrice,/)
   })

@@ -5,12 +5,12 @@
 // it. The pins below are the ones the plan calls out by name:
 //   - guard matrix ①in-flight markers (currentRequestId/prepareLoopInProgress —
 //     agentStatus is a stale proxy, see the ① case) ②once-per-turn ③copy at/below
-//     the epoch cut target (with the just-above-line pass) ④nothing-to-drop — and
-//     free_results-only exempt from ②③
-//   - success: event source='tool', the prewarm packs to the epoch target with
-//     `allowHard:false`, the next build's cut is armed (force ⇒ that same target
-//     even below the trigger line) and consumed exactly once; notes verbatim in the
-//     summary message AND the cache text, notes survive a failed summarizer
+//     the fit line T = y − ask − 5K (with the just-above-line pass) ④nothing-to-
+//     drop — and free_results-only exempt from ②③
+//   - success: event source='tool', the prewarm dives one depth below T (T − Δ)
+//     with `allowHard:false`, the next build's cut is armed (force ⇒ T, even below
+//     the line) and consumed exactly once; notes verbatim in the summary message
+//     AND the cache text, notes survive a failed summarizer
 //   - mandated picks land INSIDE a cut: the epoch retired the "every request
 //     re-derives the archive" arm (the base is frozen bytes), so below the target a
 //     mandate stays full text — that honest negative is pinned next to the
@@ -48,24 +48,29 @@ function userText(id: string, text: string): AgentMessage {
   return { id, role: 'user', contentBlocks: [{ type: 'text', text } as ContentBlock], createdAt: NOW }
 }
 
-/** One read cycle: assistant tool_use → user tool_result. Tier 2 in nanoCompact's
- *  map (read), so the per-pass cap is TIER_SIZES[2]=20 results (the newest batch
- *  is kept). Since the epoch the cap is a CAP, not a trigger: the copy also has
- *  to cross the trigger line (T = b − headroom) before a cut runs at all, and the
- *  cut packs to T − Δ — see epochLines in context-compactor.ts. */
-function toolCycle(i: number, resultChars = RESULT_CHARS): [AgentMessage, AgentMessage] {
+/** One read cycle: assistant prose (+ tool_use) → user tool_result. Tier 2 in
+ *  nanoCompact's map (read), so the per-pass cap is TIER_SIZES[2]=20 results (the
+ *  newest batch is kept). The cap is a CAP, not a trigger: the copy also has to
+ *  cross the fit line T = y − ask − 5K (`fitLineOf`) before a cut runs at all,
+ *  and the two-tier landing then rides to the deep bar or dives to T − Δ.
+ *  `proseChars` is assistant TEXT — D12's narrative gate counts nothing else, so
+ *  a fixture that drops region needs prose there or no summary is ever due. */
+function toolCycle(i: number, resultChars = RESULT_CHARS, proseChars = 0): [AgentMessage, AgentMessage] {
   const tu: ToolUseBlock = { type: 'tool_use', id: `tu_${i}`, name: 'read', input: { file_path: `f${i}.txt` }, status: 'completed' }
   const tr: ToolResultBlock = { type: 'tool_result', tool_use_id: `tu_${i}`, content: 'x'.repeat(resultChars), tool_result_id: `tr_${i}`, is_error: false }
+  const blocks: ContentBlock[] = proseChars > 0 ? [{ type: 'text', text: '述'.repeat(proseChars) }, tu] : [tu]
   return [
-    { id: `a_${i}`, role: 'assistant', contentBlocks: [tu], createdAt: NOW },
+    { id: `a_${i}`, role: 'assistant', contentBlocks: blocks, createdAt: NOW },
     { id: `u_${i}`, role: 'user', contentBlocks: [tr], createdAt: NOW },
   ]
 }
 
 interface MakeEngineOpts {
   contextLength?: number
+  maxTokens?: number
   cycles?: number
   resultChars?: number
+  proseChars?: number
   spawnedToolset?: boolean
   onCompaction?: (e: CompactionEvent) => void
 }
@@ -73,17 +78,18 @@ interface MakeEngineOpts {
 function makeEngine(o: MakeEngineOpts = {}): InstanceType<typeof AgentEngine> {
   const messages: AgentMessage[] = [userText('u_start', '跑一个长任务')]
   for (let i = 0; i < (o.cycles ?? 45); i++) {
-    const [a, u] = toolCycle(i, o.resultChars)
+    const [a, u] = toolCycle(i, o.resultChars, o.proseChars)
     messages.push(a, u)
   }
   const callbacks: AgentEngineCallbacks = {}
   if (o.onCompaction) callbacks.onCompaction = o.onCompaction
   const engine = new AgentEngine({
-    apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 1024,
-    // 101_024 rather than 100_000: the engine divides by the INPUT budget, i.e.
-    // the window minus maxTokens (1024) — see engine/window-budget.ts. This way
-    // that budget is exactly 100_000, so guard ③'s line (the epoch cut target,
-    // cold start = 0.70 × b) sits at 70_000.
+    apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model',
+    maxTokens: o.maxTokens ?? 1024,
+    // The single trigger line is fitLineOf(y, maxTokens) = y − floor(m × 1.5) −
+    // 5_000. `contextLength` here is the total window, not an input budget — the
+    // old proportional "y − maxTokens" plan retired with PLAN-compaction-fit-line
+    // and must not come back (window-budget.ts's docblock says so).
     contextLength: o.contextLength ?? 101_024,
     myName: 'tester', soul: '', yourName: 'user',
     // buildRequest captures the built copy; nothing streams (continueLoop stubbed).
@@ -161,18 +167,18 @@ describe('guards ①—④ (main action only; free_results exempt from ②③)',
     expect(out).toMatchObject({ ok: false, reason: 'already_this_turn' })
   })
 
-  it('③ a copy at/below the epoch cut target refuses with readings; just above it passes the guard', async () => {
+  it('③ a copy at/below the fit line refuses with readings; just above it passes the guard', async () => {
     const engine = makeEngine({ cycles: 2 })
-    // Cold start (no growth samples yet) puts the cut target at 0.70 × 100_000
-    // and the trigger line at 0.85 × 100_000 — ③ reads the copy price against
-    // the TARGET, because that is where a cut would land.
-    const spy = vi.spyOn(engine.compactor, 'copyTokens').mockReturnValue(69_000)
+    // maxTokens 1024 asks for floor(1024 × 1.5) = 1_536 of output headroom, so
+    // with the 5K pad the line is T = 101_024 − 1_536 − 5_000 = 94_488. ③ reads
+    // the copy price against this ONE line — it is both the trigger and the
+    // shallow landing, so "at or below it" means a cut would not move anything.
+    const spy = vi.spyOn(engine.compactor, 'copyTokens').mockReturnValue(94_488)
     const out = await engine.compactForTool({})
-    expect(out).toMatchObject({ ok: false, reason: 'not_worthwhile', tokens: 69_000, window: 100_000 })
-    // One token over the target the guard opens; the failure below is a
-    // DIFFERENT guard (nothing to drop on a 5-message history — prewarm's
-    // MIN_KEEP floor).
-    spy.mockReturnValue(70_001)
+    expect(out).toMatchObject({ ok: false, reason: 'not_worthwhile', tokens: 94_488, window: 101_024 })
+    // One token over the line the guard opens; the failure below is a DIFFERENT
+    // guard (nothing to drop on a 5-message history — prewarm's MIN_KEEP floor).
+    spy.mockReturnValue(94_489)
     const out2 = await engine.compactForTool({})
     expect(out2.reason).toBe('nothing_to_drop')
     spy.mockRestore()
@@ -195,8 +201,8 @@ describe('guards ①—④ (main action only; free_results exempt from ②③)',
     expect(out).toMatchObject({ ok: true, freedResults: ['tu_0'], skippedIds: [] })
     expect((engine.compactor as unknown as { mandatedCompressIds: Set<string> }).mandatedCompressIds.has('tu_0')).toBe(true)
     // The mandate lands INSIDE a cut, not as a per-request re-derivation: this
-    // copy prices ~4.9K against a 70K target, so the honest outcome is "booked
-    // for the next cut" — tu_0 ships verbatim until one actually runs.
+    // copy prices ~12K against the 94.5K fit line, so the honest outcome is
+    // "booked for the next cut" — tu_0 ships verbatim until one actually runs.
     await prepareLoop(engine)
     expect(resultContentOf(engineBodies[0], 'tu_0')).toMatch(/^x{1500}$/)
   })
@@ -205,10 +211,14 @@ describe('guards ①—④ (main action only; free_results exempt from ②③)',
 describe('success path: event, one-shot cut force, notes', () => {
   it('prewarm runs with source tool, arms the force, and the next build spends it on the epoch target once', async () => {
     const events: CompactionEvent[] = []
-    // 6_000 is the INPUT budget the assertions below name; the window it is
-    // derived from is 6_000 + maxTokens (1024). Cold epoch lines for it:
-    // trigger 5_100, depth 900, target 4_200.
-    const engine = makeEngine({ contextLength: 7_024, onCompaction: (e) => events.push(e) })
+    // 16K configured output asks for floor(16K × 1.5) = 24_000 of headroom, so
+    // on a 100K window the line is T = 71_000 and the cold depth is
+    // round(0.12 × 100_000) = 12_000 — the prewarm lands at T − Δ = 59_000.
+    // The 20 cycles price ~5.5K each (4K CJK prose + the tool_use + 1.5K for
+    // 6000 latin chars) ⇒ ~110K, well over T; the first 20 tier-2 results are
+    // exactly the per-pass cap, so nano recovers nothing and the overshoot
+    // (~39K, past the 4K deep bar) admits the dive to T − Δ.
+    const engine = makeEngine({ contextLength: 100_000, maxTokens: 16_000, cycles: 20, resultChars: 6_000, proseChars: 4_000, onCompaction: (e) => events.push(e) })
     let summaryCalls = 0
     ;(engine as unknown as { runHistorySummary: unknown }).runHistorySummary = async () => {
       summaryCalls++
@@ -229,25 +239,24 @@ describe('success path: event, one-shot cut force, notes', () => {
     // The notes ride the cache text verbatim (20K roll applies to the merge).
     expect(engine.getHistorySummary()?.text).toContain('【交接笔记】\n当前进度：探索完成；下一步：写报告')
 
-    // The prewarm packs to the epoch target with hard off (the tool arm never
-    // gets the hard layer — D3 two-powers split) and books no growth sample
-    // (the request path owns the curve; record:false).
+    // The prewarm dives one depth below the line with hard off (the tool arm
+    // never gets the hard layer — D3 two-powers split) and books no growth
+    // sample (the request path owns the curve; record:false).
     expect(cutSpy).toHaveBeenCalledTimes(1)
-    expect(cutSpy.mock.calls[0]![0]).toBe(4_200)
+    expect(cutSpy.mock.calls[0]![0]).toBe(59_000)
     expect(cutSpy.mock.calls[0]![1]).toMatchObject({ allowHard: false, record: false })
     expect(hardSpy).not.toHaveBeenCalled()
     expect(summaryCalls).toBe(1)
 
     // The next request build consumes the one-shot force. A tool mando is
-    // UNCONDITIONAL — the pass is aimed at the epoch target even though the
-    // copy sits below the trigger line — and it happens exactly once; whether
-    // it drops anything depends on what is left (the prewarm already packed
-    // everything droppable, so here it is a structural no-op — spent, not
-    // sticky).
+    // UNCONDITIONAL — the pass is aimed at the fit line T even though the copy
+    // now sits below it — and it happens exactly once; whether it drops
+    // anything depends on what is left (the prewarm already packed to 59K, so
+    // here it is a structural no-op — spent, not sticky).
     await prepareLoop(engine)
     expect(engine.pendingToolCompactForce).toBe(false)
     expect(cutSpy.mock.calls).toHaveLength(2)
-    expect(cutSpy.mock.calls[1]![0]).toBe(4_200)
+    expect(cutSpy.mock.calls[1]![0]).toBe(71_000)
     expect(cutSpy.mock.calls[1]![1]).toMatchObject({ allowHard: false })
     expect(((await cutSpy.mock.results[1]!.value) as { cut: boolean }).cut).toBe(false)
     expect(hardSpy).not.toHaveBeenCalled()
@@ -263,7 +272,7 @@ describe('success path: event, one-shot cut force, notes', () => {
   })
 
   it('summarizer failure keeps the notes (notesKept=true), landing a notes-only cache with an empty coverage claim', async () => {
-    const engine = makeEngine({ contextLength: 7_024 })
+    const engine = makeEngine({ contextLength: 100_000, maxTokens: 16_000, cycles: 20, resultChars: 6_000, proseChars: 4_000 })
     ;(engine as unknown as { runHistorySummary: unknown }).runHistorySummary = async () => '' // LLM failure
     const out = await engine.compactForTool({ notes: '交接笔记：记住这个坑' })
     expect(out.ok).toBe(true)
@@ -277,7 +286,7 @@ describe('success path: event, one-shot cut force, notes', () => {
   })
 
   it('the prewarm lands REAL numbers: tokensAfter is the frozen base, and the next build reuses its summary', async () => {
-    const engine = makeEngine({ contextLength: 7_024 })
+    const engine = makeEngine({ contextLength: 100_000, maxTokens: 16_000, cycles: 20, resultChars: 6_000, proseChars: 4_000 })
     let summaryCalls = 0
     ;(engine as unknown as { runHistorySummary: unknown }).runHistorySummary = async () => {
       summaryCalls++
@@ -306,10 +315,11 @@ describe('free_results: mandated picks and gate picks are both stable across bui
   }
 
   it('a mandated id and a cut pick both keep their placeholders (byte-stable archive)', async () => {
-    // 60 × 5600 latin chars ≈ 69K tokens against a 100K budget: over the 70K
-    // cut target, under the fresh-truth trigger — the cut fires and packs the
-    // base, which is where both kinds of pick materialize.
-    const engine = makeEngine({ cycles: 60, resultChars: 5_600 })
+    // 60 × 5600 latin chars ≈ 84K tokens (121 messages) against T = 72_024
+    // (16K output ⇒ ask 24K ⇒ 101_024 − 24_000 − 5_000): the copy is over the
+    // line, so the cut fires and packs the base — which is where both kinds of
+    // pick materialize.
+    const engine = makeEngine({ cycles: 60, resultChars: 5_600, maxTokens: 16_000 })
     const out = await buildWithMandates(engine, ['tu_30'])
     expect(out.freedResults).toEqual(['tu_30'])
 
@@ -353,8 +363,8 @@ describe('free_results: mandated picks and gate picks are both stable across bui
     // … the skipped ones stay untouched …
     expect(resultContentOf(engineBodies[0]!, 'tu_ask')).toBe('答')
     expect(resultContentOf(engineBodies[0]!, 'tu_7')).toMatch(/^x{1500}$/)
-    // … and the booked one stays full text too: this copy prices ~4.9K against
-    // a 70K target, so nothing was cut — the honest below-target negative.
+    // … and the booked one stays full text too: this copy prices ~12K against
+    // the 94.5K fit line, so nothing was cut — the honest below-line negative.
     expect(resultContentOf(engineBodies[0]!, 'tu_0')).toMatch(/^x{1500}$/)
   })
 })

@@ -126,12 +126,12 @@ interface ChatViewProps {
    *  toolbar button exists exactly where this prop arrives. */
   onExtractRoutine?: () => void | Promise<void>
   contextLength?: number
-  /** 引擎真正可用的输入侧窗口（总窗口扣掉输出预留），环上的刻度线画在它的
-   *  位置。由宿主用 `effectiveInputWindow` 算好传下来，组件层不自己减 ——
-   *  刻度与压缩链必须是同一个数（方案 A，user 2026-11-17）。缺失即不画刻度：
+  /** 压缩线 T = `y − 输出申请 − 5K`：引擎触发压缩的那条线，环上的刻度线画在
+   *  它上面。由宿主用 `fitLineOf` 算好传下来，组件层不自己减 —— 刻度与触发线
+   *  必须是同一个数（方案 A / PLAN-compaction-fit-line M5）。缺失即不画刻度：
    *  拿不到模型 maxTokens 的宿主（routine 工作台）宁可不显示，也不猜一个
    *  会与引擎不符的边界。 */
-  inputBudget?: number
+  fitLine?: number
   /** Resolved working directory of the active conversation (M8.5); shown above
    *  the message list once the main-side session creation reports back. */
   workspaceDir?: string
@@ -232,7 +232,7 @@ function ChatView({
   planScrollToMsgId,
   onPlanScrollHandled,
   contextLength,
-  inputBudget,
+  fitLine,
   workspaceDir,
   conversations,
   convLights,
@@ -286,15 +286,16 @@ function ChatView({
   // Context usage for the input area's ring: the projected size once a
   // compaction pass ran (the copy the model actually sees, plus everything
   // appended since), otherwise the same live estimate the compactor reads.
-  // Both windows ride along: `contextLength` is the total window (the ring's
-  // displayed denominator, 方案 A), `inputBudget` is the engine's spendable
-  // input side — the epoch cut target the tail projection divides by. A
-  // ring priced against the TOTAL window would ask nano for a depth the
-  // pipeline never cuts to. The old 0.60× "merged fit gate" is gone with the
-  // four-gate pipeline (epoch, 2026-11-21).
+  // Both numbers ride along: `contextLength` is the total window (the ring's
+  // displayed denominator, 方案 A), `fitLine` is the trigger line T — where
+  // nano actually stops, which is the depth the tail projection may assume.
+  // A ring priced against the TOTAL window would ask nano for a depth the
+  // pipeline never cuts to; priced against the deep landing it would assume
+  // more reclaim than a ride delivers. T is the one honest target
+  // (PLAN-compaction-fit-line D9).
   const contextUsed = useMemo(
-    () => projectContextUsed(messages, lastCompaction, contextLength, inputBudget, epochTarget),
-    [messages, lastCompaction, contextLength, inputBudget, epochTarget],
+    () => projectContextUsed(messages, lastCompaction, contextLength, fitLine, epochTarget),
+    [messages, lastCompaction, contextLength, fitLine, epochTarget],
   )
   // The other half of the context panel's story: how much of what we ship is
   // already cached. Reads the same `messages` the ring does and leans on the
@@ -1165,7 +1166,7 @@ function ChatView({
                 onResetProfile={onResetProfile}
                 contextUsed={contextUsed}
                 contextLength={contextLength}
-                inputBudget={inputBudget}
+                fitLine={fitLine}
                 cacheHit={cacheHit}
                 lastCompaction={lastCompaction}
                 approvalMode={approvalMode}
@@ -1247,7 +1248,7 @@ function ChatView({
       onResetProfile={onResetProfile}
       contextUsed={contextUsed}
       contextLength={contextLength}
-      inputBudget={inputBudget}
+      fitLine={fitLine}
       cacheHit={cacheHit}
       lastCompaction={lastCompaction}
       activeExpertId={activeExpertId}

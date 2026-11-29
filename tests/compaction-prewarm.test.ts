@@ -7,20 +7,39 @@ import type { CompactionEvent } from '../src/shared/agent-protocol'
 
 let seq = 0
 const text = (t: string): ContentBlock => ({ type: 'text', text: t })
-const turn = (t: string): AgentMessage[] => [
+
+/** One "narrative" sentence of real assistant prose: 55 CJK/full-width chars,
+ *  and `estimateTextTokens` prices that at 55 tokens (1 token per char). The
+ *  4_000-char narrative gate (SUMMARY_NARRATIVE_MIN_CHARS, D12) only counts
+ *  ASSISTANT PROSE, so the fixture's assistant turns must carry real narration —
+ *  a `回复：${t}` echo of ~13 chars leaves even a 40-message dropped region far
+ *  under the bar and the summary call never fires (the trap this fixture hit). */
+const NARRATION =
+  '逐条核对术语、数字与条款引用，确认译名一致、格式未被破坏；记录本轮判断、理由与遗留问题，下一轮从这些问题继续。'
+
+const turn = (t: string, i: number): AgentMessage[] => [
   { id: `u${++seq}`, role: 'user', contentBlocks: [text(t)], createdAt: '2026-09-23T10:00:00.000Z' },
-  { id: `a${++seq}`, role: 'assistant', contentBlocks: [text(`回复：${t}`)], createdAt: '2026-09-23T10:00:01.000Z' },
+  {
+    id: `a${++seq}`, role: 'assistant',
+    contentBlocks: [text(`回复：第${i}轮已完成。${NARRATION.repeat(5)}`)], createdAt: '2026-09-23T10:00:01.000Z',
+  },
 ]
 
-/** A conversation long enough that BOTH epoch shapes drop a real region against
- *  a 500-token window: the manual/prewarm forced target (`0.60b` = 300) and the
- *  request path's cold-start lines (`T = 0.85b` = 425, `target = 0.70b` = 350).
- *  50 messages × ~11.5 ≈ 575 tokens — the old 15-turn fixture sat below the
- *  trigger, where the fixed walk now (correctly) keeps everything, and the
- *  request-path half of these contracts had nothing real to pin. The retired
- *  0.6×/0.9× "fit gates" belong to the four-gate pipeline (pre-2026-11-21). */
+/** A conversation long enough that the prewarm target drops a real region at
+ *  either window these contracts use, AND whose dropped assistant prose clears
+ *  the 4_000-char narrative gate:
+ *   · 25 turns ⇒ 50 messages, ~295 tokens per pair ⇒ copy ≈ 7_375 tokens;
+ *   · `contextLength: 5_000` ⇒ target `0.60b` = 3_000 ⇒ `hardTruncate` keeps 10
+ *     (drops 32 messages = 16 assistant turns = 4_560 prose chars ≥ 4_000)
+ *     — the summary LLM call fires once, replays follow, the cache is warm;
+ *   · `contextLength: 500` (the concurrency/in-flight cases) ⇒ target 300 ⇒ the
+ *     same walk drops 40 messages = 5_700 prose chars, well clear of the bar.
+ *  A pure-text copy has no tool cycles, so `lightCompact` is a structural no-op
+ *  here and `hardTruncate` is the landing tier — that is what makes the walk a
+ *  faithful model of the real cut point. The 0.85b/0.70b "cold-start lines" and
+ *  the 0.6×/0.9× fit gates belong to the pre-fit-line pipelines. */
 function makeConversation(): AgentMessage[] {
-  return Array.from({ length: 25 }, (_, i) => turn(`第${i + 1}轮的完整需求描述`).flat()).flat() as AgentMessage[]
+  return Array.from({ length: 25 }, (_, i) => turn(`第${i + 1}轮的完整需求描述`, i + 1).flat()).flat() as AgentMessage[]
 }
 
 function makeCompactor(messages: AgentMessage[], summary = '摘要内容') {
@@ -45,7 +64,7 @@ describe('compactor.prewarm: the summary moves off the request path', () => {
     const messages = makeConversation()
     const { compactor, runHistorySummary } = makeCompactor(messages)
 
-    const event = await compactor.prewarm({ contextLength: 500, source: 'post-turn' })
+    const event = await compactor.prewarm({ contextLength: 5_000, source: 'post-turn' })
     expect(event).not.toBeNull()
     expect(event!.source).toBe('post-turn')
     expect(runHistorySummary).toHaveBeenCalledTimes(1)
@@ -57,7 +76,11 @@ describe('compactor.prewarm: the summary moves off the request path', () => {
     const light = compactor.lightCompact(messages, 500, 0)
     const truncated = compactor.hardTruncate(light, 500, 0)
     const final = await compactor.injectHistorySummary(messages, truncated)
-    expect(runHistorySummary).toHaveBeenCalledTimes(1) // still once
+    // Still once: the prewarm covered 32 of the 40 messages this deeper request
+    // cut drops, and the 8 uncovered ones (4 assistant turns ≈ 1_140 prose
+    // chars) sit under the narrative gate — so the cached text is reused rather
+    // than re-summarized.
+    expect(runHistorySummary).toHaveBeenCalledTimes(1)
     const summaryIdx = final.findIndex((m) =>
       (m.contentBlocks[0] as { text: string }).text.includes('【历史对话摘要】'))
     expect(summaryIdx).toBeGreaterThan(0) // replays precede it
@@ -68,7 +91,7 @@ describe('compactor.prewarm: the summary moves off the request path', () => {
   it('reports real numbers and rides the summary only when it changed', async () => {
     const messages = makeConversation()
     const { compactor } = makeCompactor(messages)
-    const event = (await compactor.prewarm({ contextLength: 500, source: 'post-turn' }))!
+    const event = (await compactor.prewarm({ contextLength: 5_000, source: 'post-turn' }))!
     expect(event.strategies).toContain('hard')
     expect(event.strategies).toContain('summary')
     expect(event.droppedMessages).toBeGreaterThan(0)
@@ -78,14 +101,14 @@ describe('compactor.prewarm: the summary moves off the request path', () => {
 
     // A second prewarm at the same frontier: the cache is warm, the summary
     // did NOT change → the event must not re-ship the text.
-    const second = await compactor.prewarm({ contextLength: 500, source: 'post-turn' })
+    const second = await compactor.prewarm({ contextLength: 5_000, source: 'post-turn' })
     expect(second?.summary).toBeUndefined()
   })
 
   it('carries the /compact instruction into the summary call', async () => {
     const messages = makeConversation()
     const { compactor, runHistorySummary } = makeCompactor(messages)
-    await compactor.prewarm({ contextLength: 500, source: 'manual', instruction: '重点保留所有决策与理由' })
+    await compactor.prewarm({ contextLength: 5_000, source: 'manual', instruction: '重点保留所有决策与理由' })
     expect(runHistorySummary).toHaveBeenCalledWith(expect.any(String), '重点保留所有决策与理由', 'region')
   })
 
@@ -146,12 +169,21 @@ const { setHost } = await import('../src/renderer/src/agent/host')
 const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 import type { AgentEngineOptions } from '../src/renderer/src/agent/AgentEngine'
+import { fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
 
 setHost(new Proxy({}, { get: () => () => Promise.resolve([] as unknown[]) }) as never)
 
+/** The engine's trigger line is `T = y − floor(maxTokens × 1.5) − 5_000`
+ *  (PLAN-compaction-fit-line M4), computed by the ENGINE and handed to the
+ *  compactor, so the stub only has to be priced against it. 20_000 with a
+ *  4_000 output ask ⇒ T = 9_000. */
+const WINDOW = 20_000
+const MAX_TOKENS = 4_000
+const LINE = fitLineOf(WINDOW, MAX_TOKENS) // 9_000
+
 function makeEngine(contextLength: number, onCompaction?: (e: CompactionEvent) => void): InstanceType<typeof AgentEngine> {
   return new AgentEngine({
-    apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 1024,
+    apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: MAX_TOKENS,
     contextLength,
     myName: 'tester', soul: '', yourName: 'user',
     adapter: {} as never,
@@ -160,15 +192,18 @@ function makeEngine(contextLength: number, onCompaction?: (e: CompactionEvent) =
   } as unknown as AgentEngineOptions, { onCompaction })
 }
 
-function stubCompactor(engine: InstanceType<typeof AgentEngine>, price: number, event: CompactionEvent | null, target = 700) {
+function stubCompactor(engine: InstanceType<typeof AgentEngine>, price: number, event: CompactionEvent | null) {
   const prewarm = vi.fn(async () => event)
-  // 2026-11-21 epoch：post-turn 门不再是「用量占比」——引擎读 compactor 的
-  // 同一个 epoch 谓词（copyTokens(assembleCopy()) > lines.target），所以桩要
-  // 提供三件：两条线、价格、预热入口。
+  // The post-turn gate is `priceFullCopy(assembleCopy(), lastRequestOverhead) >
+  // T` — the engine's OWN line (fitLineOf in window-budget.ts), not anything on
+  // the compactor. The stub therefore only has to supply the price and the
+  // prewarm entry point; `depthFor` rides along because prewarm's landing depth
+  // is the compactor's (D2: T − Δ).
   ;(engine as unknown as { compactor: unknown }).compactor = {
-    epochLines: () => ({ growth: 50, trigger: target + 50, depth: 100, target }),
     assembleCopy: () => [],
     copyTokens: (_copy: unknown[], _overhead: number) => price,
+    priceFullCopy: (_copy: unknown[], _overhead: number) => price,
+    depthFor: () => 100,
     lastRequestOverhead: 0,
     prewarm,
   }
@@ -181,44 +216,46 @@ const compactionEvent = (): CompactionEvent => ({
   summary: { firstKeptId: 'u1', text: '摘要' },
 })
 
-// The window is 2_000 and maxTokens 1_024, so the engine's INPUT budget — the
-// denominator every epoch line below is written against — is 1_000.
+// `price > T` is the ONE predicate (D11): the engine prices the full copy and
+// compares against the fit line, then hands the SAME line and the TOTAL window
+// to the prewarm — a prewarm compressed against a different denominator would
+// summarize too late or never.
 describe('engine: post-turn prewarm trigger', () => {
-  it('prewarms and emits when the copy is already over the next cut target', async () => {
+  it('prewarms and emits when the copy is already over the fit line', async () => {
     const seen: CompactionEvent[] = []
-    const engine = makeEngine(2_000, (e) => seen.push(e))
-    const prewarm = stubCompactor(engine, 800, compactionEvent()) // 800 > 700
+    const engine = makeEngine(WINDOW, (e) => seen.push(e))
+    const prewarm = stubCompactor(engine, LINE + 500, compactionEvent()) // 9_500 > 9_000
     engine.schedulePostTurnCompaction()
     await vi.waitFor(() => expect(seen).toHaveLength(1))
-    expect(prewarm).toHaveBeenCalledWith({ contextLength: 1000, source: 'post-turn' })
+    expect(prewarm).toHaveBeenCalledWith({ contextLength: WINDOW, source: 'post-turn', fitLine: LINE })
     expect(seen[0].droppedMessages).toBe(12)
   })
 
-  it('stays idle at/below the cut target, for spawned sub-agents, and while manual is armed', async () => {
-    const engine = makeEngine(2_000)
-    const below = stubCompactor(engine, 700, compactionEvent()) // 700 ≤ 700
+  it('stays idle at/below the fit line, for spawned sub-agents, and while manual is armed', async () => {
+    const engine = makeEngine(WINDOW)
+    const below = stubCompactor(engine, LINE, compactionEvent()) // 9_000 ≤ 9_000
     engine.schedulePostTurnCompaction()
     await new Promise((r) => setTimeout(r, 0))
     expect(below).not.toHaveBeenCalled()
 
-    const spawned = makeEngine(2_000)
+    const spawned = makeEngine(WINDOW)
     ;(spawned as unknown as { isSpawnedSubAgent: boolean }).isSpawnedSubAgent = true
-    const spawnedPrewarm = stubCompactor(spawned, 900, compactionEvent())
+    const spawnedPrewarm = stubCompactor(spawned, LINE + 500, compactionEvent())
     spawned.schedulePostTurnCompaction()
     await new Promise((r) => setTimeout(r, 0))
     expect(spawnedPrewarm).not.toHaveBeenCalled()
 
-    const manual = makeEngine(2_000)
+    const manual = makeEngine(WINDOW)
     ;(manual as unknown as { manualCompactActive: boolean }).manualCompactActive = true
-    const manualPrewarm = stubCompactor(manual, 900, compactionEvent())
+    const manualPrewarm = stubCompactor(manual, LINE + 500, compactionEvent())
     manual.schedulePostTurnCompaction()
     await new Promise((r) => setTimeout(r, 0))
     expect(manualPrewarm).not.toHaveBeenCalled()
   })
 
   it('fires from handleEndTurnResponse — the clean boundary', () => {
-    const engine = makeEngine(2_000)
-    const prewarm = stubCompactor(engine, 900, compactionEvent())
+    const engine = makeEngine(WINDOW)
+    const prewarm = stubCompactor(engine, LINE + 500, compactionEvent())
     engine.messages = [
       { id: 'u1', role: 'user', contentBlocks: [text('任务')], createdAt: '2026-09-23T10:00:00.000Z' },
       { id: 'a1', role: 'assistant', contentBlocks: [text('完成')], createdAt: '2026-09-23T10:00:05.000Z' },
@@ -228,12 +265,15 @@ describe('engine: post-turn prewarm trigger', () => {
   })
 
   it('/compact arms the sticky force, prewarms with the instruction, and refuses mid-turn', async () => {
-    const engine = makeEngine(2_000, () => {})
+    const engine = makeEngine(WINDOW, () => {})
     const manualEvent = { ...compactionEvent(), source: 'manual' } as CompactionEvent
     const prewarm = stubCompactor(engine, 500, manualEvent)
     const event = await engine.compactNow('保留所有决策')
     expect(event?.source).toBe('manual')
-    expect(prewarm).toHaveBeenCalledWith({ contextLength: 1000, source: 'manual', instruction: '保留所有决策' })
+    // The manual force is the user's explicit ask: it aims at the deeper
+    // `0.60b` target and carries no fit line — it must not be gated by the
+    // passive trigger it is meant to pre-empt.
+    expect(prewarm).toHaveBeenCalledWith({ contextLength: WINDOW, source: 'manual', instruction: '保留所有决策' })
     // The force must survive across requests — the triggers are stateless and
     // re-read the full live history each time, so a one-shot force would
     // re-inflate the very next copy.

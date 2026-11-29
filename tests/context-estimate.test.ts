@@ -13,6 +13,7 @@ import {
   requestTokensOf,
 } from '../src/renderer/src/agent/engine/context-estimate'
 import { ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
+import { fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 let n = 0
@@ -163,12 +164,12 @@ describe('compactor reads the same contract', () => {
     for (let i = 0; i < 60; i++) msgs.push(...round(`u${i}`, 1000))
     // 60k CJK chars ≈ 60k real tokens; the old estimate read ~17k and left a
     // 64k window alone until the provider rejected the request.
-    // 2026-11-21 epoch：两个数都出自 epochLines——60k 的 copy 越过触发线
-    // （冷启动 T = 0.85b ≈ 54.4K），切割目标 T − Δ = 0.70b ≈ 44.8K。
+    // 2026-11-28 fit line：触发线 = fitLineOf(64k) = 64K − ask(≈24.6K) − 5K ≈
+    // 34.4K，落点 = 线 − Δ（冷启动 Δ = 0.12y ≈ 7.7K）。
     const compactor = makeCompactor(msgs)
-    const lines = compactor.epochLines(64_000)
-    expect(compactor.copyTokens(msgs)).toBeGreaterThan(lines.trigger)
-    const compacted = compactor.lightCompact(msgs, lines.target, 0)
+    const line = fitLineOf(64_000)
+    expect(compactor.copyTokens(msgs)).toBeGreaterThan(line)
+    const compacted = compactor.lightCompact(msgs, line - compactor.depthFor(64_000), 0)
     expect(compacted.length).toBeLessThan(msgs.length)
   })
 
@@ -176,8 +177,8 @@ describe('compactor reads the same contract', () => {
     const msgs: AgentMessage[] = []
     for (let i = 0; i < 40; i++) msgs.push(...round(`h${i}`, 1500))
     const compactor = makeCompactor(msgs)
-    // Directed step：目标由调用方给（epoch 的 T − Δ），没有内建的触发线。
-    const truncated = compactor.hardTruncate(msgs, compactor.epochLines(64_000).target, 0)
+    // Directed step：目标由调用方给（fit line 的 T − Δ），没有内建的触发线。
+    const truncated = compactor.hardTruncate(msgs, fitLineOf(64_000) - compactor.depthFor(64_000), 0)
     expect(truncated.length).toBeLessThan(msgs.length)
   })
 })

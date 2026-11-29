@@ -965,7 +965,7 @@ export class AgentSessionManagerImpl {
       apiKey: profile.apiKey ?? null,
       baseURL: profile.baseURL,
       model: profile.model,
-      maxTokens: profile.maxTokens ?? 32768,
+      maxTokens: profile.maxTokens ?? 16384,
       contextLength: profile.contextLength,
       // Not armed on a pinned-override session (review 20261009 中1): the
       // sentinel protocol is taught only by the core prompt and spawn-tool —
@@ -1466,7 +1466,7 @@ export class AgentSessionManagerImpl {
       apiKey: profile.apiKey ?? null,
       baseURL: profile.baseURL,
       model: profile.model,
-      maxTokens: profile.maxTokens ?? 32768,
+      maxTokens: profile.maxTokens ?? 16384,
       contextLength: profile.contextLength,
       // Same arm ⇔ taught rule as the constructor (review 20261009 中1): a
       // pinned override is never taught the sentinel, so it is never armed.

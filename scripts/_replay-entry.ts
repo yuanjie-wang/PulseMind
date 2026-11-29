@@ -11,7 +11,7 @@ export {
   lastTextUserMessageIndex,
 } from '../src/renderer/src/agent/engine/context-compactor'
 export { copyTokensOf, estimateMessagesTokens, estimateTextTokens, requestTokensOf } from '../src/renderer/src/agent/engine/context-estimate'
-export { effectiveInputWindow } from '../src/renderer/src/agent/engine/window-budget'
+export { fitLineOf, outputAsk } from '../src/renderer/src/agent/engine/window-budget'
 export { openaiAdapter } from '../src/renderer/src/llm/OpenAIAdapter'
 export { regroupToolResults } from '../src/renderer/src/llm/regroup-tool-results'
 export { elideTodoWritePairs } from '../src/renderer/src/llm/elide-todo-pairs'

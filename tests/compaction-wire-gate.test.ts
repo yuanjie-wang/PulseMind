@@ -3,8 +3,10 @@
 // 2026-11-20 的四门（strip/nano/light/hard 各自的比例门，配 nano 归档账本与
 // strip 闩锁）随「单决策点 + 冻结 epoch」一起退役：`directCut` 已经决定「要
 // 切」，执行器只负责「切到哪个目标」。于是本文件钉的性质整个换向：
-//   1. 唯一谓词是调用方给的 target —— `inputTokens` wire 锚点零投票（两副本
-//      只在锚点上不同，结果逐字节相同；锚点既不能开门也不能关门）；
+//   1. 唯一谓词是调用方给的 target —— `inputTokens` 锚点对**执行器**零投票
+//      （两副本只在锚点上不同，nano/light/hard 的决策逐字节相同；工作列表的
+//      前缀已被改写，报告只会高估。M1 起触发链经 priceFullCopy 位置性锚定——
+//      base 内旧报告被拒、锚只在活尾投票，见 compaction-copy-calibration）；
 //   2. `NanoArchiveStats` 不再有 `gate` 字段（used/archived/reclaimed/target）；
 //   3. `stripStaleThinking` 无窗口参数、无闩锁、无状态 —— 短会话照剥，fresh
 //      compactor 给同一结果，活回合的 thinking 保留；
@@ -103,9 +105,11 @@ describe('执行器没有门：唯一谓词是调用方给的目标', () => {
     expect(compactor.lastNanoArchive!.target).toBe(100_000)
   })
 
-  it('the wire anchor has no vote: same content, wildly different inputTokens → byte-identical cut', () => {
-    // 旧门的读数器会把 30K 锚点读成「门关」而把 62K 读成「门开」；epoch 下
-    // 两者都只看副本价（≈90K），因此必须逐字节相同。锚点既不能开门也不能关门。
+  it('the wire anchor has no vote in the executors: same content, wildly different inputTokens → byte-identical cut', () => {
+    // 执行器（nano/light/hard）对锚点零投票：工作列表的前缀已被改写，报告
+    // 只会高估、推着过切。30K 与 62K 两个报告必须产出逐字节相同的归档决策
+    // ——读数是启发式副本价（≈90K）。触发链的锚定投票由
+    // compaction-copy-calibration 位置性钉住（base 内报告被拒、活尾报告生效）。
     const low = anchored(rounds(60, 1_500), 30_000)
     const high = anchored(structuredClone(low), 62_000)
     const cLow = newCompactor(low)
@@ -225,7 +229,10 @@ describe('接线：触发链里没有保守读数', () => {
   const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
 
   it('the engine prices the copy and never the transcript-pressure reader', () => {
-    expect(engine).toContain('copyTokens(')
+    // M1 起引擎侧全部取数位走锚定读数 priceFullCopy（触发/门/表盘/事件载荷）；
+    // 启发式 copyTokens 只住在 compactor 内部（步进执行器 + 回落臂）。
+    expect(engine).toContain('priceFullCopy(')
+    expect(engine).not.toContain('this.compactor.copyTokens(')
     expect(engine).not.toContain('requestTokensOf')
     expect(engine).not.toMatch(/contextTokens\s*\(/)
   })

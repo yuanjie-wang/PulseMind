@@ -134,10 +134,10 @@ interface ChatBodyProps {
   onResetProfile?: () => void
   contextUsed?: number
   contextLength?: number
-  /** Forwarded verbatim to InputArea → ContextRing (方案 A 的输入预算刻度)。
+  /** Forwarded verbatim to InputArea → ContextRing (压缩线 T，方案 A / D9)。
    *  Optional: a host that cannot resolve the model's maxTokens omits it and the
    *  ring draws no tick rather than guessing a boundary the engine disagrees with. */
-  inputBudget?: number
+  fitLine?: number
   /** Forwarded verbatim to InputArea → ContextRing; see that prop for why it is
    *  optional (a caller without history omits it and the ring drops the line). */
   cacheHit?: CacheHitRate
@@ -242,7 +242,7 @@ function ChatBody({
   onResetProfile,
   contextUsed,
   contextLength,
-  inputBudget,
+  fitLine,
   cacheHit,
   lastCompaction,
   activeExpertId,
@@ -406,7 +406,7 @@ function ChatBody({
               onResetProfile={onResetProfile}
               contextUsed={contextUsed}
               contextLength={contextLength}
-              inputBudget={inputBudget}
+              fitLine={fitLine}
               cacheHit={cacheHit}
               lastCompaction={lastCompaction}
               approvalMode={approvalMode}
@@ -629,7 +629,7 @@ function ChatBody({
         onResetProfile={onResetProfile}
         contextUsed={contextUsed}
         contextLength={contextLength}
-        inputBudget={inputBudget}
+        fitLine={fitLine}
         cacheHit={cacheHit}
         lastCompaction={lastCompaction}
         boundExpertId={activeExpertId}
