@@ -431,6 +431,7 @@ const zh = {
     browser: '打开网页',
     ask_user: '向你提问',
   },
+    script: '运行脚本',
 
   deliverables: {
     turnTitle: '本轮产物',

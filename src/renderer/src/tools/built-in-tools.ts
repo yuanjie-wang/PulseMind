@@ -1180,6 +1180,36 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     instructions: toolInstructions.browser,
     builtIn: true,
   },
+
+  // ── 通用脚本执行模式（PLAN-code-mode，2026-11-28）──
+  // 模型把多步工具循环打包成一段 JS：主进程 node:vm 沙盒执行，脚本经 agent.*
+  // facade 直调既有工具服务（路径监狱/审计/白名单全部继承），中间数据留在脚本
+  // 内，只回精简结果。always-on 同 browser 裁定（schema ~0.6K 不值得 gated）；
+  // 手册住内置技能 script（pick_skill 按需），瘦指针指过去。审批按 exec 档
+  // 整脚本一次（tierOfTool 未命中回落），_allowKey='script-mode' 解锁第三键。
+  // 空 code = 活能力清单自检（live walk 派生，永不漂移——browser A4-r 同款）。
+  {
+    name: 'script',
+    description:
+      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. Full manual: pick_skill(name=\'script\') — load it before the first script call of a session. Self-check: omit `code` to dump the live capability manifest.',
+    category: 'script',
+    input_schema: {
+      type: 'object',
+      properties: {
+        code: {
+          type: 'string',
+          description:
+            'JS to run against `agent` (workspace read/write/edit/listDir/stat/searchContent, shell exec/background/logs/kill/list, git status/diff/log/commit/restore, browsers, sleep). Top-level await/return work. Omit or empty: returns the live capability manifest instead of running code.',
+        },
+        timeoutMs: {
+          type: 'integer',
+          description: 'Wall-clock budget for this call (default 120000, max 600000). Long jobs: shell.background + poll logs.',
+        },
+      },
+    },
+    instructions: toolInstructions.script,
+    builtIn: true,
+  },
 ]
 
 // ── page_* (browser extension, PLAN-browser-extension M2.2) ───────────

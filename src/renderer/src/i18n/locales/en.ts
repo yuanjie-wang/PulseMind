@@ -437,6 +437,7 @@ const en: TranslationDict = {
     browser: 'Open web page',
     ask_user: 'Ask you',
   },
+    script: 'Run script',
 
   deliverables: {
     turnTitle: 'Delivered this turn',

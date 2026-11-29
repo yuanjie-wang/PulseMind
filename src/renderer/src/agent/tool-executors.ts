@@ -1362,6 +1362,42 @@ export class ToolExecutor implements ToolExecContext {
   /** Browser Use (A-M1): run a JS snippet against the host browser runtime.
    *  Screenshots come back as images[] and flow through the existing
    *  base64→tmp-file channel so they render inline in the transcript. */
+  /** 通用脚本执行模式（PLAN-code-mode）：一段 JS 编排 agent.* facade，主进程
+   *  node:vm 沙盒跑完只回精简结果。脚本内的文件写入经 facade 记入 writes[]，
+   *  在这里折入会话改动台账（着色/只看改动树自动跟上）——与 write/edit 的
+   *  记账点同形（tool-executors:929/:1195），首触定 kind 的语义在台账侧。 */
+  async execScript(t: ToolUseBlock): Promise<void> {
+    t.status = 'running'; this.notify()
+    try {
+      // Empty code is legal (kernel self-check): the manifest instead of a run.
+      const code = String(t.input?.code || '')
+      const timeoutMs = Number(t.input?.timeoutMs) || undefined
+      const r = await getHost().scriptRunCode(code, { timeoutMs, conversationId: this.opts.conversationId, denyInstructionWrites: this.opts.spawnedToolset === true })
+      const parts: string[] = []
+      if (r.error) parts.push(`Error: ${r.error}`)
+      parts.push(r.result.includes('\n') ? `Result:\n${r.result}` : `Result: ${r.result}`)
+      if (r.console.length > 0) parts.push(`Console:\n${r.console.slice(0, 20).join('\n')}`)
+      if (r.writes.length > 0) {
+        parts.push(`Writes (${r.writes.length}):\n${r.writes.map((w) => `- [${w.kind}] ${w.path}`).join('\n')}`)
+        // 台账：与 write/edit 同款记账（首触定 kind 在台账侧 no-op），着色树
+        // 与「只看本会话改动」纯消费这份台账。verify-streak 走 noteSourceEdits
+        // 一次（整个脚本算一次「编辑时刻」，多文件不重复计）。
+        for (const w of r.writes) this.fileChanges.note(w.path, w.kind)
+      }
+      t.exitCode = r.error ? 1 : 0
+      t.status = 'completed'
+      const text = parts.join('\n\n')
+      const finalText = r.writes.length > 0 ? await this.noteSourceEdits(r.writes.map((w) => w.path), text) : text
+      const firstImage = r.images[0]
+      this.addToolResult(t.id, finalText, !!r.error, firstImage?.base64)
+    } catch (err) {
+      t.exitCode = -1
+      t.status = 'completed'
+      this.addToolResult(t.id, `Error: ${err instanceof Error ? err.message : 'script run failed'}`, true)
+    }
+    this.notify()
+  }
+
   async execBrowser(t: ToolUseBlock): Promise<void> {
     t.status = 'running'; this.notify()
     try {
@@ -1435,6 +1471,12 @@ export class ToolExecutor implements ToolExecContext {
   async execOtherTool(t: ToolUseBlock): Promise<void> {
     t.status = 'running'; this.notify()
     try {
+      if (t.name === 'script') {
+        // 通用脚本执行模式（PLAN-code-mode）：auto 路（autoOther）从这进；
+        // held 路（审批放行）由 execution-flow 的 approveTool 分支直达 execScript。
+        await this.execScript(t)
+        return
+      }
       if (await execStageFinishTool(this, t)) return
       if (await execRecallTool(this, t)) return
       if (await execMemoryTool(this, t)) return

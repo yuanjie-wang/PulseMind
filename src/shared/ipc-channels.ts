@@ -404,6 +404,9 @@ export const IPC_CHANNELS = {
 
   // ── Browser Use (A-M1): one channel for the whole capability ──
   BROWSER_RUN_CODE: 'browser:run-code',
+  // ── 通用脚本执行模式（PLAN-code-mode）：模型写 JS 编排 agent.* facade，
+  // 主进程 node:vm 沙盒执行，只回精简结果。 ──
+  SCRIPT_RUN_CODE: 'script:run-code',
   // ── Browser pane (A-M5): in-app browser chrome ──
   BROWSER_PANE_STATE: 'browser:pane-state',
   BROWSER_PANE_WIDTH: 'browser:pane-width',

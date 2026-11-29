@@ -37,6 +37,7 @@ const LABEL_KEYS: ReadonlySet<string> = new Set([
   'git_status', 'git_diff', 'git_log', 'git_commit', 'git_restore',
   'page_get_content', 'page_scroll', 'page_wait', 'page_click', 'page_input', 'page_select', 'page_back', 'page_execute_js',
   'browser', 'ask_user',
+  'script',
 ])
 
 /** The human verb for one tool call, by the fallback chain: i18n label →

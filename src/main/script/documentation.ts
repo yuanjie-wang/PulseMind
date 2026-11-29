@@ -1,0 +1,97 @@
+// ── Script mode documentation (PLAN-code-mode M1) ──
+// Same tiered shape as the browser runtime's docs (documentation.ts): included
+// documents ride with `agent.documentation()` (read once per task); lookup
+// documents cost one explicit `agent.documentation.get(name)`. The bodies are
+// baked into the bundle — this IS the fallback. The browser domain documents
+// itself (agent.browsers.documentation); only the script-native domains are
+// documented here.
+
+export interface ScriptDocument {
+  name: string
+  title: string
+  mode: 'included' | 'lookup'
+  body: string
+}
+
+const OVERVIEW_BODY = `## Script sandbox overview
+
+- Your JS runs in a fresh, stateless sandbox per call: serial dependencies chain with await, INDEPENDENT calls fan out with Promise.all, loops/filters/retries are plain JavaScript — intermediate data stays in YOUR variables and never enters the conversation. Return (or console.log) only what the next decision actually needs.
+- Sandbox globals: agent (the facade), console, emitImage(base64, mime?). NO require/process/fs/net and NO timers — wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
+- The return value is serialized to JSON (bare strings stay bare) and capped (~256KB — keep it distilled; write big payloads to a file and return the path).
+- An unknown member never gives a bare TypeError: the error lists what that object actually has. Read the menu; do not guess twice.
+- Workspace-relative paths and default cwd resolve to THIS conversation's workspace. Absolute paths work anywhere the sandbox allows reads.`
+
+const SAFETY_BODY = `## Safety boundaries
+
+- The whole script runs as ONE exec-tier operation: depending on the conversation's 授权档 it may ask the user once before running (「运行脚本」). Inside the script there are no further prompts — do not design around asking.
+- File writes go through the same path jail as the write tool: outside the workspace they are refused. Reads are allowed everywhere except deny-roots (~/.ssh, ~/.aws, ~/.gnupg, ~/.pulsemind, keychains).
+- shell.exec rejects file-writing redirects (>, >>, heredoc, tee) — write files with agent.workspace.write. This is the same rule the exec tool enforces.
+- shell commands run in the session's persistent shell (cwd carries over within one script call chain only if you pass cwd explicitly — prefer explicit cwd). Everything is audited.
+- Browser tabs belong to this conversation; every state-changing browser command is audited.`
+
+const WORKSPACE_BODY = `## agent.workspace (lookup)
+
+- read(path) → file text; throws on missing/denied (catch it in the script to probe).
+- write(path, content, { append? }?) → { path, kind: 'created'|'modified' } — lands in the session 改动 list (workspace tree coloring).
+- edit(path, oldStr, newStr, { multi? }?) → { path, replacements } — exact string replace; multi=true replaces all occurrences.
+- listDir(dir?) → [{ name, path, isDir }] of ONE level (default: the workspace root).
+- stat(path) → { size, birthtime, mtime, isDirectory } | null.
+- searchContent(query, { dir?, caseSensitive?, maxResults? }) → { ok, lines: ['path:line:text', …], truncated? } — fixed-string rg over the workspace (default root), capped (default 200).
+
+Patterns: batch transform = listDir → read each → transform in JS → write back — three tool calls total, zero intermediate text in context.`
+
+const SHELL_BODY = `## agent.shell (lookup)
+
+- exec(command, { cwd?, timeoutMs? }) → stdout+stderr string. Runs in the session's persistent shell. File-writing redirects are REFUSED — use agent.workspace.write.
+- background(command, { cwd?, name? }) → { pid, processId } — returns immediately; poll with logs(pid), stop with kill(pid), list with list().
+- logs(pid, tailBytes?) → recent output (null when unknown). kill(pid) → boolean. list() → this conversation's background tasks.
+
+Patterns: long builds/tests = background(...) → loop { await agent.sleep(2000); const t = logs(pid); if (/done|failed/.test(t)) break } — the loop lives in YOUR script, not in the conversation.`
+
+const GIT_BODY = `## agent.git (lookup)
+
+- status(cwd?) → { isRepo, branch, ahead, behind, staged, unstaged, untracked, conflict }.
+- diff(cwd?, { files?, staged?, statOnly? }?) — statOnly=true for the cheap file-level pass before reading full diffs.
+- log(cwd?, n?) — commits, newest first. commit(message, cwd?, files?) — stage+commit; restore(files, cwd?) — discard.
+- Default cwd = this conversation's workspace; pass an explicit cwd to operate on another repo (read-only across repos is fine; commits elsewhere deserve a second thought).`
+
+const PATTERNS_BODY = `## Script patterns (lookup)
+
+- Fan out independent reads: const [a, b] = await Promise.all([agent.workspace.read(p1), agent.workspace.read(p2)]).
+- Batch transform: const files = (await agent.workspace.listDir(dir)).filter(e => !e.isDir && e.name.endsWith('.md')); for (const f of files) { const t = await agent.workspace.read(f.path); await agent.workspace.write(f.path, t.replaceAll(old, nu)) }.
+- Distill before returning: searchContent(...) → filter lines by regex → return only the matching paths + counts, not the raw lines.
+- Retry flaky commands: for (let i = 0; i < 3; i++) { const out = await agent.shell.exec(cmd); if (/OK/.test(out)) break; await agent.sleep(1000) }.
+- Big output → file: const rows = …large…; await agent.workspace.write('/abs/path/out.json', JSON.stringify(rows)); return { file: 'out.json', count: rows.length }.
+- Anti-patterns: returning raw dumps (context bloat), sleeping in tight loops instead of background+logs, and silent catch — let errors surface, the tool result shows them.`
+
+const DOCUMENTS: ScriptDocument[] = [
+  { name: 'overview', title: 'Sandbox overview', mode: 'included', body: OVERVIEW_BODY },
+  { name: 'safety', title: 'Safety boundaries', mode: 'included', body: SAFETY_BODY },
+  { name: 'workspace', title: 'agent.workspace', mode: 'lookup', body: WORKSPACE_BODY },
+  { name: 'shell', title: 'agent.shell', mode: 'lookup', body: SHELL_BODY },
+  { name: 'git', title: 'agent.git', mode: 'lookup', body: GIT_BODY },
+  { name: 'patterns', title: 'Script patterns', mode: 'lookup', body: PATTERNS_BODY },
+]
+
+/** documentation() output: included docs + lookup catalog. The browser domain
+ *  documents itself at agent.browsers.documentation — noted in the tail. */
+export function documentationText(): string {
+  const included = DOCUMENTS.filter((d) => d.mode === 'included')
+  const lookups = DOCUMENTS.filter((d) => d.mode === 'lookup')
+  return [
+    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.browsers / agent.sleep',
+    '',
+    ...included.map((d) => d.body),
+    '',
+    `Lookup documents (agent.documentation.get('<name>')): ${lookups.map((d) => d.name).join(', ')}`,
+    'Browser domain: await agent.browsers.documentation()（浏览器侧的完整手册与协议在那里）.',
+  ].join('\n')
+}
+
+export function listScriptDocuments(): Array<{ name: string; mode: string; title: string }> {
+  return DOCUMENTS.map(({ name, mode, title }) => ({ name, mode, title }))
+}
+
+export function getScriptDocument(name: string): string | null {
+  return DOCUMENTS.find((d) => d.name === name)?.body ?? null
+}

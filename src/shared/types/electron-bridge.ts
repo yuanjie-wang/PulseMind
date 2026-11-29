@@ -465,6 +465,19 @@ export interface ElectronAPI {
     code: string,
     opts?: { timeoutMs?: number; conversationId?: string },
   ) => Promise<{ result: string; truncated: boolean; images: Array<{ mime: string; base64: string }>; console: string[]; error?: string }>
+  /** 通用脚本执行模式（PLAN-code-mode）：模型写 JS 编排 agent.* facade，
+   *  主进程 node:vm 沙盒执行；writes 供引擎折入会话改动台账。 */
+  scriptRunCode: (
+    code: string,
+    opts?: { timeoutMs?: number; conversationId?: string; denyInstructionWrites?: boolean },
+  ) => Promise<{
+    result: string
+    truncated: boolean
+    images: Array<{ mime: string; base64: string }>
+    console: string[]
+    writes: Array<{ path: string; kind: 'created' | 'modified' }>
+    error?: string
+  }>
   /** Hosted (reverse-RPC) page tool: forwarded over the local agent service to
    *  the browser extension that is driving the session (PLAN-browser-extension
    *  M0.2). Only sessions with a connected hosted client can execute. */

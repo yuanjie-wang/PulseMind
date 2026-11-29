@@ -48,6 +48,7 @@ import type { PulseHost } from '../../renderer/src/agent/host/types'
 import type { MemoryEntry } from '../../shared/types/memory'
 import type { KnowledgeImportResult, KnowledgeFile, KnowledgeStats, KnowledgeListResult } from '../../shared/types/knowledge'
 import { browserService } from '../browser/BrowserService'
+import { runScript } from '../script/service'
 import { agentClientRegistry } from './client-registry'
 import { hostedToolProxy } from './hosted/proxy'
 
@@ -403,6 +404,9 @@ export const mainHost: PulseHost = {
     const scopeId = opts?.conversationId || 'unscoped'
     return browserService.runCode(code, opts?.timeoutMs, scopeId)
   },
+  // 通用脚本执行模式（PLAN-code-mode）：主进程宿主同进程直调。
+  scriptRunCode: (code, opts) =>
+    runScript({ code, timeoutMs: opts?.timeoutMs, scopeId: opts?.conversationId || 'unscoped', denyInstructionWrites: opts?.denyInstructionWrites }),
   // Hosted page tools (PLAN-browser-extension M0.2): forwarded to the browser
   // extension currently bound to this session; rejects when none is.
   hostedToolCall: (tool, args, opts) => hostedToolProxy.call(agentClientRegistry.get(opts.sessionId), opts.sessionId, tool, args, opts.timeoutMs),

@@ -20,6 +20,7 @@ import { registerGitHandlers } from './git.handler'
 import { registerRoutineHandlers } from './routine.handler'
 import { registerToolStudioHandlers } from './tool.handler'
 import { registerBrowserHandlers } from './browser.handler'
+import { registerScriptHandlers } from './script.handler'
 import { registerHostedHandlers } from './hosted.handler'
 import { registerPipelineHandlers } from './pipeline.handler'
 import { registerShareHandlers } from './share.handler'
@@ -60,6 +61,7 @@ export function registerIpcHandlers(): void {
   registerRoutineHandlers()
   registerToolStudioHandlers()
   registerBrowserHandlers()
+  registerScriptHandlers()
   registerHostedHandlers()
   registerPipelineHandlers()
   registerShareHandlers()

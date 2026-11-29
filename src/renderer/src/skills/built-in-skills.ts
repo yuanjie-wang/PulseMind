@@ -4,6 +4,7 @@ import { OFFICE_SKILL_REFERENCES } from './built-in/office-references'
 import { CODING_WORKFLOW_PROMPT } from './built-in/coding-workflow'
 import { CODING_WORKFLOW_REFERENCES } from './built-in/coding-workflow-references'
 import { BROWSER_SKILL_PROMPT } from './built-in/browser'
+import { SCRIPT_SKILL_PROMPT } from './built-in/script'
 
 /**
  * Built-in skills that ship with PulseMind.
@@ -216,6 +217,19 @@ The \`install\` tool registers an MCP server straight from a config object — n
     builtIn: true,
     triggers: ['浏览器', '网页', '网址', '网站', 'browser'],
     systemPrompt: BROWSER_SKILL_PROMPT,
+  },
+
+  {
+    // PLAN-code-mode（2026-11-28）：script 工具的手册住在这里——同 browser 的
+    // 技能化裁定。工具 always-on（schema ~0.6K），瘦 instructions 指针 +
+    // 关键词触发把模型引到 pick_skill。
+    name: 'script',
+    description:
+      'The full calling convention for the script tool: the agent.* facade (workspace/shell/git/browsers), batch and parallel patterns, background+logs polling, distill-before-return, and the safety/approval semantics. Pick it before the first script call of a session.',
+    category: 'script',
+    builtIn: true,
+    triggers: ['脚本', '批量', '批处理', '并行', 'code mode', 'script'],
+    systemPrompt: SCRIPT_SKILL_PROMPT,
   },
 ]
 

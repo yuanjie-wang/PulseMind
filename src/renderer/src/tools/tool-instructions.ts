@@ -628,4 +628,9 @@ Run JavaScript in the current page and get the value back — the escape hatch f
 
 The FULL calling convention is the built-in skill \`browser\` — pick_skill(name='browser') before the first browser call of a session (snapshot ref addressing, diff snapshots, one action per observation, favorites, canvas real-input). Until then the shape is: \`const tabs = await browsers.tabs.list()\` → \`browsers.tabs.get(id)\` → \`tab.domSnapshot()\` → address elements ONLY by the snapshot's \`[ref=eN]\` (or frame-prefixed \`[ref=f7e74]\`, verbatim). NEVER guess labels/selectors/URLs.
 `,
+
+  script: `## script
+
+One JavaScript program instead of a multi-turn tool loop — serial chains await, independent work Promise.all, filter/extract/retry in plain JS; intermediate data NEVER enters the conversation, return only the distilled result. The FULL calling convention is the built-in skill \`script\` — pick_skill(name='script') before the first script call of a session (agent.workspace / agent.shell / agent.git / agent.browsers API, batch and background-poll patterns, safety semantics). Self-check: omit \`code\` to dump the live capability manifest.
+`,
 }

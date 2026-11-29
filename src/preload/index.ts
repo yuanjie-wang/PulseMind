@@ -104,6 +104,13 @@ const electronAPI = {
   toolRestorePresets: () => ipcRenderer.invoke(IPC_CHANNELS.TOOL_RESTORE_PRESETS),
   browserRunCode: (code: string, opts?: { timeoutMs?: number; conversationId?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_RUN_CODE, { code, timeoutMs: opts?.timeoutMs, scopeId: opts?.conversationId }),
+  scriptRunCode: (code: string, opts?: { timeoutMs?: number; conversationId?: string; denyInstructionWrites?: boolean }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SCRIPT_RUN_CODE, {
+      code,
+      timeoutMs: opts?.timeoutMs,
+      scopeId: opts?.conversationId,
+      denyInstructionWrites: opts?.denyInstructionWrites,
+    }),
   hostedToolCall: (tool: string, args: Record<string, unknown>, opts: { sessionId: string; timeoutMs?: number }) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOSTED_TOOL_CALL, tool, args, opts),
   // Browser pane (A-M5): chrome state / width / user tab actions + live updates.

@@ -8,6 +8,7 @@ import { resultSummary } from '../../../../shared/tool-display/result-summary'
 import { buildEditDiffModel, countChangedLines, type EditDiffModel, type EditDiffLine } from '../../../../shared/tool-display/edit-diff'
 import { deriveEditReveal, deriveReadReveal, type EditRevealTarget } from '../../../../shared/tool-display/edit-reveal'
 import { isImeConfirmKey } from '../../../../shared/ui/ime'
+import { CodeHighlight } from '../common/CodeHighlight'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
 
 // Keyframe animation for skeleton pulse effect (injected once)
@@ -595,6 +596,40 @@ function WritePreview({ content }: { content: string }): React.ReactElement {
   )
 }
 
+/** ScriptCard（PLAN-code-mode）：脚本的源码默认折叠（显示行数与首行摘要），
+ *  点开走 CodeHighlight 语法高亮——「脚本对用户透明」的落点。输出框照旧走
+ *  通用 Result/Console 渲染，不在这里重复。 */
+function ScriptCard({ code }: { code: string }): React.ReactElement {
+  const [open, setOpen] = useState(false)
+  const lines = code.split('\n')
+  const firstLine = (lines.find((l) => l.trim()) ?? '').trim()
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+        <Button
+          type="text"
+          size="small"
+          onClick={() => setOpen((v) => !v)}
+          style={{ color: '#8a8a8a', fontSize: 11, padding: '0 4px' }}
+          aria-label={open ? '折叠脚本源码' : '展开脚本源码'}
+        >
+          {open ? '▾' : '▸'} 脚本源码（{lines.length} 行）
+        </Button>
+        {!open && firstLine && (
+          <span style={{ color: '#6a6a6a', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            {firstLine.slice(0, 80)}
+          </span>
+        )}
+      </div>
+      {open && (
+        <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '8px 10px', fontSize: 12, maxHeight: 320, overflowY: 'auto' }}>
+          <CodeHighlight code={code} lang="javascript" />
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── Command summary helper ────────────────────────────────────────────
 
 function buildCommandSummary(t: (key: string, params?: any) => string, block: ToolUseBlock): string {
@@ -845,6 +880,12 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
       {!isAskUser && !isStreaming && !isTruncatedWrite && block.name === 'write' &&
         typeof block.input?.content === 'string' && (block.input.content as string).length > 0 && (
           <WritePreview content={String(block.input.content)} />
+        )}
+      {/* ScriptCard（PLAN-code-mode）：源码折叠 + 高亮；空 code（自检清单）
+          没有源码可看，不出这块。 */}
+      {!isAskUser && !isStreaming && block.name === 'script' &&
+        typeof block.input?.code === 'string' && (block.input.code as string).trim().length > 0 && (
+          <ScriptCard code={String(block.input.code)} />
         )}
 
       {/* Description */}

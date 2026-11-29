@@ -1,0 +1,52 @@
+/**
+ * The script skill — the full calling convention for the `script` tool
+ * (PLAN-code-mode). Mirrors the browser skill's role: the tool stays always-on
+ * with a slim instructions pointer; this built-in skill carries the manual and
+ * is loaded on demand via pick_skill (one copy on disk, re-read on every
+ * pick). The prompt must NOT end with a newline (builtin seed round-trip).
+ */
+export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's tools as ONE JavaScript program
+
+把多步工具循环打包成一段 JS：串行依赖用 await 链起来，独立调用用 Promise.all 并行，过滤/提取/分支/重试都是普通 JavaScript。**中间数据留在你的变量里**——海量日志、无关中间输出在脚本内被消化，只有 return 的精简结果（和 console）进入对话上下文。适用：批量文件处理、多命令编排、搜索后过滤、读→算→写流水线。不适用：单次小操作（直接用 read/write/exec 更省）、需要用户中途拍板的流程。
+
+## Bootstrap（首次必做）
+
+- 先发一次**空 code**：返回沙盒的活能力清单（从真实 facade 实例派生，方法名永不会漂移）。
+- \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'patterns')\` 按需取分域手册。
+- 未知成员不会给你裸 TypeError——报错会列出该对象实际有什么。读菜单，不要猜第二遍。
+
+## Facade 速查
+
+**agent.workspace**（同 write/edit 工具的路径监狱与审计；写入自动进本会话改动清单）
+- \`read(path)\` → 文本；不存在/被拒则 throw（try/catch 可当探测用）。
+- \`write(path, content, { append? }?)\` → { path, kind: 'created'|'modified' }。
+- \`edit(path, oldStr, newStr, { multi? }?)\` → { path, replacements }（精确串替换）。
+- \`listDir(dir?)\` → [{ name, path, isDir }]（一层；缺省工作区根）。
+- \`stat(path)\` → { size, mtime, isDirectory, … } | null。
+- \`searchContent(query, { dir?, caseSensitive?, maxResults? })\` → { ok, lines: ['path:line:text', …], truncated? }（固定串 rg，帽 200）。
+
+**agent.shell**（同 exec 的持久 shell 与审计）
+- \`exec(command, { cwd?, timeoutMs? })\` → 输出串。**文件写入重定向（>/>>/heredoc/tee）会被拒**——写文件走 agent.workspace.write。
+- \`background(command, { cwd?, name? })\` → { pid, processId }（立即返回）；\`logs(pid)\` / \`kill(pid)\` / \`list()\`。
+
+**agent.git**：\`status(cwd?)\` / \`diff(cwd?, { files?, staged?, statOnly? })\` / \`log(cwd?, n?)\` / \`commit(message, cwd?, files?)\` / \`restore(files, cwd?)\`。缺省 cwd = 本会话工作区。
+
+**agent.browsers**：浏览器域全部能力（开页/快照/定位器/截图/evaluate），手册在 \`await agent.browsers.documentation()\`。
+
+**agent.sleep(ms)**：单次 ≤30s。没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。
+
+## 模式（脚本的价值就在这里）
+
+- 批量转换：\`const files = (await agent.workspace.listDir(dir)).filter(e => !e.isDir && e.name.endsWith('.md')); for (const f of files) { const t = await agent.workspace.read(f.path); await agent.workspace.write(f.path, t.replaceAll(old, nu)) }\` —— 三次工具调用跑完整个批次，中间文本零入上下文。
+- 并行取数：\`const [a, b] = await Promise.all([agent.workspace.read(p1), agent.workspace.read(p2)])\`。
+- 蒸馏后再 return：searchContent 的行先按正则过滤、计数、挑出路径——**不要把原始行原样 return**。
+- 大输出落盘：结果写文件，return { file: 路径, count }；模型后续用 read 分页取。
+- 长任务：\`const { pid } = await agent.shell.background('npm test', { cwd }); for (;;) { await agent.sleep(2000); const t = await agent.shell.logs(pid); if (t && /(passed|failed|error)/i.test(t)) break }\`。
+- 重试：\`for (let i = 0; i < 3; i++) { const out = await agent.shell.exec(cmd, { cwd }); if (/OK/.test(out)) break; await agent.sleep(1000) }\`。
+
+## 安全与授权（先知道，别设计撞墙）
+
+- 整个脚本按 exec 档过一次授权：outside-ask 档下用户会先看到一张「运行脚本」卡，auto 档直接跑。**脚本内部不会再有审批**——别把「先问用户」的流程写进脚本，那类步骤留在脚本外。
+- 路径监狱照常：工作区外的写会被拒；读在 deny-roots（~/.ssh、~/.pulsemind 等）之外随处可读。浏览器域 http/https 白名单照常。
+- 返回值序列化为 JSON（裸字符串保持裸串）并截断在 ~256KB；结果预算与其它工具相同（超长会截尾）——蒸馏是你的职责。
+- console.log 会进结果（前 20 行），调试用；正式 return 前别留噪声。`

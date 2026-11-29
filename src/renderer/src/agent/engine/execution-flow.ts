@@ -174,6 +174,17 @@ export class ExecutionFlow {
       return
     }
 
+    // script（PLAN-code-mode）按 exec 档整脚本一张卡——放行路直达 execScript，
+    // 不能掉进下面的 shell 默认路径（buildCommandFromSkillInput 会把 {code}
+    // 当命令构造）。「本会话总是允许脚本」与 exec 同款入会话白名单。
+    if (targetBlock.name === 'script') {
+      if (alwaysAllow) {
+        try { await getHost().addExecAllowlist('script-mode') } catch { /* no session context — plain approval */ }
+      }
+      await this.engine.toolExecutor.execScript(targetBlock)
+      return
+    }
+
     // ask_user — no tool_result yet, wait for respondToTool
     if (targetBlock.name === 'ask_user') {
       targetBlock.status = 'running'; this.engine.notify(); return
@@ -525,6 +536,9 @@ export class ExecutionFlow {
 
   private commandAllowlisted(t: ToolUseBlock, allowlist: string[]): boolean {
     if (allowlist.length === 0) return false
+    // script（PLAN-code-mode）不走 shell 命令构造——它自己的白名单键是常量
+    // 'script-mode'（「本会话总是允许脚本」第三键的存储值）。
+    if (t.name === 'script') return allowlist.includes('script-mode')
     const command = buildCommandFromSkillInput(t.name, t.input || {}, this.engine.opts.platformInfo?.platform || '', this.engine.opts.platformInfo?.ripgrepPath)
     return commandMatchesAllowlist(command, allowlist)
   }
@@ -838,7 +852,9 @@ export class ExecutionFlow {
       // and this turn's next notify ships it to every mirror client.
       for (let i = 0; i < otherHeld.length; i++) {
         const t = otherHeld[i]
-        const key = commandAllowlistKey(buildCommandFromSkillInput(t.name, t.input || {}, this.engine.opts.platformInfo?.platform || '', this.engine.opts.platformInfo?.ripgrepPath))
+        // script（PLAN-code-mode）的键是常量 'script-mode'——与 commandAllowlisted
+        // 的判定同源，第三键与梯子永远不会对不上。
+        const key = t.name === 'script' ? 'script-mode' : commandAllowlistKey(buildCommandFromSkillInput(t.name, t.input || {}, this.engine.opts.platformInfo?.platform || '', this.engine.opts.platformInfo?.ripgrepPath))
         if (!key) continue
         const stamped = { ...t, _allowKey: key } as ToolUseBlock
         otherHeld[i] = stamped
