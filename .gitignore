@@ -61,3 +61,12 @@ coverage/
 # Runtime data a stray app instance wrote at the repo root (plans/, tmp/) —
 # the real runtime dir is ~/.pulsemind/; anything landing here is local debris.
 /.pulsemind/
+
+# Local build caches that must live inside the repo.
+# `.cache/ms-playwright` is a private PLAYWRIGHT_BROWSERS_PATH: a cross-arch
+# build (arm64 host → x64 dmg, scripts/build-mac-x64.mjs) needs the mac-x64
+# Chrome for Testing alongside the host's arm64 one in ~/Library/Caches, and
+# playwright's installer has no per-arch switch — PLAYWRIGHT_HOST_PLATFORM_OVERRIDE
+# only redirects the platform key, not the cache directory. `.cache/dmg-mnt` is
+# that script's hdiutil mount point.
+/.cache/
