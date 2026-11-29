@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Button, Segmented, Spin, Tag, Tree, Typography } from 'antd'
-import { ArrowLeftOutlined, FileOutlined, FolderOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { CodeHighlight, PlainCode, resolveCodeLang } from '../common/CodeHighlight'
+import { FILE_TREE_BASE_CSS } from '../workbench/file-tree-style'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useMarkdownThemeClass } from '../../theme/mode'
 import type { SkillState } from '../../skills/types'
 import type { MemoryPageRecord } from '../../../../shared/memory-pages'
 
 const { Text } = Typography
+const { DirectoryTree } = Tree
 
 /** Preview cap — the read IPC returns plain text, huge files only waste memory. */
 const PREVIEW_LIMIT = 200 * 1024
@@ -23,14 +25,15 @@ export function experienceKey(pageId: string): string {
 interface TreeNodeData {
   title: string
   key: string
-  icon: React.ReactNode
   isLeaf: boolean
   children?: TreeNodeData[]
 }
 
-/** Flat skill-relative paths → antd Tree data; directories sort before files. */
+/** Flat skill-relative paths → antd Tree data; directories sort before files.
+ *  Icons ride DirectoryTree's own (folder open/closed + file) — same house
+ *  style as the workspace tree (FILE_TREE_BASE_CSS, 2026-11-28 PLAN-0.5.3 一). */
 function buildTreeData(paths: string[]): TreeNodeData[] {
-  const root: TreeNodeData = { title: '', key: '', icon: null, isLeaf: false, children: [] }
+  const root: TreeNodeData = { title: '', key: '', isLeaf: false, children: [] }
   for (const p of paths) {
     const parts = p.split('/')
     let cur = root
@@ -42,7 +45,6 @@ function buildTreeData(paths: string[]): TreeNodeData[] {
         next = {
           title: part,
           key,
-          icon: isLeaf ? <FileOutlined /> : <FolderOutlined />,
           isLeaf,
           children: isLeaf ? undefined : []
         }
@@ -253,6 +255,9 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {/* Same house style as the workspace tree (2026-11-28, PLAN-0.5.3 一:
+          the middle column's tree matches the workbench explorer). */}
+      <style>{FILE_TREE_BASE_CSS}</style>
       <div style={{ flexShrink: 0, marginBottom: 10 }}>
         <Button type="text" size="small" icon={<ArrowLeftOutlined />} onClick={onBack}>
           {t('skills.browser.back')}
@@ -409,10 +414,10 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
               {t('skills.browser.emptyFiles')}
             </Text>
           ) : (
-            <Tree
+            <DirectoryTree
               key={activeKey}
+              className="pm-tree"
               blockNode
-              showIcon
               defaultExpandAll
               treeData={treeData}
               selectedKeys={selectedFile ? [selectedFile] : []}
@@ -420,6 +425,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                 const key = keys[0]
                 if (typeof key === 'string' && fileSet.has(key)) setSelectedFile(key)
               }}
+              style={{ fontSize: 12 }}
             />
           )}
         </div>

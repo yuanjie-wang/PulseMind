@@ -58,6 +58,7 @@ import { buildChangedFilesTree, fileChangeMarks, normalizeChangePath, type Chang
 import { MAX_MATCHES, walkTreeSearch, type TreeSearchResult } from '../../../../shared/workspace-tree-search'
 import type { SessionFileChange, SessionFileChangeKind } from '../../../../shared/agent-protocol'
 import { VerifyPanel } from './VerifyPanel'
+import { FILE_TREE_BASE_CSS } from './file-tree-style'
 
 /** 刀一验证面板的入口旗标（2026-10-31 用户裁定「有点鸡肋，先隐藏让我再
  *  想想」）：false = 工具条按钮不渲染。strip/互斥/失败解析链全部保留在位，
@@ -66,44 +67,12 @@ const VERIFY_ENTRY_ENABLED = false
 
 const { DirectoryTree } = Tree
 
-/** Row CSS. Scoped to this tree: antd's Tree is used elsewhere in the app and
- *  the title-row layout below is this view's own. */
+/** Row CSS. Scoped to this tree: the base tree visuals (indent step, tight
+ *  caret→icon gap, flexing title) live in FILE_TREE_BASE_CSS under `.pm-tree`
+ *  — shared with the skill browser's tree (2026-11-28, PLAN-0.5.3 一; the
+ *  trees carry both classes). Everything below is this view's own: the row
+ *  layout, the hover actions and the session-change inks. */
 const TREE_CSS = `
-/* Per-level indent step (2026-10-29, user: 目录树的缩进距离有点宽). antd derives
-   the Tree's indentSize from titleHeight = controlHeightSM — 24px per level,
-   which is a wide staircase beside this pane's 12px labels. Scoped to this
-   tree: skill browsers elsewhere keep the stock step, and Settings' own Tree
-   never sees it. The selector carries the tree class twice over (root + indent
-   + unit) on purpose — it has to out-specify the component style antd injects
-   at runtime, which is also why there is no !important. 10px per level
-   (2026-10-31, user: 每级再收窄到 10px). */
-.pm-ws-tree.ant-tree .ant-tree-indent .ant-tree-indent-unit { width: 10px; }
-/* Long names truncate to … instead of stretching past the column (2026-10-31,
-   user). The break has to happen at the wrapper: without the blockNode prop
-   on the Tree (added alongside) the content wrapper is content-sized, so the
-   name span's own ellipsis rules never come into play — the long name pushes
-   the whole row out. blockNode is antd's intended switch (wrapper flex:auto plus
-   full-row stretch, which also gives the selected/hover wash the editor-
-   explorer full-row shape); min-width: 0 + overflow: hidden here complete the
-   shrinkable flex chain down to .pm-ws-name's ellipsis. */
-.pm-ws-tree .ant-tree-node-content-wrapper { display: flex; align-items: center; min-width: 0; overflow: hidden; padding-inline-start: 0; }
-/* Tighter caret→icon gap (2026-10-31, user: 缩小折叠箭头和 icon 之间的间距).
-   Stock antd spends ~25px between the two glyphs: the switcher is a 24px cell
-   with the caret centered (~7px right slack) plus a 4px margin-inline-end antd
-   derives from (switcherSize − controlInteractiveSize)/2, the content wrapper
-   opens with paddingInline 8px, and the icon rides another 24px centered cell
-   (~6px left slack). 18px cells on both sides, no margin, and no wrapper
-   inset bring the gap to ~7px while the caret keeps a full-height 18px hit
-   target — its hover pill (::before) follows the same width. The lost wrapper
-   inset costs nothing visually: blockNode (above) stretches the selected/
-   hover wash across the whole row anyway, so the inset only ever showed as
-   dead space after the caret. This amends the earlier stance that the 24px
-   switcher slot stays untouched: the user asked for the tighter spacing
-   explicitly. */
-.pm-ws-tree.ant-tree .ant-tree-switcher { width: 18px; margin-inline-end: 0; }
-.pm-ws-tree.ant-tree .ant-tree-switcher::before { width: 18px; }
-.pm-ws-tree .ant-tree-node-content-wrapper > .ant-tree-iconEle { flex: none; width: 18px; }
-.pm-ws-tree .ant-tree-title { flex: 1; min-width: 0; display: flex; align-items: center; }
 .pm-ws-row { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
 .pm-ws-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-ws-hit { background: var(--pm-warn-bg); border-radius: 2px; }
@@ -873,7 +842,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <style>{TREE_CSS}</style>
+      <style>{FILE_TREE_BASE_CSS}{TREE_CSS}</style>
       {/* Tree header: search + 只看改动 + (沉浸形态)新建 + 刷新. The root
           path lives in the address bar. In 改动 mode the search box is hidden
           — the view is already the filter. 全文搜索按钮已退场（2026-11-01
@@ -992,7 +961,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="auto-hide-scroll" style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
               <DirectoryTree
-                className="pm-ws-tree"
+                className="pm-ws-tree pm-tree"
                 blockNode
                 treeData={changedNodes}
                 expandedKeys={filterExpanded ?? changed.expanded}
@@ -1086,7 +1055,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         ) : (
           <div className="auto-hide-scroll" style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
             <DirectoryTree
-              className="pm-ws-tree"
+              className="pm-ws-tree pm-tree"
               blockNode
               treeData={searchCurrent.nodes}
               expandedKeys={searchCurrent.expanded}
@@ -1114,7 +1083,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
             viewportH > 0 ? (
               <DirectoryTree
                 key={reqKey}
-                className="pm-ws-tree"
+                className="pm-ws-tree pm-tree"
                 blockNode
                 treeData={current.entries}
                 height={viewportH}
