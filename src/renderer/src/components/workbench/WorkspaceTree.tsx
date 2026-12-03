@@ -54,7 +54,7 @@ import { isDirty } from '../../stores/preview-edit'
 import { useWorkspaceTreeStore, NO_EXPANDED_KEYS } from '../../stores/workspaceTreeStore'
 import { loadedAncestor, parentDir, removeNode } from '../../stores/workspace-tree'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
-import { buildChangedFilesTree, fileChangeMarks, normalizeChangePath, type ChangedFileNode } from '../../../../shared/agent-session/file-changes'
+import { buildChangedFilesTree, fileChangeMarks, normalizeChangePath, sessionChangeTotals, type ChangedFileNode } from '../../../../shared/agent-session/file-changes'
 import { MAX_MATCHES, walkTreeSearch, type TreeSearchResult } from '../../../../shared/workspace-tree-search'
 import type { SessionFileChange, SessionFileChangeKind } from '../../../../shared/agent-protocol'
 import { VerifyPanel } from './VerifyPanel'
@@ -523,6 +523,10 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   const changed = useMemo(() => buildChangedFilesTree(changes, workspaceDir), [changes, workspaceDir])
   const [filterExpanded, setFilterExpanded] = useState<string[] | null>(null)
   const changedNodes = useMemo(() => changed.nodes.map(changedNode), [changed])
+  // 顶部那条汇总（0.5.3 阶段 C 半刀）：文件数 + 可计文件的 +/- 合计。
+  // 旧形态用的是 `changed.nodes.length`，那是合成树的**顶层节点数**——有
+  // 目录时一堆文件数成 1 个，与「N 个文件」的文案不符，这里顺手改准。
+  const totals = useMemo(() => sessionChangeTotals(changes, workspaceDir), [changes, workspaceDir])
 
   // ── 改动 diff (PLAN-ide-linkage 刀三) ──
   // A modified row's 「查看 diff」: one read-only git action, pathspec limited
@@ -874,7 +878,17 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         {onlyChanges && (
           <div
             style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--pm-text-muted)', paddingLeft: 2 }}
-          >{`本会话改动 · ${changed.nodes.length} 个文件`}</div>
+          >
+            <Tooltip
+              title={
+                totals.unknown > 0
+                  ? `${totals.unknown} 个文件计不了行数（整文件覆盖 / 文档导出 / 脚本写入），合计只含其余 ${totals.counted} 个`
+                  : undefined
+              }
+            >
+              <span data-pm-change-totals>{`本会话改动 · ${totals.files} 个文件${totals.counted > 0 ? ` · +${totals.added} −${totals.removed}` : ''}${totals.unknown > 0 ? ' *' : ''}`}</span>
+            </Tooltip>
+          </div>
         )}
         <Tooltip title={changes.length > 0 ? `只看本会话改动（${changes.length} 个文件）` : '本会话暂无文件改动'}>
           <Button

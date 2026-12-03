@@ -335,9 +335,19 @@ export type StatusSnapshot = { status: string; error?: string; attempt?: number;
  *  answers "did this come from the conversation", not "what did the last call
  *  do". Paths are absolute, in the executor's resolveToolFilePath spelling.
  *  The `file_changes` event and the session snapshot carry the whole ledger
- *  (tens of entries at most), never a diff. */
+ *  (tens of entries at most) — counts only, never a diff body. */
 export type SessionFileChangeKind = 'created' | 'modified'
-export interface SessionFileChange { path: string; kind: SessionFileChangeKind }
+export interface SessionFileChange {
+  path: string
+  kind: SessionFileChangeKind
+  /** 本会话对该文件造成的行数增量（0.5.3 阶段 C 半刀，2026-12-03）。**只有能
+   *  精确计数的写入形态才在场**：多文件 patch、edit 的 diff / old_str 两形态、
+   *  write 的新建与追加。缺席 = 计不了（整文件覆盖、office 导出、脚本写入）——
+   *  汇总时单独报数，给一个 +N 的假精确比说「不知道」更坏。粘性语义在台账侧：
+   *  一旦未知，后续可计数的 edit 也不会让它重新「精确」。 */
+  added?: number
+  removed?: number
+}
 
 /** Streaming progress events. One notification per event; ordering within a
  *  session is guaranteed per-connection. */

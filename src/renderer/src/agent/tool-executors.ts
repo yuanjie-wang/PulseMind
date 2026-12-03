@@ -29,6 +29,26 @@ import { formatOcrResult } from './ocr-result-format'
 import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpotCheckHint, summarizeTestOutput, verifyStreakHint, VERIFY_STREAK_THRESHOLD } from './verify-loop'
 import { parseMultiFileDiff, type MultiFileSection } from '../../../shared/diff/patch-utils'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
+import { buildEditDiffModel, countChangedLines } from '../../../shared/tool-display/edit-diff'
+
+// ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
+// 汇总条的 +/- 必须与 edit 卡片上的「共 N 行变更」同源：两者都走
+// buildEditDiffModel + countChangedLines，否则同一个 edit 在卡片和汇总里会
+// 报出两个数（根 AGENTS.md「同一份模型铸出」）。计不了数的形态不传 delta，
+// 由台账把该文件降级为「未知」——面板单独报数，不混进合计。
+
+/** Text block → its line count. A trailing newline does not mint an empty line:
+ *  'a\nb\n' is two lines, '' is none. */
+function countTextLines(text: string): number {
+  if (text === '') return 0
+  const n = text.split('\n').length
+  return text.endsWith('\n') ? n - 1 : n
+}
+
+/** Unified diff text → the delta shape the ledger accumulates. */
+function diffDelta(diff: string): { added: number; removed: number } {
+  return countChangedLines(buildEditDiffModel({ diff }).lines)
+}
 
 
 import { execRecallTool, execMemoryTool, execContextCompactTool, execToolResultSearchTool, execSkillCommand } from './executors/domain-tools'
@@ -499,7 +519,7 @@ export class ToolExecutor implements ToolExecContext {
       // Ledger refresh also fans out; fileChanges.note stays in diff order so
       // the change list reads the same as the patch.
       await Promise.all(targets.map(({ fp }) => this.refreshReadSignature(fp)))
-      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified')
+      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified', diffDelta(section.diff))
     }
     const plainText = result.success
       ? `Applied ${result.replacements} hunk(s) across ${targets.length} file(s):\n${targets.map(({ fp, section }) => `- ${fp}${section.isNew ? ' (new)' : ''}`).join('\n')}`
@@ -1061,7 +1081,11 @@ export class ToolExecutor implements ToolExecContext {
         const result = await writeFileChunked(fp, content, append)
         if (result.success) {
           await this.refreshReadSignature(fp)
-          this.fileChanges.note(fp, existing ? 'modified' : 'created')
+          // A fresh file or an append is measurable; overwriting one whose old
+          // bytes were never read is not — that lands in the ledger's
+          // uncountable set rather than being guessed from `existing.size`.
+          const lineDelta = existing && !append ? undefined : { added: countTextLines(content), removed: 0 }
+          this.fileChanges.note(fp, existing ? 'modified' : 'created', lineDelta)
         }
         // Soft gate (2026-10-27): the manual's ≤5KB-per-call advice, echoed in
         // the result when a call blows past it. Deliberately NOT a rejection —
@@ -1157,6 +1181,8 @@ export class ToolExecutor implements ToolExecContext {
             parts.push(`变更预览:\n${truncated}`)
           }
           const toolText = this.noteOfficeEdit(parts.join('\n'))
+          // No delta on purpose: office diffs are the editors' own shape, not
+          // unified text, and a docx "line" is not a source line.
           this.fileChanges.note(fp, 'modified')
           t.output = summary
           this.addToolResult(t.id, toolText, false)
@@ -1278,6 +1304,8 @@ export class ToolExecutor implements ToolExecContext {
         const existedBefore = (await getHost().getFileStat(fp)) != null
         const result = await getHost().exportDocument({ format: format as 'docx' | 'xlsx' | 'csv' | 'pptx' | 'pdf', content, sourcePath, htmlPath, fontSize, filePath: fp })
         if (result.success) {
+          // No delta: an export writes a document/blob whose line count is not
+          // a source-diff line count (csv/pdf/docx all land here).
           this.fileChanges.note(result.path || fp, existedBefore ? 'modified' : 'created')
           const summary = `Exported ${result.path} (${Math.round((result.bytes ?? 0) / 1024)} KB)${result.report ? `\n${result.report}` : ''}`
           t.output = summary
@@ -1314,7 +1342,7 @@ export class ToolExecutor implements ToolExecContext {
             const result = await getHost().patchFile({ filePath: fp, diff })
             if (result.success) {
               await this.refreshReadSignature(fp)
-              this.fileChanges.note(fp, 'modified')
+              this.fileChanges.note(fp, 'modified', diffDelta(diff))
             }
             let resultText = result.success ? `Applied ${result.replacements} hunk(s) to ${fp}` : `Error: ${result.error || 'Patch failed'}`
             if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
@@ -1327,7 +1355,11 @@ export class ToolExecutor implements ToolExecContext {
             const result = await getHost().editFile({ filePath: fp, oldStr, newStr, multi })
             if (result.success) {
               await this.refreshReadSignature(fp)
-              this.fileChanges.note(fp, 'modified')
+              // `multi` replaces every occurrence, so the delta scales with the
+              // replacements the host actually applied (a missing count = the
+              // one replacement a successful call must have made).
+              const times = result.replacements ?? 1
+              this.fileChanges.note(fp, 'modified', { added: countTextLines(newStr) * times, removed: countTextLines(oldStr) * times })
             }
             // 落点回执（2026-11-29）：成功侧不再盲——首个替换点的落点行 + 5 行
             // 新正文随回执走，模型不重读就确认「改在了对的位置」。
@@ -1520,7 +1552,8 @@ export class ToolExecutor implements ToolExecContext {
         parts.push(`Writes (${r.writes.length}):\n${r.writes.map((w) => `- [${w.kind}] ${w.path}`).join('\n')}`)
         // 台账：与 write/edit 同款记账（首触定 kind 在台账侧 no-op），着色树
         // 与「只看本会话改动」纯消费这份台账。verify-streak 走 noteSourceEdits
-        // 一次（整个脚本算一次「编辑时刻」，多文件不重复计）。
+        // 一次（整个脚本算一次「编辑时刻」，多文件不重复计）。脚本侧只回
+        // {path, kind}（主进程 facade 不数行），所以不传 delta = 该文件计不了数。
         for (const w of r.writes) this.fileChanges.note(w.path, w.kind)
       }
       t.exitCode = r.error ? 1 : 0

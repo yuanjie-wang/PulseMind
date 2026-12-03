@@ -7,37 +7,87 @@
 
 import type { SessionFileChange, SessionFileChangeKind } from '../agent-protocol'
 
+/** What one write contributed to the file's line count (0.5.3 阶段 C 半刀).
+ *  Only callers that can MEASURE the change pass one; see `note`. */
+export interface SessionFileChangeDelta {
+  added: number
+  removed: number
+}
+
 /**
- * Path → kind at FIRST touch. A second touch of a known path is a no-op — a
- * file the session created and then edited five times is still "created", and
- * `onChange` stays silent (nothing the consumer sees moved). `clear` is the
- * conversation reset's hook and the only way an entry leaves.
+ * Path → kind at FIRST touch, plus a running line delta when the write shape
+ * made it measurable.
+ *
+ * `kind` keeps the 2026-10-28 semantics exactly: fixed at the first touch, a
+ * later touch never revises it, and a touch that moves NOTHING (known path, no
+ * delta) stays silent. What the counts add is a second, independent axis: a
+ * known path touched again with a delta accumulates, and `onChange` fires
+ * because the header the consumer draws actually moved.
+ *
+ * **Unknown is sticky, on purpose.** One uncountable write — a whole-file
+ * overwrite (the old bytes were never read), an office export, a script-side
+ * write — and the file can never again report an exact total: a later edit's
+ * delta is real but PARTIAL, and adding it to a fresh 0 would print a precise
+ * number that is a lie. So the counts are dropped and the path is remembered as
+ * uncountable; the panel reports those files separately instead of summing
+ * them in. `clear` is the conversation reset's hook and the only way an entry
+ * leaves (it resets this set too).
  */
 export class SessionFileLedger {
-  private readonly kinds = new Map<string, SessionFileChangeKind>()
+  private readonly entries = new Map<string, SessionFileChange>()
+  /** Paths whose line counts cannot be trusted again — see "unknown is sticky". */
+  private readonly uncountable = new Set<string>()
   /** Fires after the ledger ACTUALLY changed, with the full list (small, and
    *  the consumer wants the set). Owned by the engine that hosts the session;
    *  sub-engines share the instance and never set their own. */
   onChange?: (changes: SessionFileChange[]) => void
 
-  note(path: string, kind: SessionFileChangeKind): boolean {
-    if (!path || this.kinds.has(path)) return false
-    this.kinds.set(path, kind)
+  note(path: string, kind: SessionFileChangeKind, delta?: SessionFileChangeDelta): boolean {
+    if (!path) return false
+    const prev = this.entries.get(path)
+    if (!prev) {
+      if (delta) this.entries.set(path, { path, kind, added: delta.added, removed: delta.removed })
+      else {
+        this.entries.set(path, { path, kind })
+        this.uncountable.add(path)
+      }
+      this.onChange?.(this.list())
+      return true
+    }
+    if (this.uncountable.has(path)) return false
+    if (!delta) {
+      // First uncountable write on a counted file: the running total stops
+      // describing the file, so it goes away rather than lying. Reaching here
+      // with no counts is impossible — a path that never had a delta went into
+      // `uncountable` at birth and returned above — so there is always
+      // something to drop.
+      this.uncountable.add(path)
+      this.entries.set(path, { path: prev.path, kind: prev.kind })
+      this.onChange?.(this.list())
+      return true
+    }
+    this.entries.set(path, {
+      path: prev.path,
+      kind: prev.kind,
+      added: (prev.added ?? 0) + delta.added,
+      removed: (prev.removed ?? 0) + delta.removed,
+    })
     this.onChange?.(this.list())
     return true
   }
 
   list(): SessionFileChange[] {
-    return [...this.kinds].map(([path, kind]) => ({ path, kind }))
+    return [...this.entries.values()]
   }
 
   get size(): number {
-    return this.kinds.size
+    return this.entries.size
   }
 
   clear(): void {
-    if (this.kinds.size === 0) return
-    this.kinds.clear()
+    if (this.entries.size === 0) return
+    this.entries.clear()
+    this.uncountable.clear()
     this.onChange?.([])
   }
 }
@@ -120,6 +170,44 @@ export interface ChangedFileNode {
   path: string
   kind: SessionFileChangeKind
   children?: ChangedFileNode[]
+}
+
+/** 「只看本会话改动」顶部那条汇总的派生值（0.5.3 阶段 C 半刀）：工作区内的
+ *  文件数、可计文件的 +/- 合计、以及计不了行数的文件数（整文件覆盖、文档
+ *  导出、脚本写入）。**只算工作区内**——与 fileChangeMarks / 改动树同一过滤
+ *  规则，否则合计里会混进树上看不见的路径。
+ *  两个口径分开报：`unknown > 0` 时合计只是「已知部分」，面板必须标出来，
+ *  不能让它读成全部。 */
+export interface SessionChangeTotals {
+  files: number
+  added: number
+  removed: number
+  /** 有行数数字的文件数。 */
+  counted: number
+  /** 计不了行数的文件数。 */
+  unknown: number
+}
+
+export function sessionChangeTotals(
+  changes: readonly SessionFileChange[],
+  workspaceDir: string | null | undefined,
+): SessionChangeTotals {
+  const totals: SessionChangeTotals = { files: 0, added: 0, removed: 0, counted: 0, unknown: 0 }
+  if (!workspaceDir || changes.length === 0) return totals
+  const root = normalizeChangePath(workspaceDir)
+  for (const change of changes) {
+    const path = normalizeChangePath(change.path)
+    if (!path.startsWith(`${root}/`) && !path.startsWith(`${root}\\`)) continue
+    totals.files++
+    if (change.added === undefined && change.removed === undefined) {
+      totals.unknown++
+      continue
+    }
+    totals.counted++
+    totals.added += change.added ?? 0
+    totals.removed += change.removed ?? 0
+  }
+  return totals
 }
 
 export function buildChangedFilesTree(

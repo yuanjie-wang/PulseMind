@@ -25,7 +25,7 @@ const { AgentEngine } = await import('../src/renderer/src/agent/AgentEngine')
 const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 const { setHost } = await import('../src/renderer/src/agent/host')
-import { SessionFileLedger, fileChangeMarks, normalizeChangePath } from '../src/shared/agent-session/file-changes'
+import { SessionFileLedger, fileChangeMarks, normalizeChangePath, sessionChangeTotals } from '../src/shared/agent-session/file-changes'
 import { applySessionEvent, freshSessionState, seedSessionState } from '../src/shared/agent-session/mirror'
 import { loadedAncestor, parentDir } from '../src/renderer/src/stores/workspace-tree'
 import type { SessionFileChange } from '../src/shared/agent-protocol'
@@ -68,6 +68,35 @@ describe('SessionFileLedger', () => {
     ledger.clear()
     expect(ledger.list()).toEqual([])
     expect(fired).toEqual([[{ path: '/ws/a.md', kind: 'created' }], []])
+  })
+
+  it('accumulates deltas; one uncountable touch drops the counts, and the unknown is STICKY', () => {
+    const ledger = new SessionFileLedger()
+    const fired: SessionFileChange[][] = []
+    ledger.onChange = (c) => fired.push(c)
+    ledger.note('/ws/a.ts', 'modified', { added: 3, removed: 1 })
+    ledger.note('/ws/a.ts', 'modified', { added: 2, removed: 4 })
+    expect(ledger.list()).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 5, removed: 5 }])
+    // A whole-file overwrite arrives without a delta: the running total no
+    // longer describes the file, so it goes away rather than lying.
+    expect(ledger.note('/ws/a.ts', 'modified')).toBe(true)
+    expect(ledger.list()).toEqual([{ path: '/ws/a.ts', kind: 'modified' }])
+    // Sticky: a later countable edit is real but PARTIAL — adding it to a fresh
+    // zero would print a precise figure that is not the session's total.
+    expect(ledger.note('/ws/a.ts', 'modified', { added: 9, removed: 0 })).toBe(false)
+    expect(ledger.list()).toEqual([{ path: '/ws/a.ts', kind: 'modified' }])
+    expect(fired.length).toBe(3)
+  })
+
+  it('a path born uncountable never gains counts; clear drops the sticky set', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.docx', 'created')
+    expect(ledger.note('/ws/a.docx', 'modified', { added: 4, removed: 4 })).toBe(false)
+    expect(ledger.list()).toEqual([{ path: '/ws/a.docx', kind: 'created' }])
+    ledger.clear()
+    // A new conversation starts clean: the same path can be countable again.
+    ledger.note('/ws/a.docx', 'modified', { added: 4, removed: 4 })
+    expect(ledger.list()).toEqual([{ path: '/ws/a.docx', kind: 'modified', added: 4, removed: 4 }])
   })
 })
 
@@ -129,6 +158,25 @@ describe('fileChangeMarks', () => {
 })
 
 // ── 树的重列目标 ──────────────────────────────────────────────────────────────
+
+describe('sessionChangeTotals', () => {
+  it('sums only countable files inside the workspace and reports the rest separately', () => {
+    const totals = sessionChangeTotals([
+      { path: '/ws/a.ts', kind: 'modified', added: 10, removed: 2 },
+      { path: '/ws/src/b.ts', kind: 'created', added: 5, removed: 0 },
+      { path: '/ws/doc.docx', kind: 'modified' },
+      { path: '/elsewhere/x.ts', kind: 'modified', added: 99, removed: 99 },
+    ], '/ws')
+    // The out-of-workspace entry is nobody's to sum; the docx has no counts.
+    expect(totals).toEqual({ files: 3, added: 15, removed: 2, counted: 2, unknown: 1 })
+  })
+
+  it('says nothing without a workspace or changes', () => {
+    const empty = { files: 0, added: 0, removed: 0, counted: 0, unknown: 0 }
+    expect(sessionChangeTotals([{ path: '/ws/a.ts', kind: 'modified', added: 1, removed: 1 }], null)).toEqual(empty)
+    expect(sessionChangeTotals([], '/ws')).toEqual(empty)
+  })
+})
 
 describe('loadedAncestor / parentDir', () => {
   const tree = [
@@ -226,6 +274,7 @@ const run = async (name: string, input: Record<string, unknown>): Promise<ToolUs
   return t
 }
 const kinds = (): Record<string, string> => Object.fromEntries(ex.fileChanges.list().map((c) => [c.path, c.kind]))
+const byPath = (p: string): SessionFileChange | undefined => ex.fileChanges.list().find((c) => c.path === p)
 
 describe('ToolExecutor records into the session ledger', () => {
   it('write: a new file is created, a re-read existing one modified, and created stays created', async () => {
@@ -288,13 +337,53 @@ describe('ToolExecutor records into the session ledger', () => {
     expect(ex.fileChanges.size).toBe(0)
   })
 
-  it('onChange fires once per NEW path, carrying the whole ledger', async () => {
+  it('onChange fires when a path lands or a counted file moves — a silent touch stays quiet', async () => {
     const fired: number[] = []
     ex.fileChanges.onChange = (c) => fired.push(c.length)
     await run('write', { file_path: 'a.md', content: '1' })
+    // An append is measurable, so a.md's counts moved: this IS a ledger change.
     await run('write', { file_path: 'a.md', content: '2', append: true })
     await run('write', { file_path: 'b.md', content: '3' })
-    expect(fired).toEqual([1, 2])
+    expect(fired).toEqual([1, 1, 2])
+  })
+
+  it('counts lines where the write shape is measurable: edit both forms, fresh/append write', async () => {
+    touch(`${WS}/a.ts`)
+    await run('read', { file_path: 'a.ts' })
+    await run('edit', { file_path: 'a.ts', old_str: 'line1', new_str: 'L1\nL2' })
+    // old 1 line → new 2 lines, one replacement.
+    expect(byPath(`${WS}/a.ts`)).toEqual({ path: `${WS}/a.ts`, kind: 'modified', added: 2, removed: 1 })
+
+    touch(`${WS}/b.ts`)
+    await run('read', { file_path: 'b.ts' })
+    await run('edit', { file_path: 'b.ts', diff: '@@ -1,1 +1,2 @@\n-line1\n+L1\n+L2' })
+    expect(byPath(`${WS}/b.ts`)).toEqual({ path: `${WS}/b.ts`, kind: 'modified', added: 2, removed: 1 })
+
+    await run('write', { file_path: 'new.md', content: 'x\ny\n' })
+    // The trailing newline does not mint an empty line.
+    expect(byPath(`${WS}/new.md`)).toEqual({ path: `${WS}/new.md`, kind: 'created', added: 2, removed: 0 })
+  })
+
+  it('multi-file diff folds each section own delta', async () => {
+    touch(`${WS}/src/a.ts`)
+    await run('read', { file_path: 'src/a.ts' })
+    const diff = [
+      'diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,1 +1,1 @@', '-line1', '+LINE1',
+      'diff --git a/src/new.ts b/src/new.ts', '--- /dev/null', '+++ b/src/new.ts', '@@ -0,0 +1,2 @@', '+one', '+two',
+    ].join('\n')
+    await run('edit', { diff })
+    expect(byPath(`${WS}/src/a.ts`)).toEqual({ path: `${WS}/src/a.ts`, kind: 'modified', added: 1, removed: 1 })
+    expect(byPath(`${WS}/src/new.ts`)).toEqual({ path: `${WS}/src/new.ts`, kind: 'created', added: 2, removed: 0 })
+  })
+
+  it('an unmeasurable write drops the file to unknown instead of guessing a delta', async () => {
+    await run('write', { file_path: 'n.md', content: 'x' })
+    expect(byPath(`${WS}/n.md`)).toEqual({ path: `${WS}/n.md`, kind: 'created', added: 1, removed: 0 })
+    await run('read', { file_path: 'n.md' })
+    await run('write', { file_path: 'n.md', content: 'y\nz' })
+    // Whole-file overwrite: the old bytes were never read, so `size` cannot be
+    // turned into a line count — no +2 / −1 guess.
+    expect(byPath(`${WS}/n.md`)).toEqual({ path: `${WS}/n.md`, kind: 'created' })
   })
 })
 
@@ -361,6 +450,15 @@ describe('session file-change wiring', () => {
     expect(tree).toContain('loadedAncestor(cur.entries, workspaceDir, parentDir(normalizeChangePath(c.path)))')
     // Re-listing goes through setRoot, never through the remounting `tick`.
     expect(tree).toContain('replaceLevel(prev.entries, workspaceDir, dir, level.entries)')
+  })
+
+  it('panel: the change header derives from the ledger totals, not the top-level node count', () => {
+    const tree = read('renderer/src/components/workbench/WorkspaceTree.tsx')
+    expect(tree).toContain('sessionChangeTotals(changes, workspaceDir)')
+    expect(tree).toContain('data-pm-change-totals')
+    // The old header printed the synthetic tree's TOP-LEVEL node count under a
+    // 「N 个文件」 label — a directory collapsed a whole subtree into 1.
+    expect(tree).not.toContain('${changed.nodes.length} 个文件')
   })
 
   it('palette: both columns define the two inks', () => {
