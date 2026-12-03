@@ -7,6 +7,7 @@
 import AdmZip from 'adm-zip'
 import { structuralCheck } from './xml-splice'
 import { applyOps, validateOpsPayload, type DocxOp, type OpResult } from './ops'
+import { applyStyleOps, isStyleOp, type StyleOp } from './styles'
 import { buildDocumentModel, outlineOf } from './model'
 import { prepareImage, type ImageBatchState, type PreparedImage } from './image'
 import type { DocxEditOutcome } from '../../shared/office/ops'
@@ -19,6 +20,7 @@ export interface EditDocxResult extends DocxEditOutcome {
 }
 
 const DOCUMENT_PART = 'word/document.xml'
+const STYLES_PART = 'word/styles.xml'
 
 /** Read a .docx package and refuse anything that is not an editable
  *  OOXML word document: OLE blobs (.doc / encrypted), missing document.xml,
@@ -68,7 +70,13 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
 
   // M2/M3: compile the ops to the edited document string. A failed op returns
   // (xml=original, results with ok:false) — surface it without writing.
-  const outcome = applyOps(originalXml, payload.ops, opts?.resolveImageBytes
+  // Style ops target word/styles.xml, a different part: split them out so each
+  // part keeps its own gate and its own edited-set entry.
+  const docOps = payload.ops.filter((op) => !isStyleOp(op))
+  const styleEntries = payload.ops
+    .map((op, index) => ({ op, index }))
+    .filter((e): e is { op: StyleOp; index: number } => isStyleOp(e.op))
+  const outcome = applyOps(originalXml, docOps, opts?.resolveImageBytes
     ? (path, currentXml) => {
         const resolved = opts.resolveImageBytes!(path)
         if (!resolved) throw new Error(`insert_image: 图片「${path}」读取失败——先确认文件在工作区里（png/jpg/jpeg/gif）`)
@@ -77,8 +85,30 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
         return { paragraphXml: prepared.paragraphXml, mediaName: prepared.mediaName }
       }
     : undefined)
-  if (!outcome.results.every((r) => r.ok)) {
-    throw new OpBatchError(outcome.results)
+
+  const stylesEntry = zip.getEntry(STYLES_PART)
+  const originalStyles = stylesEntry ? (zip.readFile(STYLES_PART) as Buffer).toString('utf8') : null
+  if (styleEntries.length > 0 && originalStyles === null) {
+    throw new Error('set_style / set_default_font: 包内缺少 word/styles.xml——无法修改样式表，请先在 Word/WPS 中另存为 .docx 重建包结构')
+  }
+  const styleOutcome = originalStyles !== null && styleEntries.length > 0
+    ? applyStyleOps(originalStyles, styleEntries)
+    : { xml: originalStyles ?? '', results: [] as OpResult[] }
+
+  // Merge verdicts back into submission order — OpBatchError reports by op
+  // position, and the model reasons about the batch it sent, not our split.
+  const merged: OpResult[] = new Array(payload.ops.length)
+  let docResult = 0
+  for (let i = 0; i < payload.ops.length; i++) {
+    if (isStyleOp(payload.ops[i])) {
+      merged[i] = styleOutcome.results.find((r) => r.index === i)!
+    } else {
+      const r = outcome.results[docResult++]
+      merged[i] = { ...r, index: i }
+    }
+  }
+  if (!merged.every((r) => r.ok)) {
+    throw new OpBatchError(merged)
   }
 
   // Gate ② (structural): the edited part must re-tokenize with balanced tags
@@ -86,6 +116,11 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
   // it rewrote (rels / [Content_Types]) as well.
   const structure = structuralCheck(originalXml, outcome.xml)
   if (!structure.ok) throw new Error(`门禁②未通过：编辑后的 document.xml 结构损坏（${structure.reason}）`)
+  const stylesChanged = originalStyles !== null && styleOutcome.xml !== originalStyles
+  if (stylesChanged) {
+    const stylesStructure = structuralCheck(originalStyles!, styleOutcome.xml)
+    if (!stylesStructure.ok) throw new Error(`门禁②未通过：编辑后的 styles.xml 结构损坏（${stylesStructure.reason}）`)
+  }
   if (preparedImages.length > 0) {
     const relsAfter = structuralCheck(imageState.relsXml, imageState.relsXml)
     if (!relsAfter.ok) throw new Error(`门禁②未通过：编辑后的 rels 结构损坏（${relsAfter.reason}）`)
@@ -96,7 +131,7 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
   // Gate ③ (semantic): the paragraph sequence must differ exactly the way the
   // ops declared. Cheap and strong — it catches off-by-one spans that gate ②
   // cannot see. insert_image adds one paragraph each.
-  verifySemantic(originalXml, outcome.xml, payload.ops)
+  verifySemantic(originalXml, outcome.xml, docOps, outcome.states)
 
   const editedXml = Buffer.from(outcome.xml, 'utf8')
 
@@ -105,6 +140,7 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
   const out = new AdmZip()
   const editedParts: string[] = []
   const editedSet = new Set<string>([DOCUMENT_PART])
+  if (stylesChanged) editedSet.add(STYLES_PART)
   if (preparedImages.length > 0) {
     editedSet.add('word/_rels/document.xml.rels')
     editedSet.add('[Content_Types].xml')
@@ -114,6 +150,9 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
     if (entry.isDirectory) { out.addFile(`${entry.entryName}/`, Buffer.alloc(0)); continue }
     if (entry.entryName === DOCUMENT_PART) {
       out.addFile(entry.entryName, editedXml)
+      editedParts.push(entry.entryName)
+    } else if (entry.entryName === STYLES_PART && stylesChanged) {
+      out.addFile(entry.entryName, Buffer.from(styleOutcome.xml, 'utf8'))
       editedParts.push(entry.entryName)
     } else if (entry.entryName === 'word/_rels/document.xml.rels' && preparedImages.length > 0) {
       out.addFile(entry.entryName, Buffer.from(imageState.relsXml, 'utf8'))
@@ -145,7 +184,7 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
 
   return {
     buffer: out.toBuffer(),
-    results: outcome.results,
+    results: merged,
     outline: outcome.outline.length > 0 ? outcome.outline : outlineOf(buildDocumentModel(originalXml)),
     tables: outcome.tables,
     editedParts,
@@ -175,11 +214,25 @@ export class OpBatchError extends Error {
 /** Gate ③: the paragraph outline before vs after must match the ops' declared
  *  effects — replacements vanish, inserted/deleted paragraphs move the count,
  *  style ops flip exactly one style. */
-export function verifySemantic(beforeXml: string, afterXml: string, ops: DocxOp[]): void {
+export function verifySemantic(beforeXml: string, afterXml: string, ops: DocxOp[], states?: string[]): void {
   const before = buildDocumentModel(beforeXml)
   const after = buildDocumentModel(afterXml)
   let expectedCount = before.paragraphs.length
-  for (const op of ops) {
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]
+    if (op.op === 'merge_table_cells' || op.op === 'unmerge_table_cells') {
+      // A merge/unmerge's paragraph arithmetic depends on the rectangle's
+      // cells, spans and vMerge state — predicting it here would mean
+      // duplicating the operator. Use the measured delta of this op's own
+      // state transition (`states[i]` → `states[i+1]`); gate ② plus the
+      // operator's geometry refusals cover its corruption modes, and every
+      // other op's declared effect is still checked exactly.
+      if (states && states[i] !== undefined && states[i + 1] !== undefined) {
+        expectedCount +=
+          buildDocumentModel(states[i + 1]).paragraphs.length - buildDocumentModel(states[i]).paragraphs.length
+      }
+      continue
+    }
     if (op.op === 'insert_paragraph') expectedCount += 1
     if (op.op === 'insert_image') expectedCount += 1
     if (op.op === 'delete_paragraph') expectedCount -= op.find !== undefined ? (op.expected_count ?? 1) : 1

@@ -10,6 +10,10 @@
 
 import { marked } from 'marked'
 import { imageDims, displaySize } from '../../shared/office/image-dims'
+import { PAGE_SIZES, parseLengthTwips, parseMargin, textWidthTwips, type DocxPageSize } from '../../shared/office/page-geometry'
+import { parseLineSpacing, type LineSpacingSpec } from '../../shared/office/line-spacing'
+import { columnWidthsTwips, parseTableWidths, TABLE_WIDTHS_MAX_COLS, type TableWidthsSpec } from '../../shared/office/table-widths'
+import { parseFontSet, type DocxFontSet } from '../../shared/office/font-family'
 import {
   DOCX_QUOTE_GAP_PT,
   DOCX_QUOTE_LIST_HANG_PT,
@@ -32,6 +36,7 @@ import {
   LineRuleType,
   PageBreak,
   PageNumber,
+  PageOrientation,
   Packer,
   Paragraph,
   ShadingType,
@@ -44,6 +49,7 @@ import {
   WidthType,
   type IBordersOptions,
   type IIndentAttributesProperties,
+  type ISectionPropertiesOptions,
   type IShadingAttributesProperties,
 } from 'docx'
 import { highlightToLines } from './docx-highlight'
@@ -135,7 +141,7 @@ type MarkedToken = {
   lang?: string
 }
 type MarkedCell = { text: string; tokens?: MarkedToken[] }
-type DocxChild = Paragraph | Table
+type DocxChild = Paragraph | Table | TableOfContents
 type InlineChild = TextRun | ImageRun | ExternalHyperlink
 
 /** Everything that got downgraded, for the closing honesty note.
@@ -166,6 +172,13 @@ function plainText(tokens?: MarkedToken[]): string {
 // `---` 块承载封面/页眉页脚/目录/缩进/主题，键位表是 references/docx.md §一
 // 的唯一权威。未知键与解析不了的值不静默忽略——进 issues，文末注点名（typo
 // 静默失效比拒绝更糟，与降级注同一 honesty 纪律）。
+// 纸张几何（DocxPageSize / PAGE_SIZES / parseMargin）放在 shared/office/
+// page-geometry：编辑端 set_page_setup 必须与生成端算出同一组 twips，而
+// docx/ops 不能反向 import 本模块（会把 docx + marked 拖进字节保真路径）。
+export type { DocxPageSize }
+export { PAGE_SIZES, parseMargin }
+export type DocxAlign = 'left' | 'center' | 'right' | 'justify'
+
 export interface DocxFrontmatter {
   title?: string
   subtitle?: string
@@ -176,9 +189,39 @@ export interface DocxFrontmatter {
   tocDepth?: number
   header?: string
   footer?: 'page' | 'total' | 'off'
-  indent?: boolean
+  /** true = 首行缩进 2 字符（沿用旧行为）；数字 = 字符数（0 关闭）。 */
+  indent?: boolean | number
+  /** 悬挂缩进（字符，0–8）：与 indent 互斥；参考文献条目/条款续行对齐用。 */
+  hangingIndent?: number
+  /** 正文左/右缩进（twips，解析时已换算；裸数字按厘米）。 */
+  leftIndent?: number
+  rightIndent?: number
   /** 6 位 RRGGBB 不带 #。 */
   accent?: string
+  /** 正文行距：倍数（0.5–5）或带单位的固定值（`28pt` / `>=20pt`）。
+   *  表格/代码/脚注保持紧凑不跟。 */
+  lineSpacing?: LineSpacingSpec
+  /** 正文段前/段后间距（磅，0–200）。列表项的段后默认 4pt，同样被覆盖。 */
+  spacingBefore?: number
+  spacingAfter?: number
+  /** 正文/列表/标题段落的对齐（标题跟随——居中的公文标题是常态）。 */
+  align?: DocxAlign
+  /** 纸张大小，缺省 a4。 */
+  page?: DocxPageSize
+  /** 纸张方向，缺省 portrait（landscape 时宽高互换）。 */
+  orientation?: 'portrait' | 'landscape'
+  /** 四边页边距（twips，解析时已换算）。 */
+  margin?: { top: number; right: number; bottom: number; left: number }
+  /** 分栏数 1–3；1 = 不分栏（缺省形状不变）。 */
+  columns?: number
+  /** 正文字体族：单个名字（四槽同用）或 `Latin | 中文`（西文槽与东亚槽分开）。
+   *  缺省 Calibri + 微软雅黑。标题缺省跟随正文。 */
+  font?: DocxFontSet
+  /** 标题（Heading1–6）字体族，写法同 font；缺省不另声明（继承正文）。 */
+  headingFont?: DocxFontSet
+  /** 表格列宽：`20%, 30%, 50%`（或裸数字 = 百分比）或 `3cm, 5cm, 2cm`。
+   *  只作用于列数与之相符的表格；列数不符的表格保持等宽并进 issues。 */
+  tableWidths?: TableWidthsSpec
 }
 
 export interface ParsedDocxFrontmatter {
@@ -189,6 +232,8 @@ export interface ParsedDocxFrontmatter {
 }
 
 const FOOTER_LEVELS = ['page', 'total', 'off'] as const
+const PAGE_SIZE_KEYS = ['a4', 'a5', 'letter', 'legal'] as const
+const ALIGN_KEYS = ['left', 'center', 'right', 'justify'] as const
 
 /** 解析 markdown 头部的 frontmatter 块。开闭栏都是行首 `---`，闭栏取**第一
  *  个**后续 `---` 行（lazy 匹配）——正文里更晚的分隔线不会被吞。 */
@@ -217,17 +262,82 @@ export function parseDocxFrontmatter(md: string): ParsedDocxFrontmatter {
       case 'header':
         if (value) (design as Record<string, unknown>)[key] = value
         break
-      case 'toc':
-      case 'indent': {
+      case 'toc': {
         const b = parseBool(value)
         if (b === undefined) issues.push(`${key} 的值需是 true/false，收到「${value}」`)
-        else design[key] = b
+        else design.toc = b
+        break
+      }
+      case 'indent': {
+        const b = parseBool(value)
+        if (b !== undefined) {
+          design.indent = b
+          break
+        }
+        const n = Number(value)
+        if (Number.isFinite(n) && n >= 0 && n <= 8) {
+          if (design.hangingIndent) issues.push('indent 与 hanging-indent 只能二选一——已忽略 hanging-indent')
+          design.indent = n
+        } else issues.push(`indent 需是 true/false 或 0–8 的字符数，收到「${value}」`)
+        break
+      }
+      case 'hanging-indent': {
+        const n = Number(value)
+        if (!Number.isFinite(n) || n < 0 || n > 8) issues.push(`hanging-indent 需是 0–8 的字符数，收到「${value}」`)
+        else if (design.indent) issues.push('indent 与 hanging-indent 只能二选一——已忽略 hanging-indent')
+        else if (n > 0) design.hangingIndent = n
+        break
+      }
+      case 'left-indent':
+      case 'right-indent': {
+        const twips = parseLengthTwips(value)
+        if (twips === null) issues.push(`${key} 需是一个尺寸（如 0.74cm / 28pt / 0.3in），收到「${value}」`)
+        else if (key === 'left-indent') design.leftIndent = twips
+        else design.rightIndent = twips
         break
       }
       case 'toc-depth': {
         const n = Number(value)
         if (!Number.isInteger(n) || n < 1 || n > 3) issues.push(`toc-depth 需是 1–3 的整数，收到「${value}」`)
         else design.tocDepth = n
+        break
+      }
+      case 'line-spacing': {
+        const spec = parseLineSpacing(value)
+        if (!spec) issues.push(`line-spacing 需是 0.5–5 的倍数、或带单位的固定值（如 28pt / >=20pt），收到「${value}」`)
+        else design.lineSpacing = spec
+        break
+      }
+      case 'spacing-before':
+      case 'spacing-after': {
+        const n = Number(value)
+        if (!Number.isFinite(n) || n < 0 || n > 200) issues.push(`${key} 需是 0–200 的磅值，收到「${value}」`)
+        else if (key === 'spacing-before') design.spacingBefore = n
+        else design.spacingAfter = n
+        break
+      }
+      case 'align':
+        if ((ALIGN_KEYS as readonly string[]).includes(value)) design.align = value as DocxAlign
+        else issues.push(`align 需是 ${ALIGN_KEYS.join(' / ')} 之一，收到「${value}」`)
+        break
+      case 'page':
+        if ((PAGE_SIZE_KEYS as readonly string[]).includes(value.toLowerCase())) design.page = value.toLowerCase() as DocxPageSize
+        else issues.push(`page 需是 ${PAGE_SIZE_KEYS.join(' / ')} 之一，收到「${value}」`)
+        break
+      case 'orientation':
+        if (value === 'portrait' || value === 'landscape') design.orientation = value
+        else issues.push(`orientation 需是 portrait / landscape，收到「${value}」`)
+        break
+      case 'margin': {
+        const margin = parseMargin(value)
+        if (margin) design.margin = margin
+        else issues.push(`margin 需是 1 或 4 个尺寸（如 2.5cm 或 2.5cm, 2cm, 2.5cm, 2cm），收到「${value}」`)
+        break
+      }
+      case 'columns': {
+        const n = Number(value)
+        if (!Number.isInteger(n) || n < 1 || n > 3) issues.push(`columns 需是 1–3 的整数，收到「${value}」`)
+        else if (n > 1) design.columns = n
         break
       }
       case 'footer':
@@ -238,6 +348,23 @@ export function parseDocxFrontmatter(md: string): ParsedDocxFrontmatter {
         if (/^#?[0-9a-fA-F]{6}$/.test(value)) design.accent = value.replace('#', '').toUpperCase()
         else issues.push(`accent 需是 #RRGGBB，收到「${value}」`)
         break
+      case 'font':
+      case 'heading-font': {
+        const set = parseFontSet(value)
+        if (!set) issues.push(`${key} 需是字体名或「西文 | 中文」两段写法，收到「${value}」`)
+        else if (key === 'font') design.font = set
+        else design.headingFont = set
+        break
+      }
+      case 'table-widths': {
+        const spec = parseTableWidths(value)
+        if (spec) design.tableWidths = spec
+        else
+          issues.push(
+            `table-widths 需是 1–${TABLE_WIDTHS_MAX_COLS} 个列宽（如 20%, 30%, 50% 或 2cm, 4cm, 3cm），收到「${value}」`,
+          )
+        break
+      }
       default:
         unknown.add(kv[1])
     }
@@ -316,11 +443,116 @@ interface GenCtx {
   theme: DocxTheme
   /** 已定义脚注 id → 数字 id（M8）；缺省 = 全文无脚注。 */
   footnotes?: Map<string, number>
-  /** 正文首行缩进（M6）：firstLineChars 固定 200 字符，firstLine 是字号回退 twips。 */
-  indent?: { firstLineTwips: number }
+  /** 正文缩进（M6/P2）：firstLineChars 按百分之一字符计（200 = 2 字符），
+   *  firstLine 是同长度的 twips 回退（某些渲染器只认后者）；hanging 与
+   *  firstLine 互斥；left/right 是左右缩进的 twips。 */
+  indent?: {
+    firstLineTwips?: number
+    firstLineChars?: number
+    hangingTwips?: number
+    leftTwips?: number
+    rightTwips?: number
+  }
+  /** frontmatter 的段落格式覆盖（P0/P2）：缺项 = 模板默认。line 是 twips，
+   *  lineRule 决定它是倍数（auto）还是固定/最小值（exact / atLeast）。 */
+  para?: { line?: number; lineRule?: LineRule; before?: number; after?: number; align?: ParaAlign }
+  /** 文本区宽度（twips）：table-widths 的百分比按它归一（P1）。 */
+  textWidth: number
+  /** frontmatter 的表格列宽（P1）；只作用于列数相符的表格。 */
+  tableWidths?: TableWidthsSpec
+  /** 列数不匹配 table-widths 的表格列数（去重），由 tableChild 收集。 */
+  tableWidthMismatch?: Set<number>
   /** M9：```chart 围栏（文档序 index）→ 栅格化 PNG。缺项 = 服务层降级（无
    *  Chromium），围栏回落普通代码块 + 降级注。 */
   charts?: Map<number, Buffer>
+}
+
+type ParaAlign = (typeof AlignmentType)[keyof typeof AlignmentType]
+type LineRule = (typeof LineRuleType)[keyof typeof LineRuleType]
+
+const ALIGN_OF: Record<DocxAlign, ParaAlign> = {
+  left: AlignmentType.LEFT,
+  center: AlignmentType.CENTER,
+  right: AlignmentType.RIGHT,
+  justify: AlignmentType.JUSTIFIED,
+}
+
+/** 行距规则：只有正文这一族跟随 frontmatter，表格/代码/脚注保持紧凑。overrides
+ *  携带 lineRule——固定/最小值行距不是倍数，不能一律写 auto。 */
+function lineOf(ctx: GenCtx): { line: number; lineRule: LineRule } {
+  return { line: ctx.para?.line ?? LINE_BODY.line, lineRule: ctx.para?.lineRule ?? LineRuleType.AUTO }
+}
+
+/** 段落格式（P0）：frontmatter 的 line-spacing / spacing-before / spacing-after /
+ *  align 覆盖 `base` 给出的模板段前段后。标题的阶梯间距属于标题样式，不在此列。 */
+function paraFormat(ctx: GenCtx, base: { before?: number; after?: number } = {}): {
+  spacing: { before?: number; after?: number; line: number; lineRule: LineRule }
+  alignment?: ParaAlign
+} {
+  const before = ctx.para?.before ?? base.before
+  const after = ctx.para?.after ?? base.after
+  return {
+    spacing: {
+      ...(before !== undefined ? { before } : {}),
+      ...(after !== undefined ? { after } : {}),
+      ...lineOf(ctx),
+    },
+    ...(ctx.para?.align ? { alignment: ctx.para.align } : {}),
+  }
+}
+
+/** 正文缩进（M6/P2）：只作用于正文段落；left/right 不碰列表（编号缩进由
+ *  列表自身的 w:ind 管理），hanging 与 firstLine 互斥。 */
+function indentOf(ctx: GenCtx): { indent?: IIndentAttributesProperties } {
+  const ind = ctx.indent
+  if (!ind) return {}
+  const props: IIndentAttributesProperties = {
+    ...(ind.firstLineTwips !== undefined ? { firstLine: ind.firstLineTwips } : {}),
+    ...(ind.firstLineChars !== undefined ? { firstLineChars: ind.firstLineChars } : {}),
+    ...(ind.hangingTwips !== undefined ? { hanging: ind.hangingTwips } : {}),
+    ...(ind.leftTwips !== undefined ? { left: ind.leftTwips } : {}),
+    ...(ind.rightTwips !== undefined ? { right: ind.rightTwips } : {}),
+  }
+  return Object.keys(props).length > 0 ? { indent: props } : {}
+}
+
+/** 引用块里的正文：段前段后恒为 0（竖直内边距由定高空段给出），只有行距与
+ *  对齐跟随 frontmatter。 */
+function quoteTextFormat(ctx: GenCtx): {
+  spacing: { before: number; after: number; line: number; lineRule: LineRule }
+  alignment?: ParaAlign
+} {
+  return {
+    spacing: { before: 0, after: 0, ...lineOf(ctx) },
+    ...(ctx.para?.align ? { alignment: ctx.para.align } : {}),
+  }
+}
+
+/** frontmatter 的 page / orientation / margin / columns → section.properties。
+ *  每一项缺席都保持库默认（A4 纵向、2.54cm 页边距），无这些键的输入逐字节
+ *  仍是旧形状——只有显式提出要求才写。 */
+export function buildPageSetup(design: DocxFrontmatter): ISectionPropertiesOptions {
+  const landscape = design.orientation === 'landscape'
+  // 传入纸张的**名义（纵向）**宽高，横排交换由库完成：docx 的 createPageSize
+  // 在 orientation === landscape 时自己把 w:w/w:h 对调（node_modules/docx/dist/
+  // index.cjs 的 createPageSize），传交换后的值会被它再交换一次、产出
+  // 「11906×16838 + orient=landscape」这种纵向尺寸配横排标记的错页。
+  const base = PAGE_SIZES[design.page ?? 'a4']
+  const size =
+    design.page !== undefined || landscape
+      ? {
+          width: base.width,
+          height: base.height,
+          orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
+        }
+      : undefined
+  const margin = design.margin ? { ...design.margin, header: 708, footer: 708 } : undefined
+  const column = design.columns !== undefined && design.columns > 1 ? { count: design.columns } : undefined
+  // ISectionPropertiesOptions 的属性是只读的——一次装配成形，不做属性赋值。
+  return {
+    ...(size || margin ? { page: { ...(size ? { size } : {}), ...(margin ? { margin } : {}) } } : {}),
+    ...(column ? { column } : {}),
+  }
 }
 
 /** 行内样式累积（M2 粗斜体组合）：strong/em/del 递归携带，叶子 run 落全部
@@ -467,8 +699,8 @@ function blockChildren(tokens: MarkedToken[], ctx: GenCtx): DocxChild[] {
       case 'paragraph':
         out.push(
           new Paragraph({
-            spacing: { after: 120, ...LINE_BODY },
-            ...(ctx.indent ? { indent: { firstLine: ctx.indent.firstLineTwips, firstLineChars: 200 } } : {}),
+            ...paraFormat(ctx, { after: 120 }),
+            ...indentOf(ctx),
             children: inlineRuns(token.tokens, ctx),
           }),
         )
@@ -585,7 +817,7 @@ function listChildren(token: MarkedToken, level: number, ctx: GenCtx): DocxChild
         // 缩进直接挂在段落上（Word 与 docx-preview 都以段落级 ind 为准），
         // 编号/子弹落在 left - hanging 处，正文对齐 left。
         indent: { left: LIST_INDENTS[capped], hanging: LIST_HANGING },
-        spacing: { after: 80, ...LINE_BODY },
+        ...paraFormat(ctx, { after: 80 }),
         ...(token.ordered ? { numbering: { reference: NUMBERING_REFERENCE, level: capped } } : { numbering: { reference: BULLET_REFERENCE, level: capped } }),
         children: runs,
       }),
@@ -658,7 +890,7 @@ function quoteChildren(token: MarkedToken, ctx: GenCtx, indent: number): DocxChi
 function quoteChild(child: MarkedToken, ctx: GenCtx, indent: number): DocxChild[] {
   switch (child.type) {
     case 'paragraph':
-      return [new Paragraph({ ...quoteBox(ctx, indent), spacing: { before: 0, after: 0, ...LINE_BODY }, children: inlineRuns(child.tokens ?? [child], ctx) })]
+      return [new Paragraph({ ...quoteBox(ctx, indent), ...quoteTextFormat(ctx), children: inlineRuns(child.tokens ?? [child], ctx) })]
     case 'heading': {
       const level = Math.min(Math.max(child.depth ?? 1, 1), 6)
       // 引用里的标题不挂 HeadingN 样式：w:pStyle 只有一个槽位，挂了标题就丢掉
@@ -666,7 +898,7 @@ function quoteChild(child: MarkedToken, ctx: GenCtx, indent: number): DocxChild[
       return [
         new Paragraph({
           ...quoteBox(ctx, indent),
-          spacing: { before: 0, after: 0, ...LINE_BODY },
+          ...quoteTextFormat(ctx),
           keepNext: true,
           children: [new TextRun({ text: plainText(child.tokens), bold: true, color: HEADING_INK, size: Math.round(HEADING_HALF_BASE[level - 1] * ctx.scale) })],
         }),
@@ -716,7 +948,7 @@ function quoteListChildren(token: MarkedToken, level: number, ctx: GenCtx, quote
         ...quoteListBox(ctx, quoteIndent),
         // 编号后缀的 tab 停在一阶处：文字落在引用正文边 + 12pt，编号留在正文边。
         tabStops: [{ type: TabStopType.LEFT, position: quoteIndent + DOCX_QUOTE_LIST_HANG_PT * 20 }],
-        spacing: { before: 0, after: 0, ...LINE_BODY },
+        ...quoteTextFormat(ctx),
         ...(token.ordered ? { numbering: { reference: NUMBERING_REFERENCE, level: capped } } : { numbering: { reference: BULLET_REFERENCE, level: capped } }),
         children: runs,
       }),
@@ -727,6 +959,26 @@ function quoteListChildren(token: MarkedToken, level: number, ctx: GenCtx, quote
 }
 
 function tableChild(token: MarkedToken, ctx: GenCtx): Table {
+  const colCount = (token.header ?? []).length
+  // P1：frontmatter 的 table-widths 只作用于列数相符的表格；不符的保持等宽
+  // 并把列数记进 mismatch（blockChildren 之后汇成一条 issue，不静默）。
+  let columnWidths: number[] | undefined
+  let tableWidth: { size: number; type: (typeof WidthType)[keyof typeof WidthType] } = {
+    size: 100,
+    type: WidthType.PERCENTAGE,
+  }
+  if (ctx.tableWidths) {
+    if (ctx.tableWidths.values.length === colCount) {
+      columnWidths = columnWidthsTwips(ctx.tableWidths, ctx.textWidth)
+      // 绝对宽度模式下合计就是表格总宽（不再 100%）；百分比模式保持 100%，
+      // 列宽已按文本区宽度归一。
+      if (ctx.tableWidths.mode === 'dxa') {
+        tableWidth = { size: columnWidths.reduce((a, b) => a + b, 0), type: WidthType.DXA }
+      }
+    } else {
+      ctx.tableWidthMismatch?.add(colCount)
+    }
+  }
   const headerRow = new TableRow({
     tableHeader: true,
     children: (token.header ?? []).map(
@@ -762,7 +1014,8 @@ function tableChild(token: MarkedToken, ctx: GenCtx): Table {
       }),
   )
   return new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: tableWidth,
+    ...(columnWidths ? { columnWidths } : {}),
     borders: {
       top: TABLE_BORDER,
       bottom: TABLE_BORDER,
@@ -865,19 +1118,75 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
   if (design.title && first?.type === 'heading' && (first.depth ?? 1) === 1 && plainText(first.tokens) === design.title) {
     bodyTokens = tokens.filter((_, i) => i !== firstContent)
   }
+  // 首行/悬挂缩进（P0/P2）：true = 2 字符（旧行为，逐字节不变）；数字 = 字符数；
+  // 0/false = 关闭。hanging 与 firstLine 互斥（解析期已保证）。firstLineChars
+  // 按百分之一字符计（200 = 2 字符）。
+  const indentChars = typeof design.indent === 'number' ? design.indent : design.indent ? 2 : 0
+  const hangingChars = design.hangingIndent ?? 0
+  const basePt = fontSize ?? BODY_BASE_PT
+  const hasIndent = indentChars > 0 || hangingChars > 0 || design.leftIndent !== undefined || design.rightIndent !== undefined
+  const paraLine = design.lineSpacing?.twips
+  const paraLineRule = design.lineSpacing
+    ? design.lineSpacing.rule === 'exact'
+      ? LineRuleType.EXACT
+      : design.lineSpacing.rule === 'atLeast'
+        ? LineRuleType.AT_LEAST
+        : LineRuleType.AUTO
+    : undefined
+  const paraBefore = design.spacingBefore === undefined ? undefined : Math.round(design.spacingBefore * 20)
+  const paraAfter = design.spacingAfter === undefined ? undefined : Math.round(design.spacingAfter * 20)
+  const paraAlign = design.align ? ALIGN_OF[design.align] : undefined
+  // 文本区宽度（P1）：table-widths 的百分比按它归一，与 set_page_setup 的
+  // 编辑侧校验共用 shared/office/page-geometry。
+  const textWidth = textWidthTwips(
+    design.page ?? 'a4',
+    design.orientation ?? 'portrait',
+    design.margin ? { left: design.margin.left, right: design.margin.right } : undefined,
+  )
   const ctx: GenCtx = {
     degrade,
     images,
     codeSize,
     scale,
+    textWidth,
     theme: design.accent ? accentTheme(design.accent) : DEFAULT_THEME,
     ...(scanned.footnotes.size > 0 ? { footnotes: scanned.footnotes } : {}),
-    ...(design.indent ? { indent: { firstLineTwips: Math.round(2 * (fontSize ?? BODY_BASE_PT) * 20) } } : {}),
+    ...(hasIndent
+      ? {
+          indent: {
+            ...(indentChars > 0
+              ? { firstLineTwips: Math.round(indentChars * basePt * 20), firstLineChars: Math.round(indentChars * 100) }
+              : {}),
+            ...(hangingChars > 0 ? { hangingTwips: Math.round(hangingChars * basePt * 20) } : {}),
+            ...(design.leftIndent !== undefined ? { leftTwips: design.leftIndent } : {}),
+            ...(design.rightIndent !== undefined ? { rightTwips: design.rightIndent } : {}),
+          },
+        }
+      : {}),
+    ...(paraLine !== undefined || paraBefore !== undefined || paraAfter !== undefined || paraAlign !== undefined
+      ? {
+          para: {
+            ...(paraLine !== undefined ? { line: paraLine } : {}),
+            ...(paraLineRule !== undefined ? { lineRule: paraLineRule } : {}),
+            ...(paraBefore !== undefined ? { before: paraBefore } : {}),
+            ...(paraAfter !== undefined ? { after: paraAfter } : {}),
+            ...(paraAlign !== undefined ? { align: paraAlign } : {}),
+          },
+        }
+      : {}),
     ...(options?.charts && options.charts.size > 0 ? { charts: options.charts } : {}),
+    ...(design.tableWidths ? { tableWidths: design.tableWidths, tableWidthMismatch: new Set<number>() } : {}),
   }
   const children = blockChildren(bodyTokens, ctx)
   const note = degrade.note()
   if (note) children.push(note)
+  // 列数不符的表格保持等宽——逐列说清楚，不静默（P1）。
+  if (ctx.tableWidthMismatch && ctx.tableWidthMismatch.size > 0 && design.tableWidths) {
+    const cols = [...ctx.tableWidthMismatch].sort((a, b) => a - b)
+    issues.push(
+      `table-widths 有 ${design.tableWidths.values.length} 个值，与 ${cols.map((n) => `${n} 列`).join(' / ')}的表格不符——该表保持等宽`,
+    )
+  }
   if (issues.length > 0) {
     children.push(
       new Paragraph({
@@ -886,13 +1195,21 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
       }),
     )
   }
-  const headingRun = (halfBase: number) => ({ bold: true, color: HEADING_INK, size: Math.round(halfBase * scale) })
+  const headingRun = (halfBase: number) => ({
+    bold: true,
+    color: HEADING_INK,
+    size: Math.round(halfBase * scale),
+    // P1：标题字体族另声明时只作用于 Heading1–6；缺省（含只给了 font）不写，
+    // 字体会沿 docDefaults 继承正文——只改正文时标题自然跟随。
+    ...(design.headingFont ? { font: design.headingFont } : {}),
+  })
   // H1/H2 带浅色底线（markdowner 的 h1,h2 border-bottom）；keepNext 让标题
   // 不会孤悬在页底。样式对象是整体替换语义——run 必须把 bold/color/size 写全。
   const headingPara = (before: number, after: number, rule: boolean) => ({
     keepNext: true,
     keepLines: true,
-    spacing: { before, after, ...LINE_BODY },
+    spacing: { before, after, ...lineOf(ctx) },
+    ...(ctx.para?.align ? { alignment: ctx.para.align } : {}),
     ...(rule ? { border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: ctx.theme.ruleColor, space: 4 } } } : {}),
   })
   // ── 目录（M5）──「目录」标签不用 Heading 样式（否则出现在自己的目录里）；
@@ -969,14 +1286,17 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
     children: DocxChild[]
     headers?: { default: Header; first?: Header }
     footers?: { default: Footer; first?: Footer }
-    properties?: { titlePage: boolean }
+    properties?: ISectionPropertiesOptions
   } = { children: [...frontChildren, ...bodyChildren] }
   // titlePg 的双引擎对齐：真 Word 对「titlePg + 只有 default 引用」让首页空白，
   // docx-preview 却回落到 default（封面照挂页眉页脚）。显式给一个空的 first 部
   // 件后两侧一致——Word 用它（空白），docx-preview 命中 first 不再回落。
   if (headers) section.headers = cover ? { default: headers.default, first: new Header({ children: [new Paragraph({ children: [] })] }) } : headers
   if (footers) section.footers = cover ? { default: footers.default, first: new Footer({ children: [new Paragraph({ children: [] })] }) } : footers
-  if (cover) section.properties = { titlePage: true }
+  // 页面设置（P0）：frontmatter 全缺席时 buildPageSetup 返回空对象，section
+  // properties 的字节形状与旧版一致（无 page/column 元素）。
+  const pageSetup = buildPageSetup(design)
+  if (cover || Object.keys(pageSetup).length > 0) section.properties = { ...pageSetup, ...(cover ? { titlePage: true } : {}) }
   const doc = new Document({
     ...(design.toc ? { features: { updateFields: true } } : {}),
     ...(scanned.footnotes.size > 0
@@ -1007,7 +1327,7 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
         { id: DOCX_QUOTE_LIST_STYLE, name: 'PulseMind Quote List', quickFormat: true },
       ],
       default: {
-        document: { run: { font: BODY_FONT, size: Math.round((fontSize ?? BODY_BASE_PT) * 2) } },
+        document: { run: { font: design.font ?? BODY_FONT, size: Math.round((fontSize ?? BODY_BASE_PT) * 2) } },
         heading1: { run: headingRun(HEADING_HALF_BASE[0]), paragraph: headingPara(400, 160, true) },
         heading2: { run: headingRun(HEADING_HALF_BASE[1]), paragraph: headingPara(360, 120, true) },
         heading3: { run: headingRun(HEADING_HALF_BASE[2]), paragraph: headingPara(280, 100, false) },

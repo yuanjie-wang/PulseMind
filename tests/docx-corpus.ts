@@ -112,7 +112,31 @@ export const CORPUS: Record<string, () => Buffer> = {
     'word/styles.xml': `${DECL}<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>`,
   }),
 
-  /** ⑦ rels + a media placeholder — untouched parts must come through
+  /** ⑦ a table with a REAL `w:tblGrid` and per-cell `w:tcW` — the column-width
+   *  and merge operators need a grid to address (styles-table has none, so it
+   *  can only exercise the "no grid" refusal). 3 columns × 2 rows. Grid sums
+   *  to 9026 twips = A4 (11906) minus the default 1-inch margins. */
+  'table-grid.docx': () => {
+    const cell = (w: number, text: string) =>
+      `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>` +
+      `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`
+    const row = (a: string, b: string, c: string) =>
+      `<w:tr>${cell(2000, a)}${cell(3000, b)}${cell(4026, c)}</w:tr>`
+    return zip({
+      '[Content_Types].xml': CT,
+      '_rels/.rels': RELS,
+      'word/document.xml': doc(
+        pXml(rXml('Table follows')) +
+          `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>` +
+          `<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="4026"/></w:tblGrid>` +
+          row('A1', 'B1', 'C1') +
+          row('A2', 'B2', 'C2') +
+          `</w:tbl>`,
+      ),
+    })
+  },
+
+  /** ⑧ rels + a media placeholder — untouched parts must come through
    *  byte-identical even when a sibling part is edited. */
   'with-media.docx': () => zip({
     '[Content_Types].xml': CT,
