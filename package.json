@@ -32,7 +32,7 @@
     "adm-zip": "^0.5.17",
     "better-sqlite3": "^12.9.0",
     "cron-parser": "^4.9.0",
-    "docx": "^9.7.1",
+    "docx": "^9.16.2",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.11.1",
     "fflate": "^0.8.3",
@@ -106,6 +106,7 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^1.24.0",
     "marked": "^18.0.13",
+    "minimatch": "^10.2.6",
     "ogl": "^1.0.11",
     "onnxruntime-web": "1.23.2",
     "pdfjs-dist": "^4.10.38",
@@ -145,7 +146,17 @@
       "!node_modules/better-sqlite3/src/**",
       "!node_modules/highlight.js/styles/**",
       "!node_modules/highlight.js/scss/**",
-      "!node_modules/highlight.js/es/**"
+      "!node_modules/highlight.js/es/**",
+      "!node_modules/exceljs/dist/**",
+      "!node_modules/docx/dist/*.mjs",
+      "!node_modules/docx/dist/*.iife.js",
+      "!node_modules/docx/dist/*.d.ts",
+      "!node_modules/docx/dist/*.d.cts",
+      "!node_modules/docx/dist/{bibliography,charts,embedded-files,html,layout,macros,math,shapes,watermarks}.cjs",
+      "!node_modules/docx/dist/{bibliography,charts,embedded-files,html,layout,macros,math,shapes,watermarks}.umd.cjs",
+      "!node_modules/pptxgenjs/dist/pptxgen.es.js",
+      "!node_modules/pptxgenjs/dist/pptxgen.bundle.js",
+      "!node_modules/pptxgenjs/dist/pptxgen.min.js"
     ],
     "extraResources": [
       {
