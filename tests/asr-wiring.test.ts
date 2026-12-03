@@ -364,7 +364,10 @@ describe('渲染端接线', () => {
     expect(input).toContain('useVoiceInput')
     expect(input).toContain('VoiceGuideCard')
     expect(input).toContain('features?.voice ?? features === undefined')
-    expect(input).toContain("e.code !== 'KeyV'")
+    // 快捷键判据（⌥V/Alt+V）搬到了窗口级派发模块（user 2026-12-02：光标不在
+    // 输入框里也要能用），InputArea 只剩「登记自己是宿主」这一条接线。
+    expect(read('src/renderer/src/components/chat/voice-shortcut.ts')).toContain("e.code !== 'KeyV'")
+    expect(input).toContain('registerVoiceShortcutHost')
     expect(input).toContain('insertVoiceText')
   })
 
@@ -533,9 +536,19 @@ describe('渲染端接线', () => {
     expect(input).toContain('document.activeElement === ta')
     // 没焦点 → null → 落到末尾，而不是 0
     expect(input).toContain('at === null ? len : Math.min(at, len)')
-    // 快捷键（⌥V）路径不走 pointerdown，但焦点就在 textarea 上，也得记一次
-    const hotkeyFrom = input.indexOf("e.code !== 'KeyV'")
-    expect(input.slice(hotkeyFrom, hotkeyFrom + 700)).toContain('voiceCaretRef.current =')
+    // 快捷键（⌥V）路径不走 pointerdown，但焦点就在 textarea 上，也得记一次。
+    // 这条判据现在落在宿主的 onShortcut 里（窗口级派发把按键交给唯一可见的
+    // 宿主，见 voice-shortcut.ts）：依旧是「此刻焦点在本框才用真实光标」。
+    const shortcutFrom = input.indexOf('onShortcut: () => {')
+    expect(shortcutFrom).toBeGreaterThan(-1)
+    expect(input.slice(shortcutFrom, shortcutFrom + 700)).toContain(
+      'voiceCaretRef.current = ta && document.activeElement === ta ? ta.selectionStart : null',
+    )
+    // 转写中的早退必须在改锚点之前：在途转写还要用这个锚点落字，快捷键这一下
+    // 既然不消费按键，就不能把锚点清成 null（否则文字从光标处跳到末尾）。
+    const shortcutBody = input.slice(shortcutFrom, input.indexOf('},\n    })', shortcutFrom))
+    expect(shortcutBody.indexOf('transcribing')).toBeGreaterThan(-1)
+    expect(shortcutBody.indexOf('transcribing')).toBeLessThan(shortcutBody.indexOf('voiceCaretRef.current ='))
     // 锚点必须每段往前推。它是我们记的落点、不是 DOM 选区，不推进就会每段插在
     // 同一处，后说的排到前面——整段语音倒序（user 2026-11-23 反馈
     // 「AAAAAA 第三段 第二段 第一段 AAAAAA」）。这条是本轮补的：上一版断言只验了

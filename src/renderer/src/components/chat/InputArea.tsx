@@ -22,6 +22,7 @@ import type { SteerOutcome } from '../../types/agent'
 import { Composer, useInputHistory, COMPOSER_MAX_WIDTH, ABOVE_CARD_GAP, clampComposerInput } from './Composer'
 import type { ComposerHandle } from './Composer'
 import { useVoiceInput } from './useVoiceInput'
+import { registerVoiceShortcutHost } from './voice-shortcut'
 import { VoiceWaveform } from './VoiceWaveform'
 import { VoiceGuideCard } from '../settings/VoiceGuideCard'
 import { usePendingMessageStore, type StagedMessage } from '../../stores/pendingMessageStore'
@@ -345,6 +346,10 @@ function InputAreaImpl({
   // 录音态机与转写走 useVoiceInput；转写结果插回光标处（不自动发送，可编辑）。
   // readDraft/writeDraft 供取消回滚，见 useVoiceInput 的 cancel()。
   const voice = useVoiceInput({ t, readDraft: () => inputValueRef.current, writeDraft: writeVoiceDraft })
+  // 快捷键宿主回调用 ref 取最新的一份 voice：hook 每次渲染都返回新对象，
+  // 把 voice 放进登记 effect 的依赖会在每次渲染反复装卸窗口监听。
+  const voiceRef = useRef(voice)
+  voiceRef.current = voice
 
   // 语音插入锚点：进入录音那一刻定下插入位置，之后只往后推进。
   // 不能每段都读实时选区——readOnly 只禁编辑、不禁移动选区，而听写中光标是
@@ -403,23 +408,55 @@ function InputAreaImpl({
     voice.onTranscribed(insertVoiceText)
   }, [voice, insertVoiceText])
 
-  // ⌥V（Alt+V）：仅当本输入框持有焦点时拦截——「聚焦输入框即可用」（裁定 #9），
-  // 不碰 globalShortcut。同一窗口可能有多个 InputArea 宿主，焦点判据天然消歧。
+  // 语音快捷键（⌥V / Alt+V）：窗口级「这一下归谁」由 voice-shortcut 模块统一
+  // 裁决（焦点宿主优先、别处可编辑控件/整窗浮层不抢、唯一可见宿主兜底），本
+  // 输入框只登记自己这个宿主。这样焦点停在消息列表/按钮/页面空白时也能直接
+  // 开录——不必先把光标点亮进输入框（user 2026-12-02）。不碰 globalShortcut：
+  // 那是系统级注册，会把键从整个窗口抢走。
   useEffect(() => {
     if (!showVoice) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== 'KeyV') return
-      const ta = composerRef.current?.nativeElement?.querySelector('textarea')
-      if (!ta || document.activeElement !== ta) return
-      e.preventDefault()
-      // 快捷键路径不走 pointerdown，但此刻焦点就在 textarea 上，直接读即可
-      voiceCaretRef.current = typeof ta.selectionStart === 'number' ? ta.selectionStart : null
-      if (voice.state.phase === 'idle') voice.start()
-      else if (voice.state.phase === 'recording') voice.stop()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [showVoice, voice])
+    const textarea = (): HTMLTextAreaElement | null =>
+      composerRef.current?.nativeElement?.querySelector('textarea') ?? null
+    return registerVoiceShortcutHost({
+      ownsFocus: () => {
+        const ta = textarea()
+        return ta !== null && document.activeElement === ta
+      },
+      // drill-in 覆盖时 composer 被 hideComposer 置 display:none 但保持挂载
+      // （草稿契约），它不该响应：转写结果会落进一个看不见的输入框。
+      isVisible: () => {
+        const el = composerRef.current?.nativeElement
+        if (!el || !el.isConnected) return false
+        // display:none 的元素取不到客户矩形（offsetParent 对 position:fixed 也会
+        // 误判，矩形是这条判据里更硬的证据）。
+        const rect = el.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      },
+      onShortcut: () => {
+        const v = voiceRef.current
+        // 转写中没有可做的事，也不消费按键；更不能动插入锚点——在途转写还要
+        // 用它落字（取消是点击态的显式动作：cancel() 会丢掉这段转写并回滚草稿）。
+        if (v.state.phase === 'transcribing') return false
+        const ta = textarea()
+        // 与麦克风按钮的 pointerdown 同一条规则：此刻焦点在本框才用真实光标，
+        // 否则落到末尾——失焦后的 selectionStart 读出来是 0，当起点会把整段
+        // 语音塞到最前面（2026-11-23 的老坑）。
+        voiceCaretRef.current = ta && document.activeElement === ta ? ta.selectionStart : null
+        // 相位动作与麦克风按钮一致（引导卡开着时这一下是「收卡」，不再弹
+        // noModel 提示）。
+        if (v.state.phase === 'recording') {
+          v.stop()
+          return true
+        }
+        if (v.state.guideVisible) {
+          v.dismissGuide()
+          return true
+        }
+        v.start()
+        return true
+      },
+    })
+  }, [showVoice])
 
   // ── 引导卡的消失契约（user 2026-11-20：「没有消失的契机，不导入就一直在」）──
   // 受控 Popover（trigger=[]）不会自己收，「装好模型广播」只是成功路径——
