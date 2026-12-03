@@ -334,15 +334,67 @@ export function webviewAspect(viewportW: number, viewportH: number): number {
   return Math.max(0.2, Math.min(4, viewportH / viewportW))
 }
 
-/** The zoom actually stamped on a pane page (single source of truth for the
- *  dock's layout + did-navigate restamp): 自适应 = fit the whole viewport
- *  width into the pane (zoomForWidth semantics, denominator swapped for the
- *  chosen viewport); a fixed档 is absolute (1 = the page lays out at the
- *  pane's own width, Chrome's Ctrl-0 semantics). */
+/** Fit-zoom floor/ceiling (adaptive): never zoom in past 100%, never below
+ *  0.2 (legibility). Shared by the width-only formula below and the display
+ *  geometry's contain fit — one rule, two callers. */
+function clampFitZoom(scale: number): number {
+  return Math.min(1, Math.max(0.2, scale))
+}
+
+/** The zoom actually stamped on a pane page, width-only form (kept for the
+ *  dock's did-navigate fallback and unit coverage): 自适应 = fit the whole
+ *  viewport width into the given content width (zoomForWidth semantics,
+ *  denominator swapped for the chosen viewport); a fixed档 is absolute
+ *  (1 = the page lays out at the pane's own width, Chrome's Ctrl-0
+ *  semantics). The display BOX and its zoom are composed in
+ *  `paneDisplayGeometry` — this is only the zoom half. */
 export function paneZoomFor(paneWidth: number, viewportWidth: number, zoomOverride?: number | null): number {
-  const fit = Math.min(1, Math.max(0.2, paneWidth / Math.max(1, viewportWidth)))
+  const fit = clampFitZoom(paneWidth / Math.max(1, viewportWidth))
   if (zoomOverride == null || !Number.isFinite(zoomOverride)) return fit
   return Math.min(3, Math.max(0.25, zoomOverride))
+}
+
+/** 显示几何的唯一合成点（2026-12-01，修「手机 + 自适应」不撑满/不留白的
+ *  真实根因）：显示框与页面 zoom 必须出自**同一个 scale**，否则页面在框里
+ *  要么被裁切、要么在框里留白。
+ *
+ *  - 自适应（zoomOverride 缺席/null）：把虚拟视口**整块**（宽与高都量）等比
+ *    装进可用区，scale = min(1, 可用宽/视口宽, 可用高/视口高)。竖版视口
+ *    （手机 390×844）因此由高度约束：显示框上下撑满可用区、左右按比例留白
+ *    并在面板内居中。旧实现只按面板宽推框（height = width × aspect 再被可用
+ *    高度钳住），zoom 却仍按面板宽 fit——竖版页面整屏被裁掉下半，永远看不到
+ *    底部，也没有左右留白。
+ *  - 横版视口仍由宽度约束，与旧 16:9 几何逐字节一致；只有「宽度 fit 后
+ *    高度装不下」的宽扁面板才改为高度 fit（旧实现是纵向裁切）。
+ *  - 固定档保持既有语义：绝对 zoom，显示框按面板宽撑满 + 视口比例，横向
+ *    溢出是真实浏览器的裁切语义。
+ */
+export function paneDisplayGeometry(
+  paneWidth: number,
+  paneTop: number,
+  paneHeight: number,
+  chromeHeight: number,
+  viewportW: number,
+  viewportH: number,
+  zoomOverride?: number | null,
+): { box: PaneBox; zoom: number } {
+  const contentWidth = Math.max(0, Math.round(paneWidth) - PANE_BORDER_WIDTH * 3)
+  const available = Math.max(0, paneHeight - chromeHeight)
+  const vw = Number.isFinite(viewportW) && viewportW > 0 ? Math.round(viewportW) : PANE_DEFAULT_VIEWPORT.w
+  const vh = Number.isFinite(viewportH) && viewportH > 0 ? Math.round(viewportH) : PANE_DEFAULT_VIEWPORT.h
+  if (zoomOverride != null && Number.isFinite(zoomOverride)) {
+    const box = webviewBox(paneWidth, paneTop, paneHeight, chromeHeight, webviewAspect(vw, vh))
+    return { box, zoom: paneZoomFor(contentWidth, vw, zoomOverride) }
+  }
+  // 视口整块装配：宽、高取更紧的一轴；zoom 与盒子共用同一 scale。
+  const zoom = clampFitZoom(Math.min(contentWidth / vw, available / vh))
+  const width = Math.max(0, Math.min(contentWidth, Math.round(vw * zoom)))
+  const height = Math.max(0, Math.min(available, Math.round(vh * zoom)))
+  // 横向居中（旧全宽时 x 恰为 2，与 webviewBox 的 divider 内缩一致）；
+  // 纵向撑满时 y 贴 chrome 顶，装得下时沿用旧几何的垂直居中。
+  const x = PANE_BORDER_WIDTH * 2 + Math.max(0, Math.floor((contentWidth - width) / 2))
+  const y = paneTop + chromeHeight + Math.max(0, Math.floor((available - height) / 2))
+  return { box: { x, y, width, height }, zoom }
 }
 
 /** 收藏键的规范化（PLAN-browser-favorites L3）：host 小写、去尾斜杠、去

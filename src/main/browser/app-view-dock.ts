@@ -11,7 +11,8 @@
 // panel switches (decision 2026-09-13: 折叠保留); `detach` is the destroy
 // path only. The chrome (tab strip + address bar) is renderer DOM; this side
 // only positions the native WebView below it, using the shared layout (16:9
-// legacy default; the chosen virtual viewport's aspect since 2026-11-28).
+// legacy default; the chosen virtual viewport's aspect since 2026-11-28, and
+// its whole-viewport contain fit since 2026-12-01).
 //
 // ONE DOCK PER WINDOW (user ruling 2026-10-30: the popout window carries the
 // browser pane too). The exported `appViewDock` is a REGISTRY over per-window
@@ -25,7 +26,7 @@
 
 import { BrowserWindow, WebContentsView } from 'electron'
 import { TITLE_BAR_HEIGHT } from '../../shared/window-chrome'
-import { PANE_CHROME_HEIGHT, PANE_DEFAULT_VIEWPORT, paneZoomFor, webviewAspect, webviewBox, type PaneBox } from '../../shared/browser/pane'
+import { PANE_CHROME_HEIGHT, PANE_DEFAULT_VIEWPORT, PANE_TOOLBAR_HEIGHT, paneDisplayGeometry, paneZoomFor, type PaneBox } from '../../shared/browser/pane'
 
 class AppViewDock {
   private window: BrowserWindow | null = null
@@ -40,6 +41,11 @@ class AppViewDock {
   private viewportW = PANE_DEFAULT_VIEWPORT.w
   private viewportH = PANE_DEFAULT_VIEWPORT.h
   private zoomOverride: number | null = null
+  /** layout() 最后盖到当前 view 上的 zoom（paneDisplayGeometry 的产物）。
+   *  did-navigate 重盖必须与显示框共用同一 scale：自适应竖版视口的 fit 分母
+   *  是显示框自身（被可用高度约束后比面板窄），按面板宽复算会把整屏重新
+   *  撑出框外。null = layout 还没跑过，重盖回落宽度公式。 */
+  private pageZoom: number | null = null
   private visible = false
   /** Extra px the chrome's floating overlay (suggestion dropdown) needs —
    *  the webview shifts down while it is open (T3.5), because a
@@ -126,9 +132,9 @@ class AppViewDock {
     this.layout()
   }
 
-  /** 窗口大小与缩放（2026-11-28）：全局显示设置落 dock——显示框比例随视口
-   *  变化（layout 里 webviewBox 的 aspect），页面 zoom 按 paneZoomFor 重盖。
-   *  任一变化即重排。 */
+  /** 窗口大小与缩放（2026-11-28）：全局显示设置落 dock——显示框与 zoom 由
+   *  paneDisplayGeometry 一起合成（自适应 = 视口整块装进可用区），任一变化即
+   *  重排。 */
   setDisplay(viewportW: number, viewportH: number, zoomOverride: number | null): void {
     const w = Math.max(1, Math.round(viewportW))
     const h = Math.max(1, Math.round(viewportH))
@@ -202,7 +208,7 @@ class AppViewDock {
    *  one: hidden views are 0×0 and get stamped by layout() when shown. */
   restampZoom(view: WebContentsView): void {
     if (this.visible && this.attached === view && this.width > 0) {
-      view.webContents.setZoomFactor(paneZoomFor(this.width, this.viewportW, this.zoomOverride))
+      view.webContents.setZoomFactor(this.pageZoom ?? paneZoomFor(this.width, this.viewportW, this.zoomOverride))
     }
   }
 
@@ -215,28 +221,50 @@ class AppViewDock {
       const paneTop = TITLE_BAR_HEIGHT + this.topInset
       // 底部工具条（2026-11-28）从可用区底部扣掉：chrome DOM 的工具条行画在
       // 这段空间里，原生 view 不得压住它（它画在一切 DOM 之上）。
-      const paneHeight = Math.max(0, h - paneTop - this.bottomInset - this.bottomReserve)
-      // 显示框比例随虚拟视口（2026-11-28 窗口大小与缩放）：默认 1280×720 的
-      // aspect 恰为旧 16:9，缺省几何逐字节不变；竖版视口撑高后仍被可用高度
-      // 钳住、贴 chrome 顶（webviewBox 既有行为）。
-      const box = webviewBox(this.width, paneTop, paneHeight, this.chromeBase + this.chromeOverlay, webviewAspect(this.viewportW, this.viewportH))
-      // webviewBox's x is pane-relative (inset past the DOM-drawn divider); the
+      // 两个「临时让位」必须与稳定几何分开（2026-12-01）：bottomReserve 里
+      // 超出工具条常量的部分是向上打开的菜单，chromeOverlay 是地址栏下拉——
+      // 它们只改变可见区域（裁剪/下推），不能让自适应 zoom 跟着抖：否则用户
+      // 每点开一次设备/缩放菜单、每敲一个地址字符，整页都会缩放一下。
+      const stableReserve = Math.min(this.bottomReserve, PANE_TOOLBAR_HEIGHT)
+      const transientBottom = Math.max(0, this.bottomReserve - PANE_TOOLBAR_HEIGHT)
+      const paneHeight = Math.max(0, h - paneTop - this.bottomInset - stableReserve)
+      // 显示框 + zoom 出自同一 scale（2026-12-01）：自适应把虚拟视口整块
+      // 装进稳定可用区——竖版（手机/平板）由高度约束，上下撑满、左右居中
+      // 留白；横版仍由宽度约束（默认 1280×720 的旧 16:9 几何不变）。固定档
+      // 仍按面板宽撑满 + 视口比例（横向溢出 = 真实浏览器的裁切语义）。
+      const { box, zoom } = paneDisplayGeometry(
+        this.width,
+        paneTop,
+        paneHeight,
+        this.chromeBase,
+        this.viewportW,
+        this.viewportH,
+        this.zoomOverride,
+      )
+      // 临时浮层只让位/裁剪：地址栏下拉把 view 下推，工具条菜单从底部再
+      // 让出；页面 zoom 保持装框时的 scale，不 reflow。
+      const contentTop = paneTop + this.chromeBase + this.chromeOverlay
+      const contentBottom = Math.max(contentTop, paneTop + paneHeight - transientBottom)
+      box.height = Math.min(box.height, Math.max(0, contentBottom - contentTop))
+      box.y = Math.min(box.y + this.chromeOverlay, Math.max(contentTop, contentBottom - box.height))
+      // The box's x is pane-relative (inset past the DOM-drawn divider); the
       // pane spans the rightmost `width` px of the content area — pulled in by
       // rightInset for the immersive card (its border is absorbed by
       // webviewBox's own 2px left inset and 1px right gap).
       box.x = Math.max(0, w - this.width - this.rightInset) + box.x
-      // 浮窗让位（十三期）：左右缘内收让出 DOM 浮窗；zoom 仍按 this.width
-      // 计算（下方 setZoomFactor），浮窗开关不引发页面 reflow。
+      // 浮窗让位（十三期）：左右缘内收让出 DOM 浮窗；zoom 保持装框时的
+      // scale（浮窗开关不引发页面 reflow）。
       if (this.leftOverlay > 0 || this.rightOverlay > 0) {
         box.x += this.leftOverlay
         box.width = Math.max(0, box.width - this.leftOverlay - this.rightOverlay)
       }
       this.attached.setBounds(box)
       this.lastBox = box
-      // Pages lay out at the virtual viewport width and scale to fit — 自适应
-      // 缩放整页宽度可见（等比缩放）；固定档为绝对 zoom（100% = 页面按面板
-      // 实际宽度 1:1 渲染），横向溢出即真实浏览器的裁切语义。
-      this.attached.webContents.setZoomFactor(paneZoomFor(this.width, this.viewportW, this.zoomOverride))
+      // 页面按虚拟视口布局、整块缩放到显示框：自适应 = 整页（宽与高）可见；
+      // 固定档为绝对 zoom（100% = 页面按面板实际宽度 1:1 渲染），横向溢出即
+      // 真实浏览器的裁切语义。
+      this.pageZoom = zoom
+      this.attached.webContents.setZoomFactor(zoom)
     }
     // Everyone but the active view idles at 0×0; folded = active bounds zero.
     for (const view of this.mounted) {

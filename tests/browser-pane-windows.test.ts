@@ -15,6 +15,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebContents, WebContentsView } from 'electron'
+import { PANE_BORDER_WIDTH, PANE_CHROME_HEIGHT, PANE_TOOLBAR_HEIGHT } from '../src/shared/browser/pane'
 
 process.env.HOME = mkdtempSync(join(tmpdir(), 'pulsemind-pane-windows-'))
 
@@ -380,7 +381,7 @@ describe('窗口大小与缩放（pane display）', () => {
     expect(pushes[pushes.length - 1].zoom).toBe(1.5)
   })
 
-  it('dock layout() 按视口比例落 bounds、按 paneZoomFor 盖 zoom（默认 1280×720 = 旧几何）', () => {
+  it('dock layout() 按视口比例落 bounds、按 paneDisplayGeometry 盖 zoom（默认 1280×720 = 旧几何）', () => {
     const win = makeWindow(46)
     const dock = appViewDock.dockFor(win)
     const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
@@ -400,20 +401,98 @@ describe('窗口大小与缩放（pane display）', () => {
     d.mounted = new Set([view])
     d.visible = true
     d.width = 500
-    // 1024×768 视口：显示框变 4:3（不是旧 16:9），自适应 zoom 分母换视口宽。
+    // 1024×768 视口：显示框变 4:3（不是旧 16:9），自适应 zoom 分母是**显示框
+    // 自身宽度**（面板宽 − 3），页面布局宽才恰为 1024。
     d.setDisplay(1024, 768, null)
     const wide = boxes[boxes.length - 1]
     expect(wide.width).toBe(497)
     expect(wide.height).toBe(Math.round(497 * (768 / 1024)))
-    expect(zooms[zooms.length - 1]).toBeCloseTo(500 / 1024, 12)
+    expect(zooms[zooms.length - 1]).toBeCloseTo(497 / 1024, 12)
     // 固定档为绝对 zoom（100% = 页面按面板宽 1:1）。
     d.setDisplay(1024, 768, 1.25)
     expect(zooms[zooms.length - 1]).toBe(1.25)
-    // 默认视口 1280×720 回旧几何：720/1280 恰为 16:9，zoom 与旧 zoomForWidth 同值。
+    // 默认视口 1280×720 回旧几何：720/1280 恰为 16:9，框与旧 webviewBox 一致。
     d.setDisplay(1280, 720, null)
     const base = boxes[boxes.length - 1]
     expect(base.height).toBe(Math.round((497 * 9) / 16))
-    expect(zooms[zooms.length - 1]).toBeCloseTo(500 / 1280, 12)
+    expect(zooms[zooms.length - 1]).toBeCloseTo(497 / 1280, 12)
+  })
+
+  it('dock layout() 手机 390×844 + 自适应：上下撑满可用区、左右留白并居中（2026-12-01）', () => {
+    const win = makeWindow(47)
+    const dock = appViewDock.dockFor(win)
+    const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
+    const zooms: number[] = []
+    const view = {
+      setBounds: (b: { x: number; y: number; width: number; height: number }) => { boxes.push({ ...b }) },
+      webContents: { setZoomFactor: (z: number) => { zooms.push(z) } },
+    } as unknown as WebContentsView
+    const d = dock as unknown as {
+      attached: unknown
+      mounted: Set<unknown>
+      visible: boolean
+      width: number
+      setDisplay: (w: number, h: number, z: number | null) => void
+    }
+    d.attached = view
+    d.mounted = new Set([view])
+    d.visible = true
+    d.width = 500
+    d.setDisplay(390, 844, null)
+    const box = boxes[boxes.length - 1]
+    const zoom = zooms[zooms.length - 1]
+    // 可用高 = 800 − TITLE_BAR(56) − chrome(100)；手机竖版由高度约束。
+    const available = 800 - 56 - PANE_CHROME_HEIGHT
+    expect(box.height).toBe(available)
+    expect(box.width).toBeLessThan(497)
+    expect(box.width).toBe(Math.round(390 * zoom))
+    expect(zoom).toBeCloseTo(available / 844, 6)
+    // 横向居中：两侧留白差 ≤ 1px（右锚 = 1280 − 面板宽）。
+    const leftGap = box.x - (1280 - 500) - PANE_BORDER_WIDTH * 2
+    const rightGap = 497 - leftGap - box.width
+    expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(1)
+  })
+
+  it('临时浮层只裁剪不让页面缩放：工具条菜单 / 地址栏下拉不改变 page zoom（2026-12-01）', () => {
+    const win = makeWindow(48)
+    const dock = appViewDock.dockFor(win)
+    const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
+    const zooms: number[] = []
+    const view = {
+      setBounds: (b: { x: number; y: number; width: number; height: number }) => { boxes.push({ ...b }) },
+      webContents: { setZoomFactor: (z: number) => { zooms.push(z) } },
+    } as unknown as WebContentsView
+    const d = dock as unknown as {
+      attached: unknown
+      mounted: Set<unknown>
+      visible: boolean
+      width: number
+      setDisplay: (w: number, h: number, z: number | null) => void
+      setBottomReserve: (px: number) => void
+      setChromeOverlay: (px: number) => void
+    }
+    d.attached = view
+    d.mounted = new Set([view])
+    d.visible = true
+    d.width = 500
+    d.setDisplay(390, 844, null)
+    // 稳定态：工具条常量已预留，手机视口由高度约束。
+    d.setBottomReserve(PANE_TOOLBAR_HEIGHT)
+    const stableZoom = zooms[zooms.length - 1]
+    const stableBox = boxes[boxes.length - 1]
+    expect(stableBox.height).toBe(800 - 56 - PANE_CHROME_HEIGHT - PANE_TOOLBAR_HEIGHT)
+    // 工具条菜单向上打开：只从底部裁剪，zoom 与框宽/居中都不动。
+    d.setBottomReserve(PANE_TOOLBAR_HEIGHT + 120)
+    expect(zooms[zooms.length - 1]).toBe(stableZoom)
+    expect(boxes[boxes.length - 1].height).toBe(stableBox.height - 120)
+    expect(boxes[boxes.length - 1].width).toBe(stableBox.width)
+    // 地址栏下拉：view 下推、底部裁剪，zoom 仍不动。
+    d.setBottomReserve(PANE_TOOLBAR_HEIGHT)
+    d.setChromeOverlay(150)
+    expect(zooms[zooms.length - 1]).toBe(stableZoom)
+    expect(boxes[boxes.length - 1].y).toBe(56 + PANE_CHROME_HEIGHT + 150)
+    expect(boxes[boxes.length - 1].height).toBe(stableBox.height - 150)
+    expect(boxes[boxes.length - 1].width).toBe(stableBox.width)
   })
 
   it('IPC 四件套接线：channel / preload / bridge / handler 同源', async () => {
@@ -448,12 +527,12 @@ describe('窗口大小与缩放（pane display）', () => {
     d.mounted = new Set([view])
     d.visible = true
     d.width = 500
-    d.setBottomReserve(36)
-    // 内容 1280×800：paneHeight = 800−56−36；可用 = −100 chrome。497×280 的
-    // 16:9 盒在其中垂直居中 → y = 56+100+floor((608−280)/2) = 320。
+    d.setBottomReserve(PANE_TOOLBAR_HEIGHT)
+    // 内容 1280×800：paneHeight = 800−56−33；可用 = −100 chrome。497×280 的
+    // 16:9 盒在其中垂直居中 → y = 56+100+floor((611−280)/2) = 321。
     let box = boxes[boxes.length - 1]
-    expect(box.y).toBe(320)
-    // 归零回落：可用区多出 36，中心随之下移（预留确实参与几何，不是装饰）。
+    expect(box.y).toBe(321)
+    // 归零回落：可用区多出 33，中心随之下移（预留确实参与几何，不是装饰）。
     d.setBottomReserve(0)
     box = boxes[boxes.length - 1]
     expect(box.y).toBe(338)

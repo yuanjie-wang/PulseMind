@@ -12,6 +12,7 @@ import {
   defaultPaneWidth,
   normalizeAddressBarInput,
   paneDeviceOf,
+  paneDisplayGeometry,
   paneZoomFor,
   webviewAspect,
   webviewBox,
@@ -131,6 +132,59 @@ describe('viewport presets + display zoom (2026-11-28 窗口大小与缩放)', (
     const portrait = webviewBox(520, 48, 400, PANE_CHROME_HEIGHT, webviewAspect(390, 844))
     expect(portrait.height).toBe(400 - PANE_CHROME_HEIGHT)
     expect(portrait.y).toBe(48 + PANE_CHROME_HEIGHT)
+  })
+})
+
+describe('paneDisplayGeometry：自适应 = 虚拟视口整块装配（2026-12-01）', () => {
+  it('手机 390×844 + 自适应：上下撑满、左右留白并居中，zoom 与框同一 scale', () => {
+    // 侧栏典型几何：面板 380、可用高 = 792 − chrome(100) = 692。
+    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 390, 844, null)
+    const contentWidth = 380 - PANE_BORDER_WIDTH * 3
+    const available = 792 - PANE_CHROME_HEIGHT
+    expect(g.box.height).toBe(available) // 上下撑满
+    expect(g.box.width).toBeLessThan(contentWidth) // 左右留白
+    // 框与 zoom 同一 scale：页面按 390×844 布局后整屏装进框。
+    expect(g.zoom).toBeCloseTo(available / 844, 6)
+    expect(g.box.width).toBe(Math.round(390 * g.zoom))
+    expect(g.box.height).toBe(Math.round(844 * g.zoom))
+    // 横向居中：两侧留白差 ≤ 1px（左缘仍保留 divider 的 2px 内缩）。
+    const leftGap = g.box.x - PANE_BORDER_WIDTH * 2
+    const rightGap = contentWidth - leftGap - g.box.width
+    expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(1)
+    expect(g.box.y).toBe(56 + PANE_CHROME_HEIGHT)
+  })
+
+  it('桌面 1280×720 + 自适应：宽度约束，旧 16:9 几何逐字节不变', () => {
+    const legacy = webviewBox(380, 56, 792, PANE_CHROME_HEIGHT, webviewAspect(1280, 720))
+    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 1280, 720, null)
+    expect(g.box).toEqual(legacy)
+    expect(g.zoom).toBeCloseTo((380 - PANE_BORDER_WIDTH * 3) / 1280, 12)
+  })
+
+  it('宽扁可用区（浏览器主视图）：横版改为高度 fit，不再纵向裁切', () => {
+    const g = paneDisplayGeometry(1300, 56, 764, 68, 1280, 720, null)
+    const contentWidth = 1300 - PANE_BORDER_WIDTH * 3
+    const available = 764 - 68
+    expect(g.box.height).toBe(available)
+    expect(g.box.width).toBeLessThan(contentWidth)
+    expect(g.zoom).toBeCloseTo(available / 720, 6)
+    expect(g.box.width).toBe(Math.round(1280 * g.zoom))
+    expect(g.box.height).toBe(Math.round(720 * g.zoom))
+  })
+
+  it('固定档保持绝对 zoom + 面板宽撑满（横向溢出 = 真实浏览器裁切）', () => {
+    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 390, 844, 1)
+    expect(g.zoom).toBe(1)
+    expect(g.box.width).toBe(380 - PANE_BORDER_WIDTH * 3)
+    expect(g.box.x).toBe(PANE_BORDER_WIDTH * 2)
+    expect(g.box.y).toBe(56 + PANE_CHROME_HEIGHT)
+  })
+
+  it('非法视口回落默认 1280×720（最后一道兜底）', () => {
+    const bad = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, Number.NaN, 0, null)
+    const def = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 1280, 720, null)
+    expect(bad.box).toEqual(def.box)
+    expect(bad.zoom).toBe(def.zoom)
   })
 })
 
