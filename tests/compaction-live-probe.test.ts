@@ -90,7 +90,9 @@ describe('the three production log templates keep the field order the probe pars
 
   it('directCut line: strategies, em-dash, before → after, parenthesised depth', () => {
     expect(COMPACTOR).toContain("[AgentEngine] directCut: ${strategies.join('+')} — copy ${priceBefore} → ${priceAfter} ")
-    expect(COMPACTOR).toContain("line ${shallow}, deep=${deep ? 'yes' : 'no'}")
+    // margin 是 2026-12-01 的浅档落点余量 δ（诊断字段）：它落在括号里，探针的
+    // `\((.*)\)$` 仍是贪婪整段，不需要改解析。
+    expect(COMPACTOR).toContain("line ${shallow}, margin ${shallowMargin}, deep=${deep ? 'yes' : 'no'}")
     expect(PROBE).toContain('directCut: (\\S+) — copy (\\d+) → (\\d+) \\((.*)\\)$')
   })
 

@@ -31,10 +31,14 @@ import { EPOCH_DEEP_BAR, EPOCH_DEPTH_MAX_RATIO, EPOCH_DEPTH_MIN_RATIO } from './
 // Two landing tiers inside one cut:
 //
 //   · placeholder tier (nano + images), bar 0 — runs on every cut and stops
-//     as soon as the copy is back under the line. It rewrites BLOCKS at the
-//     archival frontier (old tool_results → placeholders, stale images →
-//     pointers), never drops messages, so the cached prefix in front of the
-//     frontier survives: the steady state is a per-turn micro-cut.
+//     as soon as the copy is back under the line — more precisely, under
+//     `T − δ` (δ = `shallowMarginOf`, 0 on a cold curve, ≤ 0.1·T): the few
+//     extra archived results buy a few requests of runway, so the steady state
+//     is a cut every few requests instead of a per-turn micro-cut. It rewrites
+//     BLOCKS at the archival frontier (old tool_results → placeholders, stale
+//     images → pointers), never drops messages, so the cached prefix in front
+//     of the frontier survives. The δ costs no cache either: the break point is
+//     still the OLDEST newly archived block, before that nothing moves.
 //   · head tier (thinking strip / light / hard / summary), ONE upgrade gate —
 //     admitted only when the placeholder tier still prices more than
 //     EPOCH_DEEP_BAR (fixed 4K) above the line. Admitted, it dives to the DEEP
@@ -59,6 +63,21 @@ const EPOCH_GROWTH_MULTIPLE = 1.5
  *  budget the retired design used). */
 export const EPOCH_MANUAL_TARGET_RATIO = 0.6
 
+/** 浅档落点余量 δ（2026-12-01）：占位族的落点从 `T` 再往下压 δ，把「每回合
+ *  微切」摊薄成「每几个请求一刀」。
+ *
+ *  来由是现网日志（2,524 条 `[ContextCalibration]`，line = 121K）的三份长会话：
+ *  浅切落点中位只在线下 629–703 token，而每请求增长中位 1.0–1.4K——浅切基本每
+ *  1–2 个请求就要补一刀。多归档几条旧结果（占位仍可 `tool_result_search` 取回）
+ *  不移动缓存断点（永远是最老未归档那条），所以代价只有保真度、不花缓存。
+ *
+ *  δ = clamp(2 × 中位增长, 0, min(SHALLOW_MARGIN_MAX, 0.1 × T))；无增长样本
+ *  （冷启动）时 δ = 0，行为与旧版逐字节一致。上钳 0.1×T 保证小窗口上浅档不会
+ *  被压成深档。 */
+export const SHALLOW_MARGIN_GROWTH_MULTIPLE = 2
+export const SHALLOW_MARGIN_MAX = 8_000
+export const SHALLOW_MARGIN_LINE_RATIO = 0.1
+
 /** What one directed cut did — the request path turns this into the epoch log
  *  line and the compaction event. */
 export interface DirectCutResult {
@@ -75,6 +94,9 @@ export interface DirectCutResult {
   priceAfter: number
   targetTokens: number
   droppedMessages: number
+  /** 本次浅档多压的余量 δ（单档切割 / 冷启动为 0）。诊断用：fit 日志据此
+   *  区分「浅切按设计落在 T−δ」与「料见底被迫落在线上方」。 */
+  shallowMargin: number
 }
 
 /** Nearest-rank percentile over a small sample set (the caller sorts). */
@@ -98,6 +120,18 @@ export function epochDepth(budget: number, samples: readonly number[]): number {
   if (samples.length < EPOCH_MIN_SAMPLES) return Math.round(y * EPOCH_DEPTH_MIN_RATIO)
   const growth = upperQuantile(samples, 0.75)
   return Math.round(Math.min(y * EPOCH_DEPTH_MAX_RATIO, Math.max(y * EPOCH_DEPTH_MIN_RATIO, EPOCH_GROWTH_MULTIPLE * growth)))
+}
+
+/** 浅档落点余量 δ 的纯函数版（来历见 SHALLOW_MARGIN_*）。`samples` 是
+ *  priceRequest 记账的正增长序列（与 Δ 同源）；空样本 = 没有观测，返回 0
+ *  （冷启动保持旧行为）。下钳把 δ 钉在 0：没有增长就没有要摊薄的微切。 */
+export function shallowMarginOf(shallowTokens: number, samples: readonly number[]): number {
+  if (samples.length === 0) return 0
+  const sorted = [...samples].sort((a, b) => a - b)
+  // 下中位：偶数样本取靠前那个，宁可少压一点。
+  const median = sorted[Math.floor((sorted.length - 1) / 2)]
+  const upper = Math.max(0, Math.min(SHALLOW_MARGIN_MAX, Math.round(shallowTokens * SHALLOW_MARGIN_LINE_RATIO)))
+  return Math.max(0, Math.min(Math.round(median * SHALLOW_MARGIN_GROWTH_MULTIPLE), upper))
 }
 const SUMMARY_TEXT_CAP = 2000
 const SUMMARY_INPUT_CAP = 40000
@@ -543,10 +577,13 @@ function planNanoArchival(
  * the DEPTH comes from `targetTokens`, the engine's live SHALLOW line
  * (AgentEngine.epochTarget), because that is where nano stops under the
  * fit-line design: the placeholder tier runs whenever the copy crosses T and
- * lands as soon as it is back under T, so T — not `T − Δ` — is the number the
- * projection must divide by. Projecting to the deep landing would under-read
- * (the shipped copy sits above it whenever the upgrade gate does not admit),
- * and under-reading is the one direction this function must not take.
+ * lands as soon as it is back under T (− δ), so T — not `T − Δ` — is the
+ * number the projection must divide by. Projecting to the deep landing would
+ * under-read (the shipped copy sits above it whenever the upgrade gate does
+ * not admit), and under-reading is the one direction this function must not
+ * take. The δ runway margin is deliberately NOT subtracted here: projecting to
+ * T when the real landing is T − δ over-reads occupancy by δ, which is the
+ * safe direction; the reverse would under-read whenever nano's caps bind.
  *
  * Absent `targetTokens` (hosted/RoutineWorkspace callers without the engine's
  * live line) ⇒ no deep projection: the quota walk prices what nano would do
@@ -2343,7 +2380,10 @@ export class ContextCompactor {
    *  landing promise (manual /compact at 0.60y, the overflow recast). Its steps
    *  aim at `targetTokens` MINUS the replay reserve (the block is prepended
    *  afterwards — see replayReserveTokens); the shallow tier prepends nothing
-   *  (it drops no messages, only blocks), so its aim is the line itself.
+   *  (it drops no messages, only blocks), so its aim is the line itself — minus
+   *  the δ runway margin (SHALLOW_MARGIN_*), which only ever moves the
+   *  placeholder tier's stopping point, never the trigger (`price > T`) nor the
+   *  upgrade gate (`overshoot vs T > EPOCH_DEEP_BAR`).
    *
    *  The epoch ALWAYS materializes: a cut that did not become the base would
    *  have to be re-derived next request, which is exactly the churn this design
@@ -2381,6 +2421,10 @@ export class ContextCompactor {
     const priceBefore = this.priceCopy(copy, overhead, record)
     const target = Math.max(0, Math.round(targetTokens))
     const shallow = opts.shallowTokens == null ? null : Math.max(0, Math.round(opts.shallowTokens))
+    // 浅档落点余量 δ：只作用于两级切割的占位族（单档的 `target` 不受影响）。
+    // 多压的这几条不移动缓存断点（最老未归档那条不变），所以代价只有保真度：
+    // 少几次「刚回线内就再越线」的微切。见 SHALLOW_MARGIN_* 的来历。
+    const shallowMargin = shallow == null ? 0 : shallowMarginOf(shallow, this.growthSamples)
     const strategies: string[] = []
     // The early-out answers to the line the FIRST tier promises: a two-tier
     // cut below T has nothing to do (T > T − Δ by construction, so this is
@@ -2395,6 +2439,7 @@ export class ContextCompactor {
         priceAfter: priceBefore,
         targetTokens: target,
         droppedMessages: 0,
+        shallowMargin,
       }
     }
 
@@ -2414,7 +2459,9 @@ export class ContextCompactor {
     // re-derives the block from the pre-cut copy like any other cut, so its
     // working copy starts synthetic-free.
     let working = shallow != null ? copy : copy.filter((m) => !isSyntheticMessage(m))
-    let stepTarget = shallow ?? deepStepTarget
+    // 浅档的目标是 `T − δ`（δ 只在有增长样本时为正）；升格门仍相对 `T`
+    // 评估，所以 δ 只是「多买几个请求的跑道」，不是更深的档位。
+    let stepTarget = shallow != null ? Math.max(0, shallow - shallowMargin) : deepStepTarget
 
     working = this.nanoCompact(working, stepTarget, overhead)
     if ((this.lastNanoArchive?.archived ?? 0) > 0) strategies.push('nano')
@@ -2503,6 +2550,7 @@ export class ContextCompactor {
         priceAfter: priceBefore,
         targetTokens: target,
         droppedMessages: 0,
+        shallowMargin,
       }
     }
     strategies.push('epoch')
@@ -2532,7 +2580,7 @@ export class ContextCompactor {
     this.commitDroppedAccrual(copy, final)
     console.log(
       `[AgentEngine] directCut: ${strategies.join('+')} — copy ${priceBefore} → ${priceAfter} ` +
-        `(${shallow != null ? `line ${shallow}, deep=${deep ? 'yes' : 'no'}${deep ? `, deep target ${target}` : ''}` : `target ${target}`}, ` +
+        `(${shallow != null ? `line ${shallow}, margin ${shallowMargin}, deep=${deep ? 'yes' : 'no'}${deep ? `, deep target ${target}` : ''}` : `target ${target}`}, ` +
         `dropped ${copy.length - final.length} messages)`,
     )
     return {
@@ -2544,6 +2592,7 @@ export class ContextCompactor {
       priceAfter,
       targetTokens: target,
       droppedMessages: copy.length - final.length,
+      shallowMargin,
     }
   }
 

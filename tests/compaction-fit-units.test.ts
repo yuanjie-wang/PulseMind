@@ -12,8 +12,9 @@
 //      （摘要落在承诺线之上，留 7K 宽容）；
 //   3. 越线不空转：`cut:false` 只允许出现在「骑乘」区间（越线量 ≤ Δbar）——占位
 //      族没有可归档对象时不许假报切割，也不许把整个窗口骑过界；
-//   4. 利用率：浅档拿够就停（不许下潜到骑乘带以下），深切可以远低于 T（剥思考是
-//      整批动作）但不许清仓；整轮里冻结 / 浅切 / 深切三条路径都真跑过。
+//   4. 利用率：浅档拿够就停 —— 停点从 T 移到 T − δ（δ = 落点余量，2026-12-01；
+//      δ=0 时与旧版逐字节一致），常规粒度仍是一个候选的重量；深切可以远低于 T
+//      （剥思考是整批动作）但不许清仓；整轮里冻结 / 浅切 / 深切三条路径都真跑过。
 //
 // 为什么不再钉「越线必切」：fit-line 把落点分成两档，浅档只动占位族（tool_result
 // 归档 / 过期图片），**没有可归档对象时它什么也拿不回来**；此时若越线量仍在升格
@@ -133,12 +134,16 @@ describe('单位一致性：触发与执行共用一个读数器', () => {
       const realWire = trueTokens(result.messages) + OVERHEAD
       expect(realWire, `pass ${pass}: real wire ${realWire} leaked past ${ceiling}`).toBeLessThanOrEqual(ceiling + 7_000)
       // 利用率分两档看：
-      //  - 浅档的目标就是 T，拿够就停 —— 下潜到骑乘带以下就是过切；
+      //  - 浅档的停点是 T − δ（δ = 落点余量，SHALLOW_MARGIN_*：把「每回合微切」
+      //    摊薄成「每几个请求一刀」），走的是逐候选归档，最多再低一个候选的重量
+      //    （本 fixture 一个候选 ~2.5K，4K 宽容足够）；δ=0 时这条退化成原来的
+      //    「不许下潜到骑乘带以下」。
       //  - 深切可以远低于 T：它第一步是**剥过期思考**，整批动作、没有目标瞄准
       //    （实测这条形状 177K → 61K，纯思考被整批剥掉）。这一档只守「不许清仓」，
       //    旧的 `≥ 0.5y` 兜的是目标瞄准式的执行器（light/hard），不适用于这一档。
       if (!result.deep) {
-        expect(after, `pass ${pass}: shallow cut dove to ${after}, below the ride band`).toBeGreaterThanOrEqual(LINE - EPOCH_DEEP_BAR)
+        expect(after, `pass ${pass}: shallow cut dove to ${after}, below T − δ − grain`)
+          .toBeGreaterThanOrEqual(LINE - result.shallowMargin - EPOCH_DEEP_BAR)
       }
       expect(realWire, `pass ${pass}: copy collapsed to ${realWire}`).toBeGreaterThanOrEqual(WINDOW * 0.25)
 
