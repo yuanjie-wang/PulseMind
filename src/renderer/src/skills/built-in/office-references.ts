@@ -6,10 +6,11 @@
  *
  * Every claim here is checked against the implementation, because a rule set
  * that promises more than the engine does is worse than no rule set:
- *   - markdown → docx mapping: office-export/md-to-docx.ts (fonts are never
- *     chosen — the document-level controls are the office_export `fontSize`
- *     and the markdown frontmatter (cover/header/footer/toc/indent/accent),
- *     parsed by parseDocxFrontmatter; unknown keys land in a closing note)
+ *   - markdown → docx mapping: office-export/md-to-docx.ts (the document-level
+ *     controls are the office_export `fontSize` and the markdown frontmatter
+ *     (cover/header/footer/toc/indent/accent/font/heading-font/page setup/
+ *     line spacing/table-widths), parsed by parseDocxFrontmatter; unknown keys
+ *     land in a closing note)
  *   - markdown → xlsx: office-export/md-tables.ts + cell-type.ts (a bare grid —
  *     no styles, no formulas)
  *   - markdown → pptx: office-export/md-to-pptx.ts (slide limit 200, bullet
@@ -48,7 +49,7 @@ export const OFFICE_SKILL_REFERENCES: Record<string, string> = {
 | \`\`\`chart 围栏（data-chart 同方言 JSON） | 图表落成居中图片（引擎用浏览器内核把图表渲染成 PNG）；配色随 frontmatter accent；浏览器内核缺席时降级为代码块 + 文末注 |
 | \`---\` | 水平分隔线 |
 
-**文档级设计（封面/页眉页脚/页码/目录/缩进/主题）写在 markdown 头部的 frontmatter 里**，全部可选，不给就是素文档：
+**文档级设计（封面/页眉页脚/页码/目录/缩进/行距/段落格式/页面设置/字体/表格列宽/主题）写在 markdown 头部的 frontmatter 里**，全部可选，不给就是素文档（A4 纵向、1.5 倍行距、四边 2.54cm、Word 默认字体）：
 
 \`\`\`
 ---
@@ -60,22 +61,37 @@ toc: true                # 目录（正文最前，之后自动分页）
 toc-depth: 3             # 可选，1–3，默认 3
 header: 文档页眉文字      # 可选，正文页眉
 footer: page             # 可选：page（第 X 页）| total（第 X 页 共 Y 页）| off
-indent: true             # 正文段落首行缩进 2 字符（公文场景）
+indent: true             # 首行缩进：true = 2 字符，或直接给字符数 0–8（公文场景）
+hanging-indent: 2        # 可选悬挂缩进（字符 0–8），与 indent 二选一（同时给只认 indent）
+left-indent: 0           # 可选左缩进（长度：2cm / 28pt / 0.3in，裸数字 = cm）
+right-indent: 0          # 可选右缩进（同上）
 accent: "#0F766E"        # 可选主题色：引用块/表头底纹/标题底线随之着色
+font: 宋体               # 可选正文字体：一个字体名四槽同用，或「西文 | 中文」（如 Times New Roman | 宋体）
+heading-font: 黑体        # 可选标题字体（Heading1–6），写法同 font；缺省继承正文
+line-spacing: 1.5        # 可选行距：数字 0.5–5 = 倍数（默认 1.5）；带单位 = 固定值 —— 28pt（恰好）/ >=20pt（最小值）
+spacing-before: 0        # 可选，段前距（磅，0–200），默认 0
+spacing-after: 6         # 可选，段后距（磅，0–200），默认 0
+align: justify           # 可选，正文对齐：left | center | right | justify
+page: a4                 # 可选纸张：a4 | a5 | letter | legal，默认 a4
+orientation: portrait    # 可选方向：portrait（纵向）| landscape（横向）
+margin: 2.5cm            # 可选页边距：一个值 = 四边；或四值「上, 右, 下, 左」（cm/mm/pt/in）
+columns: 1               # 可选分栏：1–3 等宽栏，默认 1
+table-widths: 20%, 30%, 50%  # 可选表格列宽：百分比（裸数字 2, 3, 5 同义）或带单位（2cm, 4cm），两种不可混用；个数须与表格列数一致
 ---
 \`\`\`
 
-frontmatter 的键必须照上表拼写——未识别的键、解析不了的值会在文末注里点名（不会静默忽略）。目录在预览/PDF 里显示的是静态条目（无页码），页码以 Word/WPS 打开后更新域为准——用户在 Word 里打开时按提示更新即可，如实转述这一点。
+frontmatter 的键必须照上表拼写——未识别的键、解析不了的值会在文末注里点名（不会静默忽略）。目录在预览/PDF 里显示的是静态条目（无页码），页码以 Word/WPS 打开后更新域为准——用户在 Word 里打开时按提示更新即可，如实转述这一点。\`table-widths\` 只作用于**列数相符**的表格，别的表保持等宽并在文末点名——逐列给全（百分比按各自占比归一版心宽度，不必凑 100）。
 
-整份文档的字号用 \`office_export\` 的 \`fontSize\`（磅，6–72 可带 0.5：10.5=五号、12=小四、14=四号、16=三号）：它设的是**正文基准**，标题与代码块按同一比例缩放，层级不塌（不给就是 Word 默认 11 磅）。要让某一两处不一样：先导出，再用 \`office_edit\` 的 \`format_text\` 带 \`font_size\` 单点改。
+整份文档的字号用 \`office_export\` 的 \`fontSize\`（磅，6–72 可带 0.5：10.5=五号、12=小四、14=四号、16=三号）：它设的是**正文基准**，标题与代码块按同一比例缩放，层级不塌（不给就是 Word 默认 11 磅）。字体归 frontmatter 的 \`font\` / \`heading-font\` 管（见上）。要让某一两处不一样：先导出，再用 \`office_edit\` 的 \`format_text\` 带 \`font_size\` 或 \`font\` 单点改。
 
 ## 二、表达不了的（别硬凑，如实说）
 
 - **插入图片（网络/内联地址）**：\`http(s)://\` 与 \`data:\` 的图片不嵌图，保持占位文字（形如 \`[图片:xxx.png,正文不支持]\`）——工作区里的图片文件才会真正嵌入。
 - **公式、内嵌 HTML**：原文照抄 + 文末一行说明。
-- **字体与局部字号**：字体从不指定，Word / WPS 按自己的默认样式渲染（CJK 由打开端替换；只有代码块固定等宽 Courier New）。字号只有 \`fontSize\` 这一个全文基准，**没有逐段字号**——逐段的先导出，再用 \`office_edit\` 的 \`format_text\` 改。
+- **字体与局部字号**：字体归 frontmatter 的 \`font\`（正文）与 \`heading-font\`（标题 Heading1–6）管——一个名字四槽同用，或「西文 | 中文」两段（如 \`Times New Roman | 宋体\`，西文槽与中日韩槽分开），不给就是 Word 默认。代码块恒等宽 Courier New，不跟随 \`font\`。字号的全文基准是 \`fontSize\`；**逐段/逐处**的字体与字号先导出，再用 \`office_edit\` 的 \`format_text\` 带 \`font\` 或 \`font_size\` 单点改。改**已有文档**的全文字体用 \`set_default_font\`（重写 docDefaults，管住所有未显式设字体的 run），改/建**样式定义**用 \`set_style\`（如把 Heading1 改成黑体三号，改完所有用该样式的标题一起变）。**别硬造字形**：粗斜体之外的效果（上标、小型大写、字间距）没有算子。
 - **页眉页脚/目录/域的后期编辑**：\`office_edit\` 改不了这些（只管正文段落与表格）——生成端一次给足，返工就改 frontmatter 重新导出。
-- **行距、分节、页面设置**：无（行距是既定的 1.5 倍排版，不收参数）。
+- **行距/段前段后/对齐/首行缩进/悬挂缩进/左右缩进**：生成端由 frontmatter 的 \`line-spacing\` / \`spacing-before\` / \`spacing-after\` / \`align\` / \`indent\` / \`hanging-indent\` / \`left-indent\` / \`right-indent\` 统一给（\`indent\` 与 \`hanging-indent\` 二选一）；只改**某几段**用 \`office_edit\` 的 \`set_paragraph_format\`（段落索引 0 起，与 \`office_read\` 同一套）。\`line-spacing\` 与 \`line_spacing\` 同一语法：数字 0.5–5 是倍数（1.5 倍）；带单位的字符串是**固定值**——\`28pt\` 恰 28 磅（Word「固定值」）、\`>=20pt\` 至少 20 磅（「最小值」）。公文常要「固定值 28 磅」：\`line-spacing: 28pt\`。
+- **页面设置（纸张/方向/页边距/分栏）**：生成端由 \`page\` / \`orientation\` / \`margin\` / \`columns\` 给；改已有文档用 \`office_edit\` 的 \`set_page_setup\`——对全部分节生效，页眉页脚引用与其余分节属性保留，省略的纸张/方向维持原值。**分节符本身的增删仍不支持**（\`set_page_setup\` 调的是既有分节的页面属性）。
 - **chart 围栏的两个边界**：图表是**图片**不是活图表（改数据 = 改 JSON 重新导出，同 PPT 的 data-chart 契约）；方言校验失败会整单拒绝并点名第几个围栏——JSON 写认真些。
 - **多行脚注**：脚注定义只认单行，续行会落回正文——长注释请写进正文或表格。
 
@@ -97,7 +113,7 @@ footer: page
 \`\`\`
 
 **公文**
-- frontmatter 给 \`indent: true\`（首行缩进 2 字符）+ \`footer: page\`；标题放 frontmatter \`title\` 会带封面页——公文通常**不要封面**，标题就用 \`#\` 写在正文。
+- frontmatter 给 \`indent: true\`（首行缩进 2 字符）+ \`footer: page\`；公文规范的行距/页边距用 \`line-spacing: 1.5\`、\`margin: 3.7cm, 2.6cm, 3.5cm, 2.8cm\` 这类键（单位 cm，四值顺序 上,右,下,左）一次给足；标题放 frontmatter \`title\` 会带封面页——公文通常**不要封面**，标题就用 \`#\` 写在正文。
 - 落款（单位、日期）各占一个独立段落。
 - 不用引用块、分隔线、emoji 这类装饰元素——正式文种里它们不合适。
 
@@ -119,7 +135,7 @@ footer: page
 - **先 \`office_inspect\`**：拿段落索引 + 样式 + 文本长度与文本预算，索引是后续 op 的定位依据；\`replace_text\` 的 find 要精确原文时用 \`office_read\` 分页读（它的文本才是匹配空间，\`read\` 的 markdown 是重排过的，抄进来会错位）。
 - **索引随批次变化**：同一批里前面的 \`insert_paragraph\` / \`delete_paragraph\` 会改变后面段落的编号。按你对最终形态的意图排列顺序，或拆成多次调用、中间重读；拿不准当前位置就用 \`delete_paragraph\` 的 \`find\` 文本锚（按段落文本命中、\`expected_count\` 守卫，对索引漂移免疫）。
 - **\`replace_text\` 默认要求恰好命中 1 处**，命中数不符整批拒绝。多处的用 \`expected_count\` 或 \`paragraph\` 收窄——不要靠"反正会改第一处"。
-- **表格能改文字，也能加行删行**：\`insert_table_row\`（\`after_row\` 后插，可带每格文字，克隆锚点行的边框列宽）/ \`delete_table_row\`。护栏会拒绝竖向合并（vMerge）、嵌套表和删最后一行——撞上就如实说明并给替代。**加列 / 删列做不到**：Word 表没有任何单格写算子，\`insert_table_row\` 也不接受超出既有列数的 cells——加列唯一出路是重出一张表（改 markdown 重新 \`office_export\`）。
+- **表格：文字、行、列宽、合并、边框、底纹都能改**：\`insert_table_row\`（\`after_row\` 后插，可带每格文字，克隆锚点行的边框列宽）/ \`delete_table_row\` / \`set_table_column_width\`（\`widths\` 与生成端 \`table-widths\` 同一语法：逐列给全、百分比或带单位、不可混用；重建 \`w:tblGrid\` 与每个单元格的宽度）/ \`merge_table_cells\`（矩形合并：\`row\`/\`col\` 是左上角，\`rows\`/\`cols\` 默认 1；内容留在左上格，其余格清空并在回执里点名丢了什么）/ \`unmerge_table_cells\`（给合并区里任意一格，整块拆回等宽单格，文字留在锚点格）/ \`set_table_borders\`（\`preset: three-line\` 就是中文论文/公文三线表：上下 1.5 磅 + 表头行下 0.75 磅、清掉全部内格线；\`grid\` 全网格；\`none\` 去边框；也可 \`borders\` 逐边自定义 \`{style, size_pt, color}\`）/ \`set_cell_shading\`（\`row\`+\`col\`+\`fill\`，表头底纹常用浅灰/浅蓝，\`none\` 清除）/ \`set_table_header_row\`（标记表头行跨页重复，默认第 0 行）。护栏：行操作用竖向合并（vMerge）的表拒绝；列数不符、表没有 \`w:tblGrid\`、合并矩形越界或只切进已有合并的一半、在已有合并上再合并、要丢弃的格里含嵌套表——都会拒绝并说明原因。**加列 / 删列做不到**：Word 表没有任何单格写算子，\`insert_table_row\` 也不接受超出既有列数的 cells——加列唯一出路是重出一张表（改 markdown 重新 \`office_export\`）。
 - **页眉页脚、页码、目录、域不在范围内**——工具手册已列明，遇到就如实拒绝。**图片可以插**：\`insert_image\` 给工作区路径（png/jpg/jpeg/gif，宽上限 600px 等比缩），http(s) / data: 地址嵌不了。
 - **修订模式**（\`track_changes: true\`）是给"改用户已有的正式文件"用的，让改动可审阅；你自己刚生成的一份新稿子没必要留痕。
 `,
@@ -164,12 +180,32 @@ footer: page
 ## 五、编辑要点（office_edit·xlsx）
 
 - **先 \`inspect\`** 拿 sheet 名与 used range，再按列批量给算子。
-- **含图表、透视表、VBA 的工作簿会被直接拒绝**（引擎无法保真它们）。这时不要硬试：如实说明，给两个替代——另建一张只含数据的表（\`office_export\`），或请用户在原文件里手动改这几格。
-- **不支持增删列。** 插列会让既有公式的引用整体错位，所以设计上拒绝；要加列就加在末尾，或重出一张表。
+- **含图表/绘图/主题的工作簿走「直改」路径**：\`inspect\`、\`set_cell\`（值或公式）、\`find_replace\`、\`delete_row\` 与四个工作表算子（\`add_sheet\`/\`rename_sheet\`/\`delete_sheet\`/\`move_sheet\`）可用；三个样式算子（\`set_style\`/\`set_column_width\`/\`freeze_panes\`）与 \`add_row\` 照旧拒绝。直改路径**保留该格原有的样式索引**（数字格式/字体/底纹不丢），但 \`number_format\` 参数会被拒绝——改数字格式需要重写 styles.xml，请在无这些对象的副本上做。直改路径的 \`delete_row\` 还会拒绝含表格（ListObject）的工作表——表定义不会被重写。
+- **含透视表、VBA、条件格式、迷你图，或旧式 .xls / 加密文件的工作簿会被整本拒绝**（引擎无法保真它们）。这时不要硬试：如实说明，给两个替代——另建一张只含数据的表（\`office_export\`），或请用户在原文件里手动改这几格。
+- **不支持增删列。** 插列会让既有公式的引用整体错位，所以设计上拒绝；要加列就加在末尾，或重出一张表（\`set_column_width\` 只改宽度）。
 - **样式算子（\`set_style\`/\`set_column_width\`/\`freeze_panes\`）**：颜色一律 6 位 RRGGBB 不带 #；单次 \`set_style\` 展开上限 5 万格；含图表/绘图/主题的工作簿会拒绝这三个算子。生成端已带表头加粗与列宽，通常只需补差异。
 - **\`find_replace\` 只改值**：\`include_formulas: true\` 也只替换公式单元格里缓存的**结果文本**，公式表达式本身绝不被改写。富文本 / 超链接单元格命中会被拒（整格替换会毁掉格式）。
 - **\`add_row\` 会下移既有行**（\`after_row\` 是 0-based），公式引用不会自动重定向——插完检查一遍受影响的公式。
+- **\`delete_row\`（1-based，可带 \`count\`）会下移后面的行**：合并区域、超链接、数据验证与筛选区域跟着移；与删除区间**相交**的合并整批拒绝（先取消合并）。公式不会自动重定向——删完核一遍受影响的公式（回执里会带这条提醒）。直改路径还会拒绝含**共享公式**（\`t="shared"\` 压缩存储）或表格对象（ListObject）的工作表——这两类需要重写 Excel 的压缩/表格定义，请改在原文件里删行。
+- **工作表算子**：\`add_sheet\`（名字须合 Excel 规则：1–31 字、不含 [ ] : * ? / \\）、\`rename_sheet\`（自动改写跨表公式、名称定义与图表引用，避免 #REF；透视表工作簿拒绝）、\`delete_sheet\`（最后一张、或仍被任何公式/名称/图表引用时拒绝）、\`move_sheet\`（调整标签顺序）。**复制整张工作表不支持**——没有克隆 API，用 \`add_sheet\` + \`set_cell\` 重建，或在 Excel/WPS 里复制。
+- **写的公式没有缓存值**（我们不求值）：工作簿会标 \`fullCalcOnLoad\`，Excel/WPS 打开时重算；但 \`office_read\` 只显示表达式本身（\`=SUM(B2:B3)\`），**不能拿读回当计算校验**——要对结果负责就自己另算一遍。
 - 每次写入都会读回校验，静默偏差会整批拒绝。
+
+### 能力分档（派活前对照）
+
+| 想要的结果 | 档位 | 怎么做 |
+|---|---|---|
+| 改值/写公式、单元格查找替换 | **能全自动** | \`set_cell\` / \`find_replace\`；含图表的工作簿也能改值且保留该格原样式 |
+| 列宽、冻结、加粗/斜体/字号/字色/底纹/对齐/自动换行 | **能全自动** | \`set_style\` / \`set_column_width\` / \`freeze_panes\`（仅无图表/绘图/主题的工作簿） |
+| 插入一行数据 | **能全自动** | \`add_row\`（公式不重定向，插完核一遍 SUM/VLOOKUP 区域） |
+| 删行 | **能全自动** | \`delete_row\`（相交的合并先取消；公式不重定向，删完核一遍） |
+| 逐格数字格式 | **能全自动（低效）** | \`set_cell\` 的 \`number_format\`；整列要一格一个 op，大表不现实 |
+| 增删列 | **需绕路** | 改源数据后用 \`office_export\` 重出一张表；\`set_column_width\` 只改宽度 |
+| 新建/改名/删除/移动工作表 | **能全自动** | \`add_sheet\` / \`rename_sheet\` / \`delete_sheet\` / \`move_sheet\`（引用自动改写；透视表工作簿拒绝） |
+| 复制整张工作表 | **需绕路** | 无克隆 API：\`add_sheet\` + 逐格 \`set_cell\` 重建，或在 Excel/WPS 里复制 |
+| 合并单元格 / 行高 / 边框 | **必须手工** | 两个引擎都不产出，重出表也带不来——在 Excel/WPS 里补 |
+| 自动筛选、条件格式、数据验证、超级表、分类汇总、打印设置、批注、图片/形状/图表 | **必须手工** | 工具链无对应能力，重出表同样带不来 |
+| 已有条件格式/透视表/VBA/迷你图的工作簿 | **必须手工** | 整本拒绝；让用户在原文件里手改，或另出一张干净副本 |
 `,
 
   'references/pptx.md': `# PPT 交付规范（pptx）
