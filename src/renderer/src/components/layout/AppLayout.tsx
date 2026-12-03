@@ -653,14 +653,16 @@ function AppLayout({
         <SidebarNav canCreateNew={canCreateNew} onCreateNew={handleNewTask} onCreateNewWithMode={handleNewTaskWithMode} />
         {/* Tab switcher is pinned; only the list below it scrolls. */}
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          {/* One row: the 对话/项目 pill on the left, its 管理/新增 actions on
-              the right. 管理 opens from both tabs (one retention policy covers
-              对话 and 项目 alike); 新增 follows the selected tab — the former
-              project center is gone, so the 项目 tab creates via 新增. */}
+          {/* One row: the 对话/项目 segmented control on the left, its 管理/新增
+              actions on the right. 管理 opens from both tabs (one retention
+              policy covers 对话 and 项目 alike); 新增 follows the selected tab —
+              the former project center is gone, so the 项目 tab creates via 新增. */}
           <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             {/* Inline margins override the stylesheet's `10px 12px 6px` so the
-                actions cluster can hug the row's right edge. */}
-            <div className="sidebar-list-track" style={{ margin: '10px 0 6px 12px' }}>
+                actions cluster can hug the row's right edge. `data-active`
+                drives the thumb's slide; the thumb itself is decorative. */}
+            <div className="sidebar-list-track" data-active={listTab} style={{ margin: '10px 0 6px 12px' }}>
+              <span className="sidebar-list-thumb" aria-hidden="true" />
               <Button type="text" className={`sidebar-list-tab${listTab === 'chats' ? ' on' : ''}`} onClick={() => setListTab('chats')}>
                 {t('appLayout.listTabChats')}
               </Button>
@@ -1097,17 +1099,55 @@ function AppLayout({
           background: var(--pm-veil-strong) !important;
         }
 
-        /* History area switcher: a shared light-gray pill track, sized to the
-           labels; the open tab is a black pill with white text. */
+        /* History area switcher: an iOS-style segmented control. The track is a
+           quiet wash; the open tab is an elevated thumb that slides between two
+           equal columns. The active label keeps ink text (no colour-block
+           inversion) — the thumb carries the state, the text stays readable.
+           Equal columns: 1fr 1fr on an inline-grid resolves both tracks to the
+           widest label's max-content. The thumb is absolutely positioned so it
+           never claims a grid cell; width calc(50% - 2px) inside the 2px
+           padding box makes it exactly one cell, and translateX(100%) lands it
+           on the second. min-width: 0 lets the track give way when the sidebar
+           is dragged to its 220px minimum in English (where the two cells plus
+           the actions cluster exceed the row) instead of pushing the actions
+           off the right edge. */
         .sidebar-list-track {
-          display: inline-flex;
+          position: relative;
+          display: inline-grid;
+          grid-template-columns: 1fr 1fr;
           align-items: center;
+          min-width: 0;
           margin: 10px 12px 6px;
           padding: 2px;
           background: var(--pm-hover);
-          border-radius: 999px;
+          border-radius: 9px;
+        }
+        .sidebar-list-thumb {
+          position: absolute;
+          top: 2px;
+          bottom: 2px;
+          left: 2px;
+          width: calc(50% - 2px);
+          background: var(--pm-seg-thumb);
+          border-radius: 7px;
+          box-shadow: inset 0 0 0 1px var(--pm-seg-thumb-ring), var(--pm-shadow-chip);
+          pointer-events: none;
+          transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+        .sidebar-list-track[data-active='projects'] .sidebar-list-thumb {
+          transform: translateX(100%);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .sidebar-list-thumb {
+            transition: none;
+          }
         }
         .sidebar-list-tab {
+          /* Above the absolutely positioned thumb (which paints later in the
+             stacking order than in-flow siblings). */
+          position: relative;
+          z-index: 1;
+          min-width: 0;
           background: transparent !important;
           border: none !important;
           box-shadow: none !important;
@@ -1115,8 +1155,9 @@ function AppLayout({
           font-weight: 600 !important;
           font-size: 13px !important;
           height: 24px !important;
-          padding: 0 14px !important;
-          border-radius: 999px !important;
+          padding: 0 12px !important;
+          border-radius: 7px !important;
+          transition: color 0.16s ease;
         }
         .sidebar-list-tab:hover {
           background: transparent !important;
@@ -1124,8 +1165,18 @@ function AppLayout({
         }
         .sidebar-list-tab.on,
         .sidebar-list-tab.on:hover {
-          color: var(--pm-ink-contrast) !important;
-          background: var(--pm-ink) !important;
+          color: var(--pm-ink) !important;
+          background: transparent !important;
+        }
+        /* Under width pressure (narrow sidebar, long English labels) the track
+           shrinks; the label then ellipsizes inside its cell instead of
+           overflowing the button. At natural width the cells are sized to the
+           widest label, so this never clips anything on its own. */
+        .sidebar-list-tab > span {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         /* Windows: antd centers the label's *line box*, but where the glyphs sit
            inside that box is decided by the font — Microsoft YaHei's

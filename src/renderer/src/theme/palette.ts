@@ -311,6 +311,14 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  chrome that carried them. */
     '--pm-shadow-chip': '0 1px 2px rgba(0, 0, 0, 0.08)',
     '--pm-shadow-dropdown': '0 8px 24px rgba(0, 0, 0, 0.12)',
+    /** The 对话/项目 segmented control's sliding thumb. Light is the iOS
+     *  metaphor — white on the alpha track; the dark column raises a grey
+     *  instead, because a white thumb glares in a dark sidebar. The ring is
+     *  the thumb's edge: a white thumb on a near-white track, or a grey one on
+     *  a dark track, otherwise dissolves into it. Both are transparent blacks/
+     *  whites so the edge reads as a shade of whatever it sits on. */
+    '--pm-seg-thumb': '#ffffff',
+    '--pm-seg-thumb-ring': 'rgba(0, 0, 0, 0.06)',
     /** The muted card's detail ink — a rung between `--pm-text-soft` and
      *  `--pm-text-faint` in both columns (#aaa < #b3b3b3 < #bbb in light, the
      *  reverse in dark), hence its own role rather than a fold onto faint. */
@@ -504,6 +512,8 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-wash-cool': '#202022',
     '--pm-shadow-chip': '0 1px 2px rgba(0, 0, 0, 0.6)',
     '--pm-shadow-dropdown': '0 8px 24px rgba(0, 0, 0, 0.6)',
+    '--pm-seg-thumb': '#45474b',
+    '--pm-seg-thumb-ring': 'rgba(255, 255, 255, 0.06)',
     '--pm-text-haze': '#6e6e6e',
     '--pm-graph-ink': '#c9c9c9',
     '--pm-graph-ink-dim': '#909090',

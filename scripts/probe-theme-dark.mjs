@@ -1536,6 +1536,7 @@ const SHELL_FLAT = [
   ['iconActive', () => document.querySelector('.sidebar-icon-btn.active-mode-btn')],
   ['bottomBar', () => sidChild(3)],
   ['track', () => document.querySelector('.sidebar-list-track')],
+  ['thumb', () => document.querySelector('.sidebar-list-thumb')],
   ['tabOn', () => document.querySelector('.sidebar-list-tab.on')],
   ['tabOff', () => document.querySelector('.sidebar-list-tab:not(.on)')],
   ['action', () => document.querySelector('.sidebar-list-action')],
@@ -2905,15 +2906,30 @@ await page.waitForTimeout(150)
 
 /** The collapsed state, then the same tree with the segment opened by hand: the
  *  tool cards and their amber header only exist in the second, the approval area
- *  only in the first. Both states are read in each mode. */
+ *  only in the first. Both states are read in each mode.
+ *
+ *  The head to open is the one that OWNS the approval area, not the first in the
+ *  document: the fixture now leads with a settled thinking segment (「已完成 ·
+ *  深度思考1次」), and clicking that one expands something with no held tool in
+ *  it, so the t1 gate below timed out. Structural, so a locale change cannot
+ *  move it. */
+const clickHeldHead = () =>
+  page.evaluate(() => {
+    const head = [...document.querySelectorAll('[data-segment-head]')].find((h) =>
+      h.parentElement?.querySelector('[data-approval-area]'),
+    )
+    if (!head) throw new Error('no segment head owns the approval area')
+    head.click()
+  })
+
 async function layerStates() {
   const collapsed = await page.evaluate(() => window.__layerVector())
   const homeCollapsed = await page.evaluate(() => window.__areaHome())
-  await page.locator('[data-segment-head]').first().click()
+  await clickHeldHead()
   await page.waitForFunction(() => !!document.querySelector('[data-tool-head="t1"]'))
   const expanded = await page.evaluate(() => window.__layerVector())
   const homeExpanded = await page.evaluate(() => window.__areaHome())
-  await page.locator('[data-segment-head]').first().click()
+  await clickHeldHead()
   await page.waitForFunction(() => !!document.querySelector('[data-approval-area]'))
   return { collapsed, expanded, homeCollapsed, homeExpanded }
 }
@@ -3805,7 +3821,8 @@ const SHELL_ROLE_TABLE = {
     navCaret: { color: '--pm-text-tertiary' },
     iconIdle: { color: '--pm-ink', backgroundColor: 'rgba(0, 0, 0, 0)' },
     track: { backgroundColor: '--pm-hover' },
-    tabOn: { color: '--pm-ink-contrast', backgroundColor: '--pm-ink' },
+    thumb: { backgroundColor: '--pm-seg-thumb' },
+    tabOn: { color: '--pm-ink', backgroundColor: 'rgba(0, 0, 0, 0)' },
     tabOff: { color: '--pm-text-secondary' },
     action: { color: '--pm-text-disabled' },
     groupHead: { color: '--pm-text-muted' },
