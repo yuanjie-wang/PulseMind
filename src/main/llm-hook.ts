@@ -57,6 +57,14 @@ export interface ApplyLlmHookOptions {
   sessionId?: string
   taskId?: string
   turnIndex?: number
+  /** Retry visibility (2026-12-01): the transport re-runs the hook on every
+   *  HTTP-layer attempt, keeping `requestId`. `attempt` is 0-based; the other
+   *  two describe the previous attempt's failure and are absent on attempt 0.
+   *  Callers with no retry loop omit all three and the context keys stay
+   *  absent, not undefined. */
+  attempt?: number
+  retryReason?: string
+  lastStatus?: number
 }
 
 /**
@@ -106,6 +114,11 @@ export async function applyLlmRequestHook(
   if (opts.sessionId !== undefined) context.sessionId = opts.sessionId
   if (opts.taskId !== undefined) context.taskId = opts.taskId
   if (opts.turnIndex !== undefined) context.turnIndex = opts.turnIndex
+  // Retry visibility (2026-12-01): same conditional discipline — the first
+  // attempt carries only `attempt: 0`, never a fabricated failure reason.
+  if (opts.attempt !== undefined) context.attempt = opts.attempt
+  if (opts.retryReason !== undefined) context.retryReason = opts.retryReason
+  if (opts.lastStatus !== undefined) context.lastStatus = opts.lastStatus
 
   try {
     const result = await hook.fn(context)

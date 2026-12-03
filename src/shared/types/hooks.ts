@@ -54,6 +54,15 @@ export interface HookResult {
  * context-less calls — probes, title/memory sidecars — which have no turn.
  * Identity rides the hook context ONLY: never headers/body (prefix-cache
  * bytes are sensitive).
+ *
+ * Retry visibility (2026-12-01): the hook re-runs on EVERY HTTP-layer retry
+ * attempt, keeping the same `requestId` so the whole retry family is one
+ * logical request. `attempt` is the 0-based attempt index (0 = first try) and
+ * is PRESENT on every request that goes through the retry loop;
+ * `retryReason`/`lastStatus` describe the previous attempt's failure and are
+ * ABSENT on attempt 0. Each attempt starts from the same un-hooked base
+ * (profile headers + original body), never from the previous attempt's hook
+ * output — a hook that appends to the body sees a fresh base every time.
  */
 export interface LlmRequestHookContext {
   event: 'llm-request'
@@ -72,6 +81,16 @@ export interface LlmRequestHookContext {
    *  at turn start (restart-stable; a mid-turn steer text counts as its own
    *  input in the NEXT turn's index). */
   turnIndex?: number
+  /** 0-based HTTP attempt index (0 = first try), stable `requestId` across the
+   *  family. Present on every request that rides the retry loop; absent on
+   *  callers that invoke the hook exactly once. */
+  attempt?: number
+  /** Why the previous attempt failed — `HTTP 429` or the network error text.
+   *  Absent on the first attempt. */
+  retryReason?: string
+  /** The previous attempt's HTTP status, when it produced a response. Absent
+   *  on the first attempt and when the failure was a network error. */
+  lastStatus?: number
 }
 
 /** Result of the llm-request hook. Omitted fields keep their original values. */

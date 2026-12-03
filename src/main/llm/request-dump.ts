@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { DATA_DIR } from '../storage'
+import { DATA_DIR, SETTINGS_PATH } from '../storage'
 import { settingsStore, readRawBooleanFlag } from '../storage/settings-store'
 
 /** ~/.pulsemind/logs/llm-requests/ — one request+response pair per LLM call,
@@ -67,10 +67,35 @@ async function dumpEnabled(): Promise<boolean> {
     }
   }
   try {
-    return (await readRawBooleanFlag('debugLlmRequests')) !== false
+    return (await rawDumpFlag()) !== false
   } catch {
     return true
   }
+}
+
+/** dev 分支的三态开关缓存（2026-12-01）：旧实现每个请求、每一拍重试都
+ *  readFile + JSON.parse 整个 settings.json——诊断路径上的固定开销，而开关
+ *  翻转必然改写 mtime/size，所以（mtimeMs, size）做键既省读又不丢语义。
+ *  settings-store 自己的缓存也以 mtime 为键，这里是同一约定。 */
+let rawFlagCache: { key: string; value: boolean | null } | null = null
+async function rawDumpFlag(): Promise<boolean | null> {
+  const st = await stat(SETTINGS_PATH)
+  const key = `${st.mtimeMs}:${st.size}`
+  if (rawFlagCache && rawFlagCache.key === key) return rawFlagCache.value
+  const value = await readRawBooleanFlag('debugLlmRequests')
+  rawFlagCache = { key, value }
+  return value
+}
+
+/** 现行命名 `<stamp>-<id>.request.txt` 的 stamp 就是写入时刻的 ISO（`: .` 换成
+ *  `-`）。能用文件名判龄就不必 stat：一次 prune 最多省掉 ~60 次 stat（2026-12-01），
+ *  旧代 `.json` 命名（`2025-a-0000` 这类）匹配不上，仍走 stat 兜底。 */
+const DUMP_STAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/
+
+function stampMsOf(name: string): number | null {
+  const m = DUMP_STAMP_RE.exec(name)
+  if (!m) return null
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]), Number(m[7]))
 }
 
 /** Keep the directory bounded by count (capped in REQUESTS — each pruned
@@ -81,6 +106,11 @@ async function pruneOldest(): Promise<void> {
   const names = (await readdir(LLM_DUMP_DIR)).filter(n => DUMP_NAME_RE.test(n)).sort()
   const now = Date.now()
   for (const name of names) {
+    const stamped = stampMsOf(name)
+    if (stamped !== null) {
+      if (now - stamped > LLM_DUMP_MAX_AGE_MS) await unlink(join(LLM_DUMP_DIR, name)).catch(() => {})
+      continue
+    }
     try {
       if (now - (await stat(join(LLM_DUMP_DIR, name))).mtimeMs > LLM_DUMP_MAX_AGE_MS) {
         await unlink(join(LLM_DUMP_DIR, name)).catch(() => {})

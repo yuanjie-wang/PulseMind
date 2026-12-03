@@ -512,7 +512,7 @@ const zh = {
     earlyStopGuard: '执行结果检测',
     earlyStopGuardHint: '弱模型专用：任务执行中模型停止调用工具时自动续跑；完成以约定标记判定，标记本身不会出现在对话里',
     llmHook: 'Hooks 脚本',
-    llmHookHint: '开启后该模型的每次 LLM 请求前执行 ~/.pulsemind/hooks/llm-request.js（可改写请求地址/请求头/请求体），保存配置后生效；关闭则忽略该脚本',
+    llmHookHint: '开启后该模型的每次 LLM 请求前执行 ~/.pulsemind/hooks/llm-request.js（可改写请求地址/请求头/请求体；网络重试的每一拍都会重新执行，context 带 attempt/retryReason/lastStatus），保存配置后生效；关闭则忽略该脚本',
     vision: '图片输入（视觉）',
     visionHint: '开启后附件图片以图像内容随消息发送给模型；关闭则附件只保留路径引用（模型仍可用 ocr 工具读图）',
     apiKey: 'API 密钥',

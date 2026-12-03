@@ -523,7 +523,7 @@ const en: TranslationDict = {
       'For weaker models: auto-continues when the model stops calling tools mid-task; completion is judged by an agreed marker that never reaches the conversation',
     llmHook: 'Hooks Script',
     llmHookHint:
-      'When on, each LLM request for this model first runs ~/.pulsemind/hooks/llm-request.js (may rewrite URL/headers/body); takes effect after saving. Off = the script is ignored',
+      'When on, each LLM request for this model first runs ~/.pulsemind/hooks/llm-request.js (may rewrite URL/headers/body; every network retry re-runs it with attempt/retryReason/lastStatus in the context); takes effect after saving. Off = the script is ignored',
     vision: 'Image Input (Vision)',
     visionHint:
       'When on, attached images ship to the model as native image content. Off = attachments fall back to path references only (the model can still read them via the ocr tool)',

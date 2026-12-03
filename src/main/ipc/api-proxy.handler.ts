@@ -235,23 +235,43 @@ export async function fetchWithAttemptTimeout(
   }
 }
 
+interface AttemptRequest {
+  url: string
+  options: { method?: string; headers?: Record<string, string>; body?: string }
+}
+
+/**
+ * Retry loop over per-attempt prepared requests. `prepare` runs BEFORE every
+ * attempt (including the first) and receives the previous attempt's failure —
+ * `retryReason` (`HTTP 429` / network error text) and `lastStatus` (the HTTP
+ * status when one came back), both null on the first attempt. The transport
+ * uses this to re-run the llm-request hook per attempt (2026-12-01) while the
+ * logical request (requestId) stays one. A `prepare` throw is NOT retried: the
+ * hook itself already swallows its failures, so anything escaping here is a
+ * deterministic bug (e.g. a cyclic body) and retrying it would only multiply
+ * the delay.
+ */
 async function fetchWithRetry(
-  url: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string },
+  prepare: (attempt: number, retryReason: string | null, lastStatus: number | null) => Promise<AttemptRequest>,
   signal?: AbortSignal,
   maxRetries = 20,
   onRetry?: (attempt: number, reason: string) => void,
   extraRetryCodes?: number[],
 ): Promise<Response> {
+  let retryReason: string | null = null
+  let lastStatus: number | null = null
   for (let attempt = 0; ; attempt++) {
+    const request = await prepare(attempt, retryReason, lastStatus)
     try {
-      const response = await fetchWithAttemptTimeout(url, options, signal, CONNECT_TIMEOUT_MS)
+      const response = await fetchWithAttemptTimeout(request.url, request.options, signal, CONNECT_TIMEOUT_MS)
       if (response.ok || !isRetryable(response.status, extraRetryCodes) || attempt >= maxRetries) {
         return response
       }
       const delay = (attempt + 5) * 1000
       console.log(`[API-Proxy] Retry ${attempt + 1}/${maxRetries} after ${delay}ms (HTTP ${response.status})`)
       onRetry?.(attempt + 1, `HTTP ${response.status}`)
+      retryReason = `HTTP ${response.status}`
+      lastStatus = response.status
       await sleep(delay)
     } catch (err) {
       // Don't retry aborted requests (user cancellation)
@@ -264,6 +284,8 @@ async function fetchWithRetry(
       const delay = (attempt + 5) * 1000
       console.log(`[API-Proxy] Retry ${attempt + 1}/${maxRetries} after ${delay}ms (${err instanceof Error ? err.message : 'Unknown'})`)
       onRetry?.(attempt + 1, err instanceof Error ? err.message : '网络错误')
+      retryReason = err instanceof Error ? err.message : '网络错误'
+      lastStatus = null
       await sleep(delay)
     }
   }
@@ -339,39 +361,77 @@ export async function performLlmStream(
   try {
     // Stringify body in main process so the renderer isn't blocked on large JSON.
     const body = typeof options.body === 'object' ? JSON.stringify(options.body) : options.body
-    const mergedHeaders = await applyProfileHeaders(options.headers, { profileId: options.profileId, url })
+    const baseHeaders = await applyProfileHeaders(options.headers, { profileId: options.profileId, url })
     // 附加重试码表按请求读取（mtime 缓存的 store）——改完设置对下一次请求生效，
     // 与 dump 门同款语义；缓存命中时这是一次纯内存读。
     const extraRetryCodes = (await settingsStore.get()).llmRetryStatusCodes
     // llm-request hook: the streaming channel is LLM-only (AgentEngine loop +
     // OpenAIAdapter.callNonStreaming). webfetch goes through the simple fetch
     // handler, so every request here is an LLM request — always run the hook.
-    const hookApplied = await applyLlmRequestHook(url, mergedHeaders, body, {
-      profileId: options.profileId,
-      requestId,
-      sessionId: options.sessionId,
-      taskId: options.taskId,
-      turnIndex: options.turnIndex,
-    })
-    const finalUrl = hookApplied.url
-    const finalBody = typeof hookApplied.body === 'object' ? JSON.stringify(hookApplied.body) : (hookApplied.body as string | undefined)
-    const finalHeaders = hookApplied.headers
-    const resolvedOptions: { method?: string; headers?: Record<string, string>; body?: string } = {
-      ...options,
-      body: finalBody,
-      headers: finalHeaders,
+    //
+    // Rebuilt for EVERY attempt (2026-12-01): the hook re-runs per HTTP retry
+    // so a script can rotate credentials/models or react to the failure. Each
+    // attempt starts from the SAME un-hooked base (profile headers + original
+    // body) — never from the previous attempt's output, or changes compound.
+    // Dump de-dup compares the three fields directly (2026-12-01).
+    let lastDumpUrl: string | null = null
+    let lastDumpHeaders: string | null = null
+    let lastDumpBody: string | null = null
+    // A holder object, not a bare `let`: assignments inside the prepare closure
+    // are invisible to control-flow analysis, which would narrow a `let` to
+    // `null` at the read site below.
+    const attemptState: { last: AttemptRequest | null } = { last: null }
+    const buildAttempt = async (
+      attempt: number,
+      retryReason: string | null,
+      lastStatus: number | null,
+    ): Promise<AttemptRequest> => {
+      const hookApplied = await applyLlmRequestHook(url, baseHeaders, body, {
+        profileId: options.profileId,
+        requestId,
+        sessionId: options.sessionId,
+        taskId: options.taskId,
+        turnIndex: options.turnIndex,
+        attempt,
+        retryReason: retryReason ?? undefined,
+        lastStatus: lastStatus ?? undefined,
+      })
+      const hookedUrl = hookApplied.url
+      const hookedBody = typeof hookApplied.body === 'object' ? JSON.stringify(hookApplied.body) : (hookApplied.body as string | undefined)
+      const hookedHeaders = hookApplied.headers
+      const attemptOptions: { method?: string; headers?: Record<string, string>; body?: string } = {
+        method: options.method,
+        headers: hookedHeaders,
+        body: hookedBody,
+      }
+      // Full request dump (dev: always, packaged: `debugLlmRequests`). Written
+      // per attempt, but ONLY when the payload differs from the previous
+      // attempt: a hook that leaves the bytes alone (the common case) still
+      // yields exactly one dump per logical request, and a retry storm cannot
+      // burn the 60-file cap. The response dump pairs with the last file.
+      // Compared field-by-field (2026-12-01): the old JSON.stringify([...]) of
+      // the whole array re-serialized the body — a second full-size string per
+      // attempt just to detect "unchanged". Body is already a string; compare
+      // it directly, headers (small) still structurally.
+      const dumpHeaders = JSON.stringify(hookedHeaders ?? null)
+      const dumpChanged = hookedUrl !== lastDumpUrl || dumpHeaders !== lastDumpHeaders || (hookedBody ?? null) !== lastDumpBody
+      if (dumpChanged) {
+        lastDumpUrl = hookedUrl
+        lastDumpHeaders = dumpHeaders
+        lastDumpBody = hookedBody ?? null
+        requestDumpFile = await dumpLlmRequest({
+          requestId,
+          url: hookedUrl,
+          method: attemptOptions.method || 'POST',
+          headers: hookedHeaders,
+          body: attemptOptions.body || '',
+        })
+      }
+      attemptState.last = { url: hookedUrl, options: attemptOptions }
+      return attemptState.last
     }
-    // Full request dump (dev: always, packaged: `debugLlmRequests`). Placed here
-    // on purpose — this is the last point where url/headers/body are the bytes
-    // that go out, after the hook and after profile headers were merged.
-    requestDumpFile = await dumpLlmRequest({
-      requestId,
-      url: finalUrl,
-      method: resolvedOptions.method || 'POST',
-      headers: finalHeaders,
-      body: resolvedOptions.body || '',
-    })
-    const response = await fetchWithRetry(finalUrl, resolvedOptions, controller.signal, maxRetries, retryCb, extraRetryCodes)
+
+    const response = await fetchWithRetry(buildAttempt, controller.signal, maxRetries, retryCb, extraRetryCodes)
 
     console.log(`[API-Proxy] Response status: ${response.status} for ${requestId}`)
 
@@ -379,9 +439,10 @@ export async function performLlmStream(
       const errText = await response.text().catch(() => 'Unknown error')
       responseCapture.body = errText
       await writeResponseDump(String(response.status))
-      // Dump full request body for debugging 400 errors
+      // Dump full request body for debugging 400 errors — the attempt that
+      // actually produced this response (the hook may have rewritten it).
       try {
-        const reqBody = JSON.parse(resolvedOptions.body || '{}')
+        const reqBody = JSON.parse(attemptState.last?.options.body || '{}')
         const msgs = (reqBody.messages || []).map((m: any, i: number) => {
           const content = m.content
           const contentStr = typeof content === 'string' ? JSON.stringify(content) : JSON.stringify(content)
@@ -550,39 +611,65 @@ export async function performSimpleFetch(url: string, options: SimpleFetchOption
       // URLs with no credentials: no hook, no dump.
       const isLlmCall = options.withProfileHeaders === true || options.profileId !== undefined
       const simpleRequestId = `simple-${randomUUID().slice(0, 8)}`
-      // llm-request hook: LLM requests opt in via withProfileHeaders (webfetch does not).
-      let finalUrl2 = url
-      let finalBody2 = body2 as string | undefined
-      let finalHeaders2 = mergedHeaders2
-      if (isLlmCall) {
-        const hookApplied = await applyLlmRequestHook(url, mergedHeaders2, body2, {
-          profileId: options.profileId,
-          requestId: 'simple',
-        })
-        finalUrl2 = hookApplied.url
-        finalBody2 = typeof hookApplied.body === 'object' ? JSON.stringify(hookApplied.body) : (hookApplied.body as string | undefined)
-        finalHeaders2 = hookApplied.headers
-      }
-      const resolvedOptions2: { method?: string; headers?: Record<string, string>; body?: string } = {
-        ...options,
-        body: finalBody2,
-        headers: finalHeaders2,
-      }
-      // This funnel used to leave no request trace at all (the documented
-      // one-shot dump blind spot) — with the response, both halves now land.
-      const requestDumpFile = isLlmCall
-        ? await dumpLlmRequest({
+      // llm-request hook: LLM requests opt in via withProfileHeaders (webfetch
+      // does not). Rebuilt per attempt like the streaming funnel (2026-12-01) —
+      // same un-hooked base each time, dump only when the bytes change.
+      let lastDumpUrl: string | null = null
+      let lastDumpHeaders: string | null = null
+      let lastDumpBody: string | null = null
+      let requestDumpFile: string | null = null
+      const buildAttempt = async (
+        attempt: number,
+        retryReason: string | null,
+        lastStatus: number | null,
+      ): Promise<AttemptRequest> => {
+        let finalUrl2 = url
+        let finalBody2 = body2 as string | undefined
+        let finalHeaders2 = mergedHeaders2
+        if (isLlmCall) {
+          const hookApplied = await applyLlmRequestHook(url, mergedHeaders2, body2, {
+            profileId: options.profileId,
+            // The dump id, not a literal 'simple' (2026-12-01): requestId is
+            // documented as ONE wire request's unique marker — every one-shot
+            // sharing `'simple'` both collided between concurrent calls and
+            // could not be correlated with its `simple-<uuid>` dump file.
+            requestId: simpleRequestId,
+            attempt,
+            retryReason: retryReason ?? undefined,
+            lastStatus: lastStatus ?? undefined,
+          })
+          finalUrl2 = hookApplied.url
+          finalBody2 = typeof hookApplied.body === 'object' ? JSON.stringify(hookApplied.body) : (hookApplied.body as string | undefined)
+          finalHeaders2 = hookApplied.headers
+        }
+        const attemptOptions: { method?: string; headers?: Record<string, string>; body?: string } = {
+          method: options.method,
+          headers: finalHeaders2,
+          body: finalBody2,
+        }
+        // This funnel used to leave no request trace at all (the documented
+        // one-shot dump blind spot) — with the response, both halves now land.
+        // Field-by-field de-dup (2026-12-01): no whole-body re-serialization.
+        const dumpHeaders = JSON.stringify(finalHeaders2 ?? null)
+        const dumpChanged = finalUrl2 !== lastDumpUrl || dumpHeaders !== lastDumpHeaders || (finalBody2 ?? null) !== lastDumpBody
+        if (isLlmCall && dumpChanged) {
+          lastDumpUrl = finalUrl2
+          lastDumpHeaders = dumpHeaders
+          lastDumpBody = finalBody2 ?? null
+          requestDumpFile = await dumpLlmRequest({
             requestId: simpleRequestId,
             url: finalUrl2,
-            method: resolvedOptions2.method || 'POST',
+            method: attemptOptions.method || 'POST',
             headers: finalHeaders2,
-            body: resolvedOptions2.body || '',
+            body: attemptOptions.body || '',
           })
-        : null
+        }
+        return { url: finalUrl2, options: attemptOptions }
+      }
       // 附加重试码表只对 LLM 调用生效（webfetch 打的是任意公共 URL，不背
       // LLM 重试配置的名字）；非 LLM 路保持默认码表。
       const extraRetryCodes = isLlmCall ? (await settingsStore.get()).llmRetryStatusCodes : undefined
-      const response = await fetchWithRetry(finalUrl2, resolvedOptions2, controller.signal, 20, undefined, extraRetryCodes)
+      const response = await fetchWithRetry(buildAttempt, controller.signal, 20, undefined, extraRetryCodes)
       if (!response.ok) {
         const errText = await response.text().catch(() => 'Unknown error')
         if (isLlmCall) await dumpLlmResponse({ requestId: simpleRequestId, requestFile: requestDumpFile, status: String(response.status), body: errText })

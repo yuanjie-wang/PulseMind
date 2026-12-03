@@ -442,6 +442,29 @@ describe('LLM response dump', () => {
     expect(all.some(n => n.startsWith('2025-a-old'))).toBe(false)
     expect(all.filter(n => n.endsWith('.request.txt'))).toHaveLength(1)
   })
+
+  // 2026-12-01：现行命名自带写入时刻的 ISO stamp，判龄读文件名即可（省掉一趟
+  // prune 里 ~60 次 stat）；mtime 新鲜但名字很旧的文件必须被删——旧实现（stat
+  // mtime）会留下它。旧代无 stamp 的命名仍走 stat 兜底（上一条钉着）。
+  it('the age sweep trusts the filename stamp over mtime', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    mkdirSync(LLM_DUMP_DIR, { recursive: true })
+    const stem = join(LLM_DUMP_DIR, '2000-01-01T00-00-00-000Z-api_ancient')
+    writeFileSync(`${stem}.request.txt`, 'x', 'utf-8') // fresh mtime, old stamp
+
+    await dumpLlmRequest({ requestId: 'api_new', url: 'u', method: 'POST', body: '{"new":1}' })
+
+    expect(readdirSync(LLM_DUMP_DIR).some(n => n.startsWith('2000-01-01T00-00-00-000Z-api_ancient'))).toBe(false)
+  })
+})
+
+describe('dump de-dup is field-by-field (2026-12-01)', () => {
+  it('the retry dedupe never re-serializes the whole body just to compare it', () => {
+    const src = readFileSync(join(__dirname, '..', 'src/main/ipc/api-proxy.handler.ts'), 'utf8')
+    // 旧实现 JSON.stringify([url, headers, body])——每次重试都复制整份 body。
+    expect(src).not.toContain('lastDumpSignature')
+    expect(src).toContain('lastDumpBody')
+  })
 })
 
 describe('summarizeResponseUsage', () => {
