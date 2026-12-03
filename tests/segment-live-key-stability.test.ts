@@ -138,6 +138,134 @@ describe('live tail key across the streaming→settled boundary', () => {
   })
 })
 
+// 2026-12-01 user report「segment1 》message 》segment2 结构时，segment2 出现，
+// segment1 也会同步闪烁一次」：执行段背着和文字尾段一模一样的跨 commit 重挂问题
+// ——流式期的合成段 key 是 e-streaming-think / e-streaming-exec，落地后变成
+// e-<id>__think / __exec，一次 key 变化就是整组 unmount + 入场动画重播（可折叠体
+// 的展开状态也一起丢）。LiveKeys 现在为 think / tools 两个切片各铸一把，落地的
+// 切片在 commit 那一帧领走，React 原地更新。
+describe('execution slices adopt the live key across commit', () => {
+  const thinkBlock = (t: string): ContentBlock => ({ type: 'thinking', thinking: t }) as ContentBlock
+  const toolBlock = (id: string): ToolUseBlock => ({ type: 'tool_use', id, name: 'read', input: {}, status: 'pending' })
+  const keys = (segs: Segment[]): string[] => segs.map(getSegmentKey)
+
+  it('hands both live keys to the committed __think / __exec slices (no remount)', () => {
+    const liveKeys = createLiveKeys()
+    const user = msg('m1', 'user', textBlock('问题'))
+    const t1 = render({ messages: [user], isStreaming: true, streamingBlocks: [thinkBlock('推理')], liveKeys })
+    const thinkLive = getSegmentKey(t1[t1.length - 1])
+    const t2 = render({
+      messages: [user],
+      isStreaming: true,
+      streamingBlocks: [thinkBlock('推理'), textBlock('叙述')],
+      cached: t1,
+      liveKeys,
+    })
+    const t3 = render({
+      messages: [user],
+      isStreaming: true,
+      streamingBlocks: [thinkBlock('推理'), textBlock('叙述'), toolBlock('t1')],
+      cached: t2,
+      liveKeys,
+    })
+    // 流式结构：[用户] [▸思考] [叙述] [▸工具] —— think 与 tools 必须是两把不同的 key。
+    expect(t3.map((s) => s.type)).toEqual(['single', 'execution', 'single', 'execution'])
+    const toolLive = getSegmentKey(t3[3])
+    expect(thinkLive).not.toBe(toolLive)
+
+    // 提交：同一个 message 拆成 __think / __text / __exec 三段，结构与 key 全不变。
+    const a1 = msg('m2', 'assistant', thinkBlock('推理'), textBlock('叙述'), toolBlock('t1'))
+    const settled = render({ messages: [user, a1], isStreaming: true, streamingBlocks: [], cached: t3, liveKeys })
+    expect(keys(settled)).toEqual(keys(t3))
+    expect(getSegmentKey(settled[1])).toBe(thinkLive)
+    expect(getSegmentKey(settled[3])).toBe(toolLive)
+  })
+
+  it('a group that shows thinking and tools together keeps its one streaming key', () => {
+    const liveKeys = createLiveKeys()
+    const user = msg('m1', 'user', textBlock('问题'))
+    const t1 = render({ messages: [user], isStreaming: true, streamingBlocks: [thinkBlock('推理')], liveKeys })
+    const t2 = render({
+      messages: [user],
+      isStreaming: true,
+      streamingBlocks: [thinkBlock('推理'), toolBlock('t1')],
+      cached: t1,
+      liveKeys,
+    })
+    // 没有文字断点 → 工具并进同一组，只有一段。
+    expect(t2.map((s) => s.type)).toEqual(['single', 'execution'])
+    const combined = getSegmentKey(t2[1])
+
+    const a1 = msg('m2', 'assistant', thinkBlock('推理'), toolBlock('t1'))
+    const settled = render({ messages: [user, a1], isStreaming: false, cached: t2, liveKeys })
+    expect(settled.map((s) => s.type)).toEqual(['single', 'execution'])
+    expect(getSegmentKey(settled[1])).toBe(combined)
+  })
+
+  it('an exec-only round adopts its own key (thinking never streamed)', () => {
+    const liveKeys = createLiveKeys()
+    const user = msg('m1', 'user', textBlock('问题'))
+    const t1 = render({ messages: [user], isStreaming: true, streamingBlocks: [toolBlock('t1')], liveKeys })
+    const live = getSegmentKey(t1[t1.length - 1])
+
+    const a1 = msg('m2', 'assistant', toolBlock('t1'))
+    const settled = render({ messages: [user, a1], isStreaming: true, streamingBlocks: [], cached: t1, liveKeys })
+    expect(getSegmentKey(settled[settled.length - 1])).toBe(live)
+  })
+
+  it('an aborted execution tail keeps its pending key for the next round', () => {
+    const liveKeys = createLiveKeys()
+    const user = msg('m1', 'user', textBlock('问题'))
+    const t1 = render({ messages: [user], isStreaming: true, streamingBlocks: [thinkBlock('推理')], liveKeys })
+    const live = getSegmentKey(t1[t1.length - 1])
+
+    const aborted = render({ messages: [user], isStreaming: true, streamingBlocks: [], cached: t1, liveKeys })
+    expect(liveKeys.pendingThink).toBe(live)
+    expect(aborted.some((s) => s.type === 'execution')).toBe(false)
+
+    const again = render({ messages: [user], isStreaming: true, streamingBlocks: [thinkBlock('第二轮')], cached: aborted, liveKeys })
+    expect(getSegmentKey(again[again.length - 1])).toBe(live)
+
+    const a1 = msg('m2', 'assistant', thinkBlock('第二轮'))
+    const settled = render({ messages: [user, a1], isStreaming: false, cached: again, liveKeys })
+    expect(getSegmentKey(settled[settled.length - 1])).toBe(live)
+  })
+
+  it('two rounds never share a key — a settled group keeps its own', () => {
+    const liveKeys = createLiveKeys()
+    const user = msg('m1', 'user', textBlock('问题'))
+    const s1 = render({ messages: [user], isStreaming: true, streamingBlocks: [thinkBlock('第一轮')], liveKeys })
+    const k1 = getSegmentKey(s1[s1.length - 1])
+    const a1 = msg('m2', 'assistant', thinkBlock('第一轮'))
+    const afterFirst = render({ messages: [user, a1], isStreaming: true, streamingBlocks: [], cached: s1, liveKeys })
+
+    // 新一轮由用户消息切开（相邻且无文字的轮次本来就共享一组，不是另一段）。
+    const user2 = msg('m3', 'user', textBlock('继续'))
+    const s2 = render({
+      messages: [user, a1, user2],
+      isStreaming: true,
+      streamingBlocks: [thinkBlock('第二轮')],
+      cached: afterFirst,
+      liveKeys,
+    })
+    const k2 = getSegmentKey(s2[s2.length - 1])
+    expect(k2).not.toBe(k1)
+
+    const a2 = msg('m4', 'assistant', thinkBlock('第二轮'))
+    const settled = render({ messages: [user, a1, user2, a2], isStreaming: false, cached: s2, liveKeys })
+    // 两段都在场上，各带各的 key（共用一把就是 duplicate key），且整体与流式期一致。
+    expect(keys(settled)).toEqual(keys(s2))
+  })
+})
+
+
+// (shared/agent-session/message-stats.ts) patches the answer message's stats
+// IN PLACE after append — the turn total replacing that round's own stream
+// time — and the mirror fold delivers it as a NEW message object. A cache
+// keyed only by (id, tool_use statuses) reused the old segment object, so
+// React.memo skipped the stats row forever: an 17.8min turn read as its last
+// round's 16.4s on screen while the DB already held the total
+// (conv_20261116210413, 用户反馈 2026-11-16「显示的处理时间才16.4s」).
 // The structural-sharing cache (buildSegments' prefix reuse via matchSegment)
 // must treat a stats-only message change as a change. The terminal stamp
 // (shared/agent-session/message-stats.ts) patches the answer message's stats

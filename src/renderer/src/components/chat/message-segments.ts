@@ -29,7 +29,16 @@ export type Segment =
        *  otherwise let the card outrun the frozen tail by up to one tick). */
       live?: { toolsStarted: boolean }
     }
-  | { type: 'execution'; msgs: AgentMessage[] }
+  | {
+      type: 'execution'
+      msgs: AgentMessage[]
+      /** Stable key override — see LiveKeys. A streaming execution slice and the
+       *  committed `__think` / `__exec` segment it becomes must share one key,
+       *  or the commit unmounts the whole group (CollapseBody state included)
+       *  and replays the entrance animation (user report 2026-12-01: the row
+       *  above the text blinks when the row below it lands). */
+      key?: string
+    }
 
 /** Split segments rename their message copy (`__text` / `__exec` / `__ask`, the
  *  `groupMessages` breakpoint ids below); the mirror still holds the UNSUFFIXED
@@ -51,15 +60,24 @@ export interface LiveKeys {
   pending: string | null
   /** Settled message id (suffix stripped) → the key it adopted. */
   bound: Map<string, string>
+  /** Same hand-over for the execution slices (2026-12-01): one round can show a
+   *  thinking group before the text and a tool group after it, and BOTH land as
+   *  `__think` / `__exec` slices of the same committed message. Their live keys
+   *  are minted here and adopted at commit, so a landed group does not blink. */
+  pendingThink: string | null
+  pendingExec: string | null
+  /** `<base>#think` / `<base>#exec` → adopted key (one message can own both). */
+  boundExec: Map<string, string>
   seq: number
 }
 
 export function createLiveKeys(): LiveKeys {
-  return { pending: null, bound: new Map(), seq: 0 }
+  return { pending: null, bound: new Map(), pendingThink: null, pendingExec: null, boundExec: new Map(), seq: 0 }
 }
 
 export function getSegmentKey(seg: Segment): string {
   if (seg.type === 'single') return seg.key ?? 's-' + seg.msg.id
+  if (seg.key !== undefined) return seg.key
   // Raw first-msg id, NOT stripped: one message can contribute TWO exec slices
   // (__think before its text, __exec after) landing in different segments —
   // stripping would key both 'e-<id>' and React would see duplicate keys.
@@ -301,8 +319,46 @@ export interface BuildSegmentsInput {
  *  segment (sentinel-stripped, tool-only, cancelled) leaves `pending` set — the
  *  next round's tail reuses that same key and adopts it on ITS commit, so an
  *  aborted round cannot strand a key or steal someone else's. */
-function adoptLiveKeys(segs: Segment[], liveTextStreaming: boolean, live: LiveKeys): void {
-  if (live.pending !== null && !liveTextStreaming) {
+/** Hand one live key to the settled execution slice it becomes.
+ *
+ *  Mirrors the text adoption above, for the `__think` / `__exec` halves of a
+ *  round (2026-12-01 user report: a transcript of [▸thinking] [narration]
+ *  [▸tools] blinked its first row when the second row landed). The commit used
+ *  to change `e-streaming-think` → `e-<msgId>__think`, a key change = a
+ *  remount = the entrance animation replayed over content the user was already
+ *  reading. Adoption targets the LAST matching settled segment (messages are
+ *  append-only, so that is the one the commit just produced) and binds by
+ *  `<base>#role` because one message owns both slices. */
+function adoptExecLiveKey(segs: Segment[], role: 'think' | 'exec', live: LiveKeys, stillStreaming: boolean): void {
+  const suffix = role === 'think' ? '__think' : '__exec'
+  const pending = role === 'think' ? live.pendingThink : live.pendingExec
+  if (pending !== null && !stillStreaming) {
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const seg = segs[i]
+      if (seg.type !== 'execution') continue
+      const firstId = seg.msgs[0]?.id ?? ''
+      if (!firstId.endsWith(suffix)) continue
+      const bindKey = stripMessageIdSuffix(firstId) + '#' + role
+      if (!live.boundExec.has(bindKey)) {
+        live.boundExec.set(bindKey, pending)
+        if (role === 'think') live.pendingThink = null
+        else live.pendingExec = null
+      }
+      break
+    }
+  }
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]
+    if (seg.type !== 'execution' || seg.key !== undefined) continue
+    const firstId = seg.msgs[0]?.id ?? ''
+    if (!firstId.endsWith(suffix)) continue
+    const adopted = live.boundExec.get(stripMessageIdSuffix(firstId) + '#' + role)
+    if (adopted !== undefined) segs[i] = { ...seg, key: adopted }
+  }
+}
+
+function adoptLiveKeys(segs: Segment[], streaming: { text: boolean; think: boolean; tools: boolean }, live: LiveKeys): void {
+  if (live.pending !== null && !streaming.text) {
     for (let i = segs.length - 1; i >= 0; i--) {
       const seg = segs[i]
       if (seg.type !== 'single' || !seg.msg.id.endsWith('__text')) continue
@@ -323,6 +379,8 @@ function adoptLiveKeys(segs: Segment[], liveTextStreaming: boolean, live: LiveKe
     // the pass that adopts a key allocates, so identity stays stable after.
     if (adopted !== undefined) segs[i] = { ...seg, key: adopted }
   }
+  adoptExecLiveKey(segs, 'think', live, streaming.think)
+  adoptExecLiveKey(segs, 'exec', live, streaming.tools)
 }
 
 /** Group messages for rendering, then append the live streaming tail: text
@@ -350,7 +408,17 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
 
   // Before the early return: a text-only final round commits with the turn
   // already over, so isStreaming is false on the very render that must adopt.
-  if (liveKeys) adoptLiveKeys(segs, isStreaming && streamingBlocks.some((b) => b.type === 'text'), liveKeys)
+  if (liveKeys) {
+    adoptLiveKeys(
+      segs,
+      {
+        text: isStreaming && streamingBlocks.some((b) => b.type === 'text'),
+        think: isStreaming && streamingBlocks.some((b) => b.type === 'thinking' || b.type === 'redacted_thinking'),
+        tools: isStreaming && streamingBlocks.some((b) => b.type === 'tool_use'),
+      },
+      liveKeys,
+    )
+  }
 
   if (!isStreaming) return segs
 
@@ -374,15 +442,20 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
         if (existing) {
           existing.contentBlocks = thinkingBlocks
         } else {
+          // 并进已有执行段 → 还是同一行：key 必须原样带走（否则换了对象即重挂）。
           segs[segs.length - 1] = {
-            type: 'execution',
+            ...last,
             msgs: [...last.msgs, { role: 'assistant', id: 'streaming-think', createdAt: new Date().toISOString(), contentBlocks: thinkingBlocks }],
           }
         }
       } else {
+        // 新开的思考段拿一个本轮铸的 key；它落地的 `__think` 切片提交时领走同一个
+        // （adoptExecLiveKey），否则 commit 那一帧整组重挂 + 入场动画重播（闪烁）。
+        const liveThinkKey = liveKeys ? (liveKeys.pendingThink ??= `live-think-${++liveKeys.seq}`) : undefined
         segs.push({
           type: 'execution',
           msgs: [{ role: 'assistant', id: 'streaming-think', createdAt: new Date().toISOString(), contentBlocks: thinkingBlocks }],
+          ...(liveThinkKey ? { key: liveThinkKey } : {}),
         })
       }
     }
@@ -426,10 +499,10 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
               ] as [string, ContentBlock])
             ).values()
           )
-          segs[segs.length - 1] = { type: 'execution', msgs: [...lastSeg.msgs] }
+          segs[segs.length - 1] = { ...lastSeg, msgs: [...lastSeg.msgs] }
         } else {
           segs[segs.length - 1] = {
-            type: 'execution',
+            ...lastSeg,
             msgs: [...lastSeg.msgs, {
               role: 'assistant',
               id: 'streaming-exec',
@@ -439,6 +512,8 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
           }
         }
       } else {
+        // 新开的工具段同思考段：本轮铸 key，commit 时由 `__exec` 切片领走。
+        const liveExecKey = liveKeys ? (liveKeys.pendingExec ??= `live-exec-${++liveKeys.seq}`) : undefined
         segs.push({
           type: 'execution',
           msgs: [{
@@ -446,7 +521,8 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
             id: 'streaming-exec',
             createdAt: new Date().toISOString(),
             contentBlocks: accumulated,
-          }]
+          }],
+          ...(liveExecKey ? { key: liveExecKey } : {}),
         })
       }
     }
