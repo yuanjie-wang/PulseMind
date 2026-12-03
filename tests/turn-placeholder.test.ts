@@ -16,6 +16,9 @@
  *     `isWaitingOnUserStatus`；徽章文案同步换「已暂停，已运行 X」；占位行不硬删，
  *     opacity + 高度（34 → 0）一起走 TURN_BADGE_FADE_MS，下方「任务已暂停」
  *     卡片平滑跟进而不是突然上跳一格；
+ *   - 被首个输出替代时相反（2026-11-30，user「由 segment 替代时会有抖动的过程」）：
+ *     新的 segment/assistant 行与占位行同高，两者同帧换位（不 linger、不塌高）——
+ *     留着淡出就是两行叠加 34px，徽章先被顶下去再浮回来，读作抖动；
  *   - 两个 locale 都有文案。
  */
 import { describe, expect, it } from 'vitest'
@@ -195,12 +198,28 @@ describe('ChatBody wiring (2026-11-28)', () => {
     expect(body).toContain('useState(awaitingFirstOutput)')
     expect(body).toContain('setShownPlaceholder(true)')
     expect(body).toContain('setTimeout(() => setShownPlaceholder(false), TURN_BADGE_FADE_MS)')
-    expect(body).toContain('const placeholderFading = !awaitingFirstOutput && shownPlaceholder')
+    expect(body).toContain('const placeholderFading = !awaitingFirstOutput && shownPlaceholder && !placeholderHandedOff')
     // 渲染面：门开在镜面上（判据已关时行还在），淡出期间两轴同时收。
-    expect(body).toContain('{(awaitingFirstOutput || shownPlaceholder) && (')
+    expect(body).toContain('{renderPlaceholder && (')
     expect(body).toContain('opacity: placeholderFading ? 0 : 1')
     expect(body).toContain('transition: `opacity ${TURN_BADGE_FADE_MS}ms ease, height ${TURN_BADGE_FADE_MS}ms ease`')
     expect(body).not.toContain('{awaitingFirstOutput && (')
+  })
+
+  it('arriving output swaps the row out in the same commit — no double occupancy (2026-11-30)', () => {
+    // user「由 segment 替代时会有抖动的过程」：首个 token 那一帧上方已经长出新的
+    // segment/assistant 行，占位行若还留着收高 260ms，徽章就被顶下再浮回来。
+    // 「换位」（有替代行）与「收场」（停住/收口/重试，没有替代行）必须分叉。
+    expect(body).toContain(
+      "const placeholderHandedOff =\n    !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'",
+    )
+    expect(body).toContain('const renderPlaceholder = awaitingFirstOutput || (shownPlaceholder && !placeholderHandedOff)')
+    // 换位臂不排计时器：镜面立即清零（渲染门同帧已关，行不会多留一帧）。
+    expect(body).toMatch(/if \(placeholderHandedOff\) \{\s*setShownPlaceholder\(false\)\s*return\s*\}/)
+    // 正扫：五刀那套 linger 仍在（停住/收口/重试还要靠它）。
+    expect(body).toContain('setTimeout(() => setShownPlaceholder(false), TURN_BADGE_FADE_MS)')
+    // 负扫：渲染门不得退回「镜面在场就画」——那正是双占位的写法。
+    expect(body).not.toContain('(awaitingFirstOutput || shownPlaceholder) && (')
   })
 
   it('both locales carry the placeholder copy', () => {
@@ -210,6 +229,9 @@ describe('ChatBody wiring (2026-11-28)', () => {
       // 五刀：暂停口径两 locale 同源，别只在中文里有。
       expect(src).toMatch(/turnElapsedPaused: '[^']*\{\{time\}\}[^']*'/)
     }
+    // 2026-11-30 user 指定文案带省略号。
+    const zh = readFileSync(new URL('../src/renderer/src/i18n/locales/zh.ts', import.meta.url), 'utf8')
+    expect(zh).toContain("turnThinking: '正在思考中，请稍候...'")
     expect(body).toContain("t('chatView.turnThinking')")
   })
 })

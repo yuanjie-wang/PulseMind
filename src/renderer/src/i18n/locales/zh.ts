@@ -243,7 +243,7 @@ const zh = {
     routineExtractNoKey: '请先在设置中配置 API Key',
     turnElapsed: '执行中，已运行 {{time}}',
     turnElapsedPaused: '已暂停，已运行 {{time}}',
-    turnThinking: '正在思考中，请稍候',
+    turnThinking: '正在思考中，请稍候...',
     inputTokens: '上行 Token',
     outputTokens: '下行 Token',
     promptCacheHit: '缓存命中率',

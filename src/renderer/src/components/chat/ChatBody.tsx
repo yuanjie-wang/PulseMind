@@ -304,11 +304,21 @@ function ChatBody({
   const badgeMs = turnElapsedMs ?? shownMs
   const badgeFading = turnElapsedMs == null && shownMs != null
 
-  // ── 占位行退场（2026-11-28 五刀）──
+  // ── 占位行退场（2026-11-28 五刀；2026-11-30 区分「换位」与「收场」）──
   // 手动停止把状态切到 awaiting_continue，占位判据当帧就关掉；但「任务已暂停」
   // 卡片排在徽章块下方，34px 的占位行若同帧消失，卡片会突然上跳一格。与徽章
   // 同一套 linger：镜面 `shownPlaceholder` 让行留在场上，opacity 走到 0 的同一条
   // transition 顺带把行高 34 → 0 收掉，卡片平滑跟进。
+  //
+  // **输出到达是「换位」不是「收场」（2026-11-30 user「由 segment 替代时会有
+  // 抖动的过程」）**：首个 token 到达的那一帧，上方会同时长出新的 segment /
+  // assistant 行（≈34px，和占位行同高），占位行若再花 260ms 收高，徽章就被新行
+  // 顶下 34px、又随占位收缩浮回来——一上一下就是那下抖动。所以只有**没有替代行**
+  // 的三种收场（停住 / 收口 / 自动重试）才 linger；被内容替代时同帧卸载，
+  // 新行正好顶住占位行的高度，净位移 ≈0（执行段的 8px 下边距由徽章块的负外边距
+  // 抵掉，端到端只剩 ~2px，见下方 `prevIsExecutionSegment`）。
+  const placeholderHandedOff =
+    !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'
   const [shownPlaceholder, setShownPlaceholder] = useState(awaitingFirstOutput)
   useEffect(() => {
     if (awaitingFirstOutput) {
@@ -316,10 +326,16 @@ function ChatBody({
       return
     }
     if (!shownPlaceholder) return
+    // 换位：渲染门已同帧摘掉行（见下），镜面下帧清掉即可，不排计时器。
+    if (placeholderHandedOff) {
+      setShownPlaceholder(false)
+      return
+    }
     const timer = setTimeout(() => setShownPlaceholder(false), TURN_BADGE_FADE_MS)
     return () => clearTimeout(timer)
-  }, [awaitingFirstOutput, shownPlaceholder])
-  const placeholderFading = !awaitingFirstOutput && shownPlaceholder
+  }, [awaitingFirstOutput, shownPlaceholder, placeholderHandedOff])
+  const renderPlaceholder = awaitingFirstOutput || (shownPlaceholder && !placeholderHandedOff)
+  const placeholderFading = !awaitingFirstOutput && shownPlaceholder && !placeholderHandedOff
 
   // ── Above-card reserve (2026-11-04) ──
   // The floating composer's aboveCard slot (stage strip, plan strip) is
@@ -585,10 +601,12 @@ function ChatBody({
                   行高、0 10px 内边距、14×14 圆环 spinner（同款 two-tone 边框 +
                   pulsemind-spin）、13px/22px muted 文本。排在徽章上方——先
                   「我在等」，再「等了多久」。
-                  退场（2026-11-28 五刀）：手动停止那一帧判据关掉，行不是硬删——
-                  opacity 与高度（34 → 0）同一条 260ms transition 一起走，见上方
-                  shownPlaceholder 的说明。 */}
-              {(awaitingFirstOutput || shownPlaceholder) && (
+                  退场（2026-11-28 五刀 / 2026-11-30）：停住、收口、自动重试这些
+                  「没有替代行」的收场，行不是硬删——opacity 与高度（34 → 0）走
+                  同一条 260ms transition，下方卡片平滑跟进；被首个 segment/文本
+                  替代时相反，同帧卸载（占位行的位置就是新行要占的位置，留着淡出
+                  反而会把徽章顶下去再浮回来）。见上方 shownPlaceholder 的说明。 */}
+              {renderPlaceholder && (
                 <div
                   data-pm-turn-placeholder
                   style={{

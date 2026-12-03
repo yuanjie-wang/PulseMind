@@ -28,10 +28,19 @@
  * this probe proves the part a source scan cannot: the painted numbers between
  * those commits.
  *
+ * 2026-11-30 (user: 由 segment 替代时会有抖动): arriving output is a HAND-OFF, not
+ * a disappearance — the new segment/assistant row is the same 34px row the
+ * placeholder occupied, so the placeholder must leave in the SAME commit. Arm D
+ * parks a live gap, swaps in an execution segment, and samples the badge's
+ * painted `top` every frame: the pre-2026-11-30 linger made the badge dip 34px
+ * (two rows stacked for 260ms) and float back. The contract is now |Δ| ≤ 3px
+ * with no frame where the placeholder and the new segment coexist.
+ *
  * Mounts the production ChatBody (no Electron, no LLM — window.electronAPI is a
  * callable/thenable hybrid stub), a fake live turn over one user message so the
  * empty-window placeholder row is part of the picture, and drives both edges
- * through window.__settle() / window.__park() to time them against rAF sampling.
+ * through window.__settle() / window.__park() / window.__output() to time them
+ * against rAF sampling.
  *
  * Usage: node scripts/probe-turn-badge-fade.mjs [--headed]
  */
@@ -68,6 +77,14 @@ window.electronAPI = new Proxy({}, { get: () => hybrid })
 
 const USER = { id: 'u1', role: 'user', contentBlocks: [{ type: 'text', text: '你好' }], createdAt: '2026-11-28T00:00:00.000Z' }
 const SEGMENTS = [{ type: 'single', msg: USER }]
+// 首个输出：一个执行段（生产 ExecutionSegment 的几何 = 根 margin '8px 0' + 34px 行头）。
+const EXEC_MSG = {
+  id: 'a1',
+  role: 'assistant',
+  contentBlocks: [{ type: 'tool_use', id: 't1', name: 'read', input: {} }],
+  createdAt: '2026-11-28T00:00:01.000Z'
+}
+const OUTPUT = [...SEGMENTS, { type: 'execution', msgs: [EXEC_MSG] }]
 
 function Harness() {
   const scrollRef = useRef(null)
@@ -75,12 +92,17 @@ function Harness() {
   const [ms, setMs] = useState(12000)
   const [status, setStatus] = useState('streaming')
   const [paused, setPaused] = useState(false)
+  const [segments, setSegments] = useState(SEGMENTS)
   useEffect(() => {
     window.__live = (v) => setMs(v)
     window.__settle = () => setMs(null)
     // Manual stop: status parks on the user, the clock stays alive on purpose.
     window.__park = () => { setStatus('awaiting_continue'); setPaused(true) }
     window.__resume = () => { setStatus('streaming'); setPaused(false) }
+    // First output: the transcript grows a segment — the placeholder's hand-off edge.
+    window.__output = () => setSegments(OUTPUT)
+    // Back to the send → first-token gap for the next arm.
+    window.__reset = () => { setSegments(SEGMENTS); setMs(12000); setStatus('streaming'); setPaused(false) }
     window.__ready = true
   }, [])
   return (
@@ -90,14 +112,23 @@ function Harness() {
         isRequesting={ms != null}
         scrollRef={scrollRef}
         onScroll={() => {}}
-        renderedSegments={SEGMENTS}
+        renderedSegments={segments}
         windowTop={0}
         turnPlacement={{ turnOf: {}, lastSegmentOfTurn: {} }}
         turnRows={[]}
         liveTurn={0}
-        renderSegment={(seg) => (
-          <div style={{ padding: '0 24px' }}>{seg.msg.contentBlocks[0].text}</div>
-        )}
+        renderSegment={(seg) =>
+          seg.type === 'execution' ? (
+            <div
+              data-probe-exec
+              style={{ margin: '8px 0', height: 34, padding: '0 10px', border: '1px solid #e5e5e5', borderRadius: 8 }}
+            >
+              执行段
+            </div>
+          ) : (
+            <div style={{ padding: '0 24px' }}>{seg.msg.contentBlocks[0].text}</div>
+          )
+        }
         agentStatus={{ status }}
         turnElapsedMs={ms}
         isError={false}
@@ -174,6 +205,8 @@ const read = () =>
     ([badgeSel, holdSel]) => {
       const el = document.querySelector(badgeSel)
       const hold = document.querySelector(holdSel)
+      const exec = document.querySelector('[data-probe-exec]')
+      const reading = el?.querySelector('[data-pm-turn-elapsed]') ?? null
       return {
         present: !!el,
         opacity: el ? parseFloat(getComputedStyle(el).opacity) : null,
@@ -181,11 +214,16 @@ const read = () =>
         text: el ? el.textContent : null,
         // The block wraps BOTH rows; the frozen-reading claim is about the
         // badge row itself.
-        reading: el?.querySelector('[data-pm-turn-elapsed]')?.textContent ?? null,
+        reading: reading?.textContent ?? null,
+        // Painted geometry (arm D): the badge row's top is the jitter metric.
+        badgeTop: reading ? reading.getBoundingClientRect().top : null,
         placeholder: !!hold,
         holdOpacity: hold ? parseFloat(getComputedStyle(hold).opacity) : null,
         holdHeight: hold ? Math.round(hold.getBoundingClientRect().height) : null,
+        holdTop: hold ? hold.getBoundingClientRect().top : null,
         holdTransition: hold ? getComputedStyle(hold).transitionProperty + ' ' + getComputedStyle(hold).transitionDuration : null,
+        exec: !!exec,
+        execTop: exec ? exec.getBoundingClientRect().top : null,
         // 「任务已暂停 / 继续执行 / 停止任务」 card. Checked by its own words so
         // it cannot be confused with the paused badge copy above it.
         stopPrompt: document.body.innerText.includes('继续执行'),
@@ -195,8 +233,8 @@ const read = () =>
   )
 
 /**
- * rAF sampler: drive the edge inside the page (`settle` | `park`), then record
- * every painted frame until the duration runs out.
+ * rAF sampler: drive the edge inside the page (`settle` | `park` | `output`),
+ * then record every painted frame until the duration runs out.
  */
 const sample = (ms, driver) =>
   page.evaluate(
@@ -204,20 +242,26 @@ const sample = (ms, driver) =>
       const out = []
       const t0 = performance.now()
       if (drv === 'park') window.__park()
+      else if (drv === 'output') window.__output()
       else window.__settle()
       await new Promise((resolve) => {
         const tick = () => {
           const el = document.querySelector(badgeSel)
           const hold = document.querySelector(holdSel)
+          const exec = document.querySelector('[data-probe-exec]')
+          const reading = el?.querySelector('[data-pm-turn-elapsed]') ?? null
           out.push({
             t: Math.round(performance.now() - t0),
             present: !!el,
             opacity: el ? parseFloat(getComputedStyle(el).opacity) : null,
             text: el ? el.textContent : null,
-            reading: el?.querySelector('[data-pm-turn-elapsed]')?.textContent ?? null,
+            reading: reading?.textContent ?? null,
+            badgeTop: reading ? reading.getBoundingClientRect().top : null,
             placeholder: !!hold,
             holdOpacity: hold ? parseFloat(getComputedStyle(hold).opacity) : null,
             holdHeight: hold ? Math.round(hold.getBoundingClientRect().height) : null,
+            exec: !!exec,
+            execTop: exec ? exec.getBoundingClientRect().top : null,
           })
           if (performance.now() - t0 < dur) requestAnimationFrame(tick)
           else resolve()
@@ -336,6 +380,46 @@ check(
 check('B: unmount lands after the linger window, not in the settle commit', firstGone !== undefined && firstGone.t >= 200, `firstGone t=${firstGone?.t}ms`)
 check('B: nothing left behind', frames[frames.length - 1].present === false)
 check('B: no fading frame outlives the unmount (opacity 0 frame is allowed)', lastPresent === undefined || lastPresent.present === true)
+
+console.log('── arm D: first output arrives — the row is REPLACED, not faded (2026-11-30) ──')
+await page.evaluate(() => window.__reset())
+await page.waitForFunction(() => {
+  const h = document.querySelector('[data-pm-turn-placeholder]')
+  return !!h && Math.round(h.getBoundingClientRect().height) === 34
+})
+const preOut = await read()
+const outFrames = await sample(420, 'output')
+const afterOut = await read()
+const badgeFrames = outFrames.filter((f) => f.badgeTop != null)
+const holdFrames = outFrames.filter((f) => f.placeholder)
+const sharedFrames = outFrames.filter((f) => f.exec && f.placeholder)
+const firstExec = outFrames.find((f) => f.exec)
+const shift = (f) => Math.abs(f.badgeTop - preOut.badgeTop)
+
+check('D: the placeholder was up before the swap (34px, live gap)', preOut.placeholder === true && preOut.holdHeight === 34, `h=${preOut.holdHeight}`)
+check('D: the new segment lands', afterOut.exec === true && firstExec !== undefined, `first exec t=${firstExec?.t}ms`)
+check('D: the new row and the placeholder never share a frame (no double occupancy)', sharedFrames.length === 0, `${sharedFrames.length} shared frames`)
+check(
+  'D: the placeholder is unpainted in the very frame the segment appears',
+  firstExec !== undefined && firstExec.placeholder === false,
+  `first exec frame: placeholder=${firstExec?.placeholder}`,
+)
+check(
+  'D: the placeholder never passes through an intermediate height',
+  holdFrames.every((f) => f.holdHeight === 34),
+  `${holdFrames.length} placeholder frames: ${[...new Set(holdFrames.map((f) => f.holdHeight))].join(',')}`,
+)
+check(
+  'D: the badge does not dip — |top − before| stays within 3px for every frame',
+  badgeFrames.length > 0 && Math.max(...badgeFrames.map(shift)) <= 3,
+  `max |Δ|=${Math.max(...badgeFrames.map(shift)).toFixed(1)}px (before=${preOut.badgeTop?.toFixed(1)})`,
+)
+check(
+  'D: the new row lands where the placeholder was (margins collapse; ≤8px)',
+  afterOut.execTop != null && preOut.holdTop != null && Math.abs(afterOut.execTop - preOut.holdTop) <= 8,
+  `execTop=${afterOut.execTop?.toFixed(1)} vs placeholder ${preOut.holdTop?.toFixed(1)}`,
+)
+check('D: the reading keeps running (the turn did not park)', /12/.test(afterOut.reading ?? '') && !/已暂停/.test(afterOut.text ?? ''), afterOut.text)
 
 await browser.close()
 

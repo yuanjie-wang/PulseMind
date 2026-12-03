@@ -9,7 +9,9 @@ import { summarizeEditChanges, type EditChangesSummary } from '../../../../share
 import { CollapseBody } from './motion'
 
 // Injected once into <head> to avoid creating a new <style> element on every render
-const KEYFRAMES = `@keyframes pulsemind-spin { 100% { transform: rotate(360deg); } } @keyframes pulsemind-fade-in { 0% { opacity: 0; transform: translateY(2px); } 100% { opacity: 1; transform: translateY(0); } }`
+// 纯透明度过渡：段头文字切换只淡入，不做位移（user 2026-12-01：除了透明度
+// 变化之外还有小位移，要去掉）。不要再给这个 keyframe 加 transform。
+const KEYFRAMES = `@keyframes pulsemind-spin { 100% { transform: rotate(360deg); } } @keyframes pulsemind-fade-in { 0% { opacity: 0; } 100% { opacity: 1; } }`
 let keyframesInjected = false
 /** 共享给同视觉族的使用方（live 回合时长徽章与 header 同款圆环/淡入）——
  *  动画定义只此一份，第二处复制就是漂移的种子。 */
