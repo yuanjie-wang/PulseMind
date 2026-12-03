@@ -2,7 +2,12 @@
 // Formerly AboutSettings (a drawer), a standard view since PLAN-0.4.0. Renders
 // the product intro markdown; the window header carries the page title, so the
 // drawer chrome is gone. Content re-featured per release rather than drifting
-// back to an era-stale feature list — the 0.5.2 pass carries the voice-input
+// back to an era-stale feature list — the 0.5.3 pass carries image input
+// (native multimodal blocks; archived images fall back to OCR text), the
+// script tool (multi-step tool loops packed into one sandboxed script), the
+// browser pane's viewport/zoom toolbar (device presets, custom size, zoom),
+// and the compaction fit line (the ring's scale IS the trigger line). The
+// 0.5.2 pass carries the voice-input
 // batch (offline mic dictation, model-pack import, ⌥V), the workflow run view
 // (execution-chain navigation, visit-count badges, grey-card rule: no per-card
 // status colors, results read in the side panel; the verdict palette lives on
@@ -30,7 +35,7 @@
 // mentioned: the routine webhook trigger and the
 // settlement webhook — ROUTINE_WEBHOOK_UI keeps both surfaces hidden (backend
 // keeps working), so the fact sheet hides them with it. The tool count is
-// BUILT_IN_TOOLS.length (35): page tools are extension-only and
+// BUILT_IN_TOOLS.length (36): page tools are extension-only and
 // create_sub_plan is expert-scoped, neither is counted. Settings-page list
 // mirrors the MENU in SettingsPage.tsx (常规/模型设置/浏览器插件/快捷键/
 // 助手设置/记忆/高级/语音输入/关于 — 经验 is no longer its own section; it lives in
@@ -173,12 +178,14 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 工具系统
 
-35 个内置工具，默认全部启用：
+36 个内置工具，默认全部启用：
 
 - 文件读写 / 编辑 / 搜索 / 修补，目录浏览；读取自带行号坐标，改哪一行说得清
 - 终端命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
 - Git 状态 / 差异 / 日志 / 提交 / 恢复；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话
 - 网页访问与内置浏览器
+- **图片输入** — 粘贴、拖拽或引用图片后模型直接看图；长对话里旧图自动降级为 OCR 文本，仍可追溯
+- **脚本编排（script）** — 把多步工具调用打包成一段脚本一次执行，中间数据留在脚本内，只回精简结果
 - **recall 统一检索** — 记忆页、历史会话、知识库一次查完
 - 计划与子代理编排
 
@@ -187,11 +194,12 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 ## 浏览器
 
 - **内置浏览器面板** — 多标签、地址栏历史与收藏、即时切换；页面快照带原生引用编号，每步只发差异、iframe 内容一并可见，AI 精准定位元素
+- **窗口大小与缩放** — 面板底部工具条可选手机 / 平板 / 幻灯片等视口，也可自定宽高与缩放档，长页面缩放查看不用改窗口
 - **浏览器视图** — 会话头循环钮切到浏览器，主卡整个换成网页，dock 里保留对话输入面：边看边问，不必来回切窗
 - **浏览任务** — 欢迎页浏览器形态输入网址就开一个容器：标签即地址，打开后可让 AI 总结页面、提取要点、接着操作
 - **历史不串不丢** — 扩展面板的历史按 Chrome 页签隔离：同一个页签刷新、跳转都读得到同一份，页签之间互不串；浏览器重启后旧历史照样找得回来
 - **收藏** — 地址栏星标收藏常用站点，新标签页直达；也可以对 AI 说「打开我收藏的知乎」，按名字取址、不靠猜
-- **浏览器扩展** — 任意网页右下角点开悬浮球，展开同款对话面板；8 个页面工具直接操作你正在看的标签页，HTML 产物卡在面板里同样可预览
+- **浏览器扩展** — 任意网页右下角点开悬浮球，展开同款对话面板；9 个页面工具直接操作你正在看的标签页，HTML 产物卡在面板里同样可预览
 - **会话移交** — 扩展面板里的会话可以一键移交桌面应用接着聊：同一个会话原样接管，面板上留一条「已转出」
 - **安装** — 「设置 → 浏览器插件」提供服务开关、插件包下载与安装指南
 
@@ -237,7 +245,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
 - **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
 - **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
-- **内置工具** — 35 个默认全开，用不上的可以按需关掉
+- **内置工具** — 36 个默认全开，用不上的可以按需关掉
 
 ## 创作中心
 
@@ -249,7 +257,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 一直都在的核心能力
 
-- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与输入预算刻度，压缩详情收在环的浮窗里
+- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里
 - **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；Anthropic 系连接可开前缀缓存断点（默认开）
 - **记忆** — 手写 MEMORY.md 永远注入，其余自动提取、整理为记忆页（见「记忆」）
 - **经验** — 会话后自动萃取，可固化为 SOP（见「经验」）
@@ -384,12 +392,14 @@ Experiences are working methods grown out of your conversations, distilled to th
 
 ## Tool System
 
-35 built-in tools, all enabled by default:
+36 built-in tools, all enabled by default:
 
 - file read/write/edit/search/patch and directory listing; reads carry line-number coordinates, so edits name the exact line
 - terminal commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
 - Git status / diff / log / commit / restore; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat
 - web access and the built-in browser
+- **image input** — paste, drop, or attach a picture and the model sees it directly; older images in a long conversation fall back to OCR text, so they stay traceable
+- **script orchestration (script)** — pack a multi-step tool loop into one script that runs in a single call, with intermediate data kept inside and only the distilled result returned
 - **one-call recall** — memory pages, past conversations, and the knowledge base in a single query
 - plan and sub-agent orchestration
 
@@ -398,11 +408,12 @@ Experiences are working methods grown out of your conversations, distilled to th
 ## Browser
 
 - **Built-in browser pane** — tabs, address-bar history and favorites, instant switching; snapshots carry native ref numbers, send only the diff per step, and see into iframes, so the AI points at exactly the right element
+- **Viewport and zoom** — the toolbar at the bottom of the pane offers phone / tablet / slide viewports plus custom width, height, and zoom levels, so long pages fit without resizing the window
 - **Browser view** — the header cycle button turns the main card into the web page itself while the dock keeps a chat composer: ask while you watch, no window juggling
 - **Browsing tasks** — type a URL on the welcome page and a container opens with the address as its label; from there the AI can summarize the page, pull out key points, or keep operating it
 - **History that never crosses or vanishes** — extension history is scoped per Chrome tab: one tab keeps one history across refreshes and navigations, tabs stay isolated, and restarting the browser finds the old history again
 - **Favorites** — star sites in the address bar and reach them from the new-tab page; or just tell the AI "open my favorited Zhihu" — it resolves by name instead of guessing
-- **Browser extension** — the floating orb on any web page opens the same conversation panel; 8 page tools operate on the tab you are looking at, and HTML artifact cards preview right in the panel too
+- **Browser extension** — the floating orb on any web page opens the same conversation panel; 9 page tools operate on the tab you are looking at, and HTML artifact cards preview right in the panel too
 - **Session handoff** — a session started in the extension panel can be handed off to the desktop app in one click: the same session is taken over as-is, and the panel leaves a handed-off notice
 - **Install** — Settings → Extension has the service toggle, the extension download, and the guide
 
@@ -448,7 +459,7 @@ Experts / connectors / skills / built-in tools — four sections, one page:
 - **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
 - **Connectors** — register any MCP server to extend what the AI can reach
 - **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
-- **Built-in tools** — all 35 on by default; switch off the ones you do not need
+- **Built-in tools** — all 36 on by default; switch off the ones you do not need
 
 ## Studio
 
@@ -460,7 +471,7 @@ Build your own tools from three pieces:
 
 ## The Core That Was Always Here
 
-- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows usage and the input-budget scale live, with compaction details in its popover
+- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows usage and the compaction line live, with compaction details in its popover
 - **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; Anthropic connections can mark prefix-cache breakpoints (on by default)
 - **Memory** — hand-written MEMORY.md always injected; everything else extracted and curated into memory pages (see Memory)
 - **Experiences** — distilled after sessions, distillable into SOPs (see Experiences)
