@@ -111,7 +111,7 @@ export const BROWSER_API_MANIFEST: BrowserApiManifest = {
         playwright: {
           signature: "playwright(ref | selector | locator, op, arg?, { timeoutMs }?): Promise<unknown>",
           summary:
-            "THE selector engine (this is the executor; `agent.playwright` only BUILDS locators): one op — click/fill/count/textContent/… A bare number N addresses snapshot ref [N]. State-changing ops answer with a change signal: 「未检测到本页变化」 means the page did not react — check tabs.list() for a popup, then re-snapshot; never retry the old ref",
+            "THE selector engine (this is the executor; `agent.playwright` only BUILDS locators): one op — click/fill/count/textContent/… A bare number N addresses snapshot ref [N]. State-changing ops answer with a change signal: 「未检测到本页变化」 means the page did not react — check tabs.list() for a popup, then re-snapshot; never retry the old ref. Page modals (alert/confirm/prompt) are auto-accepted and named on that same receipt; runtime errors (console.error / pageerror / failed requests) are counted there and on the snapshot tail",
         },
         waitForTimeout: { signature: 'waitForTimeout(ms): Promise<void>', summary: 'Bounded sleep (≤30s). Prefer tab.waitFor over fixed sleeps' },
         waitFor: {

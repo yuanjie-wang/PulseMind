@@ -21,6 +21,9 @@ process.env.HOME = mkdtempSync(join(tmpdir(), 'pulsemind-pane-windows-'))
 
 const { BrowserService } = await import('../src/main/browser/BrowserService')
 const { appViewDock } = await import('../src/main/browser/app-view-dock')
+// Runtime signal carried on every ServiceTab since page-watch.ts (dialogs +
+// fault ring); the hand-seeded entries below must carry it too.
+const { PageNotes } = await import('../src/main/browser/page-watch')
 
 type FakeWin = BrowserWindow & { destroyed: boolean; destroy(): void }
 
@@ -593,6 +596,9 @@ describe('后台标签页交互自动激活', () => {
     url: () => 'https://x.test/page',
     title: async () => '页面',
     goto: async () => {},
+    // page-watch.ts attaches dialog/console/pageerror/requestfailed listeners
+    // on first interest; the fake is inert but must accept them.
+    on: () => {},
   })
 
   const seedRealTab = (id: string, scopeId: string, viewportOn: boolean) => {
@@ -603,6 +609,8 @@ describe('后台标签页交互自动激活', () => {
       origin: 'user',
       createdAt: '2026-11-13T00:00:00.000Z',
       tab: { close: async () => {}, page: mkPage(viewportOn) },
+      notes: new PageNotes(),
+      faultCursor: 0,
     })
   }
 

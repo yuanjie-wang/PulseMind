@@ -58,6 +58,7 @@ import { pulsemindReadText } from '../../shared/browser-client/read-text'
 import { takeDomSnapshot } from './snapshot-refs'
 import { browserFavoriteStore } from '../storage/browser-favorite-store'
 import { runBrowserCode, type BrowserRunOutput } from './kernel'
+import { composeNotes, PageNotes, watchPage, withPageNotes, type NoteScope } from './page-watch'
 import { safeExternalUrl } from '../utils/external-url'
 
 /** Playwright ops that change page state — the audit-worthy subset. Real-input
@@ -116,6 +117,14 @@ interface ServiceTab {
   origin: 'user' | 'agent'
   createdAt: string
   tab: import('./backends/BackendAdapter').BackendTab
+  /** Runtime signal for THIS tab (page-watch.ts): dialogs the agent's flow
+   *  accepted, and the fault ring the receipts draw from. Per-tab on purpose —
+   *  one noisy page must not annotate another tab's result. */
+  notes: PageNotes
+  /** Fault seq the model has already been told about. Snapshot receipts report
+   *  `faultsSince(faultCursor)` and advance it; action receipts use a fresh
+   *  mark instead, so a slow tab never re-reports the same error forever. */
+  faultCursor: number
 }
 
 export interface BrowserRunPayload {
@@ -592,7 +601,23 @@ export class BrowserService {
           const id = prefixedId('tab')
           const downloadsDir = backendId === 'managed' ? join(WORKSPACE_DIR, 'downloads', scopeId) : undefined
           const created = await backend.newTab({ url: cmd.url, tabId: id, downloadsDir, origin: 'agent', scopeId })
-          this.tabs.set(id, { id, backendId, scopeId, origin: 'agent', createdAt: new Date().toISOString(), tab: created })
+          const entry: ServiceTab = {
+            id,
+            backendId,
+            scopeId,
+            origin: 'agent',
+            createdAt: new Date().toISOString(),
+            tab: created,
+            notes: new PageNotes(),
+            faultCursor: 0,
+          }
+          this.tabs.set(id, entry)
+          // Agent-owned from birth: dialogs on this tab are accepted-and-recorded,
+          // and runtime faults start collecting for the next receipt.
+          // (Honest gap: the initial `newTab({url})` navigation happens before
+          // these listeners exist, so its own load errors are not captured —
+          // the next command's window is.)
+          this.watchEntry(entry)
           // agent 新建的标签页落前台（2026-11-13 实测：不切前台就是 0×0 视口，
           // 第一次交互必然可见性超时）：open() 的复用路径由 prepareInteraction
           // 的 navigate 激活兜住，新建路径在这里直接落。
@@ -613,187 +638,255 @@ export class BrowserService {
       // Tab-carrying commands from here on; the `in` guard narrows the union.
       if (!('tabId' in cmd)) return browserError('UNKNOWN_METHOD', `命令缺少 tabId：${(cmd as { method: string }).method}`)
       const entry = this.resolveTab(cmd.tabId, scopeId)
-      // close 对 app-view 是纯 Electron 侧操作（dock detach + webContents.close），
-      // 不需要活 CDP 句柄——跳过探活，CDP 空闲重连的竞态不再把关闭卡成
-      // 「首次报错、重试才成功」（2026-11-13 四轮实测的稳定性抖动就在这层）。
-      if (cmd.method !== 'close') await this.ensureLivePage(entry)
-      await this.prepareInteraction(entry, scopeId, cmd)
-      const page = entry.tab.page
-      switch (cmd.method) {
-        case 'getState':
-          return browserOk({ id: entry.id, url: page.url(), title: await page.title() })
-        case 'navigate':
-          await page.goto(assertAllowedUrl(cmd.url), { waitUntil: 'domcontentloaded', timeout: 20_000 })
-          return browserOk({ url: page.url(), title: await page.title() })
-        case 'back':
-          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 20_000 })
-          return browserOk()
-        case 'forward':
-          await page.goForward({ waitUntil: 'domcontentloaded', timeout: 20_000 })
-          return browserOk()
-        case 'reload':
-          await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 })
-          return browserOk()
-        case 'close':
-          await this.closeTab(entry.id)
-          this.syncPane()
-          return browserOk()
-        case 'snapshot': {
-          const prev = entry.lastSnapshot ?? null
-          const snap = await takeDomSnapshot(page, prev, { full: (cmd as { full?: boolean }).full })
-          entry.lastSnapshot = { url: page.url(), tree: snap.tree }
-          return browserOk(snap.text)
-        }
-        case 'screenshot': {
-          // App-view pages are laid out at the 1280 design width and shrunk by
-          // page zoom; Playwright's CDP screenshot mixes the zoomed layout
-          // viewport with CSS-sized clips and returns a mostly-white canvas
-          // (2026-11-11 「截图有问题」). That path captures in document DIP —
-          // see app-view-screenshot.ts. Managed pages have no zoom and keep
-          // Playwright's own screenshot.
-          let buffer: Buffer
-          if (entry.backendId === 'app-view') {
-            const view = this.viewOfTab(entry.id)
-            if (!view || view.webContents.isDestroyed()) {
-              throw new Error('截图失败：应用窗格标签页已关闭')
-            }
-            buffer = await captureAppViewScreenshot(page, {
-              zoom: view.webContents.getZoomFactor(),
-              selector: cmd.selector,
-              fullPage: cmd.fullPage,
-            })
-          } else {
-            buffer = cmd.selector
-              ? await page.locator(cmd.selector).screenshot()
-              : await page.screenshot({ fullPage: cmd.fullPage })
-          }
-          const shot: { mime: string; base64: string; path?: string } = {
-            mime: 'image/png',
-            base64: buffer.toString('base64'),
-          }
-          // `save` writes a real file so the user can get the screenshot out of
-          // the app (the inline image is display-only). ANY destination is
-          // accepted: `~/…` and absolute paths go where they say, relative
-          // paths start from Downloads, and the token spellings
-          // (`desktop/名称.png` …) resolve through app.getPath so one string
-          // means the same thing on macOS, Windows and Linux. Missing folders
-          // are created; the app's own data dir is the one carve-out, and an
-          // existing file is never overwritten (writeScreenshotFile).
-          if (cmd.save) {
-            const dirs = {
-              home: app.getPath('home'),
-              downloads: app.getPath('downloads'),
-              desktop: app.getPath('desktop'),
-              documents: app.getPath('documents'),
-              pictures: app.getPath('pictures'),
-            }
-            const dest = resolveScreenshotSave(cmd.save, {
-              dirs,
-              protectedRoots: [DATA_DIR],
-              // 工作区在数据目录里（~/.pulsemind/workspace）而沙箱又要求任务
-              // 文件落工作区——allowedRoots 放行工作区子树，其余数据目录照旧
-              // 拒绝（2026-11-13 实测两条规则正面相撞）。
-              allowedRoots: [getConversationWorkspaceDir(scopeId) ?? WORKSPACE_DIR],
-            })
-            try {
-              await mkdir(dest.dir, { recursive: true })
-            } catch (err) {
-              const reason = err instanceof Error ? err.message : String(err)
-              throw new Error(`截图失败：无法创建保存目录 ${dest.dir}：${reason}`)
-            }
-            shot.path = await writeScreenshotFile(dest, buffer)
-          }
-          return browserOk(shot)
-        }
-        case 'evaluate':
-          return browserOk(await page.evaluate(cmd.expression))
-        case 'readText':
-          // pulsemindReadText 自包含（无 import/闭包），整体序列化进页面跑。
-          return browserOk(
-            await page.evaluate(pulsemindReadText, { selector: cmd.selector, budget: cmd.budget, offset: cmd.offset }),
-          )
-        case 'waitFor':
-          return browserOk(await runTabWait(page, cmd))
-        case 'playwright': {
-          // setInputFiles uploads local files into a page — jail them to the
-          // conversation's workspace so a page can't exfiltrate arbitrary
-          // paths (full_20261011 M10-P1-1): the old gate judged with
-          // operation:'read', which the jail answers "inside workspace =
-          // allowed" for — i.e. no workspace containment at all — and was
-          // SKIPPED ENTIRELY when the conversation had no workspace
-          // (fail-open). Now: explicit fail-closed subpath check on BOTH the
-          // lexical and the realpath coordinate, workspace required.
-          if (cmd.op === 'setInputFiles') {
-            const wsDir = getConversationWorkspaceDir(scopeId)
-            if (!wsDir) return browserError('PATH_DENIED', '文件上传被拒绝：当前会话没有工作区')
-            const arg = String(cmd.arg ?? '')
-            const target = normalizeUserPath(arg)
-            const lexical = resolveTarget(wsDir, target)
-            const real = await resolveRealTarget(lexical)
-            if (real.status === 'unresolvable') return browserError('PATH_DENIED', '文件上传被拒绝：路径无法解析')
-            const wsReal = await resolveRealTarget(wsDir)
-            const inside = isSubpath(wsDir, lexical) || (wsReal.status === 'resolved' && isSubpath(wsReal.path, real.path))
-            if (!inside) return browserError('PATH_DENIED', '文件上传被拒绝：只能上传当前会话工作区内的文件')
-          }
-          return browserOk(
-            await runPlaywrightOp(page, { selector: cmd.selector, op: cmd.op, arg: cmd.arg, timeoutMs: cmd.timeoutMs }, entry.lastSnapshot?.tree ?? null),
-          )
-        }
-        case 'playwrightWaitForTimeout':
-          await page.waitForTimeout(Math.min(Math.max(cmd.ms, 0), 30_000))
-          return browserOk()
-        // ── Real input (canvas apps): page.mouse/keyboard dispatch TRUSTED
-        // events over the same CDP transport both backends use — no Electron
-        // sendInputEvent needed. Coordinates are the caller's duty (DOM
-        // anchors); these ops carry no locator safety net by design.
-        case 'mouseClick':
-          await page.mouse.click(cmd.x, cmd.y, {
-            button: cmd.button,
-            clickCount: cmd.clickCount,
-            delay: cmd.delayMs,
-          })
-          return browserOk()
-        case 'mouseMove':
-          await page.mouse.move(cmd.x, cmd.y)
-          return browserOk()
-        case 'mouseDown':
-          await page.mouse.down({ button: cmd.button })
-          return browserOk()
-        case 'mouseUp':
-          await page.mouse.up({ button: cmd.button })
-          return browserOk()
-        case 'mouseWheel':
-          await page.mouse.wheel(cmd.deltaX, cmd.deltaY)
-          return browserOk()
-        case 'mouseDrag': {
-          const steps = Math.min(Math.max(cmd.steps ?? 8, 2), 100)
-          await page.mouse.move(cmd.fromX, cmd.fromY)
-          await page.mouse.down()
-          await page.mouse.move(cmd.toX, cmd.toY, { steps })
-          await page.mouse.up()
-          return browserOk()
-        }
-        case 'keyboardPress':
-          await page.keyboard.press(cmd.key, { delay: cmd.delayMs })
-          return browserOk()
-        case 'keyboardType':
-          await page.keyboard.type(cmd.text, { delay: cmd.delayMs })
-          return browserOk()
-        case 'keyboardDown':
-          await page.keyboard.down(cmd.key)
-          return browserOk()
-        case 'keyboardUp':
-          await page.keyboard.up(cmd.key)
-          return browserOk()
-        default:
-          return browserError('UNKNOWN_METHOD', `未知命令：${(cmd as { method: string }).method}`)
-      }
+      // The agent taking an interest is what ARMS this tab's page watch: dialogs
+      // become accept-and-record and runtime faults start reaching receipts
+      // (page-watch.ts). Tabs the user is merely browsing keep Playwright's
+      // default auto-dismiss — see ensureLivePage's `watching` guard.
+      this.watchEntry(entry)
+      return this.executeTabCommand(entry, cmd, scopeId)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       // Navigation rejections (dns, 404 lands fine, TLS…) surface readably —
       // the model decides whether to retry, search, or give up.
       return browserError('BROWSER_CMD_FAILED', message)
     }
+  }
+
+  /** Run one tab command, then append the page-note block. The fault mark is
+   *  taken BEFORE the command, so the receipt carries exactly this command's
+   *  window; a throw is decorated too — the block rides inside `message`, the
+   *  field `unwrap` raises (page-watch.ts withPageNotes). */
+  private async executeTabCommand(
+    entry: ServiceTab,
+    cmd: BrowserCommand,
+    scopeId: string,
+  ): Promise<BrowserCommandResult> {
+    const mark = entry.notes.faultSeq
+    try {
+      // close 对 app-view 是纯 Electron 侧操作（dock detach + webContents.close），
+      // 不需要活 CDP 句柄——跳过探活，CDP 空闲重连的竞态不再把关闭卡成
+      // 「首次报错、重试才成功」（2026-11-13 四轮实测的稳定性抖动就在这层）。
+      if (cmd.method !== 'close') await this.ensureLivePage(entry)
+      await this.prepareInteraction(entry, scopeId, cmd)
+      return this.decorateTabResult(entry, cmd.method, await this.runTabCommand(entry, cmd, scopeId), mark)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return this.decorateTabResult(entry, cmd.method, browserError('BROWSER_CMD_FAILED', message), mark)
+    }
+  }
+
+  /** The tab-command switch, unchanged in behaviour. `cmd` stays the union so
+   *  every case still narrows on `cmd.method` exactly as it did inline. */
+  private async runTabCommand(
+    entry: ServiceTab,
+    cmd: BrowserCommand,
+    scopeId: string,
+  ): Promise<BrowserCommandResult> {
+    const page = entry.tab.page
+    switch (cmd.method) {
+      case 'getState':
+        return browserOk({ id: entry.id, url: page.url(), title: await page.title() })
+      case 'navigate':
+        await page.goto(assertAllowedUrl(cmd.url), { waitUntil: 'domcontentloaded', timeout: 20_000 })
+        return browserOk({ url: page.url(), title: await page.title() })
+      case 'back':
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 20_000 })
+        return browserOk()
+      case 'forward':
+        await page.goForward({ waitUntil: 'domcontentloaded', timeout: 20_000 })
+        return browserOk()
+      case 'reload':
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 })
+        return browserOk()
+      case 'close':
+        await this.closeTab(entry.id)
+        this.syncPane()
+        return browserOk()
+      case 'snapshot': {
+        const prev = entry.lastSnapshot ?? null
+        const snap = await takeDomSnapshot(page, prev, { full: (cmd as { full?: boolean }).full })
+        entry.lastSnapshot = { url: page.url(), tree: snap.tree }
+        return browserOk(snap.text)
+      }
+      case 'screenshot': {
+        // App-view pages are laid out at the 1280 design width and shrunk by
+        // page zoom; Playwright's CDP screenshot mixes the zoomed layout
+        // viewport with CSS-sized clips and returns a mostly-white canvas
+        // (2026-11-11 「截图有问题」). That path captures in document DIP —
+        // see app-view-screenshot.ts. Managed pages have no zoom and keep
+        // Playwright's own screenshot.
+        let buffer: Buffer
+        if (entry.backendId === 'app-view') {
+          const view = this.viewOfTab(entry.id)
+          if (!view || view.webContents.isDestroyed()) {
+            throw new Error('截图失败：应用窗格标签页已关闭')
+          }
+          buffer = await captureAppViewScreenshot(page, {
+            zoom: view.webContents.getZoomFactor(),
+            selector: cmd.selector,
+            fullPage: cmd.fullPage,
+          })
+        } else {
+          buffer = cmd.selector
+            ? await page.locator(cmd.selector).screenshot()
+            : await page.screenshot({ fullPage: cmd.fullPage })
+        }
+        const shot: { mime: string; base64: string; path?: string } = {
+          mime: 'image/png',
+          base64: buffer.toString('base64'),
+        }
+        // `save` writes a real file so the user can get the screenshot out of
+        // the app (the inline image is display-only). ANY destination is
+        // accepted: `~/…` and absolute paths go where they say, relative
+        // paths start from Downloads, and the token spellings
+        // (`desktop/名称.png` …) resolve through app.getPath so one string
+        // means the same thing on macOS, Windows and Linux. Missing folders
+        // are created; the app's own data dir is the one carve-out, and an
+        // existing file is never overwritten (writeScreenshotFile).
+        if (cmd.save) {
+          const dirs = {
+            home: app.getPath('home'),
+            downloads: app.getPath('downloads'),
+            desktop: app.getPath('desktop'),
+            documents: app.getPath('documents'),
+            pictures: app.getPath('pictures'),
+          }
+          const dest = resolveScreenshotSave(cmd.save, {
+            dirs,
+            protectedRoots: [DATA_DIR],
+            // 工作区在数据目录里（~/.pulsemind/workspace）而沙箱又要求任务
+            // 文件落工作区——allowedRoots 放行工作区子树，其余数据目录照旧
+            // 拒绝（2026-11-13 实测两条规则正面相撞）。
+            allowedRoots: [getConversationWorkspaceDir(scopeId) ?? WORKSPACE_DIR],
+          })
+          try {
+            await mkdir(dest.dir, { recursive: true })
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err)
+            throw new Error(`截图失败：无法创建保存目录 ${dest.dir}：${reason}`)
+          }
+          shot.path = await writeScreenshotFile(dest, buffer)
+        }
+        return browserOk(shot)
+      }
+      case 'evaluate':
+        return browserOk(await page.evaluate(cmd.expression))
+      case 'readText':
+        // pulsemindReadText 自包含（无 import/闭包），整体序列化进页面跑。
+        return browserOk(
+          await page.evaluate(pulsemindReadText, { selector: cmd.selector, budget: cmd.budget, offset: cmd.offset }),
+        )
+      case 'waitFor':
+        return browserOk(await runTabWait(page, cmd))
+      case 'playwright': {
+        // setInputFiles uploads local files into a page — jail them to the
+        // conversation's workspace so a page can't exfiltrate arbitrary
+        // paths (full_20261011 M10-P1-1): the old gate judged with
+        // operation:'read', which the jail answers "inside workspace =
+        // allowed" for — i.e. no workspace containment at all — and was
+        // SKIPPED ENTIRELY when the conversation had no workspace
+        // (fail-open). Now: explicit fail-closed subpath check on BOTH the
+        // lexical and the realpath coordinate, workspace required.
+        if (cmd.op === 'setInputFiles') {
+          const wsDir = getConversationWorkspaceDir(scopeId)
+          if (!wsDir) return browserError('PATH_DENIED', '文件上传被拒绝：当前会话没有工作区')
+          const arg = String(cmd.arg ?? '')
+          const target = normalizeUserPath(arg)
+          const lexical = resolveTarget(wsDir, target)
+          const real = await resolveRealTarget(lexical)
+          if (real.status === 'unresolvable') return browserError('PATH_DENIED', '文件上传被拒绝：路径无法解析')
+          const wsReal = await resolveRealTarget(wsDir)
+          const inside = isSubpath(wsDir, lexical) || (wsReal.status === 'resolved' && isSubpath(wsReal.path, real.path))
+          if (!inside) return browserError('PATH_DENIED', '文件上传被拒绝：只能上传当前会话工作区内的文件')
+        }
+        return browserOk(
+          await runPlaywrightOp(page, { selector: cmd.selector, op: cmd.op, arg: cmd.arg, timeoutMs: cmd.timeoutMs }, entry.lastSnapshot?.tree ?? null),
+        )
+      }
+      case 'playwrightWaitForTimeout':
+        await page.waitForTimeout(Math.min(Math.max(cmd.ms, 0), 30_000))
+        return browserOk()
+      // ── Real input (canvas apps): page.mouse/keyboard dispatch TRUSTED
+      // events over the same CDP transport both backends use — no Electron
+      // sendInputEvent needed. Coordinates are the caller's duty (DOM
+      // anchors); these ops carry no locator safety net by design.
+      case 'mouseClick':
+        await page.mouse.click(cmd.x, cmd.y, {
+          button: cmd.button,
+          clickCount: cmd.clickCount,
+          delay: cmd.delayMs,
+        })
+        return browserOk()
+      case 'mouseMove':
+        await page.mouse.move(cmd.x, cmd.y)
+        return browserOk()
+      case 'mouseDown':
+        await page.mouse.down({ button: cmd.button })
+        return browserOk()
+      case 'mouseUp':
+        await page.mouse.up({ button: cmd.button })
+        return browserOk()
+      case 'mouseWheel':
+        await page.mouse.wheel(cmd.deltaX, cmd.deltaY)
+        return browserOk()
+      case 'mouseDrag': {
+        const steps = Math.min(Math.max(cmd.steps ?? 8, 2), 100)
+        await page.mouse.move(cmd.fromX, cmd.fromY)
+        await page.mouse.down()
+        await page.mouse.move(cmd.toX, cmd.toY, { steps })
+        await page.mouse.up()
+        return browserOk()
+      }
+      case 'keyboardPress':
+        await page.keyboard.press(cmd.key, { delay: cmd.delayMs })
+        return browserOk()
+      case 'keyboardType':
+        await page.keyboard.type(cmd.text, { delay: cmd.delayMs })
+        return browserOk()
+      case 'keyboardDown':
+        await page.keyboard.down(cmd.key)
+        return browserOk()
+      case 'keyboardUp':
+        await page.keyboard.up(cmd.key)
+        return browserOk()
+      default:
+        return browserError('UNKNOWN_METHOD', `未知命令：${(cmd as { method: string }).method}`)
+    }
+  }
+
+  /** Commands whose value the facade hands the model verbatim. Everything else
+   *  (navigate/back/forward/reload/close, mouse.*, keyboard.*, waitForTimeout,
+   *  clipboard.write) has its return value DISCARDED by the facade — decorating
+   *  those would silently swallow the buffers, so their notes wait for a
+   *  command the model actually reads. Errors are always decorated. */
+  private static readonly NOTE_VISIBLE_COMMANDS = new Set([
+    'snapshot',
+    'getState',
+    'readText',
+    'waitFor',
+    'evaluate',
+    'playwright',
+  ])
+
+  private decorateTabResult(
+    entry: ServiceTab,
+    method: string,
+    result: BrowserCommandResult,
+    mark: number,
+  ): BrowserCommandResult {
+    // Not watched (a user-owned tab the agent never touched): nothing to say.
+    if (!entry.notes.watching) return result
+    if (result.ok && !BrowserService.NOTE_VISIBLE_COMMANDS.has(method)) return result
+    // A snapshot is the observe step: it reports everything since the previous
+    // snapshot and advances that cursor. An action receipt reports only its own
+    // window (the mark) and does NOT move the snapshot cursor — the next
+    // snapshot still names whatever the model has not observed yet.
+    const scope: NoteScope = method === 'snapshot' ? 'snapshot' : 'action'
+    const dialogs = entry.notes.drainDialogs()
+    const faults = entry.notes.faultsSince(method === 'snapshot' ? entry.faultCursor : mark)
+    if (method === 'snapshot' && faults.length > 0) entry.faultCursor = entry.notes.faultSeq
+    const block = composeNotes(dialogs, faults, scope)
+    return block ? withPageNotes(result, block) : result
   }
 
   /** ── internals ── */
@@ -983,8 +1076,22 @@ export class BrowserService {
     await backend.start()
     const id = prefixedId('tab')
     const created = await backend.newTab({ tabId: id, origin, scopeId: scope })
-    const entry: ServiceTab = { id, backendId: 'app-view', scopeId: scope, origin, createdAt: new Date().toISOString(), tab: created }
+    const entry: ServiceTab = {
+      id,
+      backendId: 'app-view',
+      scopeId: scope,
+      origin,
+      createdAt: new Date().toISOString(),
+      tab: created,
+      notes: new PageNotes(),
+      faultCursor: 0,
+    }
     this.tabs.set(id, entry)
+    // Agent-created pane tabs (popups, the tool's own newTab) are watched from
+    // birth. A tab the USER opened is left alone until the agent first touches
+    // it — attaching here would flip Playwright's auto-DISMISS into
+    // auto-ACCEPT for browsing the agent was never asked to drive.
+    if (origin === 'agent') this.watchEntry(entry)
     this.paneActiveTab.set(scope, id)
     auditStore.record({ scope: 'browser', actor: scope, action: 'browser.paneNewTab', target: 'about:blank', decision: 'allowed' })
     return entry
@@ -1166,6 +1273,17 @@ export class BrowserService {
       .catch(() => false)
     if (alive) return
     entry.tab = await backend.refreshTab(entry.id)
+    // refreshTab hands out a NEW Page handle; the listeners live on the old one.
+    // Re-attach only for tabs that were already watched — this same path serves
+    // pure user pane navigation, and attaching there would change the dialog
+    // policy for a tab the agent has never touched.
+    if (entry.notes.watching) this.watchEntry(entry)
+  }
+
+  /** Attach the page-watch listeners (dialogs + fault ring). Idempotent per Page
+   *  handle inside watchPage, so calling it on every agent command is free. */
+  private watchEntry(entry: ServiceTab): void {
+    watchPage(entry.tab.page, entry.notes)
   }
 
   /** 观察与交互都会碰页面几何的命令：把这些标签页切到窗格前台再执行。 */
