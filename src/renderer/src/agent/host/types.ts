@@ -39,6 +39,13 @@ export const HOST_METHOD_KEYS = [
   'onTerminalError',
   // filesystem
   'readFile',
+  // 分页文本读 / 工作区内容搜索 / 文件名搜索（2026-11-29 read/search/find
+  // 去 shell 化）：agent 执行器的直连服务面，固定 argv + 主进程 fs。
+  'readFilePage',
+  'searchWorkspace',
+  'findFiles',
+  // 原生目录列举（2026-12-01 list_dir 去 shell 化）：旧 `ls -la`/PowerShell 臂退役。
+  'listDirectory',
   'writeFile',
   'editFile',
   'patchFile',

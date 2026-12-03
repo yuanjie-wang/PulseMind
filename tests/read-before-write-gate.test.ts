@@ -37,7 +37,14 @@ const touch = (p: string): void => disk.set(p, sig())
 
 setHost({
   getFileStat: async (p: string) => disk.get(p) ?? null,
-  execCommandSync: async () => readResult,
+  // 2026-11-29 去 shell 化：read 文本臂走 readFilePage（output 为空 = 读失败，
+  // 台账不记——旧 execCommandSync code/output 桩的同一语义）。2026-12-01 起
+  // size/mtime 由页读自己带回（台账不再单独 getFileStat），这里从同一份 disk 取。
+  readFilePage: async (i: { filePath: string }) => {
+    if (!readResult.output) return { ok: false, error: 'read failed' }
+    const s = disk.get(i.filePath)
+    return { ok: true, content: readResult.output, totalLines: 2, size: s?.size, mtime: s?.mtime }
+  },
   editFile: async (i: { filePath: string }) => { editCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   patchFile: async (i: { filePath: string }) => { patchCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   writeFile: async (i: { filePath: string }) => { writeCalls++; touch(i.filePath); return { success: true } },

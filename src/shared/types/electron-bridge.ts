@@ -543,14 +543,65 @@ export interface ElectronAPI {
   createDir: (dirPath: string) => Promise<{ success: boolean; error?: string }>
   renamePath: (oldPath: string, newName: string) => Promise<{ success: boolean; error?: string }>
   /** 工作区内容搜索（PLAN-project-ide 刀二）：只读，随包 rg 固定串检索，
-   *  行格式 `path:line:text`，帽截断由 truncated 标记。 */
+   *  行格式 `path:line:text`，帽截断由 truncated 标记。2026-11-29 起 regex/
+   *  include/exclude/context/outputMode 为 agent search 的参数真读通道
+   *  （缺省仍是 UI 搜索框的固定串语义）。 */
   searchWorkspace: (input: {
     query: string
     dir: string
     caseSensitive?: boolean
     maxResults?: number
+    regex?: boolean
+    include?: string[]
+    exclude?: string[]
+    context?: number
+    outputMode?: 'content' | 'files_with_matches' | 'count'
   }) => Promise<{ ok: boolean; lines?: string[]; truncated?: boolean; error?: string }>
-  editFile: (input: { filePath: string; oldStr: string; newStr: string; multi: boolean }) => Promise<{ success: boolean; replacements: number; error?: string }>
+  /** 分页文本读（2026-11-29 agent read 去 shell 化）：窗口模式回 content +
+   *  交付行数真相 totalLines；pattern 模式（固定串跳读）回合并区间 segments。 */
+  readFilePage: (input: {
+    filePath: string
+    offset?: number
+    limit?: number
+    pattern?: string
+    context?: number
+  }) => Promise<{
+    ok: boolean
+    content?: string
+    totalLines?: number
+    size?: number
+    /** 文件 mtime（ISO）：read 台账用，省掉调用前单独的 getFileStat 往返。 */
+    mtime?: string
+    segments?: Array<{ start: number; lines: string[] }>
+    matchCount?: number
+    truncated?: boolean
+    error?: string
+  }>
+  /** 文件名搜索（2026-11-29 agent find 去 shell 化）：纯 Node walk，
+   *  basename glob 大小写不敏感，帽截断由 truncated 标记。 */
+  findFiles: (input: { dir: string; pattern?: string; maxDepth?: number; type?: 'f' | 'd'; maxResults?: number }) => Promise<{
+    ok: boolean
+    paths?: string[]
+    truncated?: boolean
+    error?: string
+  }>
+  /** 原生目录列举（2026-12-01 agent list_dir 去 shell 化）：非递归回带
+   *  mode/size/mtime 的条目窗口，递归回全路径（恰两层、隐藏名跳过）；
+   *  offset/limit 分页（缺省 100），窗口外有内容时 truncated 为 true。 */
+  listDirectory: (input: { dirPath: string; recursive?: boolean; offset?: number; limit?: number }) => Promise<{
+    ok: boolean
+    entries?: Array<{ name: string; path: string; isDir: boolean; size: number; mtime: string; mode: string }>
+    paths?: string[]
+    truncated?: boolean
+    error?: string
+  }>
+  editFile: (input: { filePath: string; oldStr: string; newStr: string; multi: boolean }) => Promise<{
+    success: boolean
+    replacements: number
+    error?: string
+    /** 首个替换点的落点上下文（≤5 行新正文 + 1-based 起始行）。 */
+    contextAfter?: { startLine: number; text: string }
+  }>
   patchFile: (input: { filePath: string; diff: string }) => Promise<{ success: boolean; replacements: number; error?: string }>
   patchFiles: (input: {
     entries: Array<{ filePath: string; diff: string; isNew?: boolean }>

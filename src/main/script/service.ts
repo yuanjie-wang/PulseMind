@@ -13,6 +13,7 @@ import type { BrowserCommand } from '../../shared/browser-client/protocol'
 import {
   svcEditFile,
   svcFileStat,
+  svcFindFiles,
   svcListDir,
   svcReadFile,
   svcSearchWorkspace,
@@ -64,6 +65,7 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
           listDir: svcListDir,
           fileStat: svcFileStat,
           searchWorkspace: svcSearchWorkspace,
+          findFiles: svcFindFiles,
           executeCommand: async (command, cwd, timeoutMs) => {
             // svcExecuteCommand 是流式 API：promise 只回 processId，输出走
             // emit sink、完成走 sink.exit。脚本要的是同步拿全量输出——收集

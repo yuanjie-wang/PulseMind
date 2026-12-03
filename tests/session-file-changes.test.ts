@@ -187,7 +187,10 @@ const touch = (p: string): void => disk.set(p, sig())
 
 setHost({
   getFileStat: async (p: string) => disk.get(p) ?? null,
-  execCommandSync: async () => ({ code: 0, output: 'line1\nline2' }),
+  readFilePage: async (i: { filePath: string }) => {
+    const s = disk.get(i.filePath)
+    return { ok: true, content: 'line1\nline2', totalLines: 2, size: s?.size, mtime: s?.mtime }
+  },
   editFile: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, replacements: 1 } },
   patchFile: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, replacements: 1 } },
   patchFiles: async (i: { entries: Array<{ filePath: string }> }) => { for (const e of i.entries) touch(e.filePath); return { success: true, replacements: 2 } },

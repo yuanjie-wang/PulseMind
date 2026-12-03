@@ -15,8 +15,7 @@ import type { AgentEngineOptions } from './AgentEngine'
 import type { SpawnSubAgentConfig, SubAgentHandle } from './agent-utils'
 import type { Plan } from '../../../shared/types/plan'
 import { writeFileChunked, resolveToolFilePath } from './agent-utils'
-import { buildCommandFromSkillInput, withDefaultSearchDir } from './command-builder'
-import { shSingleQuote, shEscape, psEscape } from './agent-utils'
+import { buildCommandFromSkillInput, withDefaultSearchDir, SEARCH_CONTEXT_MAX } from './command-builder'
 import { SkillKeywordAgent, SkillSelectionAgent } from './one-shot-agent'
 import { saveImagesInText } from './image-utils'
 import type { ToolExecContext } from './executors/context'
@@ -93,9 +92,19 @@ export function numberReadLines(content: string, startLine: number): string {
   if (!content) return content
   return splitReadLines(content).map((line, i) => `${String(startLine + i).padStart(6)}\t${line}`).join('\n')
 }
+/** edit 落点回执的呈现（2026-11-29）：`Now at line N:` + 编号后的 ≤5 行新正文
+ *  （svcEditFile 的 contextAfter；startLine 是首个替换点的 1-based 行号）。 */
+function formatEditContextAfter(ctx?: { startLine: number; text: string }): string {
+  if (!ctx || !ctx.text) return ''
+  return `\nNow at line ${ctx.startLine}:\n${numberReadLines(ctx.text, ctx.startLine)}`
+}
 /** write's soft size gate (2026-10-27): the manual's ≤5KB advice, echoed in
  *  the result past this mark — a hint, never a rejection. */
 const WRITE_SOFT_LIMIT_BYTES = 5 * 1024
+
+/** search/find 的交付行帽（2026-11-29 去 shell 化）：旧 shell 路径的
+ * `head -100` 语义原样保留，只是截断从静默变成一句诚实说明。 */
+const SEARCH_RESULT_CAP = 100
 
 /** office_edit's write ops per format — the validator runs BEFORE the host
  *  call (the services back up + snapshot before applying, so a batch that
@@ -465,9 +474,13 @@ export class ToolExecutor implements ToolExecContext {
     }
     // Read-before-write gate across the whole set, all-or-nothing: one
     // unread target rejects the call by name before any section is applied.
+    // Stats fan out concurrently (2026-12-01: N sequential IPC round trips were
+    // pure latency), but validation still walks the targets in diff order so
+    // the error a multi-file call reports is deterministic.
+    const stats = await Promise.all(targets.map(({ fp }) => getHost().getFileStat(fp)))
     const unready: string[] = []
-    for (const { fp, section } of targets) {
-      const stat = await getHost().getFileStat(fp)
+    for (const [i, { fp, section }] of targets.entries()) {
+      const stat = stats[i]
       if (section.isNew) {
         if (stat) throw new Error(`${fp} already exists — a --- /dev/null section only creates new files; update it with a normal section instead`)
         continue
@@ -483,10 +496,10 @@ export class ToolExecutor implements ToolExecContext {
       entries: targets.map(({ fp, section }) => ({ filePath: fp, diff: section.diff, isNew: section.isNew })),
     })
     if (result.success) {
-      for (const { fp, section } of targets) {
-        await this.refreshReadSignature(fp)
-        this.fileChanges.note(fp, section.isNew ? 'created' : 'modified')
-      }
+      // Ledger refresh also fans out; fileChanges.note stays in diff order so
+      // the change list reads the same as the patch.
+      await Promise.all(targets.map(({ fp }) => this.refreshReadSignature(fp)))
+      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified')
     }
     const plainText = result.success
       ? `Applied ${result.replacements} hunk(s) across ${targets.length} file(s):\n${targets.map(({ fp, section }) => `- ${fp}${section.isNew ? ' (new)' : ''}`).join('\n')}`
@@ -606,31 +619,8 @@ export class ToolExecutor implements ToolExecContext {
     return lines.join('\n')
   }
 
-  /** Get total line count of a file. Returns 0 on failure. */
-  private async getLineCount(filePath: string): Promise<number> {
-    try {
-      const isWin = this.opts.platformInfo?.platform === 'win32'
-      // The POSIX branch used to escape only `"` while riding a DOUBLE-quoted
-      // context — `$( )`/backtick in the path executed as command substitution
-      // (review_20261005 P1-03). '…' + shSingleQuote leaves nothing to escape.
-      // ~ 不进引号（引号里不展开），按 read 命令同款拼 $HOME。
-      const hasTilde = filePath.startsWith('~')
-      // ~ 展开的引号坐标（full_20261011 M2-P1-3/X8）：变量必须在引号外——
-      // Windows 单引号内的 $env:USERPROFILE 是字面量（读必败）；POSIX 侧与
-      // read 的已验证分支同款（"$HOME" + shEscape，shEscape 是 "…" 语境的
-      // 转义器），不再走 $HOME 裸奔拼接。
-      const cmd = isWin
-        ? `(Get-Content -Path ${hasTilde ? `(Join-Path $env:USERPROFILE '${psEscape(filePath.slice(1))}')` : `'${psEscape(filePath)}'`} -Encoding utf8 | Measure-Object -Line).Lines`
-        : `wc -l ${hasTilde ? `"$HOME${shEscape(filePath.slice(1))}"` : shSingleQuote(filePath)}`
-      const r = await getHost().execCommandSync(cmd)
-      if (r.code === 0) {
-        const trimmed = r.output.trim()
-        const n = isWin ? parseInt(trimmed, 10) : parseInt(trimmed.split(/\s+/)[0], 10)
-        return Number.isFinite(n) ? n : 0
-      }
-    } catch { /* ignore */ }
-    return 0
-  }
+  // getLineCount（wc -l / Measure-Object 的第二次 spawn）已随 2026-11-29 的
+  // 去 shell 化退役：svcReadFilePage 一次流式扫描同时带回交付行数真相。
 
   async execReadOnlyTools(tools: ToolUseBlock[]): Promise<void> {
     const platform = this.opts.platformInfo?.platform || ''
@@ -780,14 +770,16 @@ export class ToolExecutor implements ToolExecContext {
           const limit = Math.min(Number(t.input?.limit) || READ_DEFAULT_LINE_LIMIT, READ_MAX_LINE_LIMIT)
           const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase()
 
-          const stat = await getHost().getFileStat(filePath)
-          const fileSize = stat?.size
-
           let content: string
           let totalLines = 0
 
           // markitdown path for binary document formats (cached in tmp/read-cache)
           if (ToolExecutor.CONVERTIBLE_EXTS.has(ext)) {
+            // 只有这条臂还要独立 stat：转换结果不带 size/mtime，而元数据头与
+            // read-before-write 台账都用它们。文本臂的 stat 已并入 readFilePage
+            // 的返回值（2026-12-01，省一跳 IPC + 一次 stat）。
+            const stat = await getHost().getFileStat(filePath)
+            const fileSize = stat?.size
             const result = await getHost().convertFileToMarkdown(filePath)
             if (result !== null) {
               const lines = splitReadLines(result.content)
@@ -835,29 +827,69 @@ export class ToolExecutor implements ToolExecContext {
             return
           }
 
-          // shell path (text files, or markitdown fallback)
-          const cmd = buildCommandFromSkillInput(t.name, { ...t.input, file_path: filePath, limit }, platform, this.opts.platformInfo?.ripgrepPath)
-          const cwd = String(t.input?.cwd || '')
-          const timeoutMs = t.input.timeout != null ? Number(t.input.timeout) * 1000 : undefined
-          const result = await getHost().execCommandSync(cmd, cwd || undefined, timeoutMs)
-          content = result.output
-          const isError = result.code !== 0 && !content
-
-          if (!isError) {
-            totalLines = await this.getLineCount(filePath)
-            // The ledger's main entry point: text bytes the model has just
-            // seen (the stat was taken at this branch's head).
-            this.readFilePaths.set(filePath, { mtime: stat?.mtime ?? '', size: stat?.size ?? 0 })
+          // hex-dump arm (binary:true) stays on the shell — 低频，documented
+          // scope cut of the 2026-11-29 de-shell wave; the TEXT path below is
+          // the native paged read.
+          if (t.input?.binary === true) {
+            const cmd = buildCommandFromSkillInput(t.name, { ...t.input, file_path: filePath, limit }, platform, this.opts.platformInfo?.ripgrepPath)
+            const cwd = String(t.input?.cwd || '')
+            const timeoutMs = t.input.timeout != null ? Number(t.input.timeout) * 1000 : undefined
+            const result = await getHost().execCommandSync(cmd, cwd || undefined, timeoutMs)
+            t.status = 'completed'; t.exitCode = result.code
+            t.output = result.output
+            this.addToolResult(t.id, result.output || `Command failed (exit: ${result.code})`, result.code !== 0 && !result.output, undefined, MAX_READ_RESULT_TOKENS)
+            return
           }
+
+          // Native paged read（2026-11-29 去 shell 化）：主进程 fs 流式扫描，
+          // 一次调用带回 content + totalLines 交付真相（旧 tail|head + wc -l
+          // 双 spawn 退役）；pattern 模式（固定串跳读）回合并区间，大文件不再
+          // 一页页翻找。NUL 二进制由服务侧诚实拒绝（不再灌乱码进转录）。
+          const patternInput = typeof t.input?.pattern === 'string' && t.input.pattern.length > 0 ? t.input.pattern : undefined
+          const page = await getHost().readFilePage({
+            filePath,
+            offset,
+            limit,
+            pattern: patternInput,
+            context: t.input?.context != null ? Number(t.input.context) : undefined,
+          })
+          if (!page.ok) {
+            const msg = `Error: ${page.error || 'read failed'}`
+            t.status = 'completed'; t.exitCode = 1; t.output = msg
+            this.addToolResult(t.id, msg, true, undefined, MAX_READ_RESULT_TOKENS)
+            return
+          }
+          // 台账（read-before-write 门的主入口）：模式与旧 shell 路径一致——
+          // 部分 page 也记账（staleness 复检在 edit 时兜底）；pattern 摘要同样
+          // 记（与 offset 页同类的「看过这段字节」）。size/mtime 取自本次页读
+          // 自己的 stat（2026-12-01：不再为台账多跑一次 getFileStat）。
+          this.readFilePaths.set(filePath, { mtime: page.mtime ?? '', size: page.size ?? 0 })
+          if (patternInput) {
+            const segs = page.segments ?? []
+            const body = segs.map((s) => numberReadLines(s.lines.join('\n'), s.start)).join('\n\n')
+            const headNote = `Range: ${page.matchCount ?? 0} match${(page.matchCount ?? 0) === 1 ? '' : 'es'} in ${segs.length} region${segs.length === 1 ? '' : 's'} (fixed-string, case-insensitive)`
+            const lines: string[] = [
+              '--- File Metadata ---',
+              `  Path: ${filePath}`,
+              `  Size: ${page.size === undefined ? '?' : `${page.size} B`}${page.totalLines ? ` (${page.totalLines} lines)` : ''}`,
+              `  ${headNote}`,
+              `  Numbering: each content line is prefixed with its absolute line number ("N\\t", cat -n style) — a coordinate for referencing (e.g. "edit around line 350"), NOT part of the file. Strip the prefixes when passing text to edit old_str/new_str or write.`,
+            ]
+            if (page.truncated) lines.push(`  Note: scan stopped at the ${limit}-line delivery cap — matches beyond it are not shown; raise limit or narrow the pattern.`)
+            lines.push('--- End File Metadata ---', '', body)
+            const text = lines.join('\n')
+            t.status = 'completed'; t.exitCode = 0; t.output = body
+            this.addToolResult(t.id, text, false, undefined, MAX_READ_RESULT_TOKENS)
+            return
+          }
+          content = page.content ?? ''
+          totalLines = page.totalLines ?? 0
 
           // `content` stays RAW — formatReadOutput measures these bytes and
           // applies numbering itself; t.output carries the numbered form.
-          t.status = 'completed'; t.exitCode = result.code
-          t.output = isError ? content : numberReadLines(content, offset)
-          this.addToolResult(t.id, isError
-            ? (content || `Command failed (exit: ${result.code})`)
-            : this.formatReadOutput(filePath, fileSize, totalLines, offset, limit, content),
-            isError, undefined, MAX_READ_RESULT_TOKENS)
+          t.status = 'completed'; t.exitCode = 0
+          t.output = numberReadLines(content, offset)
+          this.addToolResult(t.id, this.formatReadOutput(filePath, page.size, totalLines, offset, limit, content), false, undefined, MAX_READ_RESULT_TOKENS)
           return
         }
 
@@ -867,31 +899,125 @@ export class ToolExecutor implements ToolExecContext {
           return
         }
 
-        // ── Other read-only tools ─────────────────────────────────────
-        // search/find 的 search_dir 缺省回 workspace、相对挂 workspace（audit
-        // 2026-10-10 #5：shell cwd 以 $HOME 兜底，省略曾等于全 home 扫描）；
-        // list_dir 的 dir_path 与 read 的 file_path 同一坐标系。审批/白名单
-        // 侧的命令重建永远见不到 read 档工具，不需要镜像这份默认值。
-        let genericInput: Record<string, unknown> = t.input || {}
-        if (t.name === 'search' || t.name === 'find') {
-          genericInput = withDefaultSearchDir(genericInput, this.opts.workspaceDir)
-        } else if (t.name === 'list_dir') {
-          genericInput = { ...genericInput, dir_path: this.resolveWorkspacePath(String(genericInput.dir_path || '')) }
-        }
-        const cmd = buildCommandFromSkillInput(t.name, genericInput, platform, this.opts.platformInfo?.ripgrepPath)
-        const cwd = String(t.input?.cwd || '')
-        const timeoutMs = t.input.timeout != null ? Number(t.input.timeout) * 1000 : undefined
-        const result = await getHost().execCommandSync(cmd, cwd || undefined, timeoutMs)
-        const output = result.output
-        t.status = 'completed'; t.exitCode = result.code; t.output = output
-        // search：空输出是「无匹配」不是错误（audit 2026-10-10 #4）——rg/grep
-        // 无匹配退出码 1 曾被标成 is_error；真实失败的退出码又被尾部 head 的 0
-        // 掩盖，只有命令侧 2>&1 并进来的 stderr 文本会说话，非空即原样放行。
+        // ── search / find（2026-11-29 去 shell 化）：固定 argv 服务直连 ──
+        // search_dir 缺省回 workspace、相对挂 workspace（audit 2026-10-10 #5
+        // 语义原样，withDefaultSearchDir 是同一助手）。审批/白名单侧的命令重
+        // 建永远见不到 read 档工具，不需要镜像这份默认值。
         if (t.name === 'search') {
-          this.addToolResult(t.id, output || 'No matches found.', false)
+          const raw = (t.input || {}) as Record<string, unknown>
+          const dir = String(withDefaultSearchDir({ search_dir: String(raw.search_dir ?? '') }, this.opts.workspaceDir).search_dir)
+          // schema 的 include/exclude 是逗号分隔 glob 串；context 0-5 钳制与
+          // 未知 output_mode 回 content 的 fail-closed 语义沿用 command-builder
+          // 的归一（2026-10-28 的「schema 承诺必须被真读」不变）。
+          const splitGlobs = (v: unknown): string[] | undefined =>
+            typeof v === 'string' && v.trim() ? v.split(',').map((s) => s.trim()).filter(Boolean) : undefined
+          const mode = raw.output_mode === 'files_with_matches' || raw.output_mode === 'count' ? (raw.output_mode as 'files_with_matches' | 'count') : 'content'
+          const ctx = mode === 'content' && Number.isFinite(Number(raw.context))
+            ? Math.min(SEARCH_CONTEXT_MAX, Math.max(0, Math.floor(Number(raw.context))))
+            : 0
+          const r = await getHost().searchWorkspace({
+            query: String(raw.query ?? ''),
+            dir,
+            regex: true, // schema 一直承诺 regex（旧 shell 路径裸喂 rg 即正则）；非法正则由服务诚实报错
+            include: splitGlobs(raw.include),
+            exclude: splitGlobs(raw.exclude),
+            context: ctx > 0 ? ctx : undefined,
+            outputMode: mode,
+            maxResults: SEARCH_RESULT_CAP,
+          })
+          t.status = 'completed'
+          if (!r.ok) {
+            const msg = `Error: ${r.error || 'search failed'}`
+            t.exitCode = 2; t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          t.exitCode = 0
+          const rows = r.lines ?? []
+          // 空输出是「无匹配」不是错误（audit 2026-10-10 #4 原样）；帽截断从
+          // 旧 head -100 的静默改为一句诚实说明。
+          const notes: string[] = []
+          if (rows.length === 0) notes.push('No matches found.')
+          if (r.truncated) notes.push(`[truncated at ${SEARCH_RESULT_CAP} lines — narrow the query or add include/exclude globs to see more]`)
+          const text = rows.length > 0 ? rows.join('\n') + (notes.length > 0 ? `\n\n${notes.join(' ')}` : '') : notes.join(' ')
+          t.output = text
+          this.addToolResult(t.id, text, false)
           return
         }
-        this.addToolResult(t.id, output || (result.code !== 0 ? `Command failed (exit: ${result.code})` : '(no output)'), result.code !== 0)
+        if (t.name === 'find') {
+          const raw = (t.input || {}) as Record<string, unknown>
+          const dir = String(withDefaultSearchDir({ search_dir: String(raw.search_dir ?? '') }, this.opts.workspaceDir).search_dir)
+          const r = await getHost().findFiles({
+            dir,
+            pattern: typeof raw.pattern === 'string' && raw.pattern.trim() ? raw.pattern : undefined,
+            maxDepth: raw.max_depth != null && Number.isFinite(Number(raw.max_depth)) ? Number(raw.max_depth) : undefined,
+            type: raw.type === 'f' || raw.type === 'd' ? (raw.type as 'f' | 'd') : undefined,
+            maxResults: SEARCH_RESULT_CAP,
+          })
+          t.status = 'completed'
+          if (!r.ok) {
+            const msg = `Error: ${r.error || 'find failed'}`
+            t.exitCode = 2; t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          t.exitCode = 0
+          const paths = r.paths ?? []
+          const text = paths.length > 0
+            ? paths.join('\n') + (r.truncated ? `\n\n[truncated at ${SEARCH_RESULT_CAP} results — narrower pattern, lower max_depth or a type filter will return the rest]` : '')
+            : 'No files matched.'
+          t.output = text
+          this.addToolResult(t.id, text, false)
+          return
+        }
+
+        // ── list_dir：原生 fs 列举（2026-12-01 去 shell 化收尾）──────────
+        // 旧 `ls -la | tail | head`（Windows 每次冷起 PowerShell）退役。语义
+        // 对齐旧臂：非递归含隐藏文件、递归恰两层且跳过隐藏名、limit 缺省
+        // 100 / offset 分页；输出给模型的是「类型+权限 大小 mtime 名字」。
+        if (t.name === 'list_dir') {
+          const raw = (t.input || {}) as Record<string, unknown>
+          const r = await getHost().listDirectory({
+            dirPath: this.resolveWorkspacePath(String(raw.dir_path ?? '')),
+            recursive: raw.recursive === true,
+            offset: raw.offset != null ? Number(raw.offset) : undefined,
+            limit: raw.limit != null ? Number(raw.limit) : undefined,
+          })
+          t.status = 'completed'
+          if (!r.ok) {
+            const msg = `Error: ${r.error || 'list_dir failed'}`
+            t.exitCode = 1; t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          t.exitCode = 0
+          let text: string
+          if (raw.recursive === true) {
+            const paths = r.paths ?? []
+            text = paths.length > 0 ? paths.join('\n') : 'No entries.'
+          } else {
+            const entries = r.entries ?? []
+            text = entries.length > 0
+              ? entries.map((e) =>
+                `${e.mode} ${String(e.size).padStart(10)} ${e.mtime ? e.mtime.slice(0, 16).replace('T', ' ') : '????-??-?? ??:??'} ${e.name}`,
+              ).join('\n')
+              : 'No entries.'
+          }
+          // 帽截断从旧臂的「条数等于 limit 自己猜」改为一句诚实说明（与
+          // search/find 同形）。
+          if (r.truncated) text += '\n\n[truncated at the requested limit — raise limit or offset to see more]'
+          t.output = text
+          this.addToolResult(t.id, text, false)
+          return
+        }
+
+        // ── 未知只读工具：诚实失败（不再拼 shell 串）──────────────────
+        // 旧 fallthrough 会把任意工具名交给命令构建器（default 臂 exit 1）。
+        // 现在 read-tier 的每个成员都有自己的原生分支；走到这里说明接线错误，
+        // 直接说清楚，不 spawn 任何进程。
+        const unknown = `Error: read-tier tool "${t.name}" has no executor branch — this is a wiring bug, not a command`
+        t.status = 'completed'; t.exitCode = 1; t.output = unknown
+        this.addToolResult(t.id, unknown, true)
       } catch (err) {
         t.status = 'completed'; t.exitCode = -1
         const m = `Error: ${err instanceof Error ? err.message : 'exec failed'}`
@@ -1203,7 +1329,11 @@ export class ToolExecutor implements ToolExecContext {
               await this.refreshReadSignature(fp)
               this.fileChanges.note(fp, 'modified')
             }
-            let resultText = result.success ? `Replaced ${result.replacements} occurrence(s) in ${fp}` : `Error: ${result.error || 'Edit failed'}`
+            // 落点回执（2026-11-29）：成功侧不再盲——首个替换点的落点行 + 5 行
+            // 新正文随回执走，模型不重读就确认「改在了对的位置」。
+            let resultText = result.success
+              ? `Replaced ${result.replacements} occurrence(s) in ${fp}${formatEditContextAfter(result.contextAfter)}`
+              : `Error: ${result.error || 'Edit failed'}`
             if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
             t.output = result.success ? `Replaced ${result.replacements} occurrence(s) in ${fp}` : resultText
             this.addToolResult(t.id, resultText, !result.success)

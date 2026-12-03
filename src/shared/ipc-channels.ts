@@ -219,6 +219,15 @@ export const IPC_CHANNELS = {
   // 工作区内容搜索（PLAN-project-ide 刀二）：只读，随包 rg 流式收集到帽即杀。
   // 与 readFile 同类免确认——读在沙盒语义里本就到处可读。
   UTIL_SEARCH_WORKSPACE: 'util:search-workspace',
+  // 分页文本读 + 文件名搜索（2026-11-29 agent read/find 去 shell 化）：只读，
+  // 与 readFile 同类免确认。read 页读一次流式扫描顶掉 tail|head + wc -l 两次
+  // spawn；find 是纯 Node walk（旧 shell find -iname + extra_args 退役）。
+  UTIL_READ_FILE_PAGE: 'util:read-file-page',
+  UTIL_FIND_FILES: 'util:find-files',
+  // 原生目录列举（2026-12-01 agent list_dir 去 shell 化）：只读，与 readFile
+  // 同类免确认。与 UTIL_LIST_DIR 不同——那条是工作台文件树的单层 name/path
+  // 条目，这条带 mode/size/mtime 与 offset/limit/recursive（旧 ls -la 臂）。
+  UTIL_LIST_DIRECTORY: 'util:list-directory',
   // Element-edit preview nonce (M10): the per-mount secret travels through a
   // main-process registry, never the frame URL (the edited page can read
   // location.search).

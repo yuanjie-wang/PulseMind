@@ -49,9 +49,11 @@ Produce a REAL deliverable file (docx / xlsx / csv / pptx / pdf) the user can ta
 - Document formats (PDF, DOCX, XLSX, …) are auto-converted to markdown — the header's \`Note:\` names the full conversion file (a plain .md file: readable AND searchable)
 - Find the right file with \`search\`/\`find\` before reading blindly
 - **No image extractor here**: a .png/.jpg/.webp/.bmp/.tif cannot be opened as content — this tool refuses it and points to \`ocr\`. The refusal is about extraction, not vision: images the user attached to the conversation are already visible to you. Use \`ocr { file_path }\` when you need the text of an image file on disk.
+- **Binary files** (NUL bytes) are refused with an honest error too — use \`binary: true\` for a hex dump.
 
 ### Large files — locate first, read second
 Never page through a big file 200 lines at a time hoping to stumble on the answer. Derive the range from the TASK first, then read only that range:
+- **In-file jump**: \`pattern\` finds every line containing a fixed string (case-insensitive) and returns the matched regions ± \`context\` lines with absolute line numbers — "where does this file handle X" is one call, not a paging loop. Regex belongs to \`search\`; \`offset\` is ignored in pattern mode.
 - **Word / PDF / EPUB**: the conversion preserves headings as \`#\` lines. \`search\` the Note path for \`^## \`\` or a keyword to get line numbers, then \`read\` with \`offset\` around them. For .docx you can also ask \`office_read { outline: true }\` for the heading outline with paragraph indexes directly.
 - **Excel**: don't scan rows. \`office_read\` without \`sheet\` lists sheets + sizes first; \`office_search\` finds the rows matching your condition (cell addresses); \`office_read { sheet, offset }\` reads only that neighborhood.
 - **Long text / code**: \`search\` the keyword first, then \`read\` the hit's neighborhood.
@@ -132,14 +134,14 @@ Regex supported. Find the relevant files here before reading or editing them.
 - Narrow with \`include\`/\`exclude\` globs (\`*.ts\`, exclude \`node_modules\`)
 - \`output_mode\`: \`content\` (default) prints \`path:line:text\`; \`files_with_matches\` prints only the matching files' paths — the cheapest way to learn WHICH files to read; \`count\` prints \`path:N\` per file — size a pattern before reading
 - \`context\` (0–5) adds that many lines before and after each hit, printed as \`path-line-text\` with \`--\` between groups; content mode only
-- Output truncates at 100 LINES, and context lines count toward it (context 5 ≈ 16 hits) — tighten the pattern or drop context instead of paging
+- Output truncates at 100 LINES (context lines count toward it — context 5 ≈ 16 hits); a truncated result says so explicitly — tighten the pattern or drop context instead of paging. An invalid regex is reported as an error, not as "no matches" — simplify the pattern and retry.
 `,
 
   find: `## find
 
 ### Guidelines
-- Automatically excludes node_modules, .git and hidden directories
-- OR patterns go in \`extra_args\` (\`-o -iname "*.tsx" -o -iname "*.css"\`)
+- Automatically excludes node_modules, .git and the .pulsemind scratch namespace; hidden FILES are included
+- OR patterns are several \`find\` calls (or one \`search\` with a glob alternation) — there is no raw-args escape hatch
 - Prefer this over \`exec find\` — safer and faster
 `,
 

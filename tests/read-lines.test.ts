@@ -44,11 +44,13 @@ let lastResult: { content: string; isError: boolean } | null = null
 function makeExecutor(): InstanceType<typeof ToolExecutor> {
   setHost({
     getFileStat: async () => ({ size: FILE.length, isDirectory: false }),
-    // wc -l returns the line count; cat/sed return the content.
-    execCommandSync: async (cmd: string) => {
-      if (/wc -l/.test(cmd)) return { code: 0, output: `${FILE_LINES.length} ${WS}/a.ts` }
-      return { code: 0, output: FILE }
-    },
+    // 2026-11-29 去 shell 化：svcReadFilePage 一次带回页内容 + 交付行数真相
+    // （旧 tail|head + wc -l 双 spawn 桩退役）。stub 交付整文件，与旧行为同形。
+    readFilePage: async (input: { offset?: number; limit?: number }) => ({
+      ok: true,
+      content: FILE_LINES.slice((input.offset ?? 1) - 1, (input.offset ?? 1) - 1 + (input.limit ?? 500)).join('\n'),
+      totalLines: FILE_LINES.length,
+    }),
   } as never)
   const ex = new ToolExecutor(
     { workspaceDir: WS, platformInfo: { platform: 'darwin' } } as never,
@@ -89,7 +91,7 @@ describe('read branch line numbering', () => {
   it('error reads stay number-free', async () => {
     setHost({
       getFileStat: async () => null,
-      execCommandSync: async () => ({ code: 1, output: '' }),
+      readFilePage: async () => ({ ok: false, error: 'read failed' }),
     } as never)
     const ex = new ToolExecutor(
       { workspaceDir: WS, platformInfo: { platform: 'darwin' } } as never,
@@ -132,8 +134,9 @@ describe('read lines wiring', () => {
     // 两路都不得先编号再交给头部。头部一旦测量编号后的字符串，末尾换行就变成
     // 幽灵行（600 行交付却报 601，2026-10-29）——这条负控就是那个回归路径。
     expect(src).not.toContain('content = numberReadLines')
-    // 界面预览仍拿编号形态（shell 路与 markitdown 路各一处）。
-    expect(src).toContain('t.output = isError ? content : numberReadLines(content, offset)')
-    expect(src).toContain('t.output = numberReadLines(content, offset)')
+    // 界面预览拿编号形态（markitdown 路与原生 window 路各一处；pattern 路在
+    // formatPatternReadOutput 之前已按区间 numberReadLines——它没有「头部量
+    // 交付行」的问题，区间起始行就是坐标）。
+    expect((src.match(/t\.output = numberReadLines\(content, offset\)/g) || []).length).toBeGreaterThanOrEqual(2)
   })
 })

@@ -126,7 +126,10 @@ const touch = (p: string): void => disk.set(p, sig())
 
 setHost({
   getFileStat: async (p: string) => disk.get(p) ?? null,
-  execCommandSync: async () => ({ code: 0, output: 'line1\nline2' }),
+  readFilePage: async (i: { filePath: string }) => {
+    const s = disk.get(i.filePath)
+    return { ok: true, content: 'line1\nline2', totalLines: 2, size: s?.size, mtime: s?.mtime }
+  },
   patchFile: async () => { throw new Error('single-file patchFile must not run in multi-file tests') },
   editFile: async (i: { filePath: string }) => { singleEditCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   patchFiles: async (i: { entries: Array<{ filePath: string; diff: string; isNew?: boolean }> }) => {

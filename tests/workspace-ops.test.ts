@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs'
 const homeDir = mkdtempSync(join(tmpdir(), 'pulsemind-ws-ops-'))
 process.env.HOME = homeDir
 
-const { svcCreateDirectory, svcRenamePath, svcSearchWorkspace } = await import('../src/main/services/file-ops')
+const { svcCreateDirectory, svcRenamePath, svcSearchWorkspace, svcReadFilePage, svcFindFiles, svcListDirectory, svcEditFile } = await import('../src/main/services/file-ops')
 const { parseSearchLine } = await import('../src/shared/workspace-search')
 const { walkTreeSearch, MAX_MATCHES, MAX_WALKED_DIRS } = await import('../src/shared/workspace-tree-search')
 
@@ -164,6 +164,501 @@ describe('svcSearchWorkspace', () => {
     const res = await svcSearchWorkspace({ query: 'x', dir: join(ws, 'no-such-dir'), rgPath: rgBin })
     expect(res.ok).toBe(false)
     expect(res.error).toContain('不存在')
+  })
+})
+
+// ── 2026-11-29 去 shell 化：svcReadFilePage / svcFindFiles / svcEditFile
+
+describe('svcReadFilePage（read 去 shell 化）', () => {
+  it('window 模式：offset/limit 切页 + 交付行数真相', async () => {
+    const p = join(ws, 'page.txt')
+    writeFileSync(p, Array.from({ length: 30 }, (_, i) => `L${i + 1}`).join('\n') + '\n')
+    const res = await svcReadFilePage({ filePath: p, offset: 3, limit: 5 })
+    expect(res.ok).toBe(true)
+    expect(res.content).toBe('L3\nL4\nL5\nL6\nL7')
+    expect(res.totalLines).toBe(30)
+    expect(res.size).toBeGreaterThan(0)
+    rmSync(p)
+  })
+
+  it('无尾换行：最后一行算一行（wc -l 会少 1）', async () => {
+    const p = join(ws, 'notail.txt')
+    writeFileSync(p, 'a\nb\nc')
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.content).toBe('a\nb\nc')
+    expect(res.totalLines).toBe(3)
+    rmSync(p)
+  })
+
+  it('一个尾换行是终止符不是幽灵空行', async () => {
+    const p = join(ws, 'tailnl.txt')
+    writeFileSync(p, 'a\n')
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.content).toBe('a')
+    expect(res.totalLines).toBe(1)
+    rmSync(p)
+  })
+
+  it('CRLF：\r 留在交付行内（与旧 tail|head 字节一致），行按 \\n 切', async () => {
+    const p = join(ws, 'crlf.txt')
+    writeFileSync(p, 'a\r\nb\r\nc\r\n')
+    const res = await svcReadFilePage({ filePath: p, offset: 2, limit: 1 })
+    expect(res.content).toBe('b\r')
+    expect(res.totalLines).toBe(3)
+    rmSync(p)
+  })
+
+  it('offset 越过 EOF：空 content、诚实 totalLines、不凭空造行', async () => {
+    const res = await svcReadFilePage({ filePath: join(ws, 'app.ts'), offset: 500 })
+    expect(res.ok).toBe(true)
+    expect(res.content).toBe('')
+    expect(res.totalLines).toBe(2)
+  })
+
+  it('NUL 字节 → 诚实拒绝二进制并指路 binary:true / ocr', async () => {
+    const p = join(ws, 'bin.dat')
+    writeFileSync(p, Buffer.from('ok\x00binary'))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain('binary')
+    expect(res.error).toContain('binary:true')
+    rmSync(p)
+  })
+
+  // ── UTF-16 误伤修复（2026-11-30）：UTF-16 每个 ASCII 字符带一个 NUL 字节，
+  //    旧的「见 NUL 即判二进制」会把记事本存的「Unicode」文本 100% 拒绝。
+  //    判据是 BOM（确定性、不猜），无 BOM 的 UTF-16 与真二进制无法区分，仍拒绝。
+
+  it('UTF-16LE 带 BOM（记事本「Unicode」）：按 BOM 解码正读，不再判二进制', async () => {
+    const p = join(ws, 'u16le.txt')
+    writeFileSync(p, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('第一行\n第二行\n', 'utf16le')]))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(true)
+    expect(res.content).toBe('第一行\n第二行')
+    expect(res.totalLines).toBe(2)
+    rmSync(p)
+  })
+
+  it('UTF-16BE 带 BOM：同样正读', async () => {
+    const p = join(ws, 'u16be.txt')
+    const le = Buffer.from('alpha\nbeta\n', 'utf16le')
+    const be = Buffer.alloc(le.length)
+    for (let i = 0; i < le.length; i += 2) {
+      be[i] = le[i + 1]
+      be[i + 1] = le[i]
+    }
+    writeFileSync(p, Buffer.concat([Buffer.from([0xfe, 0xff]), be]))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(true)
+    expect(res.content).toBe('alpha\nbeta')
+    expect(res.totalLines).toBe(2)
+    rmSync(p)
+  })
+
+  it('UTF-16 的 CRLF：\\r 同样留在交付行内（与 UTF-8 分支同一口径）', async () => {
+    const p = join(ws, 'u16crlf.txt')
+    writeFileSync(p, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('a\r\nb\r\n', 'utf16le')]))
+    const res = await svcReadFilePage({ filePath: p, offset: 2, limit: 1 })
+    expect(res.content).toBe('b\r')
+    expect(res.totalLines).toBe(2)
+    rmSync(p)
+  })
+
+  it('UTF-16LE + pattern 跳读：解码后按行匹配，绝对行号正确', async () => {
+    const p = join(ws, 'u16pat.txt')
+    writeFileSync(p, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('top\nHIT here\n tail\n', 'utf16le')]))
+    const res = await svcReadFilePage({ filePath: p, pattern: 'hit' })
+    expect(res.ok).toBe(true)
+    expect(res.matchCount).toBe(1)
+    expect(res.segments).toEqual([{ start: 2, lines: ['HIT here'] }])
+    rmSync(p)
+  })
+
+  it('UTF-32 BOM：不猜编码，诚实拒绝并指路转码（LE BOM 是 UTF-16LE 的超集）', async () => {
+    const p = join(ws, 'u32.txt')
+    writeFileSync(p, Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain('UTF-32LE')
+    expect(res.error).toContain('iconv')
+    rmSync(p)
+  })
+
+  it('无 BOM 的 UTF-16：不猜（仍是二进制拒绝），文案指路 iconv', async () => {
+    const p = join(ws, 'u16nobom.txt')
+    writeFileSync(p, Buffer.from('hello\nworld\n', 'utf16le'))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(false)
+    expect(res.error).toContain('binary')
+    expect(res.error).toContain('iconv')
+    rmSync(p)
+  })
+
+  it('UTF-8 BOM 回归：TextDecoder 自己剥（BOM 判读不返回 utf-8，行为不变）', async () => {
+    const p = join(ws, 'u8bom.txt')
+    writeFileSync(p, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('abc\n')]))
+    const res = await svcReadFilePage({ filePath: p })
+    expect(res.ok).toBe(true)
+    expect(res.content).toBe('abc')
+    expect(res.totalLines).toBe(1)
+    rmSync(p)
+  })
+
+  it('pattern 模式：固定串大小写不敏感，命中 ±context 合并成区间', async () => {
+    const p = join(ws, 'find.txt')
+    writeFileSync(p, ['top', 'Hit one here', 'after1', 'after2', 'mid', 'second HIT', 'tail1', 'tail2', 'tail3'].join('\n') + '\n')
+    const res = await svcReadFilePage({ filePath: p, pattern: 'hit', context: 1 })
+    expect(res.ok).toBe(true)
+    expect(res.matchCount).toBe(2)
+    // 命中在 2 与 6（相隔 3 行）：两个区间 [1..3] 与 [5..7]
+    expect(res.segments).toEqual([
+      { start: 1, lines: ['top', 'Hit one here', 'after1'] },
+      { start: 5, lines: ['mid', 'second HIT', 'tail1'] },
+    ])
+    expect(res.totalLines).toBe(9)
+    expect(res.truncated).toBe(false)
+    rmSync(p)
+  })
+
+  it('pattern 模式：相邻命中合并为一个区间', async () => {
+    const p = join(ws, 'adj.txt')
+    writeFileSync(p, 'top\nhit A\nHIT B\nafter\nbottom\n')
+    const res = await svcReadFilePage({ filePath: p, pattern: 'hit', context: 1 })
+    expect(res.matchCount).toBe(2)
+    expect(res.segments).toEqual([{ start: 1, lines: ['top', 'hit A', 'HIT B', 'after'] }])
+    rmSync(p)
+  })
+
+  it('pattern 模式：空白 pattern 拒绝；交付帽到点截断并如实标记', async () => {
+    expect((await svcReadFilePage({ filePath: join(ws, 'app.ts'), pattern: '  ' })).ok).toBe(false)
+
+    const p = join(ws, 'many.txt')
+    writeFileSync(p, Array.from({ length: 50 }, (_, i) => `hit ${i + 1}`).join('\n') + '\n')
+    const res = await svcReadFilePage({ filePath: p, pattern: 'hit', limit: 10 })
+    expect(res.ok).toBe(true)
+    expect(res.truncated).toBe(true)
+    expect(res.totalLines).toBeUndefined()
+    const delivered = (res.segments ?? []).reduce((n, s) => n + s.lines.length, 0)
+    expect(delivered).toBeLessThanOrEqual(10)
+    expect(res.matchCount).toBeLessThanOrEqual(10)
+    rmSync(p)
+  })
+
+  it('缺失文件是诚实错误', async () => {
+    const res = await svcReadFilePage({ filePath: join(ws, 'ghost.txt') })
+    expect(res.ok).toBe(false)
+    expect(res.error).toBeTruthy()
+  })
+
+  it('deny-roots 照挡（~/.ssh）；目录不是常规文件；超长 pattern 拒绝', async () => {
+    const denied = await svcReadFilePage({ filePath: '~/.ssh/id_rsa' })
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toBeTruthy()
+
+    const notFile = await svcReadFilePage({ filePath: ws })
+    expect(notFile.ok).toBe(false)
+    expect(notFile.error).toContain('not a regular file')
+
+    const tooLong = await svcReadFilePage({ filePath: join(ws, 'app.ts'), pattern: 'x'.repeat(501) })
+    expect(tooLong.ok).toBe(false)
+    expect(tooLong.error).toContain('pattern too long')
+  })
+
+  it('相邻窗口的观望行认领：命中 2 与 5（ctx 1）合成一个区间 [1..6]', async () => {
+    const p = join(ws, 'claim.txt')
+    writeFileSync(p, 'top\nHIT-A\ngap1\ngap2\nHIT-B\nafter\n')
+    const res = await svcReadFilePage({ filePath: p, pattern: 'HIT', context: 1 })
+    expect(res.matchCount).toBe(2)
+    expect(res.segments).toEqual([{ start: 1, lines: ['top', 'HIT-A', 'gap1', 'gap2', 'HIT-B', 'after'] }])
+    rmSync(p)
+  })
+
+  it('pattern 模式命中无尾换行的最后一行（EOF 残尾路径）', async () => {
+    const p = join(ws, 'no tail hit.txt'.replace(' ', '-'))
+    writeFileSync(p, 'x\ny\nHIT')
+    const res = await svcReadFilePage({ filePath: p, pattern: 'HIT' })
+    expect(res.ok).toBe(true)
+    expect(res.matchCount).toBe(1)
+    expect(res.segments).toEqual([{ start: 3, lines: ['HIT'] }])
+    expect(res.totalLines).toBe(3)
+    rmSync(p)
+  })
+})
+
+describe('svcFindFiles（find 去 shell 化）', () => {
+  let fws: string
+  beforeAll(() => {
+    fws = join(ws, 'ftree')
+    mkdirSync(join(fws, 'src', 'deep'), { recursive: true })
+    mkdirSync(join(fws, 'node_modules', 'left-pad'), { recursive: true })
+    mkdirSync(join(fws, '.git'), { recursive: true })
+    mkdirSync(join(fws, '.pulsemind', 'tmp'), { recursive: true })
+    writeFileSync(join(fws, 'a.ts'), 'x')
+    writeFileSync(join(fws, 'b.TS'), 'x')
+    writeFileSync(join(fws, 'notes.md'), 'x')
+    writeFileSync(join(fws, '.hidden'), 'x')
+    writeFileSync(join(fws, 'src', 'util.ts'), 'x')
+    writeFileSync(join(fws, 'src', 'deep', 'x.test.ts'), 'x')
+    writeFileSync(join(fws, 'node_modules', 'left-pad', 'index.js'), 'x')
+    writeFileSync(join(fws, '.git', 'config'), 'x')
+    writeFileSync(join(fws, '.pulsemind', 'tmp', 'junk.ts'), 'x')
+  })
+
+  it('pattern 是大小写不敏感的 basename glob', async () => {
+    const res = await svcFindFiles({ dir: fws, pattern: '*.ts' })
+    expect(res.ok).toBe(true)
+    const names = (res.paths ?? []).map((p) => p.split('/').pop())
+    expect(names).toContain('a.ts')
+    expect(names).toContain('b.TS')
+    expect(names).toContain('util.ts')
+    expect(names).toContain('x.test.ts')
+    expect(names).not.toContain('notes.md')
+    expect(res.truncated).toBe(false)
+  })
+
+  it('排除 node_modules/.git/.pulsemind 的树内内容；隐藏文件保留（旧 find 语义）', async () => {
+    const res = await svcFindFiles({ dir: fws })
+    const all = res.paths ?? []
+    // 旧 find 的 `-not -path '*/node_modules/*'` 同款语义：树内不可见，目录根
+    // 自身仍可被列出（tree 面板「跳过目录自身命中仍显示」的同一先例）
+    expect(all.some((p) => /node_modules[/\\]/.test(p))).toBe(false)
+    expect(all.some((p) => /\.git[/\\]/.test(p))).toBe(false)
+    expect(all.some((p) => /\.pulsemind[/\\]/.test(p))).toBe(false)
+    expect(all.some((p) => p.endsWith('.hidden'))).toBe(true)
+    // 路径在 guard 解析后的根下（guard.resolved 是拼写级解析，非 realpath）
+    expect(all.every((p) => p.startsWith(ws))).toBe(true)
+  })
+
+  it('max_depth=1 只列直接子项；type=d 只列目录', async () => {
+    const shallow = await svcFindFiles({ dir: fws, pattern: '*.ts', maxDepth: 1 })
+    const shallowNames = (shallow.paths ?? []).map((p) => p.split('/').pop())
+    expect(shallowNames).toEqual(['a.ts', 'b.TS'])
+
+    const dirs = await svcFindFiles({ dir: fws, type: 'd' })
+    const dirNames = (dirs.paths ?? []).map((p) => p.split('/').pop())
+    expect(dirNames).toContain('src')
+    expect(dirNames).toContain('deep')
+    expect(dirNames).not.toContain('util.ts')
+  })
+
+  it('帽 + truncated 如实标记', async () => {
+    const res = await svcFindFiles({ dir: fws, maxResults: 3 })
+    expect(res.ok).toBe(true)
+    expect(res.paths).toHaveLength(3)
+    expect(res.truncated).toBe(true)
+  })
+
+  it('缺失目录是诚实错误', async () => {
+    const res = await svcFindFiles({ dir: join(ws, 'no-such-dir') })
+    expect(res.ok).toBe(false)
+    expect(res.error).toBeTruthy()
+  })
+
+  it('deny-roots 照挡（~/.ssh）；dir 缺席按空串走错误路', async () => {
+    const denied = await svcFindFiles({ dir: '~/.ssh' })
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toBeTruthy()
+
+    const missing = await svcFindFiles({} as { dir: string })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toBeTruthy()
+  })
+
+  it('不可读子树静默跳过，不拖垮整趟 walk', async () => {
+    const { chmodSync } = await import('node:fs')
+    const pws = join(ws, 'perm-tree')
+    mkdirSync(join(pws, 'ghost'), { recursive: true })
+    writeFileSync(join(pws, 'visible.md'), 'x')
+    writeFileSync(join(pws, 'ghost', 'buried.md'), 'x')
+    chmodSync(join(pws, 'ghost'), 0o000)
+    try {
+      const res = await svcFindFiles({ dir: pws })
+      expect(res.ok).toBe(true)
+      const names = (res.paths ?? []).map((p) => p.split('/').pop())
+      expect(names).toContain('visible.md')
+      expect(names).not.toContain('buried.md')
+    } finally {
+      chmodSync(join(pws, 'ghost'), 0o755)
+      rmSync(pws, { recursive: true, force: true })
+    }
+  })
+
+  it('帽在深层目录截断时，剩余回卷不再产出（truncated 如实）', async () => {
+    const cws = join(ws, 'cap-tree')
+    mkdirSync(join(cws, 'sub'), { recursive: true })
+    for (let i = 0; i < 5; i++) writeFileSync(join(cws, 'sub', `f${i}.md`), 'x')
+    writeFileSync(join(cws, 'root.md'), 'x')
+    const res = await svcFindFiles({ dir: cws, maxResults: 2 })
+    expect(res.ok).toBe(true)
+    expect(res.paths).toHaveLength(2)
+    expect(res.truncated).toBe(true)
+    rmSync(cws, { recursive: true, force: true })
+  })
+})
+
+describe('svcListDirectory（list_dir 去 shell 化，2026-12-01）', () => {
+  let lws: string
+  beforeAll(() => {
+    lws = mkdtempSync(join(tmpdir(), 'pulsemind-listdir-'))
+    writeFileSync(join(lws, 'b.md'), 'bb')
+    writeFileSync(join(lws, 'a.ts'), 'aa')
+    writeFileSync(join(lws, '.hidden'), 'h')
+    mkdirSync(join(lws, 'src'))
+    writeFileSync(join(lws, 'src', 'util.ts'), 'export const g = 3\n')
+    mkdirSync(join(lws, 'src', 'deep'))
+    writeFileSync(join(lws, 'src', 'deep', 'leaf.ts'), 'x')
+    mkdirSync(join(lws, 'src', 'deep', 'deeper'))
+    writeFileSync(join(lws, 'src', 'deep', 'deeper', 'too-far.ts'), 'x')
+  })
+
+  it('非递归：按名排序、含隐藏文件、带 mode/size/mtime 元数据', async () => {
+    const res = await svcListDirectory({ dirPath: lws })
+    expect(res.ok).toBe(true)
+    const names = (res.entries ?? []).map((e) => e.name)
+    // locale 排序：'.hidden' 按字母序落在 a.ts 前（ls -la 同款一律按名排）
+    expect(names).toContain('a.ts')
+    expect(names).toContain('b.md')
+    expect(names).toContain('.hidden')
+    expect(names).toContain('src')
+    const file = (res.entries ?? []).find((e) => e.name === 'b.md')!
+    expect(file.isDir).toBe(false)
+    expect(file.size).toBe(2)
+    expect(file.mode).toMatch(/^-[rwx-]{9}$/)
+    expect(file.mtime).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    const dir = (res.entries ?? []).find((e) => e.name === 'src')!
+    expect(dir.isDir).toBe(true)
+    expect(dir.mode).toMatch(/^d[rwx-]{9}$/)
+    expect(res.truncated).toBe(false)
+  })
+
+  it('recursive：恰两层、跳过隐藏名、根自身不列出', async () => {
+    const res = await svcListDirectory({ dirPath: lws, recursive: true })
+    expect(res.ok).toBe(true)
+    const paths = res.paths ?? []
+    // 第二层（子目录里的内容）在
+    expect(paths).toContain(join(lws, 'src', 'util.ts'))
+    expect(paths).toContain(join(lws, 'src', 'deep'))
+    // 第三层起不出现（旧 find -maxdepth 2 同款）
+    expect(paths).not.toContain(join(lws, 'src', 'deep', 'leaf.ts'))
+    expect(paths).not.toContain(join(lws, 'src', 'deep', 'deeper', 'too-far.ts'))
+    // 隐藏名每一层都跳过
+    expect(paths.some((p) => p.endsWith('.hidden'))).toBe(false)
+    // 根自身不在列表里
+    expect(paths).not.toContain(lws)
+  })
+
+  it('offset/limit 分页与 truncated 如实', async () => {
+    const all = await svcListDirectory({ dirPath: lws })
+    const total = (all.entries ?? []).length
+    expect(total).toBeGreaterThan(2)
+
+    const first = await svcListDirectory({ dirPath: lws, limit: 2 })
+    expect(first.entries).toHaveLength(2)
+    expect(first.truncated).toBe(true)
+
+    const second = await svcListDirectory({ dirPath: lws, offset: 2, limit: 2 })
+    expect(second.entries?.map((e) => e.name)).toEqual((all.entries ?? []).slice(2, 4).map((e) => e.name))
+
+    const tail = await svcListDirectory({ dirPath: lws, offset: total - 1, limit: 2 })
+    expect(tail.entries).toHaveLength(1)
+    expect(tail.truncated).toBe(false)
+  })
+
+  it('空目录 → 空窗口；不存在/非目录/空路径 → 诚实失败', async () => {
+    const emptyDir = join(lws, 'empty')
+    mkdirSync(emptyDir)
+    const empty = await svcListDirectory({ dirPath: emptyDir })
+    expect(empty).toMatchObject({ ok: true, entries: [] })
+
+    const missing = await svcListDirectory({ dirPath: join(lws, 'nope') })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toContain('不是目录或不存在')
+
+    const notDir = await svcListDirectory({ dirPath: join(lws, 'b.md') })
+    expect(notDir.ok).toBe(false)
+
+    const noPath = await svcListDirectory({ dirPath: '' })
+    expect(noPath.ok).toBe(false)
+    expect(noPath.error).toContain('dir_path is required')
+  })
+})
+
+describe('svcEditFile contextAfter（edit 落点回执）', () => {
+  it('首个替换点行号 + 5 行新正文', async () => {
+    const p = join(ws, 'ctx.txt')
+    writeFileSync(p, 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n')
+    const res = await svcEditFile({ filePath: p, oldStr: 'l3', newStr: 'L3-new\nL3b', multi: false })
+    expect(res.success).toBe(true)
+    expect(res.contextAfter?.startLine).toBe(3)
+    // ≤5 行窗口（含替换首行）：新正文的 3..7 行
+    expect(res.contextAfter?.text).toBe('L3-new\nL3b\nl4\nl5\nl6')
+    rmSync(p)
+  })
+
+  it('CRLF 文件：context 取 LF 归一形态，落盘仍是 CRLF', async () => {
+    const p = join(ws, 'ctx-crlf.txt')
+    writeFileSync(p, 'a\r\nb\r\nc\r\n')
+    const res = await svcEditFile({ filePath: p, oldStr: 'b', newStr: 'B\nB2', multi: false })
+    expect(res.success).toBe(true)
+    expect(res.contextAfter?.startLine).toBe(2)
+    expect(res.contextAfter?.text).toBe('B\nB2\nc')
+    expect(readFileSync(p, 'utf-8')).toBe('a\r\nB\r\nB2\r\nc\r\n')
+    rmSync(p)
+  })
+
+  it('multi：context 锚在首个落点', async () => {
+    const p = join(ws, 'ctx-multi.txt')
+    writeFileSync(p, 'x\nx\nx\n')
+    const res = await svcEditFile({ filePath: p, oldStr: 'x', newStr: 'y', multi: true })
+    expect(res.success).toBe(true)
+    expect(res.replacements).toBe(3)
+    expect(res.contextAfter?.startLine).toBe(1)
+    expect(res.contextAfter?.text.split('\n')[0]).toBe('y')
+    rmSync(p)
+  })
+})
+
+describe('svcSearchWorkspace 扩展参数（agent search 真读通道）', () => {
+  it('regex 模式：正则语义生效（-F 不再强制）', async () => {
+    writeFileSync(join(ws, 're.txt'), 'foo123bar\nfooXbar\n')
+    const res = await svcSearchWorkspace({ query: 'foo\\d+', dir: ws, regex: true, rgPath: rgBin })
+    const rows = res.lines ?? []
+    expect(rows.some((l) => l.includes('foo123bar'))).toBe(true)
+    expect(rows.some((l) => l.includes('fooXbar'))).toBe(false)
+    rmSync(join(ws, 're.txt'))
+  })
+
+  it('非法 regex：ok:false 诚实报错（不再伪装成空结果）', async () => {
+    const res = await svcSearchWorkspace({ query: 'foo(', dir: ws, regex: true, rgPath: rgBin })
+    expect(res.ok).toBe(false)
+    expect(res.error).toBeTruthy()
+  })
+
+  it('include/exclude glob：逐个 -g 进 argv', async () => {
+    const res = await svcSearchWorkspace({ query: 'gamma', dir: ws, regex: false, include: ['*.ts'], exclude: ['*.spec.ts'], rgPath: rgBin })
+    expect(res.ok).toBe(true)
+    expect((res.lines ?? []).some((l) => l.includes('util.ts'))).toBe(true)
+  })
+
+  it('context 行以 path-line-text 形态打印（--no-heading 的 -C 语义）', async () => {
+    writeFileSync(join(ws, 'ctxs.txt'), 'before\nthe needle here\nafter\n')
+    const res = await svcSearchWorkspace({ query: 'needle', dir: ws, context: 1, rgPath: rgBin })
+    const rows = res.lines ?? []
+    expect(rows.some((l) => /ctxs\.txt-\d+-before/.test(l))).toBe(true)
+    expect(rows.some((l) => /ctxs\.txt:\d+:the needle here/.test(l))).toBe(true)
+    expect(rows.some((l) => /ctxs\.txt-\d+-after/.test(l))).toBe(true)
+    rmSync(join(ws, 'ctxs.txt'))
+  })
+
+  it('files_with_matches / count 模式', async () => {
+    const files = await svcSearchWorkspace({ query: 'gamma', dir: ws, outputMode: 'files_with_matches', rgPath: rgBin })
+    expect(files.ok).toBe(true)
+    expect((files.lines ?? []).every((l) => !/:\d+:/.test(l))).toBe(true)
+    expect((files.lines ?? []).some((l) => l.includes('util.ts'))).toBe(true)
+
+    const counts = await svcSearchWorkspace({ query: 'gamma', dir: ws, outputMode: 'count', rgPath: rgBin })
+    expect(counts.ok).toBe(true)
+    expect((counts.lines ?? []).some((l) => /util\.ts:1$/.test(l))).toBe(true)
   })
 })
 
@@ -326,10 +821,67 @@ describe('wiring: channels → handler → preload → bridge', () => {
   it('the search service is rg-based, fixed-string, capped and kills at the cap', () => {
     const svc = read('src/main/services/file-ops.ts')
     expect(svc).toContain('getBundledRipgrepPath()')
-    expect(svc).toMatch(/'--no-heading',\s*'-F'/)
+    // -F 仍是缺省（regex: true 才放开）——UI 搜索框的固定串语义不变
+    expect(svc).toMatch(/'--no-heading',\s*\n\s*\.\.\.\(input\.regex \? \[\] : \['-F'\]\)/)
     expect(svc).toContain("'-g',")
     expect(svc).toContain("'!.pulsemind/**'")
     expect(svc).toContain("child.kill('SIGKILL')")
+  })
+
+  it('去 shell 化三链路（2026-11-29）：channel→handler→preload→bridge→HOST_METHOD_KEYS→mainHost', () => {
+    const keys = read('src/renderer/src/agent/host/types.ts')
+    const mainHost = read('src/main/agent/main-host.ts')
+
+    for (const name of ['UTIL_READ_FILE_PAGE', 'UTIL_FIND_FILES', 'UTIL_LIST_DIRECTORY']) {
+      expect(channels).toContain(`${name}:`)
+    }
+    expect(handler).toContain('ipcMain.handle(IPC_CHANNELS.UTIL_READ_FILE_PAGE')
+    expect(handler).toContain('ipcMain.handle(IPC_CHANNELS.UTIL_FIND_FILES')
+    expect(handler).toContain('ipcMain.handle(IPC_CHANNELS.UTIL_LIST_DIRECTORY')
+    expect(preload).toContain('readFilePage: (input: {')
+    expect(preload).toContain('findFiles: (input: {')
+    expect(preload).toContain('listDirectory: (input: {')
+    expect(bridge).toContain('readFilePage: (input: {')
+    expect(bridge).toContain('findFiles: (input: {')
+    expect(bridge).toContain('listDirectory: (input: {')
+    // agent 执行器的直连面（searchWorkspace 早已在 bridge，此刻才进 host 白名单）
+    expect(keys).toContain("'readFilePage'")
+    expect(keys).toContain("'searchWorkspace'")
+    expect(keys).toContain("'findFiles'")
+    expect(keys).toContain("'listDirectory'")
+    expect(mainHost).toContain('readFilePage: (input) => fileOps.svcReadFilePage(input)')
+    expect(mainHost).toContain('searchWorkspace: (input) => fileOps.svcSearchWorkspace(input)')
+    expect(mainHost).toContain('findFiles: (input) => fileOps.svcFindFiles(input)')
+    expect(mainHost).toContain('listDirectory: (input) => fileOps.svcListDirectory(input)')
+  })
+
+  it('schema-parity 与 script facade 同源（2026-11-29）', () => {
+    const tools = read('src/renderer/src/tools/built-in-tools.ts')
+    const exec = read('src/renderer/src/agent/tool-executors.ts')
+    const facade = read('src/main/script/facade.ts')
+    const svcSrc = read('src/main/services/file-ops.ts')
+
+    // find schema 不再有 extra_args（旧 shell find 的注入面随臂退役）
+    expect(tools).not.toContain('extra_args')
+    // read 的 pattern/context 被执行器真读（webfetch 死参数教训的负控）
+    expect(exec).toContain("typeof t.input?.pattern === 'string'")
+    expect(exec).toMatch(/readFilePage\(\{[\s\S]{0,200}pattern: patternInput/)
+    // search 执行器固定走服务（regex 模式 + 帽 + 诚实截断），不再经命令构建器
+    expect(exec).toContain('regex: true')
+    expect(exec).toContain('maxResults: SEARCH_RESULT_CAP')
+    expect(exec).not.toContain("buildCommandFromSkillInput('search'")
+    expect(exec).not.toContain("buildCommandFromSkillInput('find'")
+    // list_dir 同刀原生（2026-12-01）：直连 host.listDirectory，构建器臂退役
+    expect(exec).toContain('getHost().listDirectory(')
+    expect(exec).not.toContain("buildCommandFromSkillInput('list_dir'")
+    expect(svcSrc).toContain('export async function svcListDirectory')
+    // script facade 同一服务面
+    expect(facade).toContain('findFiles')
+    expect(svcSrc).toContain('export async function svcReadFilePage')
+    expect(svcSrc).toContain('export async function svcFindFiles')
+    // contextAfter 进 EditFileResult（renderer edit 落点回执的消费源）
+    expect(svcSrc).toContain('contextAfter')
+    expect(bridge).toContain('contextAfter')
   })
 })
 

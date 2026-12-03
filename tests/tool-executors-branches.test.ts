@@ -5,7 +5,6 @@ import { setHost } from '../src/renderer/src/agent/host'
 import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import type { ToolUseBlock } from '../src/renderer/src/types/agent'
 import { MAX_READ_RESULT_TOKENS, READ_DEFAULT_LINE_LIMIT, READ_MAX_LINE_LIMIT } from '../src/renderer/src/agent/engine/engine-constants'
-import { buildCommandFromSkillInput } from '../src/renderer/src/agent/command-builder'
 
 /**
  * ToolExecutor 的分支补齐（AGENTS.md「单测纪律」2026-10-05）：直接实例化
@@ -28,6 +27,12 @@ function makeHarness(over: { opts?: Record<string, unknown> } = {}) {
     // gate compares this signature against the ledger, and its isDirectory
     // guard decides whether an overwrite write is gated at all.
     getFileStat: vi.fn(async () => ({ size: 500, mtime: '2026-10-27T00:00:00.000Z', isDirectory: false })),
+    // 2026-11-29 去 shell 化：read 文本臂 / search / find 的直连服务面。
+    readFilePage: vi.fn(async () => ({ ok: true, content: 'out', totalLines: 1 })),
+    searchWorkspace: vi.fn(async () => ({ ok: true, lines: [], truncated: false })),
+    findFiles: vi.fn(async () => ({ ok: true, paths: [], truncated: false })),
+    // 2026-12-01 list_dir 去 shell 化：目录列举直连服务面。
+    listDirectory: vi.fn(async () => ({ ok: true, entries: [], paths: [], truncated: false })),
     convertFileToMarkdown: vi.fn(async () => null),
     writeFile: vi.fn(async () => ({ success: true })),
     patchFile: vi.fn(async () => ({ success: true, replacements: 1 })),
@@ -129,6 +134,27 @@ describe('execWorkspaceTool — write / edit', () => {
 
     await h.executor.execWorkspaceTool(t('t4', 'edit', { file_path: '/a' }))
     expect(h.results[1]).toMatchObject({ isError: true, content: expect.stringContaining('old_str is required') })
+  })
+
+  it('edit 落点回执（2026-11-29）：Now at line N + 编号后的新正文；缺席不追加', async () => {
+    let h = makeHarness()
+    prime(h.executor, '/a')
+    ;(h.host.editFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: true, replacements: 1, contextAfter: { startLine: 42, text: 'const x = 1\nconst y = 2' },
+    })
+    const b1 = t('t1', 'edit', { file_path: '/a', old_str: 'x', new_str: 'y' })
+    await h.executor.execWorkspaceTool(b1)
+    const c = h.results[0].content
+    expect(c).toContain('Replaced 1 occurrence(s) in /a')
+    expect(c).toContain('Now at line 42:')
+    expect(c).toContain('    42\tconst x = 1')
+    expect(c).toContain('    43\tconst y = 2')
+    // 卡面预览仍是短形态（不带落点正文）
+    expect(b1.output).toBe('Replaced 1 occurrence(s) in /a')
+
+    h = makeHarness()
+    await h.executor.execWorkspaceTool(t('t2', 'edit', { file_path: '/a', old_str: 'a', new_str: 'b' }))
+    expect(h.results[0].content).not.toContain('Now at line')
   })
 })
 
@@ -266,91 +292,78 @@ describe('execReadOnlyTools — read 的三个通道', () => {
   it('截断出口不在越界页/行数未知时凭空出现', async () => {
     // offset 越过 EOF：readLen 0，没有可续的行 —— 一句「还有 N 行」纯属捏造
     let h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: '' })
-      .mockResolvedValueOnce({ code: 0, output: '10 /a.txt' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, content: '', totalLines: 10 })
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', offset: 50 })])
     expect(h.results[0].content).not.toContain('[truncated:')
 
-    // wc -l 失败（totalLines=0）：总行数不可知，不得猜剩余
+    // 行数不可知（totalLines 缺席，防御形态）：总行数不可信，不得猜剩余
     h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: 'only' })
-      .mockResolvedValueOnce({ code: 1, output: '' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, content: 'only' })
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt' })])
     expect(h.results[0].content).not.toContain('[truncated:')
   })
 
-  it('size 三档格式化 + stat 失败显示 ?', async () => {
+  it('size 三档格式化 + 页读缺 size 时显示 ?', async () => {
+    // 2026-12-01：文本臂的 size 来自 readFilePage 自己的 stat（不再为元数据头
+    // 多跑一次 getFileStat）。
     const h = makeHarness()
-    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValue({ size: 500 })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, content: 'out', totalLines: 1, size: 500 })
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt' })])
     expect(h.results[0].content).toContain('Size: 500 B')
 
-    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValue({ size: 2048 })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, content: 'out', totalLines: 1, size: 2048 })
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt' })])
     expect(h.results[1].content).toContain('2.0 KB')
 
-    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValue({ size: 3_000_000 })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, content: 'out', totalLines: 1, size: 3_000_000 })
     await h.executor.execReadOnlyTools([t('t3', 'read', { file_path: '/a.txt' })])
     expect(h.results[2].content).toMatch(/Size: 2\.9 MB/)
 
-    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValue(null)
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, content: 'out', totalLines: 1 })
     await h.executor.execReadOnlyTools([t('t4', 'read', { file_path: '/a.txt' })])
     expect(h.results[3].content).toContain('Size: ?')
   })
 
-  it('.doc / .ppt 旧格式拒绝并给迁移指引，不走 cat', async () => {
+  it('.doc / .ppt 旧格式拒绝并给迁移指引，不走文本读', async () => {
     const h = makeHarness()
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.doc' }), t('t2', 'read', { file_path: '/a.ppt' })])
+    expect(h.host.readFilePage).not.toHaveBeenCalled()
     expect(h.host.execCommandSync).not.toHaveBeenCalled()
     expect(h.results[0].content).toContain('旧版 Word 格式')
     expect(h.results[1].content).toContain('PowerPoint')
     expect(h.results[0].maxTokens).toBe(MAX_READ_RESULT_TOKENS)
   })
 
-  it('shell 通道：wc -l 行数进元数据；错误三态（有输出不算错 / 空输出报失败 / 抛异常）', async () => {
+  it('原生分页通道：totalLines 进元数据；服务拒绝与抛异常都诚实结算', async () => {
     let h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      // Faithful page: a 42-line file delivers 42 lines. The old stub handed
-      // back ONE line while the header said 1-42 — exactly the dishonesty the
-      // new case below pins, so it cannot be the baseline here.
-      .mockResolvedValueOnce({ code: 0, output: Array.from({ length: 42 }, (_, i) => `L${i + 1}`).join('\n') })
-      .mockResolvedValueOnce({ code: 0, output: '42 /a.txt' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true, content: Array.from({ length: 42 }, (_, i) => `L${i + 1}`).join('\n'), totalLines: 42,
+    })
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt' })])
     expect(h.results[0].content).toContain('(42 lines)')
     expect(h.results[0].content).toContain('Range: lines 1-42')
     // 整文件一次读完 —— 不得凭空多出「还有 N 行」的截断出口
     expect(h.results[0].content).not.toContain('[truncated:')
+    // 去 shell 负扫：文本读不再 spawn 任何命令
+    expect(h.host.execCommandSync).not.toHaveBeenCalled()
 
     h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 1, output: 'partial but shown' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: 'not a regular file: /a.txt' })
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt' })])
-    expect(h.results[0].isError).toBe(false)
-    expect(h.results[0].content).toContain('partial but shown')
+    expect(h.results[0]).toMatchObject({ isError: true, content: 'Error: not a regular file: /a.txt' })
 
     h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 1, output: '' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('ipc gone'))
     await h.executor.execReadOnlyTools([t('t3', 'read', { file_path: '/a.txt' })])
-    expect(h.results[0].isError).toBe(true)
-    expect(h.results[0].content).toBe('Command failed (exit: 1)')
-
-    h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('spawn gone'))
-    await h.executor.execReadOnlyTools([t('t4', 'read', { file_path: '/a.txt' })])
-    expect(h.results[0]).toMatchObject({ isError: true, content: 'Error: spawn gone' })
+    expect(h.results[0]).toMatchObject({ isError: true, content: 'Error: ipc gone' })
   })
 
-  it('read 分页诚实性（2026-10-29）：文件头的 Range 只报实际交付的行，不报请求值', async () => {
-    // 复现：请求 limit 1000，命令侧曾独立硬卡 500 行，而元数据头按请求值
-    // 算 readLen →「Range: lines 1-1000」。模型照此从 1001 续读，501-1000
-    // 被静默跳过——没有任何错误、没有任何一轮会暴露它。头只能陈述真正
-    // 交付的行数，这是模型决定下一次 offset 的唯一依据。
+  it('read 分页诚实性（2026-10-29 契约在新通道下原样）：Range 只报实际交付的行', async () => {
+    // 复现：请求 limit 1000，交付 500 行而全文件 3000 行 —— 元数据头按
+    // 交付值算 readLen →「Range: lines 1-500」，模型从 501 续读不丢行。
     const delivered = Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n')
     const h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: delivered })
-      .mockResolvedValueOnce({ code: 0, output: '3000 /a.txt' })
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, content: delivered, totalLines: 3000 })
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', limit: 1000 })])
     expect(h.results[0].content).toContain('(3000 lines)')
     expect(h.results[0].content).toContain('Range: lines 1-500')
@@ -360,75 +373,103 @@ describe('execReadOnlyTools — read 的三个通道', () => {
     expect(h.results[0].content).toContain('…[truncated: 2500 more lines — continue with offset=501]')
   })
 
-  it('read 分页诚实性·行尾换行（2026-10-29 自检发现）：不得把末尾换行算成一行', async () => {
-    // 真实 head / PowerShell 的输出总以换行收尾，裸 split('\n') 会多切出一个
-    // 空串——600 行被算成 601 行。长页有 limit 和总行数兜住，只有「短尾页」
-    // 与「wc -l 失败」会真的多报，而多报正是这条改动要消灭的方向。
+  it('read 分页诚实性·行尾换行（2026-10-29）：末尾换行不变成幽灵行', async () => {
+    // 服务的 content 无尾换行，但转换/markdown 缓存通道仍可能带 —— 裸
+    // split('\n') 会多切出一个空串（600 行被算成 601）。splitReadLines 把
+    // 一个尾换行当终止符，这条钉住该口径在 window 出口同样生效。
     const page = Array.from({ length: 600 }, (_, i) => `L${i + 1}`).join('\n') + '\n'
-
-    let h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: page })
-      .mockResolvedValueOnce({ code: 0, output: '3000 /a.txt' })
+    const h = makeHarness()
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, content: page, totalLines: 3000 })
     await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', limit: 1000 })])
     expect(h.results[0].content).toContain('Range: lines 1-600')
     expect(h.results[0].content).not.toContain('Range: lines 1-601')
-
-    // 同一页但 wc -l 失败（totalLines=0）：总行数不再兜底，只剩交付行数
-    h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: page })
-      .mockResolvedValueOnce({ code: 1, output: '' })
-    await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt', limit: 1000 })])
-    expect(h.results[0].content).toContain('Range: lines 1-600')
-    expect(h.results[0].content).not.toContain('Range: lines 1-601')
   })
 
-  it('read 分页上限单一来源：命令侧不得比引擎接受的上限更窄', () => {
-    // 引擎侧 limit 允许到 READ_MAX_LINE_LIMIT，命令侧曾另卡一个常量 500 —
-    // 两套数字各说一套。现在共享同一个常量，这条用例就是那条接缝。
-    expect(buildCommandFromSkillInput('read', { file_path: '/a.txt', limit: 1000 }, 'darwin'))
-      .toContain(`head -n ${READ_MAX_LINE_LIMIT}`)
-    // 超大请求仍被同一上限收口（token 侧由 MAX_READ_RESULT_TOKENS 兜底）
-    expect(buildCommandFromSkillInput('read', { file_path: '/a.txt', limit: 99999 }, 'darwin'))
-      .toContain(`head -n ${READ_MAX_LINE_LIMIT}`)
-    // 省略 limit 的默认页保持不变
-    expect(buildCommandFromSkillInput('read', { file_path: '/a.txt' }, 'darwin'))
-      .toContain(`head -n ${READ_DEFAULT_LINE_LIMIT}`)
+  it('read pattern 跳读（2026-11-29）：pattern/context 直达服务，回执带命中区间', async () => {
+    const h = makeHarness()
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true, totalLines: 30, matchCount: 2,
+      segments: [{ start: 3, lines: ['a hit', 'ctx', 'b HIT'] }],
+    })
+    await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', pattern: 'hit', context: 1 })])
+    expect(h.host.readFilePage).toHaveBeenCalledWith({ filePath: '/a.txt', offset: 1, limit: 500, pattern: 'hit', context: 1 })
+    const c = h.results[0].content
+    expect(c).toContain('2 matches in 1 region')
+    expect(c).toContain('fixed-string, case-insensitive')
+    // 区间行带绝对行号（3 起）；界与界之间空行分隔由 numberReadLines 承担
+    expect(c).toContain('     3\ta hit')
+    // 台账照记（与 offset 部分页同类：看过这段字节）
+    expect(h.executor.readFilePaths.has('/a.txt')).toBe(true)
+
+    // 截断的扫描：头部给一句诚实说明
+    ;(h.host.readFilePage as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true, matchCount: 10, segments: [{ start: 1, lines: Array.from({ length: 10 }, (_, i) => `hit ${i}`) }], truncated: true,
+    })
+    await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt', pattern: 'hit', limit: 10 })])
+    expect(h.results[1].content).toContain('scan stopped at the 10-line delivery cap')
   })
 
-  it('getLineCount：win32 走 PowerShell 管道，非零退出与异常都归零', async () => {
-    let h = makeHarness({ opts: { platformInfo: { platform: 'win32' } } })
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({ code: 0, output: 'content' })
-      .mockResolvedValueOnce({ code: 0, output: '12' })
-    await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: 'C:\\a.txt' })])
-    expect(h.host.execCommandSync).toHaveBeenLastCalledWith(expect.stringContaining('Measure-Object -Line'))
-    expect(h.results[0].content).toContain('(12 lines)')
+  it('去 shell 单一来源：limit 仍被引擎侧上限收口后传给服务；binary 臂是唯一 shell 残留', async () => {
+    // 引擎侧 limit 允许到 READ_MAX_LINE_LIMIT，请求值经同一常量钳制后传给
+    // svcReadFilePage（旧命令侧 `head -n` 的那条接缝搬到了这里）。
+    const h = makeHarness()
+    await h.executor.execReadOnlyTools([t('t1', 'read', { file_path: '/a.txt', limit: 99999 })])
+    expect(h.host.readFilePage).toHaveBeenCalledWith(expect.objectContaining({ limit: READ_MAX_LINE_LIMIT }))
 
-    h = makeHarness()
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 1, output: '' })
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt' })])
-    expect(h.results[0].content).not.toContain(' lines)')
+    expect(h.host.readFilePage).toHaveBeenLastCalledWith(expect.objectContaining({ limit: READ_DEFAULT_LINE_LIMIT }))
+
+    // binary:true 仍走构建器出十六进制命令（documented scope cut）
+    const h2 = makeHarness()
+    await h2.executor.execReadOnlyTools([t('t3', 'read', { file_path: '/a.txt', binary: true })])
+    expect(h2.host.execCommandSync).toHaveBeenCalledTimes(1)
+    expect(h2.host.readFilePage).not.toHaveBeenCalled()
+    expect(h2.results[0].content).toBe('out')
   })
 
-  it('其他只读工具：空输出与失败的信封分支 + git 只读族委托', async () => {
-    let h = makeHarness()
-    await h.executor.execReadOnlyTools([t('t1', 'list_dir', { path: '/x' })])
-    expect(h.results[0].content).toBe('out')
+  it('未知只读工具：诚实失败（不再拼 shell）+ git 只读族委托', async () => {
+    const h = makeHarness()
+    await h.executor.execReadOnlyTools([t('t1', 'mystery_read', { path: '/x' })])
+    expect(h.results[0].isError).toBe(true)
+    expect(h.results[0].content).toContain('has no executor branch')
+    expect(h.host.execCommandSync).not.toHaveBeenCalled()
 
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 0, output: '' })
-    await h.executor.execReadOnlyTools([t('t2', 'list_dir', { path: '/x' })])
-    expect(h.results[1].content).toBe('(no output)')
-
-    ;(h.host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValue({ code: 3, output: '' })
-    await h.executor.execReadOnlyTools([t('t3', 'list_dir', { path: '/x' })])
-    expect(h.results[2].content).toBe('Command failed (exit: 3)')
-
-    h = makeHarness()
-    await h.executor.execReadOnlyTools([t('t4', 'git_status', { cwd: '/repo' })])
+    await h.executor.execReadOnlyTools([t('t2', 'git_status', { cwd: '/repo' })])
     expect(h.host.gitInvoke).toHaveBeenCalledWith(expect.objectContaining({ action: 'status', cwd: '/repo' }))
-    expect(h.results[0].isError).toBe(false)
+    expect(h.results[1].isError).toBe(false)
+  })
+
+  it('list_dir 原生列举（2026-12-01）：元数据列、recursive 全路径、失败与截断', async () => {
+    const h = makeHarness()
+    ;(h.host.listDirectory as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      entries: [
+        { name: 'src', path: '/x/src', isDir: true, size: 4096, mtime: '2026-10-27T10:00:00.000Z', mode: 'drwxr-xr-x' },
+        { name: 'a.ts', path: '/x/a.ts', isDir: false, size: 12, mtime: '2026-10-27T09:30:00.000Z', mode: '-rw-r--r--' },
+      ],
+      truncated: false,
+    })
+    await h.executor.execReadOnlyTools([t('t1', 'list_dir', { dir_path: '/x' })])
+    expect(h.results[0].content).toBe('drwxr-xr-x       4096 2026-10-27 10:00 src\n-rw-r--r--         12 2026-10-27 09:30 a.ts')
+    expect(h.host.execCommandSync).not.toHaveBeenCalled()
+
+    // recursive：全路径一行一条（与旧 find 臂同形）+ 截断说明
+    ;(h.host.listDirectory as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true, paths: ['/x/src/util.ts', '/x/src/deep/leaf.ts'], truncated: true,
+    })
+    await h.executor.execReadOnlyTools([t('t2', 'list_dir', { dir_path: '/x', recursive: true })])
+    expect(h.results[1].content).toContain('/x/src/util.ts\n/x/src/deep/leaf.ts')
+    expect(h.results[1].content).toContain('truncated at the requested limit')
+
+    // 空目录与失败
+    ;(h.host.listDirectory as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, entries: [] })
+    await h.executor.execReadOnlyTools([t('t3', 'list_dir', { dir_path: '/empty' })])
+    expect(h.results[2].content).toBe('No entries.')
+
+    ;(h.host.listDirectory as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: '不是目录或不存在：/nope' })
+    await h.executor.execReadOnlyTools([t('t4', 'list_dir', { dir_path: '/nope' })])
+    expect(h.results[3].isError).toBe(true)
+    expect(h.results[3].content).toContain('不是目录或不存在')
   })
 })
 
@@ -638,53 +679,96 @@ describe('export_document — deck 退役指引可达（review_20261006 中9）'
   })
 })
 
-// ── audit 2026-10-10（工具审计修复批）─────────────────────────────────────
-describe('execReadOnlyTools — search 语义与目录坐标（#4/#5/#6）', () => {
-  it('search 空输出 → No matches found.，非错误（rg/grep 无匹配退出码 1）', async () => {
+// ── audit 2026-10-10 语义在新通道下原样 + 去 shell 化（2026-11-29）─────────
+describe('execReadOnlyTools — search/find 服务直连（#4/#5 语义原样）', () => {
+  it('search 无匹配 → No matches found.，非错误（#4 原样）', async () => {
     const { executor, host, results } = makeHarness({ opts: { platformInfo: { platform: 'darwin' } } })
-    ;(host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ code: 1, output: '' })
+    ;(host.searchWorkspace as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, lines: [], truncated: false })
     await executor.execReadOnlyTools([t('t1', 'search', { query: 'ghost' })])
     expect(results[0]).toMatchObject({ content: 'No matches found.', isError: false })
+    expect(results[0].content).not.toContain('[truncated')
+    expect(host.execCommandSync).not.toHaveBeenCalled()
   })
 
-  it('search 非空输出（含 2>&1 并入的错误文本）→ 原样放行，非错误', async () => {
+  it('search 命中行直出 + 帽截断有一句诚实说明（旧 head -100 是静默的）', async () => {
     const { executor, host, results } = makeHarness({ opts: { platformInfo: { platform: 'darwin' } } })
-    ;(host.execCommandSync as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ code: 0, output: 'rg: error: bad regex' })
+    ;(host.searchWorkspace as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, lines: ['a.ts:1:hit'], truncated: true })
+    await executor.execReadOnlyTools([t('t1', 'search', { query: 'hit' })])
+    expect(results[0].content).toContain('a.ts:1:hit')
+    expect(results[0].content).toContain('[truncated at 100 lines')
+    expect(results[0].isError).toBe(false)
+  })
+
+  it('非法 regex：服务报错 → 执行器错误结算（不再伪装成空结果）', async () => {
+    const { executor, host, results } = makeHarness({ opts: { platformInfo: { platform: 'darwin' } } })
+    ;(host.searchWorkspace as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: 'regex parse error' })
     await executor.execReadOnlyTools([t('t1', 'search', { query: '(' })])
-    expect(results[0]).toMatchObject({ content: 'rg: error: bad regex', isError: false })
+    expect(results[0]).toMatchObject({ isError: true, content: 'Error: regex parse error' })
   })
 
-  it('search 省略 search_dir → 命令落在 workspaceDir；find 相对路径挂 workspace', async () => {
+  it('schema 参数真读：regex 模式 + include/exclude 拆分 + context 钳制 + output_mode 透传', async () => {
     const { executor, host } = makeHarness({ opts: { platformInfo: { platform: 'darwin' }, workspaceDir: '/ws' } })
-    const mock = host.execCommandSync as ReturnType<typeof vi.fn>
-    mock.mockResolvedValue({ code: 0, output: 'hit' })
-    await executor.execReadOnlyTools([t('t1', 'search', { query: 'x' })])
-    expect(mock.mock.calls[0][0] as string).toContain(`'x' '/ws'`)
-    await executor.execReadOnlyTools([t('t2', 'find', { pattern: 'y', search_dir: 'src' })])
-    expect(mock.mock.calls[1][0] as string).toContain(`find '/ws/src'`)
+    await executor.execReadOnlyTools([t('t1', 'search', {
+      query: 'x', include: ' *.ts, *.tsx ', exclude: '*.spec.ts', context: 9, output_mode: 'count',
+    })])
+    expect(host.searchWorkspace).toHaveBeenCalledWith({
+      query: 'x', dir: '/ws', regex: true,
+      include: ['*.ts', '*.tsx'], exclude: ['*.spec.ts'],
+      context: undefined, // 非 content 模式：context 归 0 → 不传（#语义沿用归一）
+      outputMode: 'count', maxResults: 100,
+    })
+
+    await executor.execReadOnlyTools([t('t2', 'search', { query: 'y', context: 3 })])
+    expect(host.searchWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ context: 3, outputMode: 'content', regex: true, dir: '/ws' }))
   })
 
-  it('read 相对 file_path 挂 workspaceDir——stat 与 shell 同一坐标（#6）', async () => {
+  it('search 省略 search_dir → 落 workspaceDir；find 相对路径挂 workspace（#5 原样）', async () => {
+    const { executor, host } = makeHarness({ opts: { platformInfo: { platform: 'darwin' }, workspaceDir: '/ws' } })
+    await executor.execReadOnlyTools([t('t1', 'search', { query: 'x' })])
+    expect(host.searchWorkspace).toHaveBeenCalledWith(expect.objectContaining({ dir: '/ws' }))
+    await executor.execReadOnlyTools([t('t2', 'find', { pattern: 'y', search_dir: 'src' })])
+    expect(host.findFiles).toHaveBeenCalledWith(expect.objectContaining({ dir: '/ws/src', pattern: 'y' }))
+  })
+
+  it('find：命中路径直出、无匹配诚实文案、截断说明', async () => {
+    const { executor, host, results } = makeHarness({ opts: { platformInfo: { platform: 'darwin' } } })
+    ;(host.findFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, paths: ['/ws/a.ts', '/ws/b.ts'], truncated: false })
+    await executor.execReadOnlyTools([t('t1', 'find', { pattern: '*.ts' })])
+    expect(results[0].content).toBe('/ws/a.ts\n/ws/b.ts')
+
+    ;(host.findFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, paths: ['/ws/a.ts'], truncated: true })
+    await executor.execReadOnlyTools([t('t2', 'find', { pattern: '*.ts' })])
+    expect(results[1].content).toContain('[truncated at 100 results')
+
+    ;(host.findFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, paths: [], truncated: false })
+    await executor.execReadOnlyTools([t('t3', 'find', {})])
+    expect(results[2].content).toBe('No files matched.')
+
+    ;(host.findFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: '搜索目录不存在' })
+    await executor.execReadOnlyTools([t('t4', 'find', { pattern: 'x' })])
+    expect(results[3]).toMatchObject({ isError: true, content: 'Error: 搜索目录不存在' })
+  })
+
+  it('read 相对 file_path 挂 workspaceDir——服务同一坐标（#6 原样，去 shell）', async () => {
     const { executor, host } = makeHarness({ opts: { platformInfo: { platform: 'darwin' }, workspaceDir: '/ws' } })
     await executor.execReadOnlyTools([t('t1', 'read', { file_path: 'src/a.ts' })])
-    expect(host.getFileStat).toHaveBeenCalledWith('/ws/src/a.ts')
-    const cmd = (host.execCommandSync as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
-    expect(cmd).toContain('tail -n +1 "/ws/src/a.ts"')
+    // 2026-12-01：文本臂不再单独 stat —— size/mtime 由 readFilePage 一并带回。
+    expect(host.getFileStat).not.toHaveBeenCalled()
+    expect(host.readFilePage).toHaveBeenCalledWith(expect.objectContaining({ filePath: '/ws/src/a.ts' }))
+    expect(host.execCommandSync).not.toHaveBeenCalled()
   })
 
   it('read 的 ~ 路径原样到达（挂 workspace 会拼出字面量 ~ 目录）', async () => {
     const { executor, host } = makeHarness({ opts: { platformInfo: { platform: 'darwin' }, workspaceDir: '/ws' } })
     await executor.execReadOnlyTools([t('t1', 'read', { file_path: '~/.pulsemind/mem.md' })])
-    expect(host.getFileStat).toHaveBeenCalledWith('~/.pulsemind/mem.md')
-    const cmd = (host.execCommandSync as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
-    expect(cmd).toContain('tail -n +1 "$HOME')
+    expect(host.readFilePage).toHaveBeenCalledWith(expect.objectContaining({ filePath: '~/.pulsemind/mem.md' }))
   })
 
-  it('list_dir 相对 dir_path 挂 workspaceDir', async () => {
+  it('list_dir 相对 dir_path 挂 workspaceDir（原生列举，不再走 shell）', async () => {
     const { executor, host } = makeHarness({ opts: { platformInfo: { platform: 'darwin' }, workspaceDir: '/ws' } })
-    await executor.execReadOnlyTools([t('t1', 'list_dir', { dir_path: 'sub' })])
-    const cmd = (host.execCommandSync as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
-    expect(cmd).toContain('ls -la "/ws/sub"')
+    await executor.execReadOnlyTools([t('t1', 'list_dir', { dir_path: 'sub', recursive: true, offset: 5, limit: 20 })])
+    expect(host.listDirectory).toHaveBeenCalledWith({ dirPath: '/ws/sub', recursive: true, offset: 5, limit: 20 })
+    expect(host.execCommandSync).not.toHaveBeenCalled()
   })
 })
 

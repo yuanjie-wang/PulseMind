@@ -3,7 +3,7 @@
  * file-ops.handler.ts closures, extracted so both the IPC handlers and the
  * main-process agent host call the same functions.
  */
-import { readFile, writeFile, appendFile, stat, mkdir, readdir, unlink } from 'node:fs/promises'
+import { readFile, writeFile, appendFile, stat, mkdir, readdir, unlink, open, lstat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import type { Dirent } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -30,6 +30,10 @@ export interface EditFileResult {
   success: boolean
   replacements: number
   error?: string
+  /** 落点回执（2026-11-29）：首个替换点所在行起的 ≤5 行**新**正文（LF 形态，
+   *  1-based startLine）。让模型不重读就确认「改在了对的位置」——失败侧的
+   *  editMissError 早有最近区域诊断，成功侧此前是盲的。multi 取首个落点。 */
+  contextAfter?: { startLine: number; text: string }
 }
 
 export interface PatchFileInput {
@@ -406,6 +410,244 @@ export async function svcReadFileBinary(filePath: string): Promise<string | null
   }
 }
 
+// ── Paged text read（2026-11-29 去 shell 化）：agent `read` 工具的文本路径
+// 此前是 `tail -n +offset | head -n limit` + 第二次 `wc -l` spawn 拿诚实截断
+// 提示（Windows 侧是整文件过 PowerShell Measure-Object）。这里一次流式扫描
+// 顶掉两次 spawn 与整类引号转义问题，并保持交付契约：只按 '\n' 切（CRLF 文件
+// 的 '\r' 留在行内，与旧 tail|head 输出字节一致）；一个尾换行是终止符不是空行
+// （渲染端 splitReadLines 钉死的形态）；totalLines 数交付行——无尾换行的文件
+// 算上最后一行（wc -l 会少 1，2026-10-29 的交付侧真相是渲染端已经钉住的口径）。
+// 内存 O(窗口)：chunk 流过增量 UTF-8 解码器，只保留请求的行（或 pattern 命中
+// 窗口）。pattern 跳读（固定串、大小写不敏感）让大文件不必一页页翻找。
+
+export interface ReadPageInput {
+  filePath: string
+  /** 1-based 起始行（窗口模式）。缺省 1。pattern 模式忽略本字段。 */
+  offset?: number
+  /** 交付行帽。窗口模式 = 页大小；pattern 模式 = 各区间合计行数帽。
+   *  缺省 500、硬帽 1000（渲染端 READ_DEFAULT_LINE_LIMIT / READ_MAX_LINE_LIMIT
+   *  同一语义，engine-constants）。 */
+  limit?: number
+  /** 固定串、大小写不敏感的文件内跳读：交付每个命中行 ± context 行，合并且
+   *  带绝对起始行号。 */
+  pattern?: string
+  /** 每个命中前后各 N 行（0-5，缺省 0）。 */
+  context?: number
+}
+
+export interface ReadPageSegment {
+  /** 区间首行的绝对行号（1-based）。 */
+  start: number
+  lines: string[]
+}
+
+export interface ReadPageResult {
+  ok: boolean
+  /** 窗口模式：请求行的原文，以 '\n' 连接、无尾换行——与 tail|head 交付的
+   *  字节一致，编号等呈现仍在渲染端（formatReadOutput）。 */
+  content?: string
+  /** 全文件的交付行数真相。 */
+  totalLines?: number
+  size?: number
+  /** 文件 mtime（ISO，与 svcFileStat 同源）。read 执行器用它写 read-before-
+   *  write 台账，省掉调用前那次单独的 getFileStat 往返（2026-12-01）。 */
+  mtime?: string
+  /** pattern 模式：合并后的命中窗口，按文件顺序。 */
+  segments?: ReadPageSegment[]
+  /** pattern 模式：见到的命中数（截断的扫描只数帽前命中）。 */
+  matchCount?: number
+  /** true = pattern 扫描被交付帽截断（窗口模式的截断由渲染端按
+   *  totalLines/offset/limit 自行推导，不重复给）。 */
+  truncated?: boolean
+  error?: string
+}
+
+/** 前 64KB 出现 NUL 字节即判二进制——旧 shell 路径会把乱码灌进转录；这里诚实
+ *  拒绝并指路（binary:true 臂仍在 shell 出十六进制转储，图片走 ocr）。 */
+const READ_BINARY_SNIFF_BYTES = 64 * 1024
+const READ_PATTERN_MAX_LENGTH = 500
+const READ_CONTEXT_MAX = 5
+
+/** BOM 预读的字节数（2026-11-30 UTF-16 修复）。 */
+const READ_BOM_BYTES = 4
+
+/** 头部 BOM 判读：UTF-16 文本每个 ASCII 字符带一个 NUL 字节，旧的「见 NUL 即判
+ *  二进制」会 100% 误伤（Windows 记事本存「Unicode」的 txt/csv/json 必被拒）。
+ *  BOM 是确定性判据、不需要猜：命中即用对应解码器并免除 NUL 嗅探。
+ *  UTF-32 的 LE BOM 是 UTF-16LE BOM 的超集（FF FE 00 00），必须先判——否则会被
+ *  当成 UTF-16LE 解出一串鬼字符；TextDecoder 没有 UTF-32，只能诚实指路转码。
+ *  UTF-8 BOM 不在这里返回：`new TextDecoder('utf-8')` 默认就剥它。
+ *  无 BOM 的 UTF-16 与真二进制无法可靠区分（启发式会引入新的误判方向），仍走
+ *  NUL 判定，错误文案指路 iconv。 */
+function detectReadBom(head: Buffer): { encoding: 'utf-16le' | 'utf-16be' } | { utf32: 'UTF-32LE' | 'UTF-32BE' } | null {
+  if (head.length >= 4 && head[0] === 0xff && head[1] === 0xfe && head[2] === 0x00 && head[3] === 0x00) return { utf32: 'UTF-32LE' }
+  if (head.length >= 4 && head[0] === 0x00 && head[1] === 0x00 && head[2] === 0xfe && head[3] === 0xff) return { utf32: 'UTF-32BE' }
+  if (head.length >= 2 && head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le' }
+  if (head.length >= 2 && head[0] === 0xfe && head[1] === 0xff) return { encoding: 'utf-16be' }
+  return null
+}
+
+/** 读文件头 ≤4 字节判 BOM。预读失败返回 null 不阻断——开流那步会给出真正的错误。 */
+async function readHeadBom(safePath: string): Promise<ReturnType<typeof detectReadBom>> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null
+  try {
+    fh = await open(safePath, 'r')
+    const head = Buffer.alloc(READ_BOM_BYTES)
+    const { bytesRead } = await fh.read(head, 0, READ_BOM_BYTES, 0)
+    return detectReadBom(head.subarray(0, bytesRead))
+  } catch {
+    return null
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+export async function svcReadFilePage(input: ReadPageInput): Promise<ReadPageResult> {
+  try {
+    const guard = await checkFsTarget(input.filePath, 'read')
+    if (!guard.ok) return { ok: false, error: guard.reason }
+    const safePath = resolvePath(input.filePath)
+    const s = await stat(safePath)
+    const mtime = s.mtime.toISOString()
+    if (!s.isFile()) return { ok: false, size: s.size, mtime, error: `not a regular file: ${safePath}` }
+    const limit = Math.min(Math.max(Math.floor(Number(input.limit) || 500), 1), 1000)
+    if (typeof input.pattern === 'string' && input.pattern.trim().length === 0) {
+      // 空白 pattern 会命中每一行——显式拒绝而不是交回全文件。
+      return { ok: false, size: s.size, mtime, error: 'pattern is empty' }
+    }
+    const pattern = typeof input.pattern === 'string' ? input.pattern : ''
+    if (pattern.length > READ_PATTERN_MAX_LENGTH) {
+      return { ok: false, size: s.size, mtime, error: `pattern too long (max ${READ_PATTERN_MAX_LENGTH} chars) — use search for regex queries` }
+    }
+    const context = Math.min(Math.max(Math.floor(Number(input.context) || 0), 0), READ_CONTEXT_MAX)
+    const needle = pattern.toLowerCase()
+    const patternMode = pattern.length > 0
+    const offset = patternMode ? 1 : Math.max(Math.floor(Number(input.offset) || 1), 1)
+    const wantFrom = offset
+    const wantTo = offset + limit - 1
+
+    // BOM 判读在开流之前：4 字节预读决定解码器与是否免除 NUL 嗅探（UTF-16 见下）。
+    const bom = await readHeadBom(safePath)
+    if (bom && 'utf32' in bom) {
+      return {
+        ok: false,
+        size: s.size,
+        mtime,
+        error: `${safePath} appears to be ${bom.utf32} text (BOM detected) — convert it first (e.g. exec \`iconv -f ${bom.utf32} -t UTF-8 <in> > <out>\`), then read the UTF-8 file`,
+      }
+    }
+    // UTF-16 命中 BOM 才免嗅探：NUL 在 UTF-16 里是字符间填充，不是二进制的证据。
+    const bomEncoding = bom && 'encoding' in bom ? bom.encoding : 'utf-8'
+    const utf16 = bomEncoding !== 'utf-8'
+    const stream = createReadStream(safePath, { highWaterMark: 256 * 1024 })
+    const decoder = new TextDecoder(bomEncoding)
+    let tail = '' // 未遇到 '\n' 的行首片段（已解码）
+    let sniffed = 0 // 已嗅探的字节数
+    let binary = false
+    let lineNo = 0
+    const windowLines: string[] = []
+    const segments: ReadPageSegment[] = []
+    let open: { start: number; end: number; lines: string[] } | null = null
+    const held: Array<{ no: number; line: string }> = [] // pending 之后的观望行（未来命中的向前 context 可能认领）
+    let matchCount = 0
+    let delivered = 0
+    let truncated = false
+
+    const flushOpen = (): void => {
+      if (open && open.lines.length > 0) segments.push({ start: open.start, lines: open.lines })
+      open = null
+    }
+    /** 处理一行完整文本（保留行内 '\r'）。返回 true = 交付帽到，停止扫描。 */
+    const handleLine = (line: string): boolean => {
+      lineNo++
+      if (!patternMode) {
+        if (lineNo >= wantFrom && lineNo <= wantTo) windowLines.push(line)
+        return false
+      }
+      if (line.toLowerCase().includes(needle)) {
+        matchCount++
+        const lo = Math.max(1, lineNo - context)
+        const hi = lineNo + context
+        if (open && lo <= open.end + 1) {
+          // 相邻或重叠窗口：先认领 held 里落在本行之前的观望行，再收本行。
+          while (held.length > 0 && held[0].no < lineNo) open.lines.push(held.shift()!.line)
+          open.lines.push(line)
+          delivered++
+          open.end = Math.max(open.end, hi)
+        } else {
+          flushOpen()
+          const claimed = held.filter((h) => h.no >= lo).map((h) => h.line)
+          held.length = 0
+          open = { start: lo, end: hi, lines: [...claimed, line] }
+          delivered++
+        }
+      } else if (open && lineNo <= open.end) {
+        // 前一个命中的向后 context，直接续上。
+        open.lines.push(line)
+        delivered++
+      } else {
+        // 观望：未来命中的向前 context 可能认领；积压超过 context 条时最老
+        // 一行永远不会再被认领（未来命中 m 的 lo = m - context 必然越过它），
+        // 此时 open 也确定无法再延伸，一并收口。
+        held.push({ no: lineNo, line })
+        if (held.length > context) {
+          flushOpen()
+          held.shift()
+        }
+      }
+      return delivered >= limit
+    }
+
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      const buf = chunk as Buffer
+      if (!utf16 && sniffed < READ_BINARY_SNIFF_BYTES) {
+        const take = Math.min(buf.length, READ_BINARY_SNIFF_BYTES - sniffed)
+        if (buf.subarray(0, take).includes(0)) { binary = true; break }
+        sniffed += take
+      }
+      let text = tail + decoder.decode(buf, { stream: true })
+      let idx: number
+      while ((idx = text.indexOf('\n')) >= 0) {
+        const line = text.slice(0, idx)
+        text = text.slice(idx + 1)
+        if (handleLine(line)) { truncated = true; break }
+      }
+      if (binary || truncated) break
+      tail = text
+    }
+    if (!binary && !truncated) {
+      // 文件末尾不带 '\n' 的最后一行：尾换行是终止符不是新空行，但残尾本身
+      // 是一行（渲染端 splitReadLines 的同一口径）。
+      const last = tail + decoder.decode()
+      if (last.length > 0 && handleLine(last)) truncated = true
+    }
+    flushOpen()
+
+    if (binary) {
+      return {
+        ok: false,
+        size: s.size,
+        mtime,
+        error: `${safePath} appears to be binary (NUL bytes) — text read refused; use read with binary:true for a hex dump, or ocr for images. If this is UTF-16 text without a BOM, convert it first (e.g. exec \`iconv -f UTF-16 -t UTF-8\`)`,
+      }
+    }
+    if (patternMode) {
+      return {
+        ok: true,
+        segments,
+        matchCount,
+        totalLines: truncated ? undefined : lineNo,
+        size: s.size,
+        mtime,
+        truncated,
+      }
+    }
+    return { ok: true, content: windowLines.join('\n'), totalLines: lineNo, size: s.size, mtime }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' }
+  }
+}
+
 /** L11 (PLAN-office-editing): text write tools must not pour text into an
  *  office binary — that corrupts it. office_edit (the three editors merged)
  *  is the only writer for these formats. .pdf joins with pdf 导出:
@@ -467,7 +709,15 @@ export async function svcEditFile(input: EditFileInput): Promise<EditFileResult>
         return { success: false, replacements: 0, error: STALE_FILE_ERROR }
       }
       await writeFile(safePath, newContent, 'utf-8')
-      return { success: true, replacements: count }
+      // 落点回执从 LF 形态的 replaced 算：normalizedContent 与 replaced 在替换点
+      // 之前字节相同，indexOf 的坐标直接可用来数行（count≥1 已过门，idx 必 ≥0）。
+      // 行切分用「一个尾换行是终止符」口径（渲染端 splitReadLines 同款），否则
+      // 尾换行会切成幽灵空行混进 5 行窗口。
+      const idx = normalizedContent.indexOf(oldStr)
+      const lfLines = replaced.endsWith('\n') ? replaced.slice(0, -1).split('\n') : replaced.split('\n')
+      const startLine = replaced.slice(0, idx).split('\n').length
+      const contextAfter = { startLine, text: lfLines.slice(startLine - 1, startLine - 1 + 5).join('\n') }
+      return { success: true, replacements: count, contextAfter }
     })
   } catch (err) {
     return {
@@ -922,13 +1172,28 @@ export interface WorkspaceSearchInput {
   /** Row cap — the child is KILLED once reached; rg is fast enough that the
    *  cap is what bounds both memory and latency. Default 200. */
   maxResults?: number
+  /** rg 正则模式（2026-11-29 agent search 接入）。缺省 false = `-F` 固定串，
+   *  UI 搜索框的语义；agent 执行器传 true——schema 一直承诺 regex，旧 shell
+   *  路径裸喂 rg 本就是正则。非法正则走 rg 退出码 2 → ok:false 诚实报错。 */
+  regex?: boolean
+  /** rg `-g` include globs（schema 的 include 逗号串由执行器拆好传入）。 */
+  include?: string[]
+  /** rg `-g !<glob>` 排除。 */
+  exclude?: string[]
+  /** 每个命中前后各 N 行上下文（0-5）。content 模式专用，其余模式忽略。
+   *  `--no-heading` 下上下文行打印为 `path-line-text`（连字符分隔）。 */
+  context?: number
+  /** content（缺省，`path:line:text`）| files_with_matches（`-l`，裸路径）|
+   *  count（`--count`，`path:N`）。 */
+  outputMode?: 'content' | 'files_with_matches' | 'count'
   /** Test seam: the rg binary path (production resolves the bundled one). */
   rgPath?: string
 }
 
 export interface WorkspaceSearchResult {
   ok: boolean
-  /** rg --no-heading lines: `path:line:text` (the renderer parses them). */
+  /** rg --no-heading lines: `path:line:text`（context 行为 `path-line-text`），
+   *  files_with_matches/count 模式为对应输出行。 */
   lines?: string[]
   /** True when the cap (or the timeout) cut the search short — the panel says
    *  so instead of letting a full-looking list claim completeness. */
@@ -954,18 +1219,26 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
   if (!st || !st.isDirectory()) return { ok: false, error: `搜索目录不存在或不是目录：${dir}` }
   const maxResults = Math.min(Math.max(Number(input.maxResults) || 200, 1), 1000)
   const rg = input.rgPath ?? getBundledRipgrepPath() ?? 'rg'
+  const mode = input.outputMode === 'files_with_matches' || input.outputMode === 'count' ? input.outputMode : 'content'
+  const context = mode === 'content' ? Math.min(Math.max(Math.floor(Number(input.context) || 0), 0), 5) : 0
+  const globArgs = [
+    ...(Array.isArray(input.include) ? input.include : []).filter((g): g is string => typeof g === 'string' && g.trim().length > 0).map((g) => ['-g', g.trim()]),
+    ...(Array.isArray(input.exclude) ? input.exclude : []).filter((g): g is string => typeof g === 'string' && g.trim().length > 0).map((g) => ['-g', `!${g.trim()}`]),
+    ['-g', '!.pulsemind/**'],
+  ].flat()
   const args = [
     '-n',
     '--no-heading',
-    '-F',
+    ...(input.regex ? [] : ['-F']),
     '--max-columns',
     '200',
     '--max-columns-preview',
     '--sort',
     'path',
     ...(input.caseSensitive ? [] : ['-i']),
-    '-g',
-    '!.pulsemind/**',
+    ...(mode === 'files_with_matches' ? ['-l'] : mode === 'count' ? ['--count'] : []),
+    ...(context > 0 ? ['-C', String(context)] : []),
+    ...globArgs,
     '--',
     query,
     dir,
@@ -1011,24 +1284,238 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
         }
       }
     })
-    child.stderr?.on('data', () => {
-      /* rg diagnostics — the rows are the truth */
+    let stderrText = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      // rg diagnostics used to be droppable (the rows were the truth); with
+      // regex mode a parse error is the WHOLE result — keep the first lines.
+      stderrText += chunk.toString('utf-8')
+      if (stderrText.length > 4000) stderrText = stderrText.slice(0, 4000)
     })
     child.on('error', (err: NodeJS.ErrnoException) => {
       // ENOENT = neither the bundled rg nor a PATH rg exists; say so honestly.
       finish({ ok: false, error: err.code === 'ENOENT' ? '未找到 ripgrep（rg）二进制' : err.message })
     })
-    child.on('close', () => {
+    child.on('close', (code) => {
       if (buffer) lines.push(buffer) // final line without a trailing newline
+      // rg 退出码 2 = 查询本身坏了（regex parse error、坏 glob）——旧 shell 路
+      // 径把它伪装成空结果；这里诚实报错，模型才知道该改写法而不是换目录。
+      if (code === 2) {
+        const detail = stderrText.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? 'rg failed (exit 2)'
+        finish({ ok: false, error: detail.slice(0, 300) })
+        return
+      }
       finish({ ok: true, lines: lines.slice(0, maxResults), truncated: truncated || lines.length >= maxResults })
     })
   })
+}
+
+// ── File-name search（2026-11-29 agent find 接入）───────────────────────────
+// 旧路径是 shell `find -iname` + extra_args 注入防御（metachar 拒绝 +
+// FORBIDDEN_FIND_PREFIXES）。纯 Node walk 一条路径覆盖 f/d/both、maxDepth 与
+// 排除，shell 面整个退役；在旧两排除（node_modules/.git）之外补 `.pulsemind`
+// ——与内容搜索的 `-g '!.pulsemind/**'` 对齐（临时杂物命名空间，不是项目源）。
+
+export interface FindFilesInput {
+  dir: string
+  /** Basename glob，大小写不敏感（`*`/`?`；`[...]` 刻意按字面处理——schema
+   *  从未承诺字符类）。缺席 = 全部条目。 */
+  pattern?: string
+  /** dir 之下的最大递归深度（1 = 直接子项）。钳 1..10，缺省 10。 */
+  maxDepth?: number
+  /** 'f' 仅文件 / 'd' 仅目录；缺席 = 两者。 */
+  type?: 'f' | 'd'
+  /** 行数帽——walk 到帽即停，truncated 如实标记。缺省 100（旧 head -100）。 */
+  maxResults?: number
+}
+
+export interface FindFilesResult {
+  ok: boolean
+  /** 绝对路径，walk（pre-order、同层按名排序）顺序。 */
+  paths?: string[]
+  truncated?: boolean
+  error?: string
+}
+
+/** 大小写不敏感的 basename glob：`*` → `[^/]*`、`?` → `.`（basename 无分隔符），
+ *  其余字符全部转义。 */
+function globToRegExp(glob: string): RegExp {
+  const out = glob
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '.')
+  return new RegExp(`^${out}$`, 'i')
+}
+
+const FIND_SKIP_DIRS = new Set(['node_modules', '.git', '.pulsemind'])
+const FIND_MAX_DEPTH = 10
+
+export async function svcFindFiles(input: FindFilesInput): Promise<FindFilesResult> {
+  try {
+    // 空 dir 在 guard 之前拒绝：normalizePathInput 会把空串归一成 cwd——
+    // 「没给目录」就会静默扫整个进程工作区（帽才兜住），诚实报错而不是猜。
+    const rawDir = String(input.dir ?? '').trim()
+    if (!rawDir) return { ok: false, error: '搜索目录不能为空（search_dir / dir 必填）' }
+    // 只读 walk，与 svcListDir 同类：deny-roots 照挡（~/.ssh 不许列）。
+    const guard = await checkFsTarget(rawDir, 'read')
+    if (!guard.ok) return { ok: false, error: guard.reason }
+    const root = guard.resolved
+    const st = await stat(root).catch(() => null)
+    if (!st || !st.isDirectory()) return { ok: false, error: `搜索目录不存在或不是目录：${root}` }
+    const maxDepth = Math.min(Math.max(Math.floor(Number(input.maxDepth) || FIND_MAX_DEPTH), 1), FIND_MAX_DEPTH)
+    const type = input.type === 'f' || input.type === 'd' ? input.type : undefined
+    const maxResults = Math.min(Math.max(Math.floor(Number(input.maxResults) || 100), 1), 1000)
+    const re = input.pattern ? globToRegExp(input.pattern) : null
+    const paths: string[] = []
+    let truncated = false
+
+    const walk = async (cur: string, depth: number): Promise<void> => {
+      if (truncated) return
+      let dirents: Dirent[]
+      try {
+        dirents = await readdir(cur, { withFileTypes: true })
+      } catch {
+        return // 不可读子树静默跳过（旧 find 2>/dev/null 同款）
+      }
+      dirents.sort((a, b) => a.name.localeCompare(b.name))
+      for (const d of dirents) {
+        if (truncated) return
+        const full = path.join(cur, d.name)
+        const isDir = d.isDirectory()
+        if ((!re || re.test(d.name)) && (type === undefined || (type === 'd') === isDir)) {
+          paths.push(full)
+          if (paths.length >= maxResults) {
+            truncated = true
+            return
+          }
+        }
+        if (isDir && depth < maxDepth && !FIND_SKIP_DIRS.has(d.name)) await walk(full, depth + 1)
+      }
+    }
+    await walk(root, 1)
+    return { ok: true, paths, truncated }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' }
+  }
 }
 
 export interface DirEntry {
   name: string
   path: string
   isDir: boolean
+}
+
+// ─── Native directory listing (agent list_dir, 2026-12-01) ─────────────
+// 最后一条非交互 shell 臂退役：旧路径 `ls -la | tail | head`（Windows 上每次
+// 冷起 PowerShell 200–400ms）换成主进程 fs。语义对齐旧臂：非递归含隐藏文件、
+// 递归不含隐藏且恰两层、limit 缺省 100、offset 分页；`ls -l` 的 owner/group
+// 列不产出（模型不需要 uid/组名，少一次查表），保留类型+权限、大小、mtime。
+
+export interface ListDirectoryInput {
+  dirPath: string
+  recursive?: boolean
+  offset?: number
+  limit?: number
+}
+
+export interface ListDirectoryEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+  /** ISO 时间戳（与 svcFileStat 同源）。 */
+  mtime: string
+  /** `ls -l` 首列：类型 + 9 位权限位。 */
+  mode: string
+}
+
+export interface ListDirectoryResult {
+  ok: boolean
+  /** 非递归：带元数据的窗口。 */
+  entries?: ListDirectoryEntry[]
+  /** 递归：全路径窗口（旧 find 臂同形，无元数据）。 */
+  paths?: string[]
+  /** 窗口之外还有条目（旧口径「条数等于 limit 可能还有更多」的显式版）。 */
+  truncated?: boolean
+  error?: string
+}
+
+const LIST_DEFAULT_LIMIT = 100
+const LIST_MAX_LIMIT = 1000
+const LIST_RECURSIVE_DEPTH = 2
+
+/** `ls -l` 首列：类型位 + 9 个权限位。broken symlink 的 lstat 失败由调用方兜底。 */
+function modeString(s: { mode: number; isDirectory(): boolean; isSymbolicLink(): boolean }): string {
+  const perms = 'rwxrwxrwx'
+  let out = s.isSymbolicLink() ? 'l' : s.isDirectory() ? 'd' : '-'
+  for (let i = 0; i < 9; i++) out += s.mode & (1 << (8 - i)) ? perms[i] : '-'
+  return out
+}
+
+export async function svcListDirectory(input: ListDirectoryInput): Promise<ListDirectoryResult> {
+  try {
+    const rawDir = String(input.dirPath ?? '').trim()
+    // 空 dir 在 guard 之前拒绝：normalizeUserPath 会把空串归一成 cwd，不拦就是
+    // 静默列整个进程工作区（与 svcFindFiles 同一条规矩）。
+    if (!rawDir) return { ok: false, error: 'dir_path is required' }
+    const guard = await checkFsTarget(rawDir, 'read')
+    if (!guard.ok) return { ok: false, error: guard.reason }
+    const root = resolvePath(rawDir)
+    const rootStat = await stat(root).catch(() => null)
+    if (!rootStat || !rootStat.isDirectory()) return { ok: false, error: `不是目录或不存在：${root}` }
+    const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
+    const limit = Math.min(Math.max(Math.floor(Number(input.limit) || LIST_DEFAULT_LIMIT), 1), LIST_MAX_LIMIT)
+
+    if (input.recursive === true) {
+      // 旧 find -maxdepth 2 -not -name '.*'：根自身不计，隐藏名每一层都跳过。
+      const paths: string[] = []
+      const cap = offset + limit + 1 // 多收一条即可判定 truncated
+      const walk = async (cur: string, depth: number): Promise<void> => {
+        if (paths.length >= cap) return
+        let dirents: Dirent[]
+        try {
+          dirents = await readdir(cur, { withFileTypes: true })
+        } catch {
+          return // 不可读子树静默跳过（旧 find 2>/dev/null 同款）
+        }
+        dirents = dirents.filter((d) => !d.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name))
+        for (const d of dirents) {
+          paths.push(path.join(cur, d.name))
+          if (paths.length >= cap) return
+          if (d.isDirectory() && depth < LIST_RECURSIVE_DEPTH) await walk(path.join(cur, d.name), depth + 1)
+        }
+      }
+      await walk(root, 1)
+      return { ok: true, paths: paths.slice(offset, offset + limit), truncated: paths.length > offset + limit }
+    }
+
+    let dirents: Dirent[]
+    try {
+      dirents = await readdir(root, { withFileTypes: true })
+    } catch (err) {
+      return { ok: false, error: `无法读取目录：${root}（${err instanceof Error ? err.message : String(err)}）` }
+    }
+    dirents.sort((a, b) => a.name.localeCompare(b.name))
+    // 只为窗口内的条目 lstat：旧 `ls -la` 整目录都 stat，这里省掉窗口外的。
+    const entries: ListDirectoryEntry[] = []
+    for (const d of dirents.slice(offset, offset + limit)) {
+      const full = path.join(root, d.name)
+      let size = 0
+      let mtime = ''
+      let mode = d.isDirectory() ? 'd---------' : '----------'
+      try {
+        const st = await lstat(full)
+        size = st.size
+        mtime = st.mtime.toISOString()
+        mode = modeString(st)
+      } catch {
+        // broken symlink / 竞态删除：保留占位元数据，条目本身仍列出（旧 ls 也会列）。
+      }
+      entries.push({ name: d.name, path: full, isDir: d.isDirectory(), size, mtime, mode })
+    }
+    return { ok: true, entries, truncated: dirents.length > offset + limit }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' }
+  }
 }
 
 /** One directory level for the workbench's 工作区 file tree: read-only, so the

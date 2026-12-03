@@ -16,6 +16,7 @@ function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
     listDir: async () => ({ entries: [] }),
     fileStat: async () => null,
     searchWorkspace: async () => ({ ok: true, lines: [] }),
+    findFiles: async () => ({ ok: true, paths: [], truncated: false }),
     executeCommand: async () => '',
     executeBackground: async () => ({ pid: 1, processId: 'p1' }),
     execLogs: async () => null,
@@ -195,6 +196,38 @@ describe('script facade in the real vm（真 guard 链）', () => {
     )
     expect(r.result).toContain('未知成员 agent.workspace.readx')
     expect(r.result).toContain('agent.workspace 可用：')
-    expect(r.result).toContain('read / write / edit / listDir / stat / searchContent（方法）')
+    expect(r.result).toContain('read / write / edit / listDir / stat / searchContent / findFiles（方法）')
+  })
+})
+
+describe('workspace 扩展面（2026-11-29 去 shell 化随刀）', () => {
+  it('findFiles：命中直出 + truncated 透传；失败抛 error', async () => {
+    const agent = build(baseServices({
+      findFiles: async () => ({ ok: true, paths: ['/ws/a.ts', '/ws/b.ts'], truncated: true }),
+    }))
+    const r = (await agent.workspace.findFiles({ pattern: '*.ts' })) as { paths: string[]; truncated: boolean }
+    expect(r).toEqual({ paths: ['/ws/a.ts', '/ws/b.ts'], truncated: true })
+
+    const failing = build(baseServices({
+      findFiles: async () => ({ ok: false, error: '搜索目录不存在' }),
+    }))
+    await expect(failing.workspace.findFiles({ dir: '/nope' })).rejects.toThrow('搜索目录不存在')
+  })
+
+  it('searchContent 扩参（regex/include/exclude/context/outputMode）与 edit 的 contextAfter 直通', async () => {
+    let captured: Record<string, unknown> | null = null
+    const agent = build(baseServices({
+      searchWorkspace: async (i) => { captured = i as Record<string, unknown>; return { ok: true, lines: [] } },
+      editFile: async () => ({ success: true, replacements: 1, contextAfter: { startLine: 3, text: 'a\nb' } }),
+    }))
+    await agent.workspace.searchContent('x', { regex: true, include: ['*.ts'], exclude: ['*.spec.ts'], context: 2, outputMode: 'count', maxResults: 7 })
+    expect(captured).toMatchObject({
+      query: 'x', dir: '/ws', regex: true, include: ['*.ts'], exclude: ['*.spec.ts'], context: 2, outputMode: 'count', maxResults: 7,
+    })
+    // 显式 dir 不走 workspaceDir 缺省臂
+    await agent.workspace.searchContent('y', { dir: '/elsewhere' })
+    expect(captured).toMatchObject({ query: 'y', dir: '/elsewhere' })
+    const r = (await agent.workspace.edit('/ws/a.txt', 'x', 'y')) as { contextAfter?: { startLine: number } }
+    expect(r.contextAfter?.startLine).toBe(3)
   })
 })

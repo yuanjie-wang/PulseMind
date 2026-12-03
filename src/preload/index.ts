@@ -407,7 +407,42 @@ const electronAPI = {
     dir: string
     caseSensitive?: boolean
     maxResults?: number
+    regex?: boolean
+    include?: string[]
+    exclude?: string[]
+    context?: number
+    outputMode?: 'content' | 'files_with_matches' | 'count'
   }): Promise<{ ok: boolean; lines?: string[]; truncated?: boolean; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SEARCH_WORKSPACE, input),
+  readFilePage: (input: {
+    filePath: string
+    offset?: number
+    limit?: number
+    pattern?: string
+    context?: number
+  }): Promise<{
+    ok: boolean
+    content?: string
+    totalLines?: number
+    size?: number
+    mtime?: string
+    segments?: Array<{ start: number; lines: string[] }>
+    matchCount?: number
+    truncated?: boolean
+    error?: string
+  }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_READ_FILE_PAGE, input),
+  findFiles: (input: { dir: string; pattern?: string; maxDepth?: number; type?: 'f' | 'd'; maxResults?: number }): Promise<{
+    ok: boolean
+    paths?: string[]
+    truncated?: boolean
+    error?: string
+  }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_FIND_FILES, input),
+  listDirectory: (input: { dirPath: string; recursive?: boolean; offset?: number; limit?: number }): Promise<{
+    ok: boolean
+    entries?: Array<{ name: string; path: string; isDir: boolean; size: number; mtime: string; mode: string }>
+    paths?: string[]
+    truncated?: boolean
+    error?: string
+  }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_LIST_DIRECTORY, input),
   editFile: (input: {
     filePath: string
     oldStr: string

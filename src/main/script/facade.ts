@@ -28,10 +28,31 @@ import { documentationText, listScriptDocuments, getScriptDocument } from './doc
 export interface ScriptServices {
   readFile: (filePath: string) => Promise<string | null>
   writeFile: (input: { filePath: string; content: string; append?: boolean }) => Promise<{ success: boolean; error?: string }>
-  editFile: (input: { filePath: string; oldStr: string; newStr: string; multi: boolean }) => Promise<{ success: boolean; replacements: number; error?: string }>
+  editFile: (input: { filePath: string; oldStr: string; newStr: string; multi: boolean }) => Promise<{
+    success: boolean
+    replacements: number
+    error?: string
+    contextAfter?: { startLine: number; text: string }
+  }>
   listDir: (dirPath: string) => Promise<{ entries: Array<{ name: string; path: string; isDir: boolean }> } | null>
   fileStat: (filePath: string) => Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null>
-  searchWorkspace: (input: { query: string; dir: string; caseSensitive?: boolean; maxResults?: number }) => Promise<{ ok: boolean; lines?: string[]; truncated?: boolean; error?: string }>
+  searchWorkspace: (input: {
+    query: string
+    dir: string
+    caseSensitive?: boolean
+    maxResults?: number
+    regex?: boolean
+    include?: string[]
+    exclude?: string[]
+    context?: number
+    outputMode?: 'content' | 'files_with_matches' | 'count'
+  }) => Promise<{ ok: boolean; lines?: string[]; truncated?: boolean; error?: string }>
+  findFiles: (input: { dir: string; pattern?: string; maxDepth?: number; type?: 'f' | 'd'; maxResults?: number }) => Promise<{
+    ok: boolean
+    paths?: string[]
+    truncated?: boolean
+    error?: string
+  }>
   executeCommand: (command: string, cwd?: string, timeoutMs?: number) => Promise<string>
   executeBackground: (command: string, cwd?: string, name?: string) => Promise<{ pid: number; processId: string }>
   execLogs: (pid: number, tailBytes?: number) => Promise<string | null>
@@ -113,17 +134,45 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
       deps.noteWrite(filePath, kind)
       return { path: filePath, kind }
     },
-    edit: async (filePath: string, oldStr: string, newStr: string, opts?: { multi?: boolean }): Promise<{ path: string; replacements: number }> => {
+    edit: async (filePath: string, oldStr: string, newStr: string, opts?: { multi?: boolean }): Promise<{ path: string; replacements: number; contextAfter?: { startLine: number; text: string } }> => {
       instructionGuard(filePath)
       const r = await s.editFile({ filePath, oldStr, newStr, multi: opts?.multi ?? false })
       if (!r.success) throw new Error(r.error || `编辑失败：${filePath}`)
       deps.noteWrite(filePath, 'modified')
-      return { path: filePath, replacements: r.replacements }
+      return { path: filePath, replacements: r.replacements, contextAfter: r.contextAfter }
     },
     listDir: async (dirPath?: string) => (await s.listDir(dirPath ?? requireWorkspaceDir()))?.entries ?? [],
     stat: async (filePath: string) => s.fileStat(filePath),
-    searchContent: async (query: string, opts?: { dir?: string; caseSensitive?: boolean; maxResults?: number }) =>
-      s.searchWorkspace({ query, dir: opts?.dir ?? requireWorkspaceDir(), caseSensitive: opts?.caseSensitive, maxResults: opts?.maxResults }),
+    searchContent: async (
+      query: string,
+      opts?: {
+        dir?: string
+        caseSensitive?: boolean
+        maxResults?: number
+        regex?: boolean
+        include?: string[]
+        exclude?: string[]
+        context?: number
+        outputMode?: 'content' | 'files_with_matches' | 'count'
+      },
+    ) =>
+      s.searchWorkspace({
+        query,
+        dir: opts?.dir ?? requireWorkspaceDir(),
+        caseSensitive: opts?.caseSensitive,
+        maxResults: opts?.maxResults,
+        regex: opts?.regex,
+        include: opts?.include,
+        exclude: opts?.exclude,
+        context: opts?.context,
+        outputMode: opts?.outputMode,
+      }),
+    /** 文件名搜索（2026-11-29 与 find 工具同源）：basename glob 大小写不敏感。 */
+    findFiles: async (opts?: { dir?: string; pattern?: string; maxDepth?: number; type?: 'f' | 'd'; maxResults?: number }) => {
+      const r = await s.findFiles({ dir: opts?.dir ?? requireWorkspaceDir(), pattern: opts?.pattern, maxDepth: opts?.maxDepth, type: opts?.type, maxResults: opts?.maxResults })
+      if (!r.ok) throw new Error(r.error || `查找失败：${opts?.dir ?? ''}`)
+      return { paths: r.paths ?? [], truncated: r.truncated === true }
+    },
   }, 'agent.workspace', '（文件工具的脚本形态：同样的路径监狱与审计；write 会记入本会话改动清单）')
 
   const shell = guardMembers({

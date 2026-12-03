@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { shEscape, shSingleQuote } from '../src/renderer/src/agent/agent-utils'
 import { buildCommandFromSkillInput, withDefaultSearchDir } from '../src/renderer/src/agent/command-builder'
+
+const ROOT = join(process.cwd())
+const readSrc = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8')
 
 // review_20261005 P1-02/P1-03: shEscape targets "…" contexts and does not
 // escape ', yet command-builder interpolated its output inside '…' — one raw '
@@ -75,56 +78,8 @@ describe('shSingleQuote', () => {
 })
 
 describe('buildCommandFromSkillInput: payloads stay inside single quotes', () => {
-  it('search — rg branch (ripgrepPath set)', () => {
-    const cmd = buildCommandFromSkillInput('search', { query: PAYLOAD, search_dir: '/tmp/w' }, 'darwin', '/usr/local/bin/rg')
-    expect(needleQuoting(cmd, NEEDLE)).toEqual({ occurred: true, allInside: true })
-  })
-
-  it('search — fallback branch (no ripgrepPath)', () => {
-    const cmd = buildCommandFromSkillInput('search', { query: PAYLOAD, search_dir: '/tmp/w' }, 'darwin', null)
-    expect(needleQuoting(cmd, NEEDLE)).toEqual({ occurred: true, allInside: true })
-  })
-
-  // review_20261006 高1: the P1-02 fix took the rg arms and missed the grep
-  // fallback's --include/--exclude — double-quoted globs let `$( )` substitute
-  // (real /bin/sh PoC: touch executed). And the fallback is the DEFAULT path on
-  // a macOS box without ripgrep, not a corner.
-  it('search — grep fallback: include/exclude globs stay inside single quotes', () => {
-    const payload2 = `x'; ${NEEDLE}2; 'y`
-    const cmd = buildCommandFromSkillInput('search', {
-      query: 'x', search_dir: '/tmp/w',
-      include: `${PAYLOAD}, *.ts`,
-      exclude: payload2,
-    }, 'darwin', null)
-    expect(needleQuoting(cmd, NEEDLE)).toEqual({ occurred: true, allInside: true })
-    expect(needleQuoting(cmd, `${NEEDLE}2`)).toEqual({ occurred: true, allInside: true })
-    expect(cmd).toContain(`--include='*.ts'`)
-  })
-
-  it.runIf(process.platform !== 'win32')('search — grep fallback: $() in --include does not substitute (real /bin/sh, rg forced absent)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pm-shq-grep-'))
-    const marker = join(dir, 'pwned')
-    const cmd = buildCommandFromSkillInput('search', {
-      query: 'x', search_dir: dir, include: `$(${NEEDLE} ${marker})`,
-    }, 'darwin', null)
-    try {
-      // Strip PATH so `command -v rg` fails and the grep arm actually runs.
-      const noRgEnv = { PATH: '/usr/bin:/bin' }
-      spawnSync('/bin/sh', ['-c', cmd], { env: noRgEnv })
-      expect(existsSync(marker)).toBe(false)
-      // Non-vacuity: the pre-fix double-quoted form really did substitute.
-      const oldCmd = `grep -rn "x" '${dir}' --include="$(${NEEDLE} ${marker})" 2>/dev/null`
-      spawnSync('/bin/sh', ['-c', oldCmd], { env: noRgEnv })
-      expect(existsSync(marker)).toBe(true)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('find — pattern and search_dir', () => {
-    const cmd = buildCommandFromSkillInput('find', { pattern: PAYLOAD, search_dir: `/tmp/a${PAYLOAD}` }, 'darwin', null)
-    expect(needleQuoting(cmd, NEEDLE)).toEqual({ occurred: true, allInside: true })
-  })
+  // search/find 的命令臂已随 2026-11-29 的去 shell 化退役（见下方「search/find
+  // 去壳」组）——它们曾是这组引号钉的主要住户；ask_user 与 exec sudo 仍是活面。
 
   it('ask_user — linux zenity/kdialog', () => {
     const cmd = buildCommandFromSkillInput('ask_user', { prompt: PAYLOAD, choices: 'a, b' }, 'linux', null)
@@ -141,18 +96,6 @@ describe('buildCommandFromSkillInput: payloads stay inside single quotes', () =>
   it('negative controls: the old construction fails the lexer', () => {
     expect(needleQuoting(oldStyle(PAYLOAD), NEEDLE)).toEqual({ occurred: true, allInside: false })
     expect(needleQuoting(oldStyle('/tmp/w'), 'x')).toEqual({ occurred: false, allInside: true })
-  })
-
-  it('benign values build byte-identical commands (allowlist keys unchanged)', () => {
-    const cmd = buildCommandFromSkillInput('search', { query: 'foo', search_dir: '.', include: '*.ts', exclude: '*.spec.ts' }, 'darwin', '/usr/local/bin/rg')
-    expect(cmd).toContain(` -n --no-heading -i --max-columns 200 'foo' '.'`)
-    expect(cmd).toContain(` -g '*.ts'`)
-    expect(cmd).toContain(` -g '!*.spec.ts'`)
-  })
-
-  it('$-bearing values no longer gain a stray backslash (the old shEscape also corrupted them)', () => {
-    const cmd = buildCommandFromSkillInput('find', { pattern: 'file_$1', search_dir: '.' }, 'darwin', null)
-    expect(cmd).toContain(`-iname 'file_$1'`)
   })
 })
 
@@ -214,166 +157,60 @@ describe('buildCommandFromSkillInput: exec sudo darwin — cwd stays one shell w
   })
 })
 
-describe('getLineCount (read tool metadata)', () => {
-  it.runIf(process.platform !== 'win32')('wc path single-quotes the file path — $() can no longer substitute', async () => {
-    const { setHost } = await import('../src/renderer/src/agent/host')
-    const { ToolExecutor } = await import('../src/renderer/src/agent/tool-executors')
-
-    let captured: string | null = null
-    setHost({
-      execCommandSync: async (cmd: string) => {
-        captured = cmd
-        return { code: 0, output: '42 /tmp/whatever\n' }
-      },
-    } as never)
-
-    const executor = new ToolExecutor(
-      { platformInfo: { platform: 'darwin' } } as never,
-      new Map(), {} as never, {} as never,
-      () => {}, () => {},
-    )
-    const count = await (executor as unknown as { getLineCount(p: string): Promise<number> })
-      .getLineCount('x"; $(touch /tmp/pwned).txt')
-
-    expect(count).toBe(42)
-    expect(needleQuoting(captured!, NEEDLE)).toEqual({ occurred: true, allInside: true })
-    // Non-vacuity: the old double-quote-only build put $(…) in command-substitution range.
-    expect(needleQuoting(`wc -l "x\\"; \\$(touch /tmp/pwned).txt"`, NEEDLE)).toEqual({ occurred: true, allInside: false })
-  })
-})
-
-// ── audit 2026-10-10 #2/#4/#5/#6（工具审计修复批）────────────────────────
-describe('find 的注入面（read 档 = 永不审批，参数即命令串）', () => {
-  it('type 白名单：f/d 原样，其他拼写不进命令串', () => {
-    expect(buildCommandFromSkillInput('find', { pattern: 'x', search_dir: '/w', type: 'f' }, 'darwin', null)).toContain('-type f')
-    expect(buildCommandFromSkillInput('find', { pattern: 'x', search_dir: '/w', type: 'd' }, 'darwin', null)).toContain('-type d')
-    // 旧形状 `-type ${type}` 曾把任意拼写插进 shell 串——注入面闭合
-    expect(buildCommandFromSkillInput('find', { search_dir: '/w', type: 'f; touch /tmp/pwned' }, 'darwin', null)).not.toContain('touch')
-    expect(buildCommandFromSkillInput('find', { search_dir: '/w', type: 'f; touch /tmp/pwned' }, 'darwin', null)).toContain('-maxdepth')
+// ── search/find/list_dir 去 shell 化（2026-11-29 / 2026-12-01）──────────
+// 旧的 shell 引号钉（search rg/grep 双臂、find type/extra_args 注入家族、
+// getLineCount 的 wc 引号、list_dir 的 ls -la 臂）随执行器换道一并退役：参数
+// 现在是 spawn 的 argv 元素或纯 Node walk 的输入，不再经过任何 shell 串。
+// 下面几条钉住「退役不得回潮」与新通道的结构性安全。
+describe('search/find/list_dir 去壳：构建器不再为它们拼命令', () => {
+  it('构建器不再有 search/find 命令臂，read 文本臂收窄为 binary-only', () => {
+    const src = readSrc('src/renderer/src/agent/command-builder.ts')
+    expect(src).not.toMatch(/case 'search'/)
+    expect(src).not.toMatch(/case 'find'/)
+    expect(src).not.toContain('FORBIDDEN_FIND_PREFIXES')
+    // 文本请求落到构建器是接线错误：诚实失败，不是一条看似能跑的 tail 命令
+    const text = buildCommandFromSkillInput('read', { file_path: '/tmp/a.txt' }, 'darwin', null)
+    expect(text).toContain('read text path is native')
+    // binary:true 的十六进制臂仍在（xxd/od 回落，$HOME 引号外展开）
+    const hex = buildCommandFromSkillInput('read', { file_path: '~/.pulsemind/mem.md', binary: true }, 'darwin', null)
+    expect(hex).toContain(`xxd "$HOME`)
   })
 
-  it('extra_args 带元字符 → 拒绝为错误命令，不执行', () => {
-    const cmd = buildCommandFromSkillInput('find', { search_dir: '/w', extra_args: `-o -name "x"; ${NEEDLE}` }, 'darwin', null)
-    expect(cmd.startsWith('echo "Error:')).toBe(true)
-    expect(cmd).not.toContain(NEEDLE)
-  })
-
-  it.runIf(process.platform !== 'win32')('extra_args 注入不执行（real /bin/sh）+ 旧形状负控', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pm-shq-find-'))
-    const marker = join(dir, 'pwned')
-    const cmd = buildCommandFromSkillInput('find', { search_dir: dir, extra_args: `; ${NEEDLE} ${marker}` }, 'darwin', null)
-    try {
-      spawnSync('/bin/sh', ['-c', cmd], { encoding: 'utf-8' })
-      expect(existsSync(marker)).toBe(false)
-      // Non-vacuity: the pre-fix raw interpolation really did split commands.
-      // 旧形状：extra_args 被裸拼在 -maxdepth 与 -not 之间，`;` 因此分割出第二条命令。
-      // 注入串只带 marker、不带 find 的尾部参数：GNU touch 先 getopt、撞上 -not 直接报
-      // 非法选项且一个文件都不建（BSD touch 是边解析边建，先落盘再报错），带上它们会让
-      // 这条负控在 Linux 上假失败（2026-11-07 CI 实测）。去掉后两个平台都真正落盘。
-      const oldCmd = `find '${dir}' -maxdepth 5 ; ${NEEDLE} ${marker} 2>/dev/null | head -100`
-      // cwd: dir 仍留着 —— 万一以后再有操作数落盘，也只会在临时目录里。
-      spawnSync('/bin/sh', ['-c', oldCmd], { encoding: 'utf-8', cwd: dir })
-      expect(existsSync(marker)).toBe(true)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+  it('list_dir 落到构建器是接错线——返回诚实失败而不是 shell 命令', () => {
+    for (const platform of ['darwin', 'win32']) {
+      const cmd = buildCommandFromSkillInput('list_dir', { dir_path: '/tmp' }, platform, null)
+      expect(cmd).toContain('list_dir is native')
     }
   })
 
-  it('普通 extra_args 谓词照原样通过（负控：-o -name 组合不受影响）', () => {
-    const cmd = buildCommandFromSkillInput('find', { search_dir: '/w', extra_args: '-o -name "*.env*"' }, 'darwin', null)
-    expect(cmd).toContain(`-o -name "*.env*"`)
-    expect(cmd).toContain('-maxdepth')
+  it('search/find/list_dir 执行器不再调用命令构建器与 shell（去壳负扫）', () => {
+    const exec = readSrc('src/renderer/src/agent/tool-executors.ts')
+    // 各自的臂在 execReadOnlyTools 里直连 host 服务；execCommandSync 的残留
+    // 调用点只剩 read 的 binary 臂（list_dir 的 shell 臂已于 2026-12-01 退役）。
+    expect(exec).toContain('getHost().searchWorkspace(')
+    expect(exec).toContain('getHost().findFiles(')
+    expect(exec).toContain('getHost().readFilePage(')
+    expect(exec).toContain('getHost().listDirectory(')
+    expect(exec).not.toContain("buildCommandFromSkillInput('search'")
+    expect(exec).not.toContain("buildCommandFromSkillInput('find'")
+    expect(exec).not.toContain("buildCommandFromSkillInput('list_dir'")
+    expect(exec.match(/execCommandSync\(/g)?.length).toBe(1)
   })
 
-  // review_20261011 高1：`+` 终结符的 -exec 形态不含任何元字符，黑名单挡不住
-  // ——read 档零审批跑任意命令。执行谓词家族按 token 整族拒绝。
-  // review_20261015 高1：shell 在分词后还会做词中引号/反斜杠剥离——`-ex"e"c`/
-  // `-e'x'ec`/`-ex\ec` 到 find 眼里都重建出 `-exec`（实测），只剥前导引号的
-  // 判法全部漏过；`\-exec` 是转义连杠的第四种拼写。
-  it.each([
-    ["-name '*.sh' -exec sh {} +", '-exec sh {} +'],
-    ['-name "*.sh" -execdir sh {} +', '-execdir'],
-    ['-mtime -7 -ok rm {} +', '-ok rm'],
-    ['-name x -fprint /tmp/out', '-fprint'],
-    ['-name x -fprintf /tmp/out "%p"', '-fprintf'],
-    ['-name x -fls /tmp/out', '-fls'],
-    ['-name "*.log" -delete', '-delete'],
-    ['-name x "-exec" sh {} +', '引号形态 "-exec"'],
-    ['-name "*.sh" -ex"e"c sh {} +', '词中双引号 -ex"e"c'],
-    ['-name x -e\'x\'ec sh {} +', '词中单引号 -e\'x\'ec'],
-    ['-mtime -7 -ex\\ec sh {} +', '词中反斜杠 -ex\\ec'],
-    ['\\-exec sh {} +', '转义连杠 \\-exec'],
-  ])('写副作用谓词被拒：%s', (extraArgs) => {
-    const cmd = buildCommandFromSkillInput('find', { search_dir: '/w', extra_args: extraArgs }, 'darwin', null)
-    expect(cmd.startsWith('echo "Error:')).toBe(true)
-    expect(cmd).not.toContain('sh {}')
-    expect(cmd).not.toContain('-fprint /tmp/out')
-  })
-
-  it.runIf(process.platform !== 'win32')('非空对照：词中引号变体经真实 shell 确实重建出 -exec', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pm-shq-find-quote-'))
-    try {
-      writeFileSync(join(dir, 'a.txt'), 'x')
-      // shell 剥掉词中引号后 find 收到的就是 `-exec`：echo 以匹配路径跑起来
-      // ——证明该拼写不是「find 当错谓词安全失败」的形状，上面的整族拒绝钉的
-      // 是真实可达的执行面。（`{}` 必须紧挨 `+`；嵌在别的词里 find 会以
-      // no terminating ";" 拒掉整条谓词。）
-      const probe = spawnSync('/bin/sh', ['-c', `find '${dir}' -name '*.txt' -ex"e"c echo {} +`], { encoding: 'utf-8' })
-      expect(probe.stdout).toContain('a.txt')
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('普通谓词不受谓词拒绝误伤（-mtime/-size/-empty/-perm 全通过）', () => {
-    const cmd = buildCommandFromSkillInput('find', { search_dir: '/w', extra_args: '-mtime -7 -size +1k -empty -perm 644' }, 'darwin', null)
-    expect(cmd).not.toContain('Error:')
-    expect(cmd).toContain('-mtime -7 -size +1k -empty -perm 644')
+  it('svcSearchWorkspace 是固定 argv 的 spawn：查询与 glob 永远是数据', () => {
+    const svc = readSrc('src/main/services/file-ops.ts')
+    // 参数走 spawn 的 argv 数组（child = spawn(rg, args, …)），没有 shell 串拼接
+    expect(svc).toMatch(/spawn\(rg,\s*args/)
+    expect(svc).toContain("'--',")
+    // query 以单个 argv 元素收尾进 rg（“--” 之后），任何引号/元字符都是字面量
+    expect(svc).toMatch(/const args = \[[\s\S]{0,400}'--',\s*\n\s*query,\s*\n\s*dir,\s*\n\s*\]/)
   })
 })
 
-describe('search 的 stderr 通道与默认目录', () => {
-  it('rg 分支 stderr 并进输出（2>&1）——正则错误这类真实失败不再被吞成空输出', () => {
-    const cmd = buildCommandFromSkillInput('search', { query: 'x', search_dir: '/w' }, 'darwin', '/usr/local/bin/rg')
-    expect(cmd).toContain("2>&1 | head -100")
-    expect(cmd).not.toContain('2>/dev/null | head')
-  })
-
-  it('grep 回退分支同样 2>&1（rg 臂与 else 臂都在）', () => {
-    const cmd = buildCommandFromSkillInput('search', { query: 'x', search_dir: '/w' }, 'darwin', null)
-    expect((cmd.match(/2>&1/g) || []).length).toBeGreaterThanOrEqual(2)
-    expect(cmd).not.toContain('2>/dev/null;')
-  })
-})
-
-describe('read 的 ~ 路径在引号里不展开 → 拼 $HOME', () => {
-  it('POSIX：tail/xxd 的路径带 $HOME 前缀（与 list_dir 同款）', () => {
-    const tail = buildCommandFromSkillInput('read', { file_path: '~/.pulsemind/mem.md' }, 'darwin', null)
-    expect(tail).toContain(`tail -n +1 "$HOME`)
+describe('read 的 ~ 路径在引号里不展开 → 拼 $HOME（binary 臂仍在）', () => {
+  it('POSIX：xxd 的路径带 $HOME 前缀', () => {
     const xxd = buildCommandFromSkillInput('read', { file_path: '~/.pulsemind/mem.md', binary: true }, 'darwin', null)
     expect(xxd).toContain(`xxd "$HOME`)
-  })
-
-  it('普通绝对路径不带 $HOME（负控）', () => {
-    const cmd = buildCommandFromSkillInput('read', { file_path: '/tmp/a.txt' }, 'darwin', null)
-    expect(cmd).toContain(`tail -n +1 "/tmp/a.txt"`)
-    expect(cmd).not.toContain('$HOME')
-  })
-
-  it('getLineCount 同样拼 $HOME（~ 文件的行数统计不再恒 0）', async () => {
-    const { setHost } = await import('../src/renderer/src/agent/host')
-    const { ToolExecutor } = await import('../src/renderer/src/agent/tool-executors')
-    let captured: string | null = null
-    setHost({
-      execCommandSync: async (cmd: string) => { captured = cmd; return { code: 0, output: '7 ~/x\n' } },
-    } as never)
-    const executor = new ToolExecutor({ platformInfo: { platform: 'darwin' } } as never, new Map(), {} as never, {} as never, () => {}, () => {})
-    await (executor as unknown as { getLineCount(p: string): Promise<number> }).getLineCount('~/notes.md')
-    // The variable must sit OUTSIDE the quotes to expand (full_20261011
-    // M2-P1-3/X8): "\$HOME…" inside the double-quoted path is the shape read's
-    // verified POSIX branch uses.
-    expect(captured).toContain(`wc -l "$HOME`)
-    expect(captured).not.toContain(`'$HOME`)
   })
 })
 

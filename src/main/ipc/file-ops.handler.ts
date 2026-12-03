@@ -23,6 +23,9 @@ import {
   svcCreateDirectory,
   svcRenamePath,
   svcSearchWorkspace,
+  svcReadFilePage,
+  svcFindFiles,
+  svcListDirectory,
 } from '../services/file-ops'
 import { svcExportDocument } from '../services/office-export'
 import { svcEditDocx } from '../services/docx-ops'
@@ -46,6 +49,12 @@ import type {
   DeletePathResult,
   WorkspaceSearchInput,
   WorkspaceSearchResult,
+  ReadPageInput,
+  ReadPageResult,
+  FindFilesInput,
+  FindFilesResult,
+  ListDirectoryInput,
+  ListDirectoryResult,
 } from '../services/file-ops'
 
 export type { EditFileInput, EditFileResult, PatchFileInput, PatchFileResult, WriteFileInput, WriteFileResult }
@@ -102,6 +111,15 @@ export function registerFileOpsHandlers(): void {
 
   // ── Workspace content search (workbench tree 内容搜索, 刀二): read-only ──
   ipcMain.handle(IPC_CHANNELS.UTIL_SEARCH_WORKSPACE, (_event, input: WorkspaceSearchInput): Promise<WorkspaceSearchResult> => svcSearchWorkspace(input))
+
+  // ── Paged text read (agent read 去 shell 化, 2026-11-29): read-only ──
+  ipcMain.handle(IPC_CHANNELS.UTIL_READ_FILE_PAGE, (_event, input: ReadPageInput): Promise<ReadPageResult> => svcReadFilePage(input))
+
+  // ── File-name search (agent find 去 shell 化, 2026-11-29): read-only ──
+  ipcMain.handle(IPC_CHANNELS.UTIL_FIND_FILES, (_event, input: FindFilesInput): Promise<FindFilesResult> => svcFindFiles(input))
+
+  // ── Native directory listing (agent list_dir 去 shell 化, 2026-12-01) ──
+  ipcMain.handle(IPC_CHANNELS.UTIL_LIST_DIRECTORY, (_event, input: ListDirectoryInput): Promise<ListDirectoryResult> => svcListDirectory(input))
 
   ipcMain.handle(IPC_CHANNELS.UTIL_EDIT_FILE, (_event, input: EditFileInput): Promise<EditFileResult> => svcEditFile(input))
 

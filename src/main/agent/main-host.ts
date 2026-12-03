@@ -193,6 +193,13 @@ export const mainHost: PulseHost = {
 
   // ── Filesystem ──
   readFile: (filePath) => fileOps.svcReadFile(filePath),
+  // 分页文本读 / 工作区搜索 / 文件名搜索 / 目录列举（2026-11-29 read/search/find
+  // 与 2026-12-01 list_dir 去 shell 化）：与 IPC handler 同一 svc 入口，执行器
+  // 不再经 shell 拼命令。
+  readFilePage: (input) => fileOps.svcReadFilePage(input),
+  searchWorkspace: (input) => fileOps.svcSearchWorkspace(input),
+  findFiles: (input) => fileOps.svcFindFiles(input),
+  listDirectory: (input) => fileOps.svcListDirectory(input),
   writeFile: (input) => fileOps.svcWriteFile(input),
   editFile: (input) => fileOps.svcEditFile(input),
   patchFile: (input) => fileOps.svcPatchFile(input),

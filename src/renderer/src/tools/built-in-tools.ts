@@ -13,7 +13,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'read',
     description:
-      'Read a file from the local filesystem. Returns content with a --- File Metadata --- header (path, size, line range); every content line carries its absolute line-number prefix ("N\\t", cat -n style) — a coordinate for referencing, never part of the file. Use offset/limit for large files instead of reading the whole thing. Auto-converts PDF/DOCX/XLSX and other document formats to markdown.',
+      'Read a file from the local filesystem. Returns content with a --- File Metadata --- header (path, size, line range); every content line carries its absolute line-number prefix ("N\\t", cat -n style) — a coordinate for referencing, never part of the file. Use offset/limit for large files instead of reading the whole thing, or pattern to jump straight to matching lines with context. Auto-converts PDF/DOCX/XLSX and other document formats to markdown.',
     category: 'file',
     triggers: ['read', 'open', 'cat', 'view'],
     input_schema: {
@@ -25,11 +25,19 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         offset: {
           type: 'integer',
-          description: 'Start line (1-based).',
+          description: 'Start line (1-based). Ignored when pattern is set.',
         },
         limit: {
           type: 'integer',
-          description: 'Max lines to read (default 500, hard cap 1000).',
+          description: 'Max lines to read (default 500, hard cap 1000). In pattern mode: cap on total lines across matched regions.',
+        },
+        pattern: {
+          type: 'string',
+          description: 'Jump-read: fixed-string, case-insensitive — return every line containing it plus context lines, with absolute line numbers. Use for "find this symbol in this file" without paging; regex belongs to search.',
+        },
+        context: {
+          type: 'integer',
+          description: 'Lines of context around each pattern hit (0-5, default 0). Pattern mode only.',
         },
         binary: {
           type: 'boolean',
@@ -250,16 +258,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         max_depth: {
           type: 'integer',
-          description: 'Max directory depth.',
+          description: 'Max directory depth (default 10, hard cap 10).',
         },
         type: {
           type: 'string',
           description: 'File type filter: "f" for files only, "d" for directories only. Omit for both.',
-        },
-        extra_args: {
-          type: 'string',
-          description:
-            'Additional find arguments (e.g. "-o -name \\"*.env*\\"" for OR patterns, "-type f" for file filter). Overrides pattern if more control needed.',
         },
       },
       required: [],

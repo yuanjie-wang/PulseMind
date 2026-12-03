@@ -95,27 +95,25 @@ export function shellFileWriteRejection(trip: string): string {
 export type SearchOutputMode = 'content' | 'files_with_matches' | 'count'
 export const SEARCH_CONTEXT_MAX = 5
 
-/** search 的 context / output_mode 归一（2026-10-28）。schema 承诺的参数必须
- *  被执行器真读（webfetch 的教训），而执行器就是这个构建器——所以归一后的值
- *  进全部四个命令臂，没有哪条臂静默忽略它们。fail-closed：未知 output_mode
- *  回 content；context 取整、下限 0、上限 SEARCH_CONTEXT_MAX；非 content
- *  模式下 context 归 0（路径/计数输出没有上下文可言，也免去 rg/grep 对
- *  `-l`/`-c` 搭 `-C` 的各自脾气）。 */
-export function normalizeSearchOptions(input: Record<string, unknown>): { context: number; mode: SearchOutputMode } {
-  const rawMode = String(input.output_mode || '')
-  const mode: SearchOutputMode = rawMode === 'files_with_matches' || rawMode === 'count' ? rawMode : 'content'
-  const rawCtx = Number(input.context)
-  const context = mode === 'content' && Number.isFinite(rawCtx)
-    ? Math.min(SEARCH_CONTEXT_MAX, Math.max(0, Math.floor(rawCtx)))
-    : 0
-  return { context, mode }
-}
+// search/find 的命令臂已随 2026-11-29 的去 shell 化退役：agent 执行器直连
+// svcSearchWorkspace（固定 argv）与 svcFindFiles（纯 Node walk），本构建器
+// 不再为它们拼 shell 串。SEARCH_CONTEXT_MAX 仍由执行器消费（schema 的
+// context 0-5 钳制）；withDefaultSearchDir 的 workspace 坐标语义原样。
 
-export function buildCommandFromSkillInput(toolName: string, input: Record<string, unknown>, platform: string, ripgrepPath?: string | null): string {  const isWin = platform === 'win32' || (
+// ripgrepPath 参数已随 2026-11-29 的 search 臂退役（只剩签名兼容——调用方
+// 仍按四参传入），下划线前缀是「此处刻意不用」的标记。
+export function buildCommandFromSkillInput(toolName: string, input: Record<string, unknown>, platform: string, _ripgrepPath?: string | null): string {  const isWin = platform === 'win32' || (
     !platform && typeof navigator !== 'undefined' && /Windows|Win64/i.test(navigator.userAgent)
   )
   switch (toolName) {
     case 'read': {
+      // 文本路径已随 2026-11-29 的去 shell 化退役（svcReadFilePage 直读，一次
+      // 流式扫描顶掉 tail|head + wc -l 双 spawn）。构建器只剩 binary:true 的
+      // 十六进制转储臂（documented scope cut）；文本请求落到这里是接线错误，
+      // 返回一条诚实失败而不是一条看似能跑的 tail 命令。
+      if (input.binary !== true) {
+        return 'echo "Error: read text path is native (readFilePage) — the command builder only serves binary:true hex dumps"; exit 1'
+      }
       const filePath = String(input.file_path || '')
       // Floor at 1 (2026-10-24 harness review): a negative offset/limit passed
       // straight through — `head -n -5` is "all but the last 5 lines" on GNU
@@ -135,176 +133,23 @@ export function buildCommandFromSkillInput(toolName: string, input: Record<strin
         const psPath = hasTilde
           ? `(Join-Path $env:USERPROFILE '${psEscape(filePath.slice(1))}')`
           : `'${psEscape(filePath)}'`
-        if (input.binary === true) {
-          return `Format-Hex -Path ${psPath} | Select-Object -Skip ($(${offset}) - 1) -First ${limit} | Out-String -Width 4096`
-        }
-        return `Get-Content -Path ${psPath} -Encoding utf8 | Select-Object -Skip ($(${offset}) - 1) -First ${limit}`
+        return `Format-Hex -Path ${psPath} | Select-Object -Skip ($(${offset}) - 1) -First ${limit} | Out-String -Width 4096`
       }
       const escapedPath = hasTilde ? '$HOME' + shEscape(filePath.slice(1)) : shEscape(filePath)
       // xxd ships with vim (present on macOS, often ABSENT on slim
       // Linux/AppImage targets) — fall back to POSIX-baseline od for the hex
       // dump instead of failing the whole read arm there.
-      if (input.binary === true) return `(command -v xxd >/dev/null 2>&1 && xxd "${escapedPath}" || od -A x -t x1z "${escapedPath}") | tail -n +${offset} | head -n ${limit}`
-      return `tail -n +${offset} "${escapedPath}" | head -n ${limit}`
+      return `(command -v xxd >/dev/null 2>&1 && xxd "${escapedPath}" || od -A x -t x1z "${escapedPath}") | tail -n +${offset} | head -n ${limit}`
     }
     case 'write':
       return '(IPC write — not executed via shell)'
     case 'edit':
       return 'echo "Edit tool is handled via IPC; this path should not execute."'
     case 'list_dir': {
-      const dirPath = String(input.dir_path || '')
-      if (!dirPath) return 'Error: dir_path is required'
-      const hasTilde = dirPath.startsWith('~')
-      const offset = Math.max(0, Number(input.offset) || 0)
-      // Default limit bounds every listing at 100 entries even when `limit` is
-      // omitted, keeping a page well under the 4K-token tool-result guardrail.
-      // Floored at 1: a zero/negative page size is caller noise, not "all rows".
-      const limit = Math.max(1, input.limit !== undefined && input.limit !== null ? Number(input.limit) : 100)
-      if (isWin) {
-        // 同 read：$env:USERPROFILE 曾被拼进单引号字面量，list_dir ~/… 在
-        // Windows 必败（先存同款，随 M2-P1-3 一并修）。
-        const wrapped = hasTilde
-          ? `(Join-Path $env:USERPROFILE '${psEscape(dirPath.slice(1))}')`
-          : `'${psEscape(dirPath)}'`
-        if (input.recursive === true) {
-          let cmd = `Get-ChildItem -Path ${wrapped} -Recurse -Depth 2 -Force | Where-Object { $_.Name -notlike '.*' } | Select-Object -ExpandProperty FullName`
-          cmd += ` | Select-Object -Skip ${offset} -First ${limit}`
-          return cmd + ` | Out-String`
-        }
-        let cmd = `Get-ChildItem -Path ${wrapped} -Force`
-        cmd += ` | Select-Object -Skip ${offset} -First ${limit}`
-        return cmd + ` | Select-Object Mode, Length, LastWriteTime, Name | Out-String`
-      }
-      const escapedPath = hasTilde ? '$HOME' + shEscape(dirPath.slice(1)) : shEscape(dirPath)
-      if (input.recursive === true) {
-        return `find "${escapedPath}" -maxdepth 2 -not -name '.*' 2>/dev/null | tail -n +${offset + 1} | head -n ${limit}`
-      }
-      return `ls -la "${escapedPath}" | tail -n +${offset + 2} | head -n ${limit}`
-    }
-    case 'search': {
-      const query = String(input.query || '')
-      const searchDir = String(input.search_dir || '.')
-      const include = String(input.include || '')
-      const exclude = String(input.exclude || '')
-      const includePatterns = include ? include.split(',').map(s => s.trim()).filter(Boolean) : []
-      const excludePatterns = exclude ? exclude.split(',').map(s => s.trim()).filter(Boolean) : []
-      const { context, mode } = normalizeSearchOptions(input)
-      // Mode/context flags ride AFTER the globs so a default call (content, no
-      // context) builds the byte-identical command it always did; rg and grep
-      // both take options after operands (the -g/--include flags already rely
-      // on it). grep's -C is attached (`-C3`): BSD grep documents the argument
-      // as optional-and-attached and busybox has no --context= long form, so
-      // the attached spelling is the one all three accept.
-      const rgModeFlags = mode === 'files_with_matches' ? ' -l' : mode === 'count' ? ' --count' : context > 0 ? ` -C ${context}` : ''
-      const grepModeFlags = mode === 'files_with_matches' ? ' -l' : mode === 'count' ? ' -c' : context > 0 ? ` -C${context}` : ''
-      // grep -rc lists EVERY file as path:N including N=0 (rg --count prints
-      // only matching files) — drop the zeros or a wide tree pushes the real
-      // counts past the 100-line cap.
-      const grepCountFilter = mode === 'count' ? " | grep -v ':0$'" : ''
-      const mkIncludeFlags = (ps: string[]) => ps.map(p => ` -g '${psEscape(p)}'`).join('')
-      const mkExcludeFlags = (ps: string[]) => ps.map(p => ` -g '!${psEscape(p)}'`).join('')
-      // The grep fallback rides the same `sh -c` channel as every arm above —
-      // a double-quoted glob let `$( )` substitute (review_20261006 高1, the
-      // P1-02 fix took the rg arms and missed these two). `--include=GLOB` is
-      // a single argv word either way, so POSIX quoting is equivalent.
-      const mkGrepInclude = (ps: string[]) => ps.map(p => ` --include=${shSingleQuote(p)}`).join('')
-      const mkGrepExclude = (ps: string[]) => ps.map(p => ` --exclude=${shSingleQuote(p)}`).join('')
-      if (isWin) {
-        if (ripgrepPath) {
-          let cmd = `& '${psEscape(ripgrepPath)}' -n --no-heading -i --max-columns 200 '${psEscape(query)}' '${psEscape(searchDir)}'`
-          cmd += mkIncludeFlags(includePatterns) + mkExcludeFlags(excludePatterns)
-          cmd += rgModeFlags
-          return cmd + ' | Select-Object -First 100'
-        }
-        let cmd = `if (Get-Command rg -ErrorAction SilentlyContinue) { `
-        cmd += `rg -n --no-heading -i --max-columns 200 '${psEscape(query)}' '${psEscape(searchDir)}'`
-        cmd += mkIncludeFlags(includePatterns) + mkExcludeFlags(excludePatterns)
-        cmd += rgModeFlags
-        cmd += ` 2>$null } else { `
-        cmd += `Get-ChildItem -Path '${psEscape(searchDir)}' -Recurse -File`
-        if (include) cmd += ` -Include '${psEscape(include)}'`
-        if (exclude) {
-          cmd += ` | Where-Object { ${excludePatterns.map(p => `$_.FullName -notlike '${psEscape('*' + p.replace(/^\*+/, ''))}'`).join(' -and ')} }`
-        }
-        // Select-String mirrors rg's three shapes by hand: -List is files-with-
-        // matches (first hit per file, full path so the model can read it),
-        // Group-Object Path is --count, and -Context N carries the pre/post
-        // lines, printed rg-style as path-line-text around the path:line:text hit.
-        const psQuery = psEscape(query)
-        if (mode === 'files_with_matches') {
-          cmd += ` | Select-String -Pattern '${psQuery}' -List | Select-Object -First 100 | ForEach-Object { $_.Path }`
-        } else if (mode === 'count') {
-          cmd += ` | Select-String -Pattern '${psQuery}' | Group-Object Path | Select-Object -First 100 | ForEach-Object { $_.Name + ':' + $_.Count }`
-        } else if (context > 0) {
-          cmd += ` | Select-String -Pattern '${psQuery}' -Context ${context} | Select-Object -First 100 | ForEach-Object { $m = $_; $n = $m.LineNumber; $pre = @($m.Context.PreContext); $post = @($m.Context.PostContext); for ($i = 0; $i -lt $pre.Count; $i++) { $m.Filename + '-' + ($n - $pre.Count + $i) + '-' + $pre[$i].Trim() }; $m.Filename + ':' + $n + ':' + $m.Line.Trim(); for ($i = 0; $i -lt $post.Count; $i++) { $m.Filename + '-' + ($n + 1 + $i) + '-' + $post[$i].Trim() } }`
-        } else {
-          cmd += ` | Select-String -Pattern '${psQuery}' | Select-Object -First 100 | ForEach-Object { $_.Filename + ':' + $_.LineNumber + ':' + $_.Line.Trim() }`
-        }
-        cmd += ` }`
-        return cmd
-      }
-
-      if (ripgrepPath) {
-        let cmd = `"${shEscape(ripgrepPath)}" -n --no-heading -i --max-columns 200 ${shSingleQuote(query)} ${shSingleQuote(searchDir)}`
-        cmd += includePatterns.map(p => ` -g ${shSingleQuote(p)}`).join('')
-        cmd += excludePatterns.map(p => ` -g ${shSingleQuote('!' + p)}`).join('')
-        cmd += rgModeFlags
-        // stderr 并进输出（audit 2026-10-10 #4）：管道以 head 收尾，rg 的退出
-        // 码到不了执行器——/dev/null 曾把正则错误这类真实失败一起吞成空输出。
-        return cmd + ' 2>&1 | head -100'
-      }
-      let cmd = `if command -v rg >/dev/null 2>&1; then rg -n --no-heading -i --max-columns 200 ${shSingleQuote(query)} ${shSingleQuote(searchDir)}`
-      cmd += includePatterns.map(p => ` -g ${shSingleQuote(p)}`).join('')
-      cmd += excludePatterns.map(p => ` -g ${shSingleQuote('!' + p)}`).join('')
-      cmd += rgModeFlags
-      cmd += ` 2>&1; else grep -rn "${shEscape(query)}" "${shEscape(searchDir)}"`
-      cmd += mkGrepInclude(includePatterns) + mkGrepExclude(excludePatterns)
-      cmd += grepModeFlags
-      cmd += ` 2>&1${grepCountFilter}; fi | head -100`
-      return cmd
-    }
-    case 'find': {
-      const pattern = String(input.pattern || '')
-      const searchDir = String(input.search_dir || '.')
-      const maxDepth = Number(input.max_depth) || 5
-      const type = String(input.type || '')
-      const extraArgs = String(input.extra_args || '')
-      if (isWin) {
-        const typeParam = type === 'f' ? ' -File' : type === 'd' ? ' -Directory' : ''
-        return `Get-ChildItem -Path '${psEscape(searchDir)}' -Recurse -Depth ${Math.min(maxDepth, 10)}${typeParam} -Force${pattern ? ` -Filter '${psEscape(pattern)}'` : ''} -ErrorAction SilentlyContinue | Where-Object { !$_.PSPath.Contains('\\.git\\') -and !$_.PSPath.Contains('\\node_modules\\') } | Select-Object -ExpandProperty FullName | Select-Object -First 100 | Out-String`
-      }
-      // type 白名单（audit 2026-10-10 #2）：find 是 read 档（永不审批），
-      // 任意拼写曾原样插进 shell 串。
-      const typeExpr = type === 'f' || type === 'd' ? `-type ${type}` : ''
-      // extra_args 同一注入面（schema 把它宣传为逃生舱，但审批梯子按工具名
-      // 放行——带元字符的 extra_args 就是无审批的任意命令）。普通 find 谓词
-      // （-o -name "x"、-mtime -7）不含这些字符，误伤为零。
-      if (/[;|&`$()<>\n\r]/.test(extraArgs)) {
-        return 'echo "Error: extra_args contains shell metacharacters — pass plain find arguments only (e.g. -o -name \\"*.env*\\")"'
-      }
-      // 元字符黑名单挡不住 find 自己的执行谓词（review_20261011 高1）：`-exec
-      // sh {} +` 的 `+` 终结符不含任何元字符，read 档照样免审批跑命令。按
-      // token 拒整个写副作用家族；前缀匹配盖住 -execdir/-fprintf 这类变体。
-      // shell 在分词之后、交给 find 之前还会做词中引号/反斜杠剥离（review_
-      // 20261015 高1：`-ex"e"c` / `-e'x'ec` / `-ex\ec` / `\-exec` 到 find 眼里
-      // 都重建出 `-exec`，实测绕过只剥前导引号的旧防线）——判前缀前先把转义
-      // 逐字还原、引号字符全剥。find 谓词名是纯字母与连字符，凡 shell 能重建
-      // 出谓词的拼写这里剥完必然同形（剥不掉的只会多删字符，前缀照旧命中）；
-      // 剥错的残余误伤只落在「文件名带引号/反斜杠且恰好拼出谓词前缀」的病态
-      // 输入上，方向是拒绝（fail-closed）。
-      const FORBIDDEN_FIND_PREFIXES = ['-exec', '-ok', '-fprint', '-fls', '-delete']
-      const hasForbiddenPredicate = extraArgs
-        .split(/\s+/)
-        .some((tok) => {
-          const bare = tok.replace(/\\(.)/g, '$1').replace(/['"]/g, '')
-          return FORBIDDEN_FIND_PREFIXES.some((p) => bare.startsWith(p))
-        })
-      if (hasForbiddenPredicate) {
-        return 'echo "Error: extra_args contains forbidden find predicates (-exec/-execdir/-ok/-fprint/-fls/-delete execute or write — not allowed in a read-tier search)"'
-      }
-      const nameExpr = pattern ? `-iname ${shSingleQuote(pattern)}` : ''
-      const cond = [typeExpr, nameExpr, extraArgs].filter(Boolean).join(' ')
-      return `find ${shSingleQuote(searchDir)} -maxdepth ${Math.min(maxDepth, 10)} ${cond} -not -path '*/node_modules/*' -not -path '*/.git/*' 2>/dev/null | head -100`
+      // 原生列举已接管（2026-12-01，svcListDirectory + host.listDirectory）：
+      // 旧 `ls -la | tail | head`（Windows 每次冷起 PowerShell）退役。落到这里
+      // 是接线错误，返回诚实失败而不是一条看似能跑的命令。
+      return 'echo "Error: list_dir is native (listDirectory) — the command builder no longer serves it"; exit 1'
     }
     case 'ask_user': {
       const prompt = String(input.prompt || 'Ask the user')

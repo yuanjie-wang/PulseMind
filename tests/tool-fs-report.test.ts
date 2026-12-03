@@ -60,26 +60,26 @@ describe('write reports real UTF-8 bytes', () => {
 })
 
 describe('read Size header never fakes 0 B', () => {
-  function readHost(stat: { size: number } | null) {
+  function readHost(pageSize: number | null) {
     return {
-      getFileStat: async () => (stat === null ? null : { size: stat.size, birthtime: '', mtime: '', isDirectory: false }),
-      // first call = the read itself, the `wc -l` call = the line count
-      execCommandSync: async (cmd: string) => cmd.includes('wc -l')
-        ? { code: 0, output: '2 /tmp/sk.md' }
-        : { code: 0, output: '第一行\n第二行\n' },
+      // 2026-12-01：文本臂不再单独 getFileStat，size 由页读带回。这里的 host
+      // 保留 getFileStat 只为钉住「没被调用」。
+      getFileStat: async () => null,
+      // 2026-11-29 去 shell 化：svcReadFilePage 一次带回内容 + 交付行数
+      readFilePage: async () => ({ ok: true, content: '第一行\n第二行', totalLines: 2, size: pageSize ?? undefined }),
     } as unknown as PulseHost
   }
 
-  it('shows the stat size when the file stats', async () => {
+  it('shows the page-reported size', async () => {
     const seen: Seen[] = []
-    setHost(readHost({ size: 1842 }))
+    setHost(readHost(1842))
     const t = { id: 'r1', name: 'read', input: { file_path: '/tmp/sk.md' } } as unknown as ToolUseBlock
     await makeExecutor(seen).execReadOnlyTools([t])
     // 1842 B = the reported real size of create_skill/SKILL.md in the report
     expect(seen[0].content).toContain('Size: 1.8 KB (2 lines)')
   })
 
-  it('shows `?` when the stat is missing (the old `~/` path reported 0 B here)', async () => {
+  it('shows `?` when the page result carries no size (defensive: version skew)', async () => {
     const seen: Seen[] = []
     setHost(readHost(null))
     const t = { id: 'r2', name: 'read', input: { file_path: '~/x/SKILL.md' } } as unknown as ToolUseBlock
@@ -89,7 +89,7 @@ describe('read Size header never fakes 0 B', () => {
 
   it('keeps `0 B` meaningful — a genuine empty file still reads 0 B', async () => {
     const seen: Seen[] = []
-    setHost(readHost({ size: 0 }))
+    setHost(readHost(0))
     const t = { id: 'r3', name: 'read', input: { file_path: '/tmp/empty.md' } } as unknown as ToolUseBlock
     await makeExecutor(seen).execReadOnlyTools([t])
     expect(seen[0].content).toContain('Size: 0 B (2 lines)')
