@@ -28,6 +28,7 @@ import {
 } from '../services/terminal'
 import { invokeGitAction } from '../git/git.service'
 import { browserService } from '../browser/BrowserService'
+import { serverManager } from '../mcp/MCPServerManager'
 import { runScriptCode, type ScriptRunOutput } from './kernel'
 import { createScriptFacade } from './facade'
 
@@ -92,6 +93,18 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
           execList: async () => svcListBackground(scopeId),
           gitInvoke: invokeGitAction,
           browserExecute: async (cmd: BrowserCommand) => browserService.executeCommand(cmd, scopeId),
+          // MCP（2026-12-02，A 整卡覆盖）：主进程已持有连接，脚本直连——不
+          // 经渲染端的 mcp__server__tool 名字路由。config 不下发（里面可能有
+          // 密钥/headers），脚本只需要选工具的那点信息。
+          mcpListServers: () =>
+            serverManager.listServers().map((srv) => ({
+              id: srv.id,
+              name: srv.name,
+              status: srv.status,
+              requireApproval: srv.config.requireApproval === true,
+              tools: srv.tools.map((tool) => ({ name: tool.name, description: tool.description })),
+            })),
+          mcpCallTool: (serverId, toolName, args) => serverManager.callTool(serverId, toolName, args),
           workspaceDir: () => currentSessionSandbox()?.workspaceDir,
           isInstructionPath: isProjectInstructionsPath,
           shellWriteTrip: detectShellFileWrite,

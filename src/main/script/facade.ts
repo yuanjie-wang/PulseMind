@@ -10,6 +10,13 @@
 // interaction tools have no meaning inside a script), engine meta tools,
 // install, page_* (extension reverse RPC), ocr/webfetch/office (later).
 //
+// `mcp` (2026-12-02, user ruling 「A 整卡覆盖」): the script reaches connected
+// MCP servers directly through the main-process serverManager — no renderer
+// round-trip, no per-call MCP card. The script's single exec-tier approval card
+// covers those calls; the card itself warns which connected servers carry
+// `requireApproval` (ApprovalArea), and the session-wide 「本会话总是允许脚本」
+// (script-mode) therefore bypasses `requireApproval` too — accepted trade-off.
+//
 // THIS MODULE IS PURE: every service arrives through the required `services`
 // seam, so vitest drives the facade with mocks and the production wiring (real
 // svc* / terminal / git / BrowserService, all of which drag SQLite or
@@ -24,6 +31,18 @@ import type { GitAction } from '../../shared/types/git'
 import { SCRIPT_MAX_SLEEP_MS } from './kernel'
 import type { ScriptWriteRecord } from './kernel'
 import { documentationText, listScriptDocuments, getScriptDocument } from './documentation'
+
+/** One connected MCP server as the script sees it — deliberately trimmed:
+ *  config/secrets never enter the sandbox, only what a script needs to choose
+ *  a tool. `requireApproval` is surfaced so a script can tell which servers the
+ *  user gated (the approval card warns about the same set). */
+export interface ScriptMcpServerInfo {
+  id: string
+  name: string
+  status: string
+  requireApproval: boolean
+  tools: Array<{ name: string; description: string }>
+}
 
 export interface ScriptServices {
   readFile: (filePath: string) => Promise<string | null>
@@ -60,6 +79,18 @@ export interface ScriptServices {
   execList: () => Promise<Array<{ pid: number; command?: string; startedAt?: number }>>
   gitInvoke: (action: GitAction) => Promise<unknown>
   browserExecute: (cmd: BrowserCommand) => Promise<BrowserCommandResult>
+  /** MCP servers visible to the script (2026-12-02): production maps
+   *  serverManager.listServers() down to this shape. No renderer round-trip —
+   *  the main process already owns the connections. */
+  mcpListServers: () => Array<ScriptMcpServerInfo>
+  /** Call one MCP tool. Production: serverManager.callTool (owns the missing
+   *  server / not-connected guards and the 10MB result cap); the facade turns
+   *  `success: false` into a throw so scripts see one error convention. */
+  mcpCallTool: (serverId: string, toolName: string, args: Record<string, unknown>) => Promise<{
+    success: boolean
+    result?: unknown
+    error?: string
+  }>
   /** Session workspace root — the default for listDir/git/searchContent.
    *  Undefined outside a session context (methods then demand explicit
    *  paths/cwd instead of landing somewhere random). */
@@ -216,11 +247,28 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
     },
   )
 
+  // MCP（2026-12-02，user ruling「A 整卡覆盖」）：直连主进程的 serverManager，
+  // 不经渲染端反查。整脚本一张 exec 卡覆盖这些调用——包括配置了
+  // requireApproval 的服务器（卡上会列出它们，脚本内部不再逐调用弹卡）。
+  const mcp = guardMembers(
+    {
+      listServers: async (): Promise<ScriptMcpServerInfo[]> => s.mcpListServers(),
+      call: async (serverId: string, toolName: string, args?: Record<string, unknown>): Promise<unknown> => {
+        const r = await s.mcpCallTool(serverId, toolName, args ?? {})
+        if (!r.success) throw new Error(r.error || `MCP 调用失败：${serverId} / ${toolName}`)
+        return r.result
+      },
+    },
+    'agent.mcp',
+    '（先 listServers() 看已连接服务器与工具；call(serverId, toolName, args) 的 args 就是该工具 schema 描述的 JSON 对象。整个脚本一张授权卡同时覆盖这些调用）',
+  )
+
   const agent = guardMembers(
     {
       workspace,
       shell,
       git,
+      mcp,
       // The full browser surface, composed: tabs/locators/screenshot/evaluate… —
       // its own documentation lives at agent.browsers.documentation.
       browsers: browserFacade.agent.browsers,

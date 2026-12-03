@@ -477,6 +477,7 @@ const zh = {
     executing: '正在执行，等待输出...',
     skip: '跳过',
     alwaysAllow: '本会话总是允许',
+    scriptMcpNotice: '脚本内对以下需审批 MCP 服务器的调用也随本次授权一并放行：{{servers}}',
     backgroundRunning: '后台运行中 pid={{pid}}',
     run: '运行',
     kill: '终止',

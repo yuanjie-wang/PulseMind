@@ -1196,7 +1196,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'script',
     description:
-      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Self-check: omit `code` to dump the live capability manifest.',
+      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Self-check: omit `code` to dump the live capability manifest.',
     category: 'script',
     input_schema: {
       type: 'object',
@@ -1204,7 +1204,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         code: {
           type: 'string',
           description:
-            'JS to run against `agent` (workspace read/write/edit/listDir/stat/searchContent, shell exec/background/logs/kill/list, git status/diff/log/commit/restore, browsers, sleep). Top-level await/return work. Omit or empty: returns the live capability manifest instead of running code.',
+            'JS to run against `agent` (workspace read/write/edit/listDir/stat/searchContent, shell exec/background/logs/kill/list, git status/diff/log/commit/restore, mcp listServers/call, browsers, sleep). Top-level await/return work. Omit or empty: returns the live capability manifest instead of running code.',
         },
         timeoutMs: {
           type: 'integer',

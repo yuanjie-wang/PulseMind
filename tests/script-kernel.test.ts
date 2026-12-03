@@ -181,6 +181,7 @@ describe('script wiring contract (source scans)', () => {
     expect(SCRIPT_SKILL_PROMPT.endsWith('\n')).toBe(false)
     expect(SCRIPT_SKILL_PROMPT).toContain('agent.workspace')
     expect(SCRIPT_SKILL_PROMPT).toContain('agent.shell')
+    expect(SCRIPT_SKILL_PROMPT).toContain('agent.mcp')
   })
 
   it('facade：子代理拒写臂 + shell 重定向拦截在生产装配接线', () => {
@@ -193,6 +194,32 @@ describe('script wiring contract (source scans)', () => {
     expect(service).toContain('isProjectInstructionsPath')
     expect(service).toContain('detectShellFileWrite')
     expect(service).toContain('denyInstructionWrites: payload.denyInstructionWrites === true')
+  })
+
+  it('MCP 域（2026-12-02，A 整卡覆盖）：service 直连 serverManager，密钥不进沙盒，审批卡与文本同源', () => {
+    const facade = read('src/main/script/facade.ts')
+    expect(facade).toContain("'agent.mcp'")
+    expect(facade).toContain('mcpListServers')
+    expect(facade).toContain('mcpCallTool')
+    const service = read('src/main/script/service.ts')
+    expect(service).toContain("import { serverManager } from '../mcp/MCPServerManager'")
+    expect(service).toContain('serverManager.listServers()')
+    expect(service).toContain('serverManager.callTool(serverId, toolName, args)')
+    // config（可能带 headers/密钥）绝不下发沙盒
+    expect(service).not.toContain('config: srv.config')
+    expect(read('src/main/script/documentation.ts')).toContain('## agent.mcp (lookup)')
+    expect(read('src/renderer/src/tools/tool-instructions.ts')).toContain('agent.mcp.listServers')
+    expect(read('src/renderer/src/tools/built-in-tools.ts')).toContain('agent.mcp')
+    // 审批卡：只有 script 卡、只列 requireApproval 且已连接的服务器
+    const area = read('src/renderer/src/components/chat/ApprovalArea.tsx')
+    expect(area).toContain('data-script-mcp-notice')
+    expect(area).toContain("block.name === 'script'")
+    expect(area).toContain('s.config.requireApproval === true')
+    expect(area).toContain("s.status === 'connected'")
+    expect(area).toContain("t('commandCard.scriptMcpNotice'")
+    for (const loc of ['zh', 'en']) {
+      expect(read(`src/renderer/src/i18n/locales/${loc}.ts`)).toContain('scriptMcpNotice')
+    }
   })
 
   it('IPC 三层 + main-host 旁路', () => {

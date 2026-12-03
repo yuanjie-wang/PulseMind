@@ -18,6 +18,7 @@ import { Button, Space } from 'antd'
 import { CheckCircleOutlined, CloseCircleOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import type { ToolUseBlock } from '../../types/agent'
 import { useTranslation } from '../../i18n/useTranslation'
+import { getCachedMcpServers, subscribeCache } from '../../agent/mcp-cache'
 import { toolDetailSummary, toolDisplayName } from './tool-summary'
 import { APPROVAL_IN_ANIM } from './motion'
 
@@ -58,6 +59,18 @@ const summaryStyle: React.CSSProperties = {
   flex: 1
 }
 
+// The 「本次授权也覆盖 MCP」 line under a held script card (2026-12-02, A
+// 整卡覆盖): without it the user has no way to know that approving the script
+// also approves calls into servers that would otherwise each ask. Deliberately
+// quiet (muted text, no icon) — it is information for the decision already on
+// screen, not a second decision.
+const mcpNoticeStyle: React.CSSProperties = {
+  marginTop: 6,
+  fontSize: 11,
+  lineHeight: 1.5,
+  color: 'var(--pm-text-muted)'
+}
+
 export function ApprovalArea({
   blocks,
   onApproveTool,
@@ -75,7 +88,10 @@ export function ApprovalArea({
    *  header sits directly above and already shows both. */
   identity?: boolean
 }): React.ReactElement | null {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
+  // Live MCP roster: the cache is seeded at engine construction and refreshed
+  // on the main-process broadcast, so this stays right without extra IPC here.
+  const mcpServers = React.useSyncExternalStore(subscribeCache, getCachedMcpServers)
   if (blocks.length === 0) return null
   return (
     // data-approval-area: the probe hook (scripts/probe-chat-approval.mjs). The
@@ -88,28 +104,46 @@ export function ApprovalArea({
         // the extension panel's mirror deliberately ships neither the stamp
         // nor this button).
         const allowKey = (block as { _allowKey?: string })._allowKey
+        // Option A (user 2026-12-02): the ONE script card covers its MCP calls,
+        // so name the servers that would otherwise each ask. Only connected ones
+        // are callable, so only they are worth warning about.
+        const mcpApprovalNames =
+          block.name === 'script'
+            ? mcpServers
+                .filter((s) => s.config.requireApproval === true && s.status === 'connected')
+                .map((s) => s.name)
+            : []
         return (
-          <div key={block.id} style={{ ...rowStyle, marginTop: i === 0 ? 0 : 6 }}>
-            {identity && <span style={nameStyle}>{toolDisplayName(block.name, t)}</span>}
-            {identity && (
-              // The full description on hover: the detail is one line, truncated.
-              <span style={summaryStyle} title={String(block.input?.description ?? '')}>
-                {toolDetailSummary(block)}
-              </span>
-            )}
-            <Space size="small" style={{ marginLeft: 'auto', flexShrink: 0 }}>
-              <Button size="small" icon={<CloseCircleOutlined />} onClick={() => onRejectTool(block.id)}>
-                {t('commandCard.skip')}
-              </Button>
-              {!!allowKey && (
-                <Button size="small" icon={<CheckCircleOutlined />} onClick={() => onApproveTool(block.id, true)} title={allowKey}>
-                  {t('commandCard.alwaysAllow')}
-                </Button>
+          <div key={block.id} style={{ marginTop: i === 0 ? 0 : 6 }}>
+            <div style={rowStyle}>
+              {identity && <span style={nameStyle}>{toolDisplayName(block.name, t)}</span>}
+              {identity && (
+                // The full description on hover: the detail is one line, truncated.
+                <span style={summaryStyle} title={String(block.input?.description ?? '')}>
+                  {toolDetailSummary(block)}
+                </span>
               )}
-              <Button size="small" type="primary" icon={<PlayCircleOutlined />} onClick={() => onApproveTool(block.id)}>
-                {t('commandCard.run')}
-              </Button>
-            </Space>
+              <Space size="small" style={{ marginLeft: 'auto', flexShrink: 0 }}>
+                <Button size="small" icon={<CloseCircleOutlined />} onClick={() => onRejectTool(block.id)}>
+                  {t('commandCard.skip')}
+                </Button>
+                {!!allowKey && (
+                  <Button size="small" icon={<CheckCircleOutlined />} onClick={() => onApproveTool(block.id, true)} title={allowKey}>
+                    {t('commandCard.alwaysAllow')}
+                  </Button>
+                )}
+                <Button size="small" type="primary" icon={<PlayCircleOutlined />} onClick={() => onApproveTool(block.id)}>
+                  {t('commandCard.run')}
+                </Button>
+              </Space>
+            </div>
+            {mcpApprovalNames.length > 0 && (
+              <div style={mcpNoticeStyle} data-script-mcp-notice="">
+                {t('commandCard.scriptMcpNotice', {
+                  servers: mcpApprovalNames.join(locale === 'zh' ? '、' : ', ')
+                })}
+              </div>
+            )}
           </div>
         )
       })}

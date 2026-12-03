@@ -24,6 +24,8 @@ function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
     execList: async () => [],
     gitInvoke: async () => ({}),
     browserExecute: async () => ({ ok: true }),
+    mcpListServers: () => [],
+    mcpCallTool: async () => ({ success: true, result: {} }),
     workspaceDir: () => '/ws',
     ...overrides,
   }
@@ -179,6 +181,74 @@ describe('agent.git / browsers / documentation', () => {
     const t0 = Date.now()
     await agent.sleep(3)
     expect(Date.now() - t0).toBeLessThan(1000)
+  })
+})
+
+describe('agent.mcp（2026-12-02，A 整卡覆盖）', () => {
+  const servers = [
+    {
+      id: 's1',
+      name: 'files',
+      status: 'connected',
+      requireApproval: true,
+      tools: [{ name: 'read', description: 'Read a file' }],
+    },
+  ]
+
+  it('listServers 直出注入的清单（只含 id/name/status/requireApproval/tools，config 不下发）', async () => {
+    const agent = build(baseServices({ mcpListServers: () => servers }))
+    await expect(agent.mcp.listServers()).resolves.toEqual(servers)
+  })
+
+  it('call 成功 → 解开 result（裸 result 而非 {success} 信封）；args 缺省补 {}', async () => {
+    const calls: unknown[][] = []
+    const agent = build(baseServices({
+      mcpCallTool: async (serverId, toolName, args) => {
+        calls.push([serverId, toolName, args])
+        return { success: true, result: { content: [{ type: 'text', text: 'hi' }] } }
+      },
+    }))
+    await expect(agent.mcp.call('s1', 'echo')).resolves.toEqual({ content: [{ type: 'text', text: 'hi' }] })
+    expect(calls).toEqual([['s1', 'echo', {}]])
+    await agent.mcp.call('s1', 'echo', { a: 1 })
+    expect(calls[1]).toEqual(['s1', 'echo', { a: 1 }])
+  })
+
+  it('call 失败 → throw 服务端 error；error 缺席 → 默认文案带 serverId/toolName', async () => {
+    const agent = build(baseServices({
+      mcpCallTool: async (serverId) =>
+        serverId === 's2' ? { success: false, error: 'MCP server s2 未连接' } : { success: false },
+    }))
+    await expect(agent.mcp.call('s2', 'echo')).rejects.toThrow('MCP server s2 未连接')
+    await expect(agent.mcp.call('s3', 'boom')).rejects.toThrow('MCP 调用失败：s3 / boom')
+  })
+
+  it('未知成员报菜单——agent.mcp 只有 listServers / call', async () => {
+    const facade = createScriptFacade({
+      scopeId: 'test',
+      noteWrite: () => {},
+      emitImage: () => {},
+      services: baseServices(),
+    })
+    const r = await runScriptCode(
+      { code: `try { await agent.mcp.callx('s1', 'x') } catch (e) { return String(e.message) }` },
+      { create: () => facade },
+    )
+    expect(r.result).toContain('未知成员 agent.mcp.callx')
+    expect(r.result).toContain('agent.mcp 可用：listServers / call（方法）')
+  })
+
+  it('documentation：mcp lookup 手册在册，included 概览点名 agent.mcp', async () => {
+    const agent = build(baseServices())
+    const doc = agent.documentation as unknown as {
+      list: () => Promise<Array<{ name: string; mode: string }>>
+      get: (n: string) => Promise<string>
+    }
+    expect((await doc.list()).map((d) => d.name)).toContain('mcp')
+    const body = await doc.get('mcp')
+    expect(body).toContain('## agent.mcp (lookup)')
+    expect(body).toContain('requireApproval')
+    expect(await (agent.documentation() as Promise<string>)).toContain('agent.workspace / agent.shell / agent.git / agent.mcp')
   })
 })
 

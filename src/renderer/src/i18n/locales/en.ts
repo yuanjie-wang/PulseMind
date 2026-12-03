@@ -484,6 +484,7 @@ const en: TranslationDict = {
     executing: 'Executing, waiting for output...',
     skip: 'Skip',
     alwaysAllow: 'Always allow this session',
+    scriptMcpNotice: 'Calls into these approval-required MCP servers are covered by this script approval too: {{servers}}',
     backgroundRunning: 'Running in background · pid {{pid}}',
     run: 'Run',
     kill: 'Kill',

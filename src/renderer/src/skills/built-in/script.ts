@@ -14,7 +14,7 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 ## Bootstrap（核心 facade 已在工具协议里；拿不准或要用高级形态时）
 
 - **空 code** 返回沙盒的活能力清单（从真实 facade 实例派生，方法名永不会漂移）——比这份手册更权威。
-- \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'patterns')\` 按需取分域手册。
+- \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'mcp'|'patterns')\` 按需取分域手册。
 - 未知成员不会给你裸 TypeError——报错会列出该对象实际有什么。读菜单，不要猜第二遍。
 
 ## Facade 速查
@@ -35,6 +35,10 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 
 **agent.browsers**：浏览器域全部能力（开页/快照/定位器/截图/evaluate），手册在 \`await agent.browsers.documentation()\`。
 
+**agent.mcp**（已连接的 MCP 服务器；直连主进程，不经渲染端）
+- \`listServers()\` → [{ id, name, status, requireApproval, tools: [{ name, description }] }]——只有 status === 'connected' 的可调。
+- \`call(serverId, toolName, args?)\` → 服务器原样返回的结果（通常 { content: [{ type: 'text', text }] }）；未知服务器/未连接/工具报错/结果超 10MB 都会 throw。args 就是该工具 schema 描述的 JSON 对象。
+
 **agent.sleep(ms)**：单次 ≤30s。没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。
 
 ## 模式（脚本的价值就在这里）
@@ -48,7 +52,7 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 
 ## 安全与授权（先知道，别设计撞墙）
 
-- 整个脚本按 exec 档过一次授权：outside-ask 档下用户会先看到一张「运行脚本」卡，auto 档直接跑。**脚本内部不会再有审批**——别把「先问用户」的流程写进脚本，那类步骤留在脚本外。
+- 整个脚本按 exec 档过一次授权：outside-ask 档下用户会先看到一张「运行脚本」卡，auto 档直接跑。**脚本内部不会再有审批**——包括 MCP 调用（agent.mcp）：配置了 requireApproval 的服务器也不会在脚本里逐调用弹卡，只会在那张整脚本卡上列出名字（「本会话总是允许脚本」同样覆盖它们）。别把「先问用户」的流程写进脚本，那类步骤留在脚本外。
 - 路径监狱照常：工作区外的写会被拒；读在 deny-roots（~/.ssh、~/.pulsemind 等）之外随处可读。浏览器域 http/https 白名单照常。
 - 返回值序列化为 JSON（裸字符串保持裸串）并截断在 ~256KB；结果预算与其它工具相同（超长会截尾）——蒸馏是你的职责。
 - console.log 会进结果（前 20 行），调试用；正式 return 前别留噪声。`

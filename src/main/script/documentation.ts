@@ -23,7 +23,7 @@ const OVERVIEW_BODY = `## Script sandbox overview
 
 const SAFETY_BODY = `## Safety boundaries
 
-- The whole script runs as ONE exec-tier operation: depending on the conversation's 授权档 it may ask the user once before running (「运行脚本」). Inside the script there are no further prompts — do not design around asking.
+- The whole script runs as ONE exec-tier operation: depending on the conversation's 授权档 it may ask the user once before running (「运行脚本」). Inside the script there are no further prompts — MCP calls (agent.mcp) ride this same card, including servers configured with requireApproval (the card names them before you run). Do not design around asking.
 - File writes go through the same path jail as the write tool: outside the workspace they are refused. Reads are allowed everywhere except deny-roots (~/.ssh, ~/.aws, ~/.gnupg, ~/.pulsemind, keychains).
 - shell.exec rejects file-writing redirects (>, >>, heredoc, tee) — write files with agent.workspace.write. This is the same rule the exec tool enforces.
 - shell commands run in the session's persistent shell (cwd carries over within one script call chain only if you pass cwd explicitly — prefer explicit cwd). Everything is audited.
@@ -55,6 +55,13 @@ const GIT_BODY = `## agent.git (lookup)
 - log(cwd?, n?) — commits, newest first. commit(message, cwd?, files?) — stage+commit; restore(files, cwd?) — discard.
 - Default cwd = this conversation's workspace; pass an explicit cwd to operate on another repo (read-only across repos is fine; commits elsewhere deserve a second thought).`
 
+const MCP_BODY = `## agent.mcp (lookup)
+
+- listServers() → [{ id, name, status, requireApproval, tools: [{ name, description }] }] — every registered MCP server; only status === 'connected' ones are callable.
+- call(serverId, toolName, args?) → the raw MCP tool result exactly as the server sent it (usually { content: [{ type: 'text', text }] }). Throws on failure: unknown server, not connected, tool error, or a result over the 10MB cap.
+- args is the plain JSON object the tool's input schema describes. listServers() gives you names + descriptions; that is usually enough to pick a tool and shape the arguments.
+- Approval: the whole script is ONE exec-tier card. MCP calls inside it do NOT raise their own cards — including servers configured with requireApproval, which the card names before you run. 「本会话总是允许脚本」 covers them for the rest of the session. Design scripts as an already-approved batch: there is no way to ask mid-script.`
+
 const PATTERNS_BODY = `## Script patterns (lookup)
 
 - Fan out independent reads: const [a, b] = await Promise.all([agent.workspace.read(p1), agent.workspace.read(p2)]).
@@ -70,6 +77,7 @@ const DOCUMENTS: ScriptDocument[] = [
   { name: 'workspace', title: 'agent.workspace', mode: 'lookup', body: WORKSPACE_BODY },
   { name: 'shell', title: 'agent.shell', mode: 'lookup', body: SHELL_BODY },
   { name: 'git', title: 'agent.git', mode: 'lookup', body: GIT_BODY },
+  { name: 'mcp', title: 'agent.mcp', mode: 'lookup', body: MCP_BODY },
   { name: 'patterns', title: 'Script patterns', mode: 'lookup', body: PATTERNS_BODY },
 ]
 
@@ -79,7 +87,7 @@ export function documentationText(): string {
   const included = DOCUMENTS.filter((d) => d.mode === 'included')
   const lookups = DOCUMENTS.filter((d) => d.mode === 'lookup')
   return [
-    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.browsers / agent.sleep',
+    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers / agent.sleep',
     '',
     ...included.map((d) => d.body),
     '',
