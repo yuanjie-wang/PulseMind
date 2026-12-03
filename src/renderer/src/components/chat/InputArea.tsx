@@ -34,6 +34,7 @@ import { modelLabel } from '../../../../shared/agent-protocol'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { fileUrlToPath, mergeAttachments, isImageFile } from '../../utils/quick-attach'
 import { isImageFilePath } from '../../../../shared/types/agent'
+import { MAX_TURN_IMAGES } from '../../agent/engine/engine-constants'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { notifyFailure } from '../../utils/notify'
@@ -989,6 +990,24 @@ function InputAreaImpl({
 
   const hasAttachments = selectedFiles.length + selectedFolders.length > 0
 
+  // ── 图片降级的可见提示（2026-12-01）──
+  // 引擎仍是唯一闸口：vision 门与张数帽都在主进程按会话钉住的模型判
+  // （AgentEngine.gateTurnImages），这里只负责「发送前让用户看见会发生什么」，
+  // 不参与任何发送决策。activeProfileId 是会话解析值（pin > column > 默认），
+  // 只用于文案——它不是渲染端的发送判据（见 useChatController.toImageBlocks）。
+  const imageAttachmentCount = selectedFiles.filter((p) => isImageFilePath(p)).length
+  const attachVisionOff = activeProfileId
+    ? profiles?.find((p) => p.id === activeProfileId)?.vision === false
+    : false
+  const imageAttachHint =
+    imageAttachmentCount === 0
+      ? null
+      : attachVisionOff
+        ? t('chatView.imageVisionOffHint')
+        : imageAttachmentCount > MAX_TURN_IMAGES
+          ? t('chatView.imageCapHint', { max: MAX_TURN_IMAGES })
+          : null
+
   // ── 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）── streaming 相位下提交
   // 语义改为转向。触发面是 Enter 而不是提交钮：antd-x Sender 在 loading 态把
   // 提交钮换成停止钮（2026-09-29 单停止按钮裁定保持），其内部 Enter-submit 有
@@ -1644,6 +1663,22 @@ function InputAreaImpl({
                   </span>
                 </Tooltip>
               ))}
+              {/* 图片降级提示（2026-12-01）：整行换行排在 chips 之后，只解释
+                  「会发生什么」，不改变发送行为——真正的门在主进程。 */}
+              {imageAttachHint && (
+                <div
+                  data-image-attach-hint
+                  style={{
+                    flexBasis: '100%',
+                    fontSize: 11,
+                    lineHeight: 1.5,
+                    color: 'var(--pm-text-secondary)',
+                    padding: '1px 2px',
+                  }}
+                >
+                  {imageAttachHint}
+                </div>
+              )}
             </div>
           ) : undefined
         }

@@ -55,6 +55,12 @@ describe('ocr tool wiring', () => {
   })
 
   it('read steers images here instead of letting them fall through to cat', () => {
-    expect(read('src/renderer/src/tools/tool-instructions.ts')).toContain('Call \\`ocr { file_path }\\` instead')
+    const instructions = read('src/renderer/src/tools/tool-instructions.ts')
+    // 分流：read 对图片是拒绝的，手册必须点名 ocr 是替代路径。
+    expect(instructions).toContain('this tool refuses it and points to \\`ocr\\`')
+    expect(instructions).toContain('\\`ocr { file_path }\\`')
+    // 多模态之后不许再暗示「本会话没有视觉通道」（2026-12-02）：
+    // 拒绝的是提取，用户已附带的图片本来就看得见，这句是 vision 会话不重复 OCR 的前提。
+    expect(instructions).toContain('The refusal is about extraction, not vision')
   })
 })

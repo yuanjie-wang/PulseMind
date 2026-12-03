@@ -672,4 +672,20 @@ describe('image wiring contract (source scans)', () => {
     // 恰好一次发送，且带 images——回退成 text-only 的写法当场红
     expect(handler.match(/sendMessageAndPin\([^)]*\)/g)).toEqual(['sendMessageAndPin(text, images)'])
   })
+
+  it('输入区把图片降级显式说出来（2026-12-01）：vision 关闭 / 超张数各有文案', () => {
+    // 展示层只解释「会发生什么」；发送决策仍在引擎（gateTurnImages）。
+    const inputArea = read('src/renderer/src/components/chat/InputArea.tsx')
+    expect(inputArea).toContain('const attachVisionOff = activeProfileId')
+    expect(inputArea).toContain('?.vision === false')
+    expect(inputArea).toContain('imageAttachmentCount > MAX_TURN_IMAGES')
+    expect(inputArea).toContain('data-image-attach-hint')
+    expect(inputArea).toContain("t('chatView.imageVisionOffHint')")
+    expect(inputArea).toContain("t('chatView.imageCapHint', { max: MAX_TURN_IMAGES })")
+    for (const locale of ['zh', 'en'] as const) {
+      const loc = read(`src/renderer/src/i18n/locales/${locale}.ts`)
+      expect(loc).toMatch(/imageVisionOffHint:/)
+      expect(loc).toMatch(/imageCapHint:.*\{\{max\}\}/)
+    }
+  })
 })

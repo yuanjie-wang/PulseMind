@@ -48,7 +48,7 @@ Produce a REAL deliverable file (docx / xlsx / csv / pptx / pdf) the user can ta
 - Every content line carries its ABSOLUTE line-number prefix (\`N\t\`, cat -n style) — it is a coordinate for referencing (\`read\` around line 350, point the user at a line), never part of the file. \`edit\`'s \`old_str\`/\`new_str\` and \`write\`'s \`content\` must be the raw file text WITHOUT the prefixes.
 - Document formats (PDF, DOCX, XLSX, …) are auto-converted to markdown — the header's \`Note:\` names the full conversion file (a plain .md file: readable AND searchable)
 - Find the right file with \`search\`/\`find\` before reading blindly
-- **Images are not readable here**: a .png/.jpg/.webp/.bmp/.tif has no extractor, so \`read\` falls through to a shell \`cat\` and dumps binary. Call \`ocr { file_path }\` instead — it returns the text with per-line confidence.
+- **No image extractor here**: a .png/.jpg/.webp/.bmp/.tif cannot be opened as content — this tool refuses it and points to \`ocr\`. The refusal is about extraction, not vision: images the user attached to the conversation are already visible to you. Use \`ocr { file_path }\` when you need the text of an image file on disk.
 
 ### Large files — locate first, read second
 Never page through a big file 200 lines at a time hoping to stumble on the answer. Derive the range from the TASK first, then read only that range:
@@ -61,7 +61,7 @@ Read what the question needs, not what the file contains.
   ocr: `## ocr
 
 ### Guidelines
-- 图片一律走本工具：\`read\` 对图片没有提取器，会被拒绝并指回这里。多图用 \`files: [...]\` 一次批量（≤10 张，逐文件分节，单文件失败不影响其余）。
+- **Image files on disk go through this tool**: \`read\` has no image extractor — it refuses image files and points here. Images the user attached to the conversation are already visible to you; call \`ocr\` on one only when you need exact text, per-line confidence, or bounding boxes (tables, forms, tiny print). Batch with \`files: [...]\` (≤10, one section per file, a failure in one file does not sink the rest).
 - **表格/版面类任务先整图跑一次 \`include_layout: true\`**：每行带 bbox（原图像素坐标），按 y 聚类成行、按 x 聚类成列即可组表——不要先写脚本裁图猜版面。
 - 结果不全时**裁剪重跑，不要换策略**：\`crop {x0,y0,x1,y1}\` 直接喂漏检行的 bbox（同一坐标系），识别只跑区域内、返回的框仍是全图坐标，可与整图结果直接对齐合并。**crop 的读数是独立一票**：区域内缺整图上下文，可能给出与整图相反的读数（实测：同一行整图读 A、裁剪读 B，像素核对 A 对）——复核用多票交叉（两图整图互证 / 像素指纹），**不要拿单次裁剪重读当验证器**。密表小字漏检可调 \`det_limit: 1280\`–2000，但**只对原始高分辨率图成立**：微信/QQ 等被压缩过的截图放大只会放大压缩伪影（实测更差且更慢）——看 \`image:\` 链，原图本身不大于 det_limit 时不要调高。反复整图重试同一张图是错的。
 - **竖长截图（聊天记录/信息流/长表格）优先 \`tile: true\`**：整图 det 会把 1320 宽的图压到 0.34x、36px 的字只剩 12px——同一个字在 12px/36px 下会稳定读成两个不同结果（尺度依赖误读，分数都接近满分、分数提示不了），det_limit 上限 2000 也够不到 1:1。tile 分带后每带 1:1 检测，框仍是全图坐标、行零重复，代价约每带一次 det（实测 ~2-3s）。与 crop 二选一。

@@ -1624,7 +1624,7 @@ export class AgentEngine implements EngineCore {
     // vision:false 只挡当轮暂存是不够的：会话可能在支持图片的模型下聊过图，
     // 之后被 setSessionProfile 切到 vision:false 的模型——历史 ImageBlock 与
     // tool_result 截图仍会随请求上线。这里统一降级为路径文本（截图剥离并
-    // 注明），模型仍可走 ocr/read；只改请求副本，this.messages 一字不动。
+    // 注明），模型仍可走 ocr；只改请求副本，this.messages 一字不动。
     const needsWork = (m: AgentMessage): boolean =>
       m.contentBlocks.some(
         (b) =>

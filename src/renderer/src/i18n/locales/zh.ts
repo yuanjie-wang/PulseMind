@@ -342,6 +342,8 @@ const zh = {
     attachFile: '引用文件或文件夹',
     attachPickFile: '文件',
     attachPickFolder: '文件夹',
+    imageVisionOffHint: '当前模型已关闭图片输入：图片只会以文件路径发送，模型仍可用 OCR 读取',
+    imageCapHint: '图片最多发送 {{max}} 张，其余只会以文件路径发送',
     extensionPrompt: {
       title: '循环次数已达上限',
       // 续期增量是用户配置的循环上限（agent-utils getLoopIterationLimit，默认

@@ -219,7 +219,7 @@ function Message({ message, handlers, showRow, turnStats }: {
       (b) => b.type === 'tool_result' && !(b as ToolResultBlock).imageData && !!(b as ToolResultBlock).content,
     ) as ToolResultBlock[]
     // 同一张图已经渲染成附件 chip：文本里同路径的 [file:] 标记是第二张脸，
-    // 显示侧剥掉（存储与 wire 保留——非 vision 模型靠它回落 ocr/read）。
+    // 显示侧剥掉（存储与 wire 保留——非 vision 模型靠它回落 ocr）。
     const shownText = stripImageFileRefs(text, attachments.map((b) => b.path))
     if (!text && images.length === 0 && attachments.length === 0 && clips.length === 0) return null
     return (

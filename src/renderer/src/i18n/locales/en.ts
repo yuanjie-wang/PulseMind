@@ -348,6 +348,9 @@ const en: TranslationDict = {
     attachFile: 'Add files or folders',
     attachPickFile: 'File',
     attachPickFolder: 'Folder',
+    imageVisionOffHint:
+      'Image input is off for this model: images ship as file paths only (the model can still read them via OCR)',
+    imageCapHint: 'At most {{max}} images are sent per message; the rest ship as file paths only',
     extensionPrompt: {
       title: 'Reached {{count}} loop iterations (limit {{limit}})',
       // No hard-coded count: the renewal increment is the user-configured loop

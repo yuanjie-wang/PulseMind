@@ -638,7 +638,7 @@ export const MessageGroup = React.memo(function MessageGroup({
 
   // 图片附件在气泡里已经有预览（下面的 image 分支）；buildMessage 为每个附件
   // 拼的同路径 [file:] 文本是同一个附件的第二张脸，显示侧剥掉（存储文本与
-  // wire 保留——非 vision 模型靠它回落 ocr/read）。见 shared/image-refs。
+  // wire 保留——非 vision 模型靠它回落 ocr）。见 shared/image-refs。
   const userImagePaths = isUser
     ? msg.contentBlocks.filter((b) => b.type === 'image').map((b) => (b as ImageBlock).path)
     : []
