@@ -332,4 +332,35 @@ describe('svcReadOffice — real fixtures', () => {
       fs.rmSync(fixture, { recursive: true, force: true })
     }
   })
+
+  it('renders a formula with NO cached result as the expression alone (never [object Object])', async () => {
+    // set_cell writes {formula} with no result. xlsxCellText fell through to
+    // String(v) → "[object Object]" — and only for those cells (a computed
+    // formula carries `result`), so the read-back of exactly what the tool had
+    // just written was the one thing it could not verify (2026-12-03).
+    const os = await import('node:os')
+    const fs = await import('node:fs')
+    const path = await import('node:path')
+    const prevHome = process.env.HOME
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-office-read-formula-'))
+    process.env.HOME = fixture
+    try {
+      const ExcelJS = (await import('exceljs')).default
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('数据')
+      ws.addRow(['数量', '合计'])
+      ws.addRow([1, null])
+      ws.addRow([3, null])
+      ws.getCell('B4').value = { formula: 'SUM(B2:B3)' } // no result (what set_cell produces)
+      const file = path.join(fixture, '公式.xlsx')
+      fs.writeFileSync(file, Buffer.from((await wb.xlsx.writeBuffer()) as ArrayBuffer))
+
+      const { svcReadOffice } = await import('../src/main/services/office-read')
+      const read = await svcReadOffice({ filePath: file, sheet: '数据', range: 'B4' })
+      expect(read.details.cells).toEqual([['=SUM(B2:B3)']])
+    } finally {
+      process.env.HOME = prevHome
+      fs.rmSync(fixture, { recursive: true, force: true })
+    }
+  })
 })

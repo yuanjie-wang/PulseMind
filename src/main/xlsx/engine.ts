@@ -6,6 +6,8 @@
 // This is NOT the docx contract and no text may blur the two.
 
 import AdmZip from 'adm-zip'
+import { markFullCalcOnLoad } from './calc-pr'
+import { validateSheetName, rewriteSheetRefs, referencesSheet } from './sheet-refs'
 
 export interface XlsxScanResult {
   ok: boolean
@@ -122,8 +124,14 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
   }
 
   const beforeSheets = workbook.worksheets.map((ws) => ws.name)
+  /** The sheet list the batch SAYS it should end with (add/rename/delete/
+   *  move update it); the inventory gate compares against this, not against
+   *  the input list — sheet-level ops are the reason that gate exists. */
+  let expectedSheets = [...beforeSheets]
   const results: XlsxEditOutcome['results'] = []
   const warnings: string[] = []
+  /** A formula was written → the package gets fullCalcOnLoad (see calc-pr). */
+  let wroteFormula = false
   /** Ops whose write must survive the round-trip, verified against the
    *  RELOADED buffer below — the old gate read back from the very workbook
    *  object the write had just set, so it was a tautology (M4). */
@@ -146,6 +154,7 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
         const beforeText = String(cell.text ?? '').slice(0, MAX_CELL_TEXT)
         if (typeof op.formula === 'string' && op.formula) {
           cell.value = { formula: op.formula.startsWith('=') ? op.formula.slice(1) : op.formula }
+          wroteFormula = true
         } else if ('value' in op) {
           const value = op.value as string | number | boolean | null
           if (typeof value === 'string' && value.length > MAX_CELL_TEXT) throw new Error('set_cell: 单元格文本过长')
@@ -280,6 +289,108 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
         results.push({ index, op: kind, ok: true, detail: `冻结窗格于 ${cell}` })
         continue
       }
+      if (kind === 'delete_row') {
+        const ws = resolveSheet(op.sheet as string | undefined)
+        const row = Number(op.row)
+        const count = op.count === undefined ? 1 : Number(op.count)
+        if (!Number.isInteger(row) || row < 1) throw new Error(`delete_row: row 必须是 1-based 整数（收到 ${op.row}）`)
+        if (!Number.isInteger(count) || count < 1) throw new Error(`delete_row: count 必须是正整数（收到 ${op.count}）`)
+        if (row > ws.rowCount) throw new Error(`delete_row: 工作表「${ws.name}」只有 ${ws.rowCount} 行，删不了第 ${row} 行`)
+
+        // Merges are NOT re-aimed by spliceRows (only inserts get that
+        // treatment), so shift them here — and refuse an intersecting range,
+        // because deleting half a merge is something Excel itself cannot do.
+        const merges = ((ws.model.merges ?? []) as string[]).slice()
+        const keep: string[] = []
+        for (const m of merges) {
+          const r = parseCellRange(m)
+          if (!r) throw new Error(`delete_row: 无法解析合并区域「${m}」`)
+          if (r.endRow < row) keep.push(m)
+          else if (r.startRow >= row + count) keep.push(`${rangeAddr(r.startCol, r.startRow - count)}:${rangeAddr(r.endCol, r.endRow - count)}`)
+          else throw new Error(`delete_row: 第 ${row}–${row + count - 1} 行与合并单元格「${m}」相交——删掉会留下半个合并区域，请先 unmerge 或用 Excel 手动删行`)
+        }
+        // What will shift INTO the deleted slot: the read-back gate compares
+        // this row's content before/after the round-trip (reload).
+        const shiftIn = row + count <= ws.rowCount ? snapshotRow(ws, row + count) : null
+        // Excel re-aims formulas on delete; spliceRows does not, so say so
+        // instead of letting the user discover it on the next recalculation.
+        let hasFormula = false
+        ws.eachRow({ includeEmpty: false }, (r) => {
+          r.eachCell((c) => {
+            if (c.formula || (c.value && typeof c.value === 'object' && 'sharedFormula' in c.value)) hasFormula = true
+          })
+        })
+        if (hasFormula) {
+          warnings.push(`delete_row: 工作表「${ws.name}」含公式，本工具不重新瞄准公式引用——删除后请在 Excel/WPS 里核对相关公式`)
+        }
+        for (const m of merges) ws.unMergeCells(m)
+        ws.spliceRows(row, count)
+        for (const m of keep) ws.mergeCells(m)
+        readBacks.push({ sheetName: ws.name, address: '', after: { address: '', value: null, formula: null, type: 'row' }, op: { __rowShift: { sheet: ws.name, to: row, expect: shiftIn } } } as never)
+        results.push({ index, op: kind, ok: true, detail: `删除第 ${row}–${row + count - 1} 行（工作表「${ws.name}」）` })
+        continue
+      }
+      if (kind === 'add_sheet') {
+        const name = String(op.name ?? '')
+        const invalid = validateSheetName(name)
+        if (invalid) throw new Error(`add_sheet: ${invalid}`)
+        if (workbook.worksheets.some((w) => w.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`add_sheet: 工作表「${name}」已存在`)
+        }
+        const index = op.index === undefined ? workbook.worksheets.length : Number(op.index)
+        if (!Number.isInteger(index) || index < 0 || index > workbook.worksheets.length) {
+          throw new Error(`add_sheet: index 必须在 0–${workbook.worksheets.length} 之间（收到 ${op.index}）`)
+        }
+        const created = workbook.addWorksheet(name)
+        reorderSheets(workbook, created, index)
+        expectedSheets.splice(index, 0, name)
+        results.push({ index, op: kind, ok: true, detail: `新增工作表「${name}」（第 ${index + 1} 张）` })
+        continue
+      }
+      if (kind === 'rename_sheet') {
+        const oldName = String(op.sheet ?? '')
+        const newName = String(op.name ?? '')
+        const ws = workbook.getWorksheet(oldName)
+        if (!ws) throw new Error(`rename_sheet: 找不到工作表「${oldName}」；现有: ${sheetNamesOf(workbook).join(', ')}`)
+        const invalid = validateSheetName(newName)
+        if (invalid) throw new Error(`rename_sheet: ${invalid}`)
+        if (workbook.worksheets.some((w) => w !== ws && w.name.toLowerCase() === newName.toLowerCase())) {
+          throw new Error(`rename_sheet: 工作表「${newName}」已存在`)
+        }
+        // A rename that leaves formulas pointing at the old name turns them
+        // into #REF — rewrite every reference first, in cells and defined names.
+        const hits = rewriteModelRefs(workbook, oldName, newName)
+        ws.name = newName
+        expectedSheets = expectedSheets.map((n) => (n === oldName ? newName : n))
+        results.push({ index, op: kind, ok: true, detail: `工作表「${oldName}」→「${newName}」（改写 ${hits} 处引用）` })
+        continue
+      }
+      if (kind === 'delete_sheet') {
+        const name = String(op.sheet ?? '')
+        const ws = workbook.getWorksheet(name)
+        if (!ws) throw new Error(`delete_sheet: 找不到工作表「${name}」；现有: ${sheetNamesOf(workbook).join(', ')}`)
+        if (workbook.worksheets.length <= 1) throw new Error('delete_sheet: 至少要保留一张工作表')
+        const refs = countSheetRefs(workbook, name)
+        if (refs > 0) throw new Error(`delete_sheet: 有 ${refs} 处公式/名称引用了「${name}」——删掉会让它们变成 #REF，请先改掉这些引用`)
+        workbook.removeWorksheet(ws.id)
+        expectedSheets = expectedSheets.filter((n) => n !== name)
+        results.push({ index, op: kind, ok: true, detail: `删除工作表「${name}」（剩 ${workbook.worksheets.length} 张）` })
+        continue
+      }
+      if (kind === 'move_sheet') {
+        const name = String(op.sheet ?? '')
+        const ws = workbook.getWorksheet(name)
+        if (!ws) throw new Error(`move_sheet: 找不到工作表「${name}」；现有: ${sheetNamesOf(workbook).join(', ')}`)
+        const index = Number(op.index)
+        if (!Number.isInteger(index) || index < 0 || index >= workbook.worksheets.length) {
+          throw new Error(`move_sheet: index 必须在 0–${workbook.worksheets.length - 1} 之间（收到 ${op.index}）`)
+        }
+        reorderSheets(workbook, ws, index)
+        expectedSheets = expectedSheets.filter((n) => n !== name)
+        expectedSheets.splice(index, 0, name)
+        results.push({ index, op: kind, ok: true, detail: `工作表「${name}」移到第 ${index + 1} 位` })
+        continue
+      }
       throw new Error(`未知 op: ${kind}`)
     } catch (err) {
       results.push({ index, op: kind, ok: false, detail: err instanceof Error ? err.message : String(err) })
@@ -288,20 +399,44 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
     }
   }
 
-  // Sheet inventory must be unchanged.
+  // Sheet inventory must equal what the batch declared. Sheet-level ops are
+  // the point of this gate; an unchecked drift means an op lied about what it
+  // did (the old "must be unchanged" rule predates those ops).
   const afterSheets = workbook.worksheets.map((ws) => ws.name)
-  if (afterSheets.join('|') !== beforeSheets.join('|')) {
-    throw new Error('门禁未通过：工作表清单发生了变化')
+  if (afterSheets.join('|') !== expectedSheets.join('|')) {
+    throw new Error(`门禁未通过：工作表清单 ${afterSheets.join(', ')} ≠ 预期 ${expectedSheets.join(', ')}`)
   }
 
-  const outBuffer = Buffer.from(await workbook.xlsx.writeBuffer() as ArrayBuffer)
+  const rawBuffer = Buffer.from(await workbook.xlsx.writeBuffer() as ArrayBuffer)
+  // Formulas we write carry no cached <v>; ask Excel/WPS to recalculate on
+  // open (without this a cached-less formula can open blank).
+  const outBuffer = wroteFormula ? markFullCalcOnLoad(rawBuffer) : rawBuffer
   const reloaded = new ExcelJS.Workbook()
   await reloaded.xlsx.load(outBuffer as unknown as ArrayBuffer)
+
+  // Sheet names/order read back from the bytes a client will open.
+  const reloadedSheets = reloaded.worksheets.map((ws) => ws.name)
+  if (reloadedSheets.join('|') !== expectedSheets.join('|')) {
+    throw new Error(`门禁未通过：写盘回读的工作表清单 ${reloadedSheets.join(', ')} ≠ 预期 ${expectedSheets.join(', ')}`)
+  }
 
   // Read-back gate (L6, M4 + M5 style variants): every written fact is read
   // back from the RE-SERIALIZED buffer.
   for (const rb of readBacks) {
     const op0 = rb.op as Record<string, unknown>
+    if ('__rowShift' in op0) {
+      const info = op0.__rowShift as { sheet: string; to: number; expect: Array<{ col: number; text: string }> | null }
+      const ws2 = reloaded.getWorksheet(info.sheet)
+      if (!ws2) throw new Error(`门禁未通过：重载后缺少工作表「${info.sheet}」`)
+      const got: Array<{ col: number; text: string }> = []
+      ws2.getRow(info.to).eachCell({ includeEmpty: false }, (cell, col) => { got.push({ col, text: String(cell.text ?? '') }) })
+      if (info.expect === null) {
+        if (got.length > 0) throw new Error(`delete_row: 删行后第 ${info.to} 行应为空，实际还剩 ${got.length} 个单元格`)
+      } else if (JSON.stringify(got) !== JSON.stringify(info.expect)) {
+        throw new Error(`delete_row: 删行后第 ${info.to} 行的内容与预期不符——行未正确上移`)
+      }
+      continue
+    }
     if ('set_style' in op0) {
       const want = op0.set_style as Record<string, unknown>
       const ws2 = reloaded.getWorksheet(rb.sheetName)
@@ -361,7 +496,7 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
   for (const rb of readBacks) {
     // Style/width/freeze entries carry markers and were checked above.
     const marker = rb.op as Record<string, unknown>
-    if ('set_style' in marker || '__colWidth' in marker || '__freeze' in marker) continue
+    if ('set_style' in marker || '__colWidth' in marker || '__freeze' in marker || '__rowShift' in marker) continue
     const ws2 = reloaded.getWorksheet(rb.sheetName)
     if (!ws2) throw new Error(`门禁未通过：重载后缺少工作表「${rb.sheetName}」`)
     const check = ws2.getCell(rb.address)
@@ -390,9 +525,84 @@ export class XlsxBatchError extends Error {
   }
 }
 
+type XlsxSheet = Workbook['worksheets'][number]
+
+/** Move `sheet` to `index` in display order. All orderNos are reassigned
+ *  1..n so two sheets can never tie (the getter sorts by orderNo). */
+function reorderSheets(workbook: Workbook, sheet: XlsxSheet, index: number): void {
+  const order = workbook.worksheets.filter((w) => w !== sheet)
+  order.splice(Math.min(index, order.length), 0, sheet)
+  order.forEach((w, i) => { (w as unknown as { orderNo: number }).orderNo = i + 1 })
+}
+
+function sheetNamesOf(workbook: Workbook): string[] {
+  return workbook.worksheets.map((w) => w.name)
+}
+
+/** Non-empty cells of one row as {col, text} — the delete_row read-back. */
+function snapshotRow(ws: XlsxSheet, row: number): Array<{ col: number; text: string }> {
+  const out: Array<{ col: number; text: string }> = []
+  ws.getRow(row).eachCell({ includeEmpty: false }, (cell, col) => { out.push({ col, text: String(cell.text ?? '') }) })
+  return out
+}
+
+/** Formula text of a cell, plain or shared (exceljs hides the latter on
+ *  `value.sharedFormula`); null when the cell is not a formula. */
+function formulaTextOf(cell: { value: unknown }): string | null {
+  const v = cell.value
+  if (!v || typeof v !== 'object') return null
+  const rec = v as { formula?: string; sharedFormula?: string }
+  if (typeof rec.formula === 'string') return rec.formula
+  if (typeof rec.sharedFormula === 'string') return rec.sharedFormula
+  return null
+}
+
+/** Rewrite every formula / defined-name range that references `oldName`.
+ *  A rename that leaves them alone would turn them into #REF. */
+function rewriteModelRefs(workbook: Workbook, oldName: string, newName: string): number {
+  let hits = 0
+  workbook.eachSheet((sheet) => {
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        const src = formulaTextOf(cell)
+        if (src === null) return
+        const r = rewriteSheetRefs(src, oldName, newName)
+        if (r.hits === 0) return
+        const v = cell.value as { formula?: string; result?: unknown }
+        cell.value = (typeof v.formula === 'string' ? { formula: r.text, result: v.result } : { sharedFormula: r.text, result: v.result }) as never
+        hits += r.hits
+      })
+    })
+  })
+  const names = workbook.definedNames.model as Array<{ name: string; ranges: string[] }>
+  let dnHits = 0
+  const next = names.map((d) => {
+    const ranges = d.ranges.map((r) => { const x = rewriteSheetRefs(r, oldName, newName); dnHits += x.hits; return x.text })
+    return { ...d, ranges }
+  })
+  if (dnHits > 0) workbook.definedNames.model = next
+  return hits + dnHits
+}
+
+/** Count formulas / defined names that point at `name` — never delete a
+ *  sheet other parts still reference. */
+function countSheetRefs(workbook: Workbook, name: string): number {
+  let refs = 0
+  workbook.eachSheet((sheet) => {
+    sheet.eachRow({ includeEmpty: false }, (row) => {
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        const src = formulaTextOf(cell)
+        if (src !== null && referencesSheet(src, name)) refs++
+      })
+    })
+  })
+  const names = workbook.definedNames.model as Array<{ ranges: string[] }>
+  for (const d of names) for (const r of d.ranges) if (referencesSheet(r, name)) refs++
+  return refs
+}
+
 /** B3 → {col: 55ish} — 1-based column letter math for style ranges. */
-function colIndexOf(letters: string): number {
-  let n = 0
+function colIndexOf(letters: string): number {  let n = 0
   for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64)
   return n
 }

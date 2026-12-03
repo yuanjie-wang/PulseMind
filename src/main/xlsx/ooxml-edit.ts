@@ -11,6 +11,8 @@
 import AdmZip from 'adm-zip'
 import type { XlsxEditOutcome } from '../../shared/office/ops'
 import { XlsxBatchError } from './engine'
+import { markFullCalcOnLoad } from './calc-pr'
+import { referencesSheet, rewriteSheetRefs, validateSheetName } from './sheet-refs'
 
 // ── Detection ──
 
@@ -145,6 +147,22 @@ function getText(node: XmlNode): string {
 
 function getAttr(node: XmlNode, name: string): string | undefined { return node.attrs?.get(name) }
 
+/** Flat text + rich flag of one <si>. A plain entry has a DIRECT <t> child
+ *  (xml:space lives on the element); a rich one has <r> runs, and findElement
+ *  would dive into the FIRST run's <t>, flattening it to that run alone. */
+function sharedStringInfo(si: XmlNode): { text: string; rich: boolean } {
+  const kids = si.children ?? []
+  const tEl = kids.find((ch) => ch.kind === 'element' && ch.name === 't')
+  if (tEl) return { text: getText(tEl), rich: false }
+  const runs = kids.filter((ch) => ch.kind === 'element' && ch.name === 'r')
+  const parts: string[] = []
+  for (const r of runs) {
+    const rt = findElement(r, 't')
+    if (rt) parts.push(getText(rt))
+  }
+  return { text: parts.join(''), rich: runs.length > 0 }
+}
+
 // ── Cell reference parsing ──
 
 function colToIndex(col: string): number {
@@ -243,64 +261,71 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
     throw new Error(`op「${styleOp.op}」在含图表/绘图/主题的工作簿（OOXML 直编辑路径）上暂不支持——样式修改请先在不含这些对象的副本上操作`)
   }
 
-  // Load shared strings (read-only)
+  // Load shared strings (read-only here: find_replace rewrites the CELL as an
+  // inline string, never this workbook-global table — rewriting an entry would
+  // silently change the same text on every other sheet).
   const sharedStrings: string[] = []
+  const richStrings = new Set<number>()
   if (entries.includes('xl/sharedStrings.xml')) {
     const ssXml = zip.readFile('xl/sharedStrings.xml')!.toString('utf8')
     const ssTree = parseXML(ssXml)
     const sst = findElement(ssTree, 'sst') ?? ssTree
     for (const si of sst.children ?? []) {
       if (si.kind !== 'element' || si.name !== 'si') continue
-      const t = findElement(si, 't')
-      if (t) { sharedStrings.push(getText(t)); continue }
-      const parts: string[] = []
-      for (const r of si.children ?? []) {
-        if (r.kind === 'element' && r.name === 'r') {
-          const rt = findElement(r, 't')
-          if (rt) parts.push(getText(rt))
-        }
-      }
-      sharedStrings.push(parts.join(''))
+      const info = sharedStringInfo(si)
+      if (info.rich) richStrings.add(sharedStrings.length)
+      sharedStrings.push(info.text)
     }
   }
 
-  // Resolve sheet files from workbook.xml + rels
-  const sheetFileMap = new Map<string, string>()
-  const wbXml = zip.readFile('xl/workbook.xml')!.toString('utf8')
-  const wbTree = parseXML(wbXml)
-  const sheetsEl = findElement(wbTree, 'sheets')
-  if (!sheetsEl) throw new Error('工作簿缺少 <sheets> 元素')
+  // Resolve sheet files from workbook.xml + rels. Everything here is kept in
+  // reassignable state: the sheet-level ops (add/rename/delete/move) rewrite
+  // workbook.xml and its rels, so the index must be rebuildable mid-batch.
+  const workbookPath = 'xl/workbook.xml'
   const relsPath = 'xl/_rels/workbook.xml.rels'
-  const hasRels = entries.includes(relsPath)
+  const contentTypesPath = '[Content_Types].xml'
+  let wbXml = zip.readFile(workbookPath)!.toString('utf8')
+  let wbTree = parseXML(wbXml)
+  let sheetsEl = findElement(wbTree, 'sheets')
+  if (!sheetsEl) throw new Error('工作簿缺少 <sheets> 元素')
   let relsXml = ''
   let relsTree: XmlNode | null = null
-  if (hasRels) {
+  if (zip.getEntry(relsPath)) {
     relsXml = zip.readFile(relsPath)!.toString('utf8')
     relsTree = parseXML(relsXml)
   }
-  for (const sheetEl of sheetsEl.children ?? []) {
-    if (sheetEl.kind !== 'element' || sheetEl.name !== 'sheet') continue
-    const name = getAttr(sheetEl, 'name') ?? ''
-    const rId = getAttr(sheetEl, 'r:id') ?? ''
-    if (!rId || !relsTree) continue
-    const relsRoot = findElement(relsTree, 'Relationships') ?? relsTree
-    for (const rel of relsRoot.children ?? []) {
-      if (rel.kind !== 'element' || rel.name !== 'Relationship') continue
-      if (getAttr(rel, 'Id') === rId) {
+
+  const sheetFileMap = new Map<string, string>()
+  let sheetOrder: string[] = []
+
+  const rebuildWorkbookIndex = () => {
+    wbXml = zip.readFile(workbookPath)!.toString('utf8')
+    wbTree = parseXML(wbXml)
+    sheetsEl = findElement(wbTree, 'sheets')
+    relsXml = zip.getEntry(relsPath) ? zip.readFile(relsPath)!.toString('utf8') : ''
+    relsTree = relsXml ? parseXML(relsXml) : null
+    sheetFileMap.clear()
+    sheetOrder = []
+    if (!sheetsEl) return
+    const relsRoot = relsTree ? (findElement(relsTree, 'Relationships') ?? relsTree) : null
+    for (const sheetEl of sheetsEl.children ?? []) {
+      if (sheetEl.kind !== 'element' || sheetEl.name !== 'sheet') continue
+      const name = getAttr(sheetEl, 'name') ?? ''
+      sheetOrder.push(name)
+      const rId = getAttr(sheetEl, 'r:id') ?? ''
+      if (!rId || !relsRoot) continue
+      for (const rel of relsRoot.children ?? []) {
+        if (rel.kind !== 'element' || rel.name !== 'Relationship') continue
+        if (getAttr(rel, 'Id') !== rId) continue
         const target = getAttr(rel, 'Target') ?? ''
-        const fileName = target.startsWith('/') ? target.slice(1) : `xl/${target}`
-        sheetFileMap.set(name, fileName)
+        sheetFileMap.set(name, target.startsWith('/') ? target.slice(1) : `xl/${target}`)
         break
       }
     }
   }
+  rebuildWorkbookIndex()
 
-  // Load sheet states (with offset tracking)
-  const sheetStates = new Map<string, OOXMLSheetState>()
-  for (const [name, fileName] of sheetFileMap) {
-    if (!entries.includes(fileName)) continue
-    const xml = zip.readFile(fileName)!.toString('utf8')
-    const tree = parseXML(xml)
+  const collectRows = (tree: XmlNode): Map<number, XmlNode> => {
     const rows = new Map<number, XmlNode>()
     const ws = findElement(tree, 'worksheet') ?? tree
     const sheetData = findElement(ws, 'sheetData')
@@ -312,16 +337,25 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
         }
       }
     }
-    sheetStates.set(name, { name, fileName, xml, originalXml: xml, tree, rows, replacements: [] })
+    return rows
+  }
+
+  // Load sheet states (with offset tracking)
+  const sheetStates = new Map<string, OOXMLSheetState>()
+  for (const [name, fileName] of sheetFileMap) {
+    if (!zip.getEntry(fileName)) continue
+    const xml = zip.readFile(fileName)!.toString('utf8')
+    const tree = parseXML(xml)
+    sheetStates.set(name, { name, fileName, xml, originalXml: xml, tree, rows: collectRows(tree), replacements: [] })
   }
 
   const resolveSheetState = (name?: string): OOXMLSheetState => {
     if (name) {
       const s = sheetStates.get(name)
-      if (!s) throw new Error(`找不到工作表「${name}」；现有: ${[...sheetStates.keys()].join(', ')}`)
+      if (!s) throw new Error(`找不到工作表「${name}」；现有: ${sheetOrder.join(', ')}`)
       return s
     }
-    const first = sheetStates.values().next().value
+    const first = sheetOrder.length > 0 ? sheetStates.get(sheetOrder[0]) : undefined
     if (!first) throw new Error('工作簿中没有工作表')
     return first
   }
@@ -358,8 +392,153 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
     return result
   }
 
+  /** Apply a list of offset replacements to one XML string (right-to-left). */
+  const applyReplacements = (xml: string, reps: Array<{ start: number; end: number; text: string }>): string => {
+    const sorted = [...reps].sort((a, b) => b.start - a.start)
+    let result = xml
+    for (const r of sorted) result = result.slice(0, r.start) + r.text + result.slice(r.end)
+    return result
+  }
+
+  const walkElements = (node: XmlNode, visit: (n: XmlNode) => void): void => {
+    if (node.kind === 'element') visit(node)
+    for (const ch of node.children ?? []) walkElements(ch, visit)
+  }
+
+  /** Worksheet XML writes `<f>`, chart XML writes `<c:f>` — same element. */
+  const isFormulaEl = (name: string): boolean => name === 'f' || name.endsWith(':f')
+
+  /** Commit every pending per-sheet edit to the ZIP and re-parse the state.
+   *  Structural ops (row shifts, sheet renames) work on committed XML so
+   *  offsets queued earlier in the same batch can never drift. */
+  const flushSheets = () => {
+    for (const [, state] of sheetStates) {
+      const finalXml = buildSheetXml(state)
+      if (finalXml === state.originalXml) continue
+      assertWellFormedXml(finalXml, `工作表「${state.name}」`)
+      zip.updateFile(state.fileName, Buffer.from(finalXml, 'utf8'))
+      state.xml = finalXml
+      state.originalXml = finalXml
+      state.replacements = []
+      state.tree = parseXML(finalXml)
+      state.rows = collectRows(state.tree)
+    }
+  }
+
+  const reloadSheetState = (state: OOXMLSheetState, nextXml: string, label: string) => {
+    assertWellFormedXml(nextXml, label)
+    zip.updateFile(state.fileName, Buffer.from(nextXml, 'utf8'))
+    state.xml = nextXml
+    state.originalXml = nextXml
+    state.replacements = []
+    state.tree = parseXML(nextXml)
+    state.rows = collectRows(state.tree)
+  }
+
+  const escapeRegExpLocal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const escapeXmlAttr = (s: string): string => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+  // ── package-level part helpers (content types / rels / calc chain) ──
+
+  const addContentTypeOverride = (partName: string, contentType: string) => {
+    if (zip.getEntry(contentTypesPath)) {
+      const xml = zip.readFile(contentTypesPath)!.toString('utf8')
+      if (xml.includes(`PartName="${partName}"`)) return
+      const override = `<Override PartName="${partName}" ContentType="${contentType}"/>`
+      const pos = xml.lastIndexOf('</Types>')
+      const next = pos >= 0 ? `${xml.slice(0, pos)}${override}${xml.slice(pos)}` : `${xml}${override}`
+      zip.updateFile(contentTypesPath, Buffer.from(next, 'utf8'))
+      return
+    }
+    const minimal = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${'<Override PartName="' + partName + '" ContentType="' + contentType + '"/>'}</Types>`
+    zip.addFile(contentTypesPath, Buffer.from(minimal, 'utf8'))
+  }
+
+  const removeContentTypeOverride = (partName: string) => {
+    if (!zip.getEntry(contentTypesPath)) return
+    const xml = zip.readFile(contentTypesPath)!.toString('utf8')
+    const re = new RegExp(`<Override[^>]*PartName="${escapeRegExpLocal(partName)}"[^>]*/>`, 'i')
+    const next = xml.replace(re, '')
+    if (next !== xml) zip.updateFile(contentTypesPath, Buffer.from(next, 'utf8'))
+  }
+
+  const writeWorkbookRels = (xml: string) => {
+    zip.updateFile(relsPath, Buffer.from(xml, 'utf8'))
+    relsXml = xml
+    relsTree = parseXML(xml)
+  }
+
+  const removeWorkbookRelById = (id: string) => {
+    if (!relsTree) return
+    const root = findElement(relsTree, 'Relationships') ?? relsTree
+    for (const rel of root.children ?? []) {
+      if (rel.kind !== 'element' || rel.name !== 'Relationship') continue
+      if (getAttr(rel, 'Id') !== id) continue
+      writeWorkbookRels(relsXml.slice(0, rel.start!) + relsXml.slice(rel.end!))
+      return
+    }
+  }
+
+  /** Drop the calc chain: it addresses cells that just disappeared (or a
+   *  sheet id that no longer exists), and Excel treats a stale chain as
+   *  damage. Excel rebuilds it on the next calculation. */
+  const dropCalcChain = () => {
+    const chainPath = 'xl/calcChain.xml'
+    if (!zip.getEntry(chainPath)) return
+    zip.deleteFile(chainPath)
+    removeContentTypeOverride('/xl/calcChain.xml')
+    if (relsTree) {
+      const root = findElement(relsTree, 'Relationships') ?? relsTree
+      for (const rel of root.children ?? []) {
+        if (rel.kind !== 'element' || rel.name !== 'Relationship') continue
+        if (!(getAttr(rel, 'Type') ?? '').endsWith('/calcChain')) continue
+        removeWorkbookRelById(getAttr(rel, 'Id') ?? '')
+        break
+      }
+    }
+  }
+
+  const rangeRowBounds = (ref: string): { startRow: number; endRow: number } | null => {
+    const m = ref.match(/^([A-Za-z]{1,3})([1-9]\d*)(?::([A-Za-z]{1,3})([1-9]\d*))?$/)
+    if (!m) return null
+    const startRow = parseInt(m[2], 10)
+    const endRow = m[4] ? parseInt(m[4], 10) : startRow
+    return { startRow: Math.min(startRow, endRow), endRow: Math.max(startRow, endRow) }
+  }
+
+  /** Re-aim a single-cell/range reference after rows were removed. */
+  type ShiftOutcome = { kind: 'unchanged' } | { kind: 'moved'; ref: string } | { kind: 'intersect' }
+  const shiftRangeRef = (ref: string, row: number, count: number): ShiftOutcome => {
+    const b = rangeRowBounds(ref)
+    if (!b) return { kind: 'unchanged' }
+    if (b.endRow < row) return { kind: 'unchanged' }
+    const startRow = row
+    const endRow = row + count - 1
+    if (b.startRow > endRow) {
+      const m = ref.match(/^([A-Za-z]{1,3})([1-9]\d*)(?::([A-Za-z]{1,3})([1-9]\d*))?$/)!
+      const moved = (n: number) => n - count
+      const start = `${m[1]}${moved(parseInt(m[2], 10))}`
+      return { kind: 'moved', ref: m[4] ? `${start}:${m[3]}${moved(parseInt(m[4], 10))}` : start }
+    }
+    // Fully inside the deleted band: the anchor cell itself is gone.
+    if (b.startRow >= startRow && b.endRow <= endRow) return { kind: 'intersect' }
+    return { kind: 'intersect' }
+  }
+
+  const sheetNameOfEl = (el: XmlNode): string => getAttr(el, 'name') ?? ''
+  const sheetElByName = (name: string): XmlNode | undefined => {
+    for (const sheetEl of sheetsEl?.children ?? []) {
+      if (sheetEl.kind === 'element' && sheetEl.name === 'sheet' && sheetNameOfEl(sheetEl) === name) return sheetEl
+    }
+    return undefined
+  }
+  const sheetEls = (): XmlNode[] =>
+    (sheetsEl?.children ?? []).filter((el) => el.kind === 'element' && el.name === 'sheet')
+
   const results: XlsxEditOutcome['results'] = []
   const warnings: string[] = []
+  /** A formula was written → the package gets fullCalcOnLoad (see calc-pr). */
+  let wroteFormula = false
 
   for (let index = 0; index < ops.length; index++) {
     const op = ops[index] as Record<string, unknown>
@@ -383,6 +562,12 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
         const state = resolveSheetState(op.sheet as string | undefined)
         const address = String(op.cell ?? '')
         if (!/^[A-Za-z]{1,3}[1-9]\d*$/.test(address)) throw new Error(`set_cell: 非法单元格地址「${address}」`)
+        // The cell's style index survives a rewrite (see sAttr below), but a
+        // NEW number format needs styles.xml surgery this path does not do —
+        // refuse loudly instead of silently ignoring the request.
+        if (typeof op.number_format === 'string') {
+          throw new Error('set_cell: number_format 在含图表/绘图/主题的工作簿（OOXML 直改路径）上不支持——改数字格式需要重写 styles.xml 并重编样式索引；请先在不含这些对象的副本上设置，或接受保留原格式')
+        }
         const ref = parseCellRef(address)!
         let rowEl = state.rows.get(ref.row)
 
@@ -473,11 +658,18 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
             }
           }
         }
+        // Keep the cell's style index: rebuilding <c> without s="…" used to
+        // silently drop the number format / font / fill of every edited cell.
+        const sAttr = cellEl && getAttr(cellEl, 's') !== undefined ? ` s="${getAttr(cellEl, 's')}"` : ''
 
         if (typeof op.formula === 'string' && op.formula) {
-          // Formula cell — replace entire cell content
+          // Formula cell — replace entire cell content. NO <v>: we cannot
+          // compute the result, and a hardcoded 0 is a lie a read-back would
+          // repeat (it used to render "=SUM(…) → 0"). The package gets
+          // fullCalcOnLoad instead, so Excel/WPS recompute on open.
           const formula = op.formula.startsWith('=') ? op.formula.slice(1) : op.formula
-          const newCellXml = `<c r="${address}"><f>${escapeXmlText(formula)}</f><v>0</v></c>`
+          const newCellXml = `<c r="${address}"${sAttr}><f>${escapeXmlText(formula)}</f></c>`
+          wroteFormula = true
           if (cellEl) {
             queueReplacement(state, cellEl.start!, cellEl.end!, newCellXml)
           } else {
@@ -502,16 +694,16 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
             }
             appendInsideElement(state, rowEl, `\n        ${newCellXml}`)
           } else {
-            // Existing cell — replace entire cell
+            // Existing cell — replace entire cell, KEEPING its style index
             let newCellXml: string
             if (value === null || value === undefined || value === '') {
-              newCellXml = `<c r="${address}"/>`
+              newCellXml = `<c r="${address}"${sAttr}/>`
             } else if (typeof value === 'number') {
-              newCellXml = `<c r="${address}"><v>${value}</v></c>`
+              newCellXml = `<c r="${address}"${sAttr}><v>${value}</v></c>`
             } else if (typeof value === 'boolean') {
-              newCellXml = `<c r="${address}" t="b"><v>${value ? '1' : '0'}</v></c>`
+              newCellXml = `<c r="${address}"${sAttr} t="b"><v>${value ? '1' : '0'}</v></c>`
             } else {
-              newCellXml = `<c r="${address}" t="inlineStr"><is><t>${escapeXmlText(String(value))}</t></is></c>`
+              newCellXml = `<c r="${address}"${sAttr} t="inlineStr"><is><t>${escapeXmlText(String(value))}</t></is></c>`
             }
             queueReplacement(state, cellEl.start!, cellEl.end!, newCellXml)
           }
@@ -527,18 +719,13 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
         if (!find) throw new Error('find_replace: find 不能为空')
         const replace = String(op.replace ?? '')
         let count = 0
-        let sharedHits = 0
 
-        // Shared strings are READ-ONLY here (the table is workbook-global;
-        // rewriting it would touch every cell that references it). Counting
-        // hits into the replaced total reported "replaced N cells" while the
-        // bytes never moved — real Excel/WPS files keep almost all strings
-        // there, so that lie fired on nearly every real file (H5).
-        for (let i = 0; i < sharedStrings.length; i++) {
-          if (sharedStrings[i].includes(find)) sharedHits++
-        }
-
-        // Scan sheet cells for inline strings — modify via offset replacement
+        // Shared strings are addressed by INDEX, so the rewrite is per CELL
+        // (converted to an inline string), never a rewrite of the
+        // workbook-global table — that would silently change the same text on
+        // every other sheet. The old scan only matched inlineStr, which real
+        // Excel/WPS/exceljs packages essentially never contain (H5 again: it
+        // reported zero replacements on chart workbooks).
         for (const [, rowEl] of state.rows) {
           for (const c of rowEl.children ?? []) {
             if (c.kind !== 'element' || c.name !== 'c') continue
@@ -546,31 +733,472 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
             if (tAttr === 'inlineStr') {
               const isEl = findElement(c, 'is')
               const tEl = isEl ? findElement(isEl, 't') : undefined
-              if (tEl) {
-                const text = getText(tEl)
-                if (text.includes(find)) {
-                  const newText = text.split(find).join(replace)
-                  // Replace the text node content within <t>...</t>
-                  const textNode = tEl.children?.find((ch) => ch.kind === 'text')
-                  if (textNode && textNode.start !== undefined && textNode.end !== undefined) {
-                    queueReplacement(state, textNode.start, textNode.end, escapeXmlText(newText))
-                  }
-                  count++
-                }
-              }
+              if (!tEl) continue
+              const text = getText(tEl)
+              if (!text.includes(find)) continue
+              const textNode = tEl.children?.find((ch) => ch.kind === 'text')
+              if (!textNode || textNode.start === undefined || textNode.end === undefined) continue
+              queueReplacement(state, textNode.start, textNode.end, escapeXmlText(text.split(find).join(replace)))
+              count++
+              continue
             }
+            if (tAttr !== 's') continue
+            const vEl = findElement(c, 'v')
+            if (!vEl) continue
+            const idx = parseInt(getText(vEl), 10)
+            const text = Number.isInteger(idx) ? sharedStrings[idx] : undefined
+            if (text === undefined || !text.includes(find)) continue
+            if (richStrings.has(idx)) {
+              throw new Error(`find_replace: ${getAttr(c, 'r') ?? '(未知单元格)'} 是富文本单元格（共享字符串含 <r> 分段）——整格改写会丢失其格式，本批拒绝。请改用 set_cell 明确重写`)
+            }
+            const sAttr = getAttr(c, 's') !== undefined ? ` s="${getAttr(c, 's')}"` : ''
+            const newText = escapeXmlText(text.split(find).join(replace))
+            queueReplacement(state, c.start!, c.end!, `<c r="${getAttr(c, 'r')}"${sAttr} t="inlineStr"><is><t>${newText}</t></is></c>`)
+            count++
           }
-        }
-
-        if (sharedHits > 0) {
-          warnings.push(`find_replace「${find.slice(0, 40)}」：另有 ${sharedHits} 处命中共享字符串表（本模式只读该表、未替换）——如需替换请先用 read 导出内容评估或人工处理`)
         }
 
         const expected = (op.expected_count as number | undefined) ?? count
         if (count !== expected) {
-          throw new Error(`find_replace: 替换了 ${count} 个单元格（expected_count=${expected}）${sharedHits > 0 ? `；另有 ${sharedHits} 处在共享字符串表中，本模式不替换` : '；OOXML 直改模式仅修改内联字符串单元格'}`)
+          throw new Error(`find_replace: 替换了 ${count} 个单元格（expected_count=${expected}）`)
         }
-        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格（OOXML 直改模式）${sharedHits > 0 ? `，${sharedHits} 处共享字符串命中未替换` : ''}` })
+        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格（OOXML 直改模式）` })
+        continue
+      }
+
+      if (kind === 'delete_row') {
+        const state = resolveSheetState(op.sheet as string | undefined)
+        // Row shifts work on committed XML: earlier ops in this batch may have
+        // queued offset replacements against this sheet's old byte layout.
+        flushSheets()
+        const row = Number(op.row)
+        const count = op.count === undefined ? 1 : Number(op.count)
+        if (!Number.isInteger(row) || row < 1) throw new Error(`delete_row: row 必须是 1-based 整数（收到 ${op.row}）`)
+        if (!Number.isInteger(count) || count < 1) throw new Error(`delete_row: count 必须是正整数（收到 ${op.count}）`)
+        const maxRow = state.rows.size > 0 ? Math.max(...state.rows.keys()) : 0
+        if (row > maxRow) throw new Error(`delete_row: 工作表「${state.name}」只有 ${maxRow} 行，删不了第 ${row} 行`)
+
+        const wsEl = findElement(state.tree, 'worksheet') ?? state.tree
+        // A ListObject owns its own row metadata; raw XML row surgery would
+        // leave the table part pointing at shifted cells. Refuse explicitly.
+        if (findElement(wsEl, 'tableParts')) {
+          throw new Error(`delete_row: 工作表「${state.name}」含表格对象（ListObject），本工具不重写表格定义——请用 Excel 删行，或先把表格转为普通区域`)
+        }
+        // Excel stores a filled-down formula once (master body + t="shared"
+        // ref + slaves by si). Shifting rows would leave the master's ref and
+        // any promoted-slave bookkeeping wrong; refuse rather than corrupt.
+        let hasSharedFormula = false
+        walkElements(wsEl, (n) => {
+          if (n.name && isFormulaEl(n.name) && getAttr(n, 't') === 'shared') hasSharedFormula = true
+        })
+        if (hasSharedFormula) {
+          throw new Error(`delete_row: 工作表「${state.name}」含共享公式（Excel 的 t="shared" 压缩存储），本工具不重写共享公式区域——请在 Excel/WPS 里删行`)
+        }
+
+        const reps: Array<{ start: number; end: number; text: string }> = []
+        const band = `第 ${row}–${row + count - 1} 行`
+
+        // Merged ranges: shift those below, refuse anything intersecting.
+        const mergeCellsEl = findElement(wsEl, 'mergeCells')
+        for (const mc of mergeCellsEl?.children ?? []) {
+          if (mc.kind !== 'element' || mc.name !== 'mergeCell') continue
+          const ref = getAttr(mc, 'ref') ?? ''
+          if (!rangeRowBounds(ref)) throw new Error(`delete_row: 无法解析合并区域「${ref}」`)
+          const outcome = shiftRangeRef(ref, row, count)
+          if (outcome.kind === 'intersect') {
+            throw new Error(`delete_row: ${band}与合并单元格「${ref}」相交——删掉会留下半个合并区域，请先取消合并或用 Excel 手动删行`)
+          }
+          if (outcome.kind === 'moved') {
+            const tag = state.xml.slice(mc.start!, mc.end!)
+            reps.push({ start: mc.start!, end: mc.end!, text: tag.replace(/ref="[^"]*"/, `ref="${outcome.ref}"`) })
+          }
+        }
+
+        // Used-range marker. Map the surviving boundaries through the
+        // deletion (a count that runs past the last row must not push the
+        // end below the surviving rows).
+        const dimEl = findElement(wsEl, 'dimension')
+        const dimRef = dimEl ? getAttr(dimEl, 'ref') ?? '' : ''
+        const dimBounds = dimRef ? rangeRowBounds(dimRef) : null
+        if (dimEl && dimBounds) {
+          const m = dimRef.match(/^([A-Za-z]{1,3})([1-9]\d*)(?::([A-Za-z]{1,3})([1-9]\d*))?$/)
+          if (m) {
+            const bandEnd = row + count - 1
+            const mapStart = (n: number) => (n < row ? n : n > bandEnd ? n - count : row)
+            const mapEnd = (n: number) => (n < row ? n : n > bandEnd ? n - count : row - 1)
+            const startRow = mapStart(dimBounds.startRow)
+            let endRow = mapEnd(dimBounds.endRow)
+            if (endRow < startRow) endRow = startRow
+            const newRef = m[4] ? `${m[1]}${startRow}:${m[3]}${endRow}` : `${m[1]}${startRow}`
+            if (newRef !== dimRef) {
+              const tag = state.xml.slice(dimEl.start!, dimEl.end!)
+              reps.push({ start: dimEl.start!, end: dimEl.end!, text: tag.replace(/ref="[^"]*"/, `ref="${newRef}"`) })
+            }
+          }
+        }
+
+        // Hyperlinks: drop the ones whose anchor cell disappeared, shift the
+        // ones below; a partially overlapping link has no correct answer.
+        const hyperlinksEl = findElement(wsEl, 'hyperlinks')
+        const linkEls = (hyperlinksEl?.children ?? []).filter((h) => h.kind === 'element' && h.name === 'hyperlink')
+        const droppedLinks: XmlNode[] = []
+        for (const h of linkEls) {
+          const ref = getAttr(h, 'ref') ?? ''
+          const b = rangeRowBounds(ref)
+          if (!b) continue
+          if (b.startRow >= row && b.endRow < row + count) {
+            droppedLinks.push(h)
+            continue
+          }
+          const outcome = shiftRangeRef(ref, row, count)
+          if (outcome.kind === 'intersect') {
+            throw new Error(`delete_row: ${band}与超链接「${ref}」相交——请先删除该超链接再删行`)
+          }
+          if (outcome.kind === 'moved') {
+            const tag = state.xml.slice(h.start!, h.end!)
+            reps.push({ start: h.start!, end: h.end!, text: tag.replace(/ref="[^"]*"/, `ref="${outcome.ref}"`) })
+          }
+        }
+        if (droppedLinks.length > 0 && hyperlinksEl) {
+          if (droppedLinks.length === linkEls.length) {
+            reps.push({ start: hyperlinksEl.start!, end: hyperlinksEl.end!, text: '' })
+          } else {
+            for (const h of droppedLinks) reps.push({ start: h.start!, end: h.end!, text: '' })
+            // Keep the container's count honest — Excel does read it.
+            const openTag = state.xml.slice(hyperlinksEl.start!, hyperlinksEl.tagEnd!)
+            if (/count="\d+"/.test(openTag)) {
+              reps.push({
+                start: hyperlinksEl.start!,
+                end: hyperlinksEl.tagEnd!,
+                text: openTag.replace(/count="\d+"/, `count="${linkEls.length - droppedLinks.length}"`),
+              })
+            }
+          }
+        }
+
+        // Data validations and the autofilter are ranges with the same
+        // intersection rule (sqref is a space-separated list).
+        const rewriteRangeAttr = (value: string, label: string): string => {
+          let changed = false
+          const parts = value.split(/\s+/).filter(Boolean).map((part) => {
+            const outcome = shiftRangeRef(part, row, count)
+            if (outcome.kind === 'intersect') {
+              throw new Error(`delete_row: ${band}与${label}「${part}」相交——请先在 Excel 里调整该区域`)
+            }
+            if (outcome.kind === 'moved') { changed = true; return outcome.ref }
+            return part
+          })
+          return changed ? parts.join(' ') : value
+        }
+        const dataValidationsEl = findElement(wsEl, 'dataValidations')
+        for (const dv of dataValidationsEl?.children ?? []) {
+          if (dv.kind !== 'element' || dv.name !== 'dataValidation') continue
+          const sqref = getAttr(dv, 'sqref') ?? ''
+          const next = rewriteRangeAttr(sqref, '数据验证区域')
+          if (next !== sqref) {
+            const tag = state.xml.slice(dv.start!, dv.end!)
+            reps.push({ start: dv.start!, end: dv.end!, text: tag.replace(/sqref="[^"]*"/, `sqref="${next}"`) })
+          }
+        }
+        const autoFilterEl = findElement(wsEl, 'autoFilter')
+        if (autoFilterEl) {
+          const ref = getAttr(autoFilterEl, 'ref') ?? ''
+          const next = rewriteRangeAttr(ref, '筛选区域')
+          if (next !== ref) {
+            const tag = state.xml.slice(autoFilterEl.start!, autoFilterEl.end!)
+            reps.push({ start: autoFilterEl.start!, end: autoFilterEl.end!, text: tag.replace(/ref="[^"]*"/, `ref="${next}"`) })
+          }
+        }
+
+        // The rows themselves: drop the band, shift every later row and its
+        // cells up by `count`.
+        for (const [r, rowEl] of state.rows) {
+          if (r >= row && r < row + count) {
+            reps.push({ start: rowEl.start!, end: rowEl.end!, text: '' })
+            continue
+          }
+          if (r < row + count) continue
+          const newR = r - count
+          const rowTag = state.xml.slice(rowEl.start!, rowEl.tagEnd!)
+          const newRowTag = rowTag.replace(/(\sr=")\d+(")/, `$1${newR}$2`)
+          if (newRowTag !== rowTag) reps.push({ start: rowEl.start!, end: rowEl.tagEnd!, text: newRowTag })
+          for (const c of rowEl.children ?? []) {
+            if (c.kind !== 'element' || c.name !== 'c') continue
+            if (!/^[A-Za-z]{1,3}[1-9]\d*$/.test(getAttr(c, 'r') ?? '')) continue
+            const cellTag = state.xml.slice(c.start!, c.tagEnd!)
+            const newCellTag = cellTag.replace(/(\sr="[A-Za-z]{1,3})\d+(")/, `$1${newR}$2`)
+            if (newCellTag !== cellTag) reps.push({ start: c.start!, end: c.tagEnd!, text: newCellTag })
+          }
+        }
+
+        let formulaCount = 0
+        walkElements(state.tree, (n) => { if (n.name && isFormulaEl(n.name)) formulaCount++ })
+        if (formulaCount > 0) {
+          // Excel re-aims formulas on delete; raw edits leave them pointing at
+          // the old rows, so say so instead of letting the user discover it.
+          warnings.push(`delete_row: 工作表「${state.name}」含 ${formulaCount} 个公式，本工具不重新瞄准公式引用——删除后请在 Excel/WPS 里核对相关公式`)
+          dropCalcChain()
+        }
+        reloadSheetState(state, applyReplacements(state.xml, reps), `工作表「${state.name}」`)
+        results.push({ index, op: kind, ok: true, detail: `删除第 ${row}–${row + count - 1} 行（工作表「${state.name}」）` })
+        continue
+      }
+
+      if (kind === 'add_sheet') {
+        const name = String(op.name ?? '')
+        const invalid = validateSheetName(name)
+        if (invalid) throw new Error(`add_sheet: ${invalid}`)
+        if (sheetOrder.some((n) => n.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`add_sheet: 工作表「${name}」已存在`)
+        }
+        const index = op.index === undefined ? sheetOrder.length : Number(op.index)
+        if (!Number.isInteger(index) || index < 0 || index > sheetOrder.length) {
+          throw new Error(`add_sheet: index 必须在 0–${sheetOrder.length} 之间（收到 ${op.index}）`)
+        }
+        if (!relsTree) throw new Error('add_sheet: 工作簿缺少 xl/_rels/workbook.xml.rels，无法挂载新工作表')
+
+        const usedParts = new Set(zip.getEntries().map((e) => e.entryName))
+        let partSeq = 1
+        while (usedParts.has(`xl/worksheets/sheet${partSeq}.xml`)) partSeq++
+        const fileName = `xl/worksheets/sheet${partSeq}.xml`
+        const usedRelIds = new Set(
+          (findElement(relsTree, 'Relationships') ?? relsTree).children
+            ?.filter((r) => r.kind === 'element' && r.name === 'Relationship')
+            .map((r) => getAttr(r, 'Id') ?? '') ?? [],
+        )
+        let relSeq = 1
+        while (usedRelIds.has(`rId${relSeq}`)) relSeq++
+        const rId = `rId${relSeq}`
+        const usedSheetIds = sheetEls().map((el) => parseInt(getAttr(el, 'sheetId') ?? '0', 10)).filter((n) => n > 0)
+        const sheetId = (usedSheetIds.length > 0 ? Math.max(...usedSheetIds) : 0) + 1
+
+        const newSheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>'
+        zip.addFile(fileName, Buffer.from(newSheetXml, 'utf8'))
+        addContentTypeOverride(`/${fileName}`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
+
+        // Relationship for the new part.
+        const relsRoot = findElement(relsTree, 'Relationships') ?? relsTree
+        const relTag = `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${partSeq}.xml"/>`
+        let nextRels: string
+        if (relsRoot.closeStart !== undefined) {
+          nextRels = relsXml.slice(0, relsRoot.closeStart) + relTag + relsXml.slice(relsRoot.closeStart)
+        } else {
+          const tagXml = relsXml.slice(relsRoot.start!, relsRoot.end!)
+          const opened = tagXml.replace(/\/>$/, '>')
+          if (opened === tagXml) throw new Error('add_sheet: xl/_rels/workbook.xml.rels 结构异常（Relationships 根节点未闭合）')
+          nextRels = relsXml.slice(0, relsRoot.start!) + `${opened}${relTag}</Relationships>` + relsXml.slice(relsRoot.end!)
+        }
+        writeWorkbookRels(nextRels)
+
+        // <sheet> entry at the requested position.
+        const newSheetTag = `<sheet name="${escapeXmlAttr(name)}" sheetId="${sheetId}" r:id="${rId}"/>`
+        const els = sheetEls()
+        let nextWb: string
+        if (els.length === 0) {
+          const tagXml = wbXml.slice(sheetsEl!.start!, sheetsEl!.end!)
+          const opened = tagXml.replace(/\/>$/, '>')
+          nextWb = opened === tagXml
+            ? wbXml.slice(0, sheetsEl!.closeStart) + newSheetTag + wbXml.slice(sheetsEl!.closeStart)
+            : wbXml.slice(0, sheetsEl!.start!) + `${opened}${newSheetTag}</sheets>` + wbXml.slice(sheetsEl!.end!)
+        } else if (index < els.length) {
+          const anchor = els[index]
+          nextWb = wbXml.slice(0, anchor.start!) + newSheetTag + wbXml.slice(anchor.start!)
+        } else if (sheetsEl!.closeStart !== undefined) {
+          nextWb = wbXml.slice(0, sheetsEl!.closeStart) + newSheetTag + wbXml.slice(sheetsEl!.closeStart)
+        } else {
+          throw new Error('add_sheet: <sheets> 结构异常，无法插入工作表')
+        }
+        assertWellFormedXml(nextWb, 'xl/workbook.xml')
+        zip.updateFile(workbookPath, Buffer.from(nextWb, 'utf8'))
+
+        const newTree = parseXML(newSheetXml)
+        sheetStates.set(name, { name, fileName, xml: newSheetXml, originalXml: newSheetXml, tree: newTree, rows: collectRows(newTree), replacements: [] })
+        rebuildWorkbookIndex()
+        results.push({ index, op: kind, ok: true, detail: `新增工作表「${name}」（第 ${index + 1} 张）` })
+        continue
+      }
+
+      if (kind === 'rename_sheet') {
+        const oldName = String(op.sheet ?? '')
+        const newName = String(op.name ?? '')
+        flushSheets()
+        const sheetEl = sheetElByName(oldName)
+        if (!sheetEl) throw new Error(`rename_sheet: 找不到工作表「${oldName}」；现有: ${sheetOrder.join(', ')}`)
+        const invalid = validateSheetName(newName)
+        if (invalid) throw new Error(`rename_sheet: ${invalid}`)
+        if (sheetOrder.some((n) => n !== oldName && n.toLowerCase() === newName.toLowerCase())) {
+          throw new Error(`rename_sheet: 工作表「${newName}」已存在`)
+        }
+        if (zip.getEntries().some((e) => /^xl\/pivot(Cache|Tables)\//.test(e.entryName))) {
+          throw new Error('rename_sheet: 工作簿含数据透视表（pivotCache/pivotTables），本工具不重写透视缓存里的表名——请用 Excel 改名')
+        }
+
+        // Formula text lives XML-escaped; a name containing & is stored as
+        // &amp;, so rewrite both spellings (the escaped one first).
+        const oldRaw = oldName
+        const oldEsc = escapeXmlText(oldName)
+        const newEsc = escapeXmlText(newName)
+        const rewriteText = (text: string): { text: string; hits: number } => {
+          let out = text
+          let hits = 0
+          const sources = oldEsc === oldRaw ? [oldRaw] : [oldEsc, oldRaw]
+          for (const from of sources) {
+            const r = rewriteSheetRefs(out, from, newEsc)
+            out = r.text
+            hits += r.hits
+          }
+          return { text: out, hits }
+        }
+        const rewriteElementTexts = (xml: string, tree: XmlNode, matches: (name: string) => boolean): { reps: Array<{ start: number; end: number; text: string }>; hits: number } => {
+          const reps: Array<{ start: number; end: number; text: string }> = []
+          let hits = 0
+          walkElements(tree, (n) => {
+            if (!n.name || !matches(n.name)) return
+            const textNode = n.children?.find((ch) => ch.kind === 'text')
+            if (!textNode || textNode.start === undefined || textNode.end === undefined) return
+            const r = rewriteText(textNode.text ?? '')
+            if (r.hits > 0) {
+              reps.push({ start: textNode.start, end: textNode.end, text: r.text })
+              hits += r.hits
+            }
+          })
+          return { reps, hits: hits || 0 }
+        }
+
+        let hits = 0
+        for (const [sName, st] of sheetStates) {
+          const { reps, hits: sheetHits } = rewriteElementTexts(st.xml, st.tree, isFormulaEl)
+          if (reps.length > 0) reloadSheetState(st, applyReplacements(st.xml, reps), `工作表「${sName}」`)
+          hits += sheetHits
+        }
+        const wbRewrite = rewriteElementTexts(wbXml, wbTree, (n) => n === 'definedName')
+        hits += wbRewrite.hits
+        for (const entry of zip.getEntries()) {
+          if (!/^xl\/charts\/.*\.xml$/.test(entry.entryName)) continue
+          const chartXml = zip.readFile(entry.entryName)!.toString('utf8')
+          const chartTree = parseXML(chartXml)
+          const { reps, hits: chartHits } = rewriteElementTexts(chartXml, chartTree, isFormulaEl)
+          if (reps.length > 0) {
+            const next = applyReplacements(chartXml, reps)
+            assertWellFormedXml(next, `图表 ${entry.entryName}`)
+            zip.updateFile(entry.entryName, Buffer.from(next, 'utf8'))
+          }
+          hits += chartHits
+        }
+
+        const tag = wbXml.slice(sheetEl.start!, sheetEl.end!)
+        const newTag = tag.replace(/(\sname=")[^"]*(")/, `$1${escapeXmlAttr(newName)}$2`)
+        const nextWb = applyReplacements(wbXml, [...wbRewrite.reps, { start: sheetEl.start!, end: sheetEl.end!, text: newTag }])
+        assertWellFormedXml(nextWb, 'xl/workbook.xml')
+        zip.updateFile(workbookPath, Buffer.from(nextWb, 'utf8'))
+
+        const state = sheetStates.get(oldName)
+        if (state) {
+          sheetStates.delete(oldName)
+          state.name = newName
+          sheetStates.set(newName, state)
+        }
+        rebuildWorkbookIndex()
+        results.push({ index, op: kind, ok: true, detail: `工作表「${oldName}」→「${newName}」（改写 ${hits} 处引用）` })
+        continue
+      }
+
+      if (kind === 'delete_sheet') {
+        const name = String(op.sheet ?? '')
+        flushSheets()
+        const sheetEl = sheetElByName(name)
+        if (!sheetEl) throw new Error(`delete_sheet: 找不到工作表「${name}」；现有: ${sheetOrder.join(', ')}`)
+        if (sheetOrder.length <= 1) throw new Error('delete_sheet: 至少要保留一张工作表')
+        if (zip.getEntries().some((e) => /^xl\/pivot(Cache|Tables)\//.test(e.entryName))) {
+          throw new Error('delete_sheet: 工作簿含数据透视表（pivotCache/pivotTables），本工具不重写透视缓存——请用 Excel 删除工作表')
+        }
+
+        const nameForms = escapeXmlText(name) === name ? [name] : [escapeXmlText(name), name]
+        const references = (text: string): boolean => nameForms.some((form) => referencesSheet(text, form))
+        let refs = 0
+        let refWhere = ''
+        const scanReferences = (tree: XmlNode, where: string) => {
+          walkElements(tree, (n) => {
+            if (!n.name) return
+            if (isFormulaEl(n.name) || n.name === 'formula1' || n.name === 'formula2') {
+              const textNode = n.children?.find((ch) => ch.kind === 'text')
+              if (textNode && references(textNode.text ?? '')) {
+                refs++
+                if (!refWhere) refWhere = where
+              }
+              return
+            }
+            // Internal hyperlinks point into a sheet by name too — deleting
+            // the target would leave a dangling link.
+            if (n.name === 'hyperlink') {
+              const location = getAttr(n, 'location') ?? ''
+              if (location && references(location)) {
+                refs++
+                if (!refWhere) refWhere = where
+              }
+            }
+          })
+        }
+        for (const [sName, st] of sheetStates) {
+          if (sName === name) continue
+          scanReferences(st.tree, `工作表「${sName}」的公式/验证/超链接`)
+        }
+        walkElements(wbTree, (n) => {
+          if (n.name !== 'definedName') return
+          const textNode = n.children?.find((ch) => ch.kind === 'text')
+          if (textNode && references(textNode.text ?? '')) {
+            refs++
+            if (!refWhere) refWhere = '名称定义'
+          }
+        })
+        for (const entry of zip.getEntries()) {
+          if (!/^xl\/charts\/.*\.xml$/.test(entry.entryName)) continue
+          scanReferences(parseXML(zip.readFile(entry.entryName)!.toString('utf8')), `图表 ${entry.entryName}`)
+        }
+        if (refs > 0) {
+          throw new Error(`delete_sheet: 有 ${refs} 处公式/名称/图表引用了「${name}」（${refWhere}）——删掉会让它们变成 #REF，请先改掉这些引用`)
+        }
+
+        const nextWb = wbXml.slice(0, sheetEl.start!) + wbXml.slice(sheetEl.end!)
+        assertWellFormedXml(nextWb, 'xl/workbook.xml')
+        zip.updateFile(workbookPath, Buffer.from(nextWb, 'utf8'))
+        const rId = getAttr(sheetEl, 'r:id') ?? ''
+        if (rId) removeWorkbookRelById(rId)
+        const fileName = sheetFileMap.get(name)
+        if (fileName) {
+          const dir = fileName.lastIndexOf('/')
+          const sheetRels = dir < 0 ? `_rels/${fileName}.rels` : `${fileName.slice(0, dir)}/_rels/${fileName.slice(dir + 1)}.rels`
+          if (zip.getEntry(sheetRels)) zip.deleteFile(sheetRels)
+          zip.deleteFile(fileName)
+          removeContentTypeOverride(`/${fileName}`)
+        }
+        dropCalcChain()
+        sheetStates.delete(name)
+        rebuildWorkbookIndex()
+        results.push({ index, op: kind, ok: true, detail: `删除工作表「${name}」（剩 ${sheetOrder.length} 张）` })
+        continue
+      }
+
+      if (kind === 'move_sheet') {
+        const name = String(op.sheet ?? '')
+        flushSheets()
+        if (!sheetElByName(name)) throw new Error(`move_sheet: 找不到工作表「${name}」；现有: ${sheetOrder.join(', ')}`)
+        const index = Number(op.index)
+        if (!Number.isInteger(index) || index < 0 || index >= sheetOrder.length) {
+          throw new Error(`move_sheet: index 必须在 0–${sheetOrder.length - 1} 之间（收到 ${op.index}）`)
+        }
+        const els = sheetEls()
+        const names = els.map((el) => sheetNameOfEl(el))
+        const tags = new Map(els.map((el) => [sheetNameOfEl(el), wbXml.slice(el.start!, el.end!)]))
+        const order = names.filter((n) => n !== name)
+        order.splice(index, 0, name)
+        if (sheetsEl!.closeStart === undefined) throw new Error('move_sheet: <sheets> 结构异常，无法重排工作表')
+        const inner = `\n    ${order.map((n) => tags.get(n)).join('\n    ')}\n  `
+        const nextWb = wbXml.slice(0, sheetsEl!.tagEnd!) + inner + wbXml.slice(sheetsEl!.closeStart)
+        assertWellFormedXml(nextWb, 'xl/workbook.xml')
+        zip.updateFile(workbookPath, Buffer.from(nextWb, 'utf8'))
+        rebuildWorkbookIndex()
+        results.push({ index, op: kind, ok: true, detail: `工作表「${name}」移到第 ${index + 1} 位` })
         continue
       }
 
@@ -586,20 +1214,18 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
   // sheet balanced. A bad splice (e.g. the self-closing-row duplication)
   // fails HERE — refusing the write — instead of corrupting the file and
   // reporting success.
-  for (const [name, state] of sheetStates) {
-    const fileName = sheetFileMap.get(name)
-    if (!fileName) continue
-    const finalXml = buildSheetXml(state)
-    if (finalXml === state.originalXml) continue
-    assertWellFormedXml(finalXml, `工作表「${name}」`)
-    zip.updateFile(fileName, Buffer.from(finalXml, 'utf8'))
-  }
+  flushSheets()
 
-  const outBuffer = zip.toBuffer()
+  const rawBuffer = zip.toBuffer()
+  // A written formula has no cached <v>; make Excel/WPS recalculate on open.
+  const outBuffer = wroteFormula ? markFullCalcOnLoad(rawBuffer) : rawBuffer
 
-  // Outline: compute from modified state
+  // Outline: compute from modified state, in sheet order (Map insertion order
+  // stops matching after renames/moves).
   const outline: XlsxEditOutcome['outline'] = []
-  for (const [name, state] of sheetStates) {
+  for (const name of sheetOrder) {
+    const state = sheetStates.get(name)
+    if (!state) continue
     let maxRow = 0, maxCol = 0
     for (const [, rowEl] of state.rows) {
       for (const c of rowEl.children ?? []) {

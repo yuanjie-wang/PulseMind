@@ -47,9 +47,18 @@ export function xlsxCellText(cell: { value: unknown }): string {
     if (typeof r === 'object' && 'error' in (r as Record<string, unknown>)) return `#${String((r as Record<string, unknown>).error)}`
     return String(r)
   }
+  // A formula the file never computed carries NO result — exceljs hands
+  // {formula} / {sharedFormula}. Falling through to String(v) rendered
+  // "[object Object]", and only for the cells set_cell itself had just
+  // written (any formula the file *did* compute carries `result`) — i.e.
+  // exactly the cells a read-back wanted to verify. No cached value = no
+  // result text; xlsxReadCellText then shows the expression alone.
+  if ('formula' in rec || 'sharedFormula' in rec) return ''
   if ('text' in rec) return String(rec.text ?? '')
   if ('error' in rec) return `#${String(rec.error)}`
-  return String(v)
+  // Unknown object shape: never echo String(v) — "[object Object]" is always
+  // a lie. Blank is the honest read of "no cached text".
+  return ''
 }
 
 export async function svcInspectOffice(input: { filePath: string }): Promise<OfficeInspectResult> {

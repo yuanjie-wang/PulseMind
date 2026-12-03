@@ -2,6 +2,19 @@
 // One source of truth for the tool input schema (renderer) and the engines
 // (main). Pure types + validation — both processes import this.
 
+export type DocxTableBorderStyle = 'single' | 'double' | 'dashed' | 'dotted' | 'none'
+export type DocxTableBorderSide = 'top' | 'left' | 'bottom' | 'right' | 'insideH' | 'insideV'
+
+export interface DocxTableBorderSpec {
+  style?: DocxTableBorderStyle
+  /** 0.25–6 pt（Word 的 eighths-of-a-point 存储）；缺省 0.5pt。 */
+  size_pt?: number
+  /** 6 位 RRGGBB、`auto`，或 `none` 样式的忽略值；缺省 auto。 */
+  color?: string
+}
+
+export type DocxTableBorders = Partial<Record<DocxTableBorderSide, DocxTableBorderSpec>>
+
 export type DocxToolOp =
   | { op: 'outline' }
   | { op: 'replace_text'; find: string; replace: string; expected_count?: number; paragraph?: number; track_changes?: boolean }
@@ -18,10 +31,127 @@ export type DocxToolOp =
       underline?: boolean
       color?: string
       font_size?: number
+      /** 字体族：单一名字四槽同用，或「西文字体 | 中文字体」两段写法
+       *  （与生成端 frontmatter 的 font 同一语法）。 */
+      font?: string
     }
   | { op: 'insert_image'; paragraph: number; position: 'before' | 'after'; image: string; width_px?: number; height_px?: number }
   | { op: 'insert_table_row'; table: number; after_row: number; position?: 'before' | 'after'; cells?: string[] }
   | { op: 'delete_table_row'; table: number; row: number }
+  | {
+      op: 'set_table_column_width'
+      /** 0-based, body-level table index (office_read's 表 N). */
+      table: number
+      /** Same grammar as the generation frontmatter: percents (`20%,30%,50%`
+       *  or bare `2,3,5`) or units (`2cm,4cm`), never mixed. One per column. */
+      widths: string
+    }
+  | {
+      op: 'merge_table_cells'
+      table: number
+      /** 0-based row / 0-based grid column of the merge's top-left cell. */
+      row: number
+      col: number
+      /** Rectangle size, default 1. Refused if it is not fully contained or
+       *  touches an existing merge. */
+      rows?: number
+      cols?: number
+    }
+  | {
+      op: 'unmerge_table_cells'
+      table: number
+      /** Any cell of the merge (0-based); the whole merge is unmerged. */
+      row: number
+      col: number
+    }
+  | {
+      op: 'set_table_borders'
+      table: number
+      /** `three-line` = 上下 1.5pt + 表头行下 0.75pt（中文论文/公文三线表）；
+       *  `grid` = 全网格 0.5pt；`none` = 去掉所有边框。 */
+      preset?: 'three-line' | 'grid' | 'none'
+      /** three-line 的表头行（0-based，默认 0）。 */
+      header_row?: number
+      /** 自定义各边边框；与 preset 二选一。 */
+      borders?: DocxTableBorders
+    }
+  | {
+      op: 'set_cell_shading'
+      table: number
+      /** 0-based row / grid column; a merged cell is addressed by any covered cell. */
+      row: number
+      col: number
+      /** 6 位 RRGGBB（可带 #）或 `none` 清除底纹。 */
+      fill: string
+    }
+  | {
+      op: 'set_table_header_row'
+      table: number
+      /** 0-based row, default 0. */
+      row?: number
+      /** Default true = repeat on every page; false removes the repeat flag. */
+      enabled?: boolean
+    }
+  | {
+      op: 'set_default_font'
+      /** Font family for the document defaults (docDefaults/rPrDefault/rPr).
+       *  Same grammar as format_text.font: one name or `Latin | 中文`. */
+      font: string
+      /** Optional default size in points (4–96). */
+      font_size?: number
+    }
+  | {
+      op: 'set_style'
+      /** Existing styleId to update, or the id of the style to create. */
+      style_id: string
+      /** Display name; defaults to style_id. */
+      name?: string
+      /** w:basedOn styleId (existing style only). */
+      based_on?: string
+      font?: string
+      font_size?: number
+      bold?: boolean
+      italic?: boolean
+      underline?: boolean
+      color?: string
+      line_spacing?: number | string
+      spacing_before?: number
+      spacing_after?: number
+      align?: 'left' | 'center' | 'right' | 'justify'
+      first_line_chars?: number
+      hanging_chars?: number
+      left_indent?: string
+      right_indent?: string
+    }
+  | {
+      op: 'set_paragraph_format'
+      /** 0-based paragraph index — same space office_read pages. */
+      paragraph: number
+      /** Multiple of a single line (0.5–5), or a fixed/minimum height with a
+       *  unit: `28pt` = exactly 28pt, `>=20pt` = at least 20pt. */
+      line_spacing?: number | string
+      /** Points, 0–200. */
+      spacing_before?: number
+      /** Points, 0–200. */
+      spacing_after?: number
+      align?: 'left' | 'center' | 'right' | 'justify'
+      /** 0–8 characters of first-line indent (clears hanging indent). */
+      first_line_chars?: number
+      /** 0–8 characters of hanging indent (clears first-line indent). */
+      hanging_chars?: number
+      /** Left/right indent as a length: `2cm` / `28pt` / `0.3in`; bare number = cm. */
+      left_indent?: string
+      right_indent?: string
+    }
+  | {
+      op: 'set_page_setup'
+      page?: 'a4' | 'a5' | 'letter' | 'legal'
+      orientation?: 'portrait' | 'landscape'
+      /** Same grammar as the generation frontmatter: `2.5cm` or four values. */
+      margin?: string
+      /** 1–3 equal-width columns; 1 clears an existing multi-column layout. */
+      column_count?: number
+    }
 
 export type XlsxToolOp =
   | { op: 'inspect'; sheet?: string }
@@ -43,6 +173,29 @@ export type XlsxToolOp =
     }
   | { op: 'set_column_width'; sheet?: string; columns: string; width: number }
   | { op: 'freeze_panes'; sheet?: string; cell: string }
+  | {
+      op: 'delete_row'
+      sheet?: string
+      /** 1-based row to drop. */
+      row: number
+      /** Rows to drop, default 1. Rows below shift up; formulas elsewhere are
+       *  NOT re-aimed (same caveat as add_row). */
+      count?: number
+    }
+  | {
+      op: 'add_sheet'
+      name: string
+      /** 0-based insertion position; default = append. */
+      index?: number
+    }
+  | { op: 'rename_sheet'; sheet: string; name: string }
+  | { op: 'delete_sheet'; sheet: string }
+  | {
+      op: 'move_sheet'
+      sheet: string
+      /** 0-based destination position in the sheet list. */
+      index: number
+    }
 
 export type PptxToolOp =
   | { op: 'outline' }
