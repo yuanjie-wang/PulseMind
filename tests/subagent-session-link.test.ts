@@ -204,14 +204,17 @@ describe('the spawn card opens the one sub-agent session view', () => {
     expect(read(WORKBENCH_PANE)).toContain('s.openByConversation[key] ?? false')
   })
 
-  // The other ruling: 子对话需要和主对话一样有个闪烁光标. TranscriptView blinks
-  // StreamingCursor on isRequesting alone (agentStatus stays idle — no engine
-  // handle here), so the view must thread live into it — minus the frozen-tree
-  // gate: 停止 → awaiting_continue keeps the blocks reading running, and the
-  // cursor must NOT blink over paused work (App derives `paused`).
-  it('threads the live flag into the transcript as isRequesting', () => {
+  // The other ruling — OVERTURNED 2026-12-07 (user「转写区 UX 和主对话保持一致，
+  // 去除光标」; the 2026-09-25 ruling wanted the blink). TranscriptView still
+  // derives isRequesting from live (it drives the segments' pending rendering),
+  // but the foot cursor is gated off: SubAgentSessionView passes
+  // showCursor={false} and the run indicator is the fading text itself plus the
+  // header's run-state chip — exactly the main conversation's shape.
+  it('threads the live flag into the transcript as isRequesting, with the foot cursor gated off', () => {
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
       .toContain('isRequesting={live && !paused && !loading}')
+    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
+      .toContain('showCursor={false}')
     // The hook the DOM tests/probe key on. The glyph lives in StreamingCaret
     // (shared with SegmentView's in-text streaming tail since 2026-10-26), and
     // the foot cursor must still draw it.

@@ -7,10 +7,11 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { AgentStatus, AgentMessage, ContentBlock, ToolUseBlock } from '../../types/agent'
-import { buildSegments, createLiveKeys, getSegmentKey, hasLiveTextTail, type Segment } from './message-segments'
+import { buildSegments, createLiveKeys, getSegmentKey, hasLiveTextTail, stripMessageIdSuffix, type Segment } from './message-segments'
 import { SegmentBlock, MESSAGE_COLUMN_INSET } from './SegmentView'
 import { useSegmentEntrance } from './use-segment-entrance'
 import type { MessageActions } from './MessageGroup'
+import { collectTurnMessageStats } from '../../../../shared/agent-session/message-stats'
 import { StreamingCursor } from './StreamingCursor'
 import { ErrorDisplay } from './ErrorDisplay'
 import { useTailFollow } from '../../../../shared/ui/useTailFollow'
@@ -43,6 +44,11 @@ export interface TranscriptViewProps {
    *  entrance wave) instead of a burst of animations. A host that remounts per
    *  conversation needs nothing. */
   entranceKey?: string
+  /** 尾部光标开关。主对话不画光标（user 2026-11-21：渐变文本本身就是运行
+   *  指示），plan 节点的子对话下钻要与主对话一致（2026-12-07 翻案，推翻
+   *  2026-09-25 的「子对话也要闪烁光标」）传 false；tool studio / 表单助手
+   *  等宿主维持默认 true。 */
+  showCursor?: boolean
   /** Conversation id of the transcript's own session — threaded to the
    *  assistant action row's 「存到知识库」 (full_20261011 M5-P1): without it
    *  the save action's blank-id guard no-ops silently and the two embedded
@@ -72,6 +78,7 @@ export function TranscriptView({
   contentInset = MESSAGE_COLUMN_INSET,
   entranceKey,
   conversationId,
+  showCursor = true,
   onApproveTool,
   onRejectTool,
   onKillTool,
@@ -118,6 +125,44 @@ export function TranscriptView({
   // settled (see the hook). Layout-effect driven, so the animation style is on
   // the element before its first paint.
   const freshSegKeys = useSegmentEntrance(segments, entranceKey)
+
+  // ── 回合级统计（2026-12-07，user「转写区 UX 和主对话保持一致」）──
+  // 主对话按「回合最后一段且回合已落定」下发聚合、中间段撤行（ChatView
+  // renderSegment）；此前的 TranscriptView 宿主回落成逐消息统计——每条
+  // assistant 各显自己那次请求的数字，下钻/运行记录因此和主对话长得不一样。
+  // Segment 级的回合规则与 collectTurnMessageStats 相同：一条非 tool_result
+  // 的 user 段开新回合；回合最后一段 assistant 'single' 拿聚合，其余撤行；
+  // 尾回合要等运行落定（无 live 段、引擎不再请求）才显示——运行中没有
+  // 「完成时间」可言。
+  const turnStatsById = useMemo(() => collectTurnMessageStats(messages), [messages])
+  const turnPlacements = useMemo(() => {
+    const finalKeys = new Set<string>()
+    const hiddenKeys = new Set<string>()
+    let lastAssistantKey: string | null = null
+    for (const seg of segments) {
+      if (seg.type === 'single' && seg.msg.role === 'user' && !(seg.msg.contentBlocks ?? []).some((b) => b.type === 'tool_result')) {
+        if (lastAssistantKey) finalKeys.add(lastAssistantKey)
+        lastAssistantKey = null
+        continue
+      }
+      if (seg.type === 'single' && seg.msg.role === 'assistant') {
+        if (lastAssistantKey) hiddenKeys.add(lastAssistantKey)
+        // live 尾段本身不拿聚合（运行中没有完成时刻），也不挡回合收敛。
+        lastAssistantKey = seg.live === undefined ? getSegmentKey(seg) : null
+      }
+    }
+    const runLive =
+      isRequesting ||
+      segments.some((s2) =>
+        s2.type === 'single'
+          ? s2.live !== undefined
+          : s2.type === 'execution' && s2.msgs.some((m) => m.id === 'streaming-exec' || m.id === 'streaming-think'))
+    if (lastAssistantKey) {
+      if (runLive) hiddenKeys.add(lastAssistantKey)
+      else finalKeys.add(lastAssistantKey)
+    }
+    return { finalKeys, hiddenKeys }
+  }, [segments, isRequesting])
 
   // ── Stable tool handlers (user 2026-11-09「对话区上下滚动有卡顿」) ──
   // The segment family memoizes on prop identity: message-segments reuses cached
@@ -183,9 +228,13 @@ export function TranscriptView({
           {emptyHint}
         </div>
       ))}
-      {segments.map((seg, i) => (
+      {segments.map((seg, i) => {
+        const segKey = getSegmentKey(seg)
+        const isAssistantSingle = seg.type === 'single' && seg.msg.role === 'assistant'
+        const turnFinal = isAssistantSingle && turnPlacements.finalKeys.has(segKey)
+        return (
         <SegmentBlock
-          key={getSegmentKey(seg)}
+          key={segKey}
           seg={seg}
           nextSeg={segments[i + 1]}
           isLastSegment={i === segments.length - 1}
@@ -194,15 +243,18 @@ export function TranscriptView({
           actions={actions}
           contentInset={contentInset}
           conversationId={conversationId}
-          enter={freshSegKeys.has(getSegmentKey(seg))}
+          turnStats={turnFinal ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined}
+          hideStats={isAssistantSingle && !turnFinal ? true : undefined}
+          enter={freshSegKeys.has(segKey)}
           onApproveTool={approveTool}
           onRejectTool={rejectTool}
           onKillTool={killTool}
           onPromoteTool={onPromoteTool ? promoteTool : undefined}
           onRespondToTool={respondToTool}
         />
-      ))}
-      <StreamingCursor show={isRequesting && !hasLiveTextTail(segments)} contentInset={contentInset} />
+        )
+      })}
+      <StreamingCursor show={showCursor && isRequesting && !hasLiveTextTail(segments)} contentInset={contentInset} />
       {agentStatus.status === 'error' && (
         <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
           <ErrorDisplay

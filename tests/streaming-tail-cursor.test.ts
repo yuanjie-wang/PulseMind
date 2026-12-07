@@ -5,7 +5,8 @@
 // caret that used to ride its `tail` slot is RETIRED (user ruling 2026-11-21,
 // 渐变流式期间不要光标): the growing fading text is the streaming indicator,
 // so the invariant here is ZERO cursors while text streams. TranscriptView
-// hosts' foot StreamingCursor (the only remaining host, tagged
+// hosts' foot StreamingCursor (the only remaining host, tagged; 2026-12-07 起
+// TranscriptView 加 showCursor 门——plan 节点的子对话下钻传 false 与主对话对齐,
 // data-streaming-cursor) keeps the hasLiveTextTail yield — it shows only in
 // the textless phases (thinking, tool rounds) and never during text, so
 // counting the attribute across a host that composes them the way
@@ -266,7 +267,7 @@ describe('wiring', () => {
     expect(body).not.toContain('<StreamingCursor')
     expect(body).toContain('data-pm-turn-elapsed')
     expect(read(R('components', 'layout', 'ChatView.tsx'))).not.toContain('showCursor')
-    expect(read(R('components', 'chat', 'TranscriptView.tsx'))).toContain('show={isRequesting && !hasLiveTextTail(segments)}')
+    expect(read(R('components', 'chat', 'TranscriptView.tsx'))).toContain('show={showCursor && isRequesting && !hasLiveTextTail(segments)}')
   })
 
   it('the live tail renders through x-markdown streaming mode with NO tail caret', () => {

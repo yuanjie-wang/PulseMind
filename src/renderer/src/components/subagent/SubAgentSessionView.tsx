@@ -246,19 +246,21 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         </div>
       )}
 
-      {/* The same transcript the main chat renders — minus the composer.
-          While the node is still open the tail carries the blinking cursor,
-          exactly like the main chat during a run (user ruling 2026-09-25:
-          子对话需要和主对话一样有个闪烁光标). `live` is the App-derived node
-          state (no engine handle here), `paused` gates it off again for a
-          frozen tree (停止 → awaiting_continue — the blocks still read running
-          but nothing is moving), and `loading` keeps the first hydrate from
-          blinking over an empty transcript. */}
+      {/* The same transcript the main chat renders — minus the composer, and
+          (2026-12-07 user ruling, overturning 2026-09-25) with NO foot cursor:
+          与主对话保持一致，运行指示只剩渐变文本本身与头部的运行状态章
+          （isRequesting 仍下发，驱动段落的 pending 呈现）。`live` is the
+          App-derived node state (no engine handle here), `paused` gates it off
+          for a frozen tree (停止 → awaiting_continue — the blocks still read
+          running but nothing is moving), and `loading` keeps the first hydrate
+          from blinking over an empty transcript. 回合统计由 TranscriptView
+          自带（与主对话同一条 collectTurnMessageStats 规则）。 */}
       <TranscriptView
         messages={messages.slice(-visibleLimit)}
         agentStatus={{ status: 'idle' }}
         streamingBlocks={[] as ContentBlock[]}
         isRequesting={live && !paused && !loading}
+        showCursor={false}
         restoring={loading}
         emptyHint={loadError ?? '暂无对话内容'}
         actions={live ? 'viewOnly' : 'full'}
