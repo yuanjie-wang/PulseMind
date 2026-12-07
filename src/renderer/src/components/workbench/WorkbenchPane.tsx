@@ -11,7 +11,7 @@
 // （sideTabsFor）——文件/浏览器优先时对话降级为侧栏 tab，其内容由 ChatView
 // 构造好经 chatSlot 注入（WorkbenchPane 不反向依赖 ChatView，避免环）。
 
-import React, { useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Tooltip } from 'antd'
 import { CloseOutlined } from '@ant-design/icons'
 import { WORKBENCH_CARD_MARGIN, clampPaneWidth, PANE_DRAG_HANDLE_WIDTH, type BrowserPaneAction, type BrowserPaneUpdate } from '../../../../shared/browser/pane'
@@ -19,12 +19,44 @@ import { IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, reconcileActiveTab, sideTabsFor, type WorkbenchTab } from '../../stores/workbenchStore'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { EASE, MOTION } from '../../theme/tokens'
 import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
 import { PlanGraphView } from './PlanGraphView'
 import { WorkspacePane } from './WorkspacePane'
 import type { Plan } from '../../types/agent'
 
 const TAB_STRIP_HEIGHT = 32
+
+// ── Dock open/close motion (2026-12-07, user「右侧边窗口弹出、关闭时增加动画」) ──
+// The pane is absolutely positioned over the chat column's reserve, so the
+// reserve still snaps at the open flip (the chat rewraps once, as it always
+// did) — the motion rides on top: the shell slides in from the right edge with
+// a fade, and on close slides back while the column expands beneath it. No
+// width is animated: the drag handle, the chat reserve and the native webview
+// inset all read the store width, and an animated width would drag a
+// renderer↔main IPC loop into the transition. Exit keeps the shell mounted
+// (pointer-transparent) for the animation, then unmounts; reduced-motion
+// collapses both to the state flip. No fill mode on enter — the animation ends
+// on the element's natural style (the chat motion module's rule).
+const WORKBENCH_ENTER_CLASS = 'pm-workbench-enter'
+const WORKBENCH_EXIT_CLASS = 'pm-workbench-exit'
+const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.slow) * 1000 + 60
+const WORKBENCH_MOTION_CSS = `
+@keyframes pm-workbench-in { from { opacity: 0; transform: translateX(24px); } }
+@keyframes pm-workbench-out { to { opacity: 0; transform: translateX(24px); } }
+.${WORKBENCH_ENTER_CLASS} { animation: pm-workbench-in ${MOTION.slow} ${EASE}; }
+.${WORKBENCH_EXIT_CLASS} { animation: pm-workbench-out ${MOTION.base} ${EASE} forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .${WORKBENCH_ENTER_CLASS}, .${WORKBENCH_EXIT_CLASS} { animation: none; }
+}
+`
+let workbenchMotionInjected = false
+if (typeof document !== 'undefined' && !workbenchMotionInjected) {
+  const el = document.createElement('style')
+  el.textContent = WORKBENCH_MOTION_CSS
+  document.head.appendChild(el)
+  workbenchMotionInjected = true
+}
 
 /** Tool-tab chips: hover wash + the eased fade, in a tiny injected sheet —
  *  inline styles can't express :hover, and the inline background needs
@@ -120,11 +152,33 @@ export function WorkbenchPane({
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; lastSent: number } | null>(null)
   // This conversation's pane state; a conversation with no entry is closed.
   const open = useWorkbenchStore((s) => s.openByConversation[key] ?? false)
+  // Close animation hold: the shell stays mounted (pointer-transparent) for
+  // the exit slide, then unmounts. `open` re-mounts immediately. The flip is
+  // the render-adjust pattern (React-blessed, same as SubAgentSessionView's
+  // window reset) — the only effect here is the exit timer, whose setState
+  // fires in the callback, not in the body.
+  const [holdClosed, setHoldClosed] = useState(false)
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open && !wasOpen) {
+    setWasOpen(true)
+    setHoldClosed(false)
+  }
+  if (!open && wasOpen) {
+    setWasOpen(false)
+    setHoldClosed(true)
+  }
+  useEffect(() => {
+    if (!holdClosed) return
+    const t = window.setTimeout(() => setHoldClosed(false), WORKBENCH_EXIT_MS)
+    return () => window.clearTimeout(t)
+  }, [holdClosed])
+  const mounted = open || holdClosed
+  const leaving = !open && holdClosed
   const fileTabs = usePreviewPaneStore((s) => s.tabsByConversation[key]?.length ?? 0)
   const settled = plan ? plan.nodes.filter((n) => n.status !== 'pending').length : 0
   const total = plan?.nodes.length ?? 0
 
-  if (!open) return <></>
+  if (!mounted) return <></>
 
   const onDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
@@ -172,8 +226,10 @@ export function WorkbenchPane({
 
   return (
     <div
+      className={leaving ? WORKBENCH_EXIT_CLASS : WORKBENCH_ENTER_CLASS}
       style={{
         position: 'absolute',
+        pointerEvents: leaving ? 'none' : undefined,
         top: card ? WORKBENCH_CARD_MARGIN : 0,
         right: card ? WORKBENCH_CARD_MARGIN : 0,
         bottom: card ? WORKBENCH_CARD_MARGIN : 0,
