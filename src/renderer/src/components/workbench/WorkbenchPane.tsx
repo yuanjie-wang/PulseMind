@@ -19,7 +19,7 @@ import { IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, reconcileActiveTab, sideTabsFor, type WorkbenchTab } from '../../stores/workbenchStore'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
-import { EASE, MOTION } from '../../theme/tokens'
+import { MOTION } from '../../theme/tokens'
 import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
 import { PlanGraphView } from './PlanGraphView'
 import { WorkspacePane } from './WorkspacePane'
@@ -27,25 +27,26 @@ import type { Plan } from '../../types/agent'
 
 const TAB_STRIP_HEIGHT = 32
 
-// ── Dock open/close motion (2026-12-07, user「右侧边窗口弹出、关闭时增加动画」) ──
-// The pane is absolutely positioned over the chat column's reserve, so the
-// reserve still snaps at the open flip (the chat rewraps once, as it always
-// did) — the motion rides on top: the shell slides in from the right edge with
-// a fade, and on close slides back while the column expands beneath it. No
-// width is animated: the drag handle, the chat reserve and the native webview
-// inset all read the store width, and an animated width would drag a
-// renderer↔main IPC loop into the transition. Exit keeps the shell mounted
-// (pointer-transparent) for the animation, then unmounts; reduced-motion
-// collapses both to the state flip. No fill mode on enter — the animation ends
-// on the element's natural style (the chat motion module's rule).
+// ── Dock open/close motion (2026-12-07, user「右侧边窗口弹出、关闭时增加动画」→
+// 「和左侧边栏看上去不一样」) ──
+// 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
+// `transition: all ${motionDurationMid}`——theme 把 mid 钉在 MOTION.base
+// =0.16s，时序函数取 CSS 缺省 ease）：内容逐步露出、对话列同步挤压。右侧
+// dock 的面板自身不能用宽度（拖拽手柄、对话列预留、原生 webview inset 三方
+// 消费——红线见 AppLayout 的宽度注记），所以取同一套「露出」语言的等价物：
+// clip-path 从右缘向左揭示（内容不动、只揭边界），节奏与曲线逐值对齐 Sider
+// （0.16s ease）；对话列预留的 tween 由 ChatView 同频补齐——两半合成
+// 「右侧一列从窗口边缘长出来、对话列同步让位」。退出用同一时长反向，壳留场
+// 播完再卸载；reduced-motion 收拢成瞬时。入场无 fill mode（动画结束即自然
+// 样式，聊天动效模块同一规矩）。
 const WORKBENCH_ENTER_CLASS = 'pm-workbench-enter'
 const WORKBENCH_EXIT_CLASS = 'pm-workbench-exit'
-const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.slow) * 1000 + 60
+const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.base) * 1000 + 60
 const WORKBENCH_MOTION_CSS = `
-@keyframes pm-workbench-in { from { opacity: 0; transform: translateX(24px); } }
-@keyframes pm-workbench-out { to { opacity: 0; transform: translateX(24px); } }
-.${WORKBENCH_ENTER_CLASS} { animation: pm-workbench-in ${MOTION.slow} ${EASE}; }
-.${WORKBENCH_EXIT_CLASS} { animation: pm-workbench-out ${MOTION.base} ${EASE} forwards; }
+@keyframes pm-workbench-in { from { clip-path: inset(0 0 0 100%); } }
+@keyframes pm-workbench-out { to { clip-path: inset(0 0 0 100%); } }
+.${WORKBENCH_ENTER_CLASS} { animation: pm-workbench-in ${MOTION.base} ease; }
+.${WORKBENCH_EXIT_CLASS} { animation: pm-workbench-out ${MOTION.base} ease forwards; }
 @media (prefers-reduced-motion: reduce) {
   .${WORKBENCH_ENTER_CLASS}, .${WORKBENCH_EXIT_CLASS} { animation: none; }
 }

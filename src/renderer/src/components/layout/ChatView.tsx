@@ -38,7 +38,32 @@ import { usePreviewPaneSync } from '../../hooks/usePreviewPaneSync'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { ConversationListItem } from '../../types/conversation'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
-import { TABULAR_NUMS } from '../../theme/tokens'
+import { MOTION, TABULAR_NUMS } from '../../theme/tokens'
+
+// ── 预留的收放 tween（2026-12-07，user「右侧边窗口的弹出动画和左侧边栏看上去
+// 不一样」）──
+// 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
+// `transition: all ${motionDurationMid}` = 0.16s，CSS 缺省 ease），对话列随宽度
+// 平滑挤压。右侧 dock 的面板自身不能用宽度（红线：拖拽手柄/预留/原生 webview
+// inset 三方消费），它的揭示由 WorkbenchPane 的 clip 动画承担；这里补另一半：
+// 对话列的预留（paddingRight）只在**开合翻转的那一拍**做同频过渡（同 0.16s
+// ease），合成观感就是「右侧一列从窗口边缘长出来、对话列同步让位」。
+// 其余时刻保持 1:1 瞬时——拖拽逐帧写宽度、窗口 resize 的 clamp、切会话换宽都
+// 不能被 160ms 的过渡拖住（宽度注记里「拖拽必须跟手」的同一条）。
+// 类名由翻转窗口挂/摘，与 WorkbenchPane 的留场计时同一节奏；reduced-motion
+// 由媒体查询收掉。
+const RESERVE_TWEEN_CLASS = 'pm-reserve-tween'
+const RESERVE_TWEEN_CSS = `
+.${RESERVE_TWEEN_CLASS} { transition: padding-right ${MOTION.base} ease; }
+@media (prefers-reduced-motion: reduce) { .${RESERVE_TWEEN_CLASS} { transition: none; } }
+`
+let reserveTweenCssInjected = false
+if (typeof document !== 'undefined' && !reserveTweenCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = RESERVE_TWEEN_CSS
+  document.head.appendChild(el)
+  reserveTweenCssInjected = true
+}
 
 // --- Props ---
 
@@ -470,6 +495,21 @@ function ChatView({
   // the auto-open effects below (the store read stays unconditional — rules of
   // hooks; the flag is static per window either way).
   const workbenchOpen = workbenchOpenRaw && !hideWorkbench
+  // 预留 tween 的翻转窗口（模块头部的 RESERVE_TWEEN_CSS 注记同源）：渲染期
+  // 调整翻转（React 官方模式，同 WorkbenchPane 的留场翻转），唯一的 effect
+  // 是摘类计时器（setState 只在回调里跑）。计数当 nonce：窗口内再次翻转会
+  // 重置计时器，快速开合时第二段的过渡不会被子掉上一段的表。
+  const [reserveTween, setReserveTween] = useState(0)
+  const [reserveOpen, setReserveOpen] = useState(workbenchOpen)
+  if (workbenchOpen !== reserveOpen) {
+    setReserveOpen(workbenchOpen)
+    setReserveTween((n) => n + 1)
+  }
+  useEffect(() => {
+    if (reserveTween === 0) return
+    const t = window.setTimeout(() => setReserveTween(0), Number.parseFloat(MOTION.base) * 1000 + 60)
+    return () => window.clearTimeout(t)
+  }, [reserveTween])
   // 与面板自身同一个读数口子（useWorkbenchWidth）：reserve 和 pane 宽度必须
   // 取同一个会话的值，否则会出现缝或覆盖（宽度是会话标量，与 tab 无关）。
   const workbenchWidth = useWorkbenchWidth(wbKey)
@@ -1283,6 +1323,7 @@ function ChatView({
   return (
     <div
       ref={paneRootRef}
+      className={reserveTween > 0 ? RESERVE_TWEEN_CLASS : undefined}
       style={{
         position: 'relative',
         height: '100%',
@@ -1293,8 +1334,10 @@ function ChatView({
         flexDirection: 'column',
         // Reserve the workbench strip so chat content never flows under the
         // docked pane (PLAN-workbench W1: one width, one reserve — the old
-        // browser+preview additive stack is gone). Transitions off — the
-        // drag handle needs 1:1 tracking. The reserve clamps the stored
+        // browser+preview additive stack is gone). Transitions只有开合翻转的
+        // 那一拍（reserveTween 类，模块头部同源）：与面板的 clip 揭示同频，
+        // 对话列像左侧边栏一样平滑让位；其余时刻（拖拽 1:1、resize clamp、
+        // 切会话换宽）瞬时。The reserve clamps the stored
         // width like the pane itself does: a persisted width larger than
         // today's chat area (window moved/shrunk, or the 2026-10-06 zoom era
         // 3× viewport drag) must not eat the whole column. 卡片形态再加一个

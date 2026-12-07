@@ -1,10 +1,15 @@
-// ── 右侧停靠面板的弹出/关闭动画（2026-12-07，user「右侧边窗口弹出、关闭时增加动画」）──
-// 面板此前 `if (!open) return <></>` 硬挂硬卸。现在的契约：关面板时壳留场
-// 240ms（pointer-transparent）播 slide+fade 再卸载，开面板即挂载播入场；
-// 只动 transform+opacity，不动画宽度——宽度被拖拽手柄、对话列 paddingRight
-// 预留与原生 webview rightInset 三方消费，动画宽度会把 renderer↔main IPC
-// 循环拖进过渡里（WorkbenchPane 的宽度注记同源）。像素级效果看真机，本文件
-// 钉接线与不变量。
+// ── 右侧停靠面板的弹出/关闭动画（2026-12-07，user「右侧边窗口弹出、关闭时增加
+// 动画」→「和左侧边栏看上去不一样」）──
+// 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
+// `transition: all ${motionDurationMid}`——theme 把 mid 钉在 MOTION.base=0.16s，
+// CSS 缺省 ease）：内容逐步露出、对话列同步挤压。右侧 dock 的面板自身不能用
+// 宽度（红线：拖拽手柄/对话列预留/原生 webview inset 三方消费），契约改成
+// 同一套「露出」语言的等价物：
+//   · 面板 = 从右缘向左 clip 揭示（内容不动、只揭边界），0.16s ease；
+//   · 对话列预留 = ChatView 的 pm-reserve-tween 类，只在开合翻转的那一拍
+//     做同频 padding-right 过渡；拖拽/resize/切会话保持 1:1 瞬时。
+// 关面板时壳留场播完退场再卸载；reduced-motion 两侧都收掉。像素级效果看
+// 真机，本文件钉接线与不变量。
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -12,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 const ROOT = join(__dirname, '..')
 const read = (p: string): string => readFileSync(join(ROOT, p), 'utf8')
 const pane = read('src/renderer/src/components/workbench/WorkbenchPane.tsx')
+const chatView = read('src/renderer/src/components/layout/ChatView.tsx')
 
 describe('workbench dock motion', () => {
   it('keeps the shell mounted through the exit, unmounts after the hold', () => {
@@ -21,22 +27,41 @@ describe('workbench dock motion', () => {
     // 卸载门从「open 一翻就走」变成「留场到期才走」
     expect(pane).toContain('if (!mounted) return <></>')
     expect(pane).not.toContain('if (!open) return <></>')
-    // 留场时长 = 慢档 + 一帧余量，且由动效 token 推出（不手写裸数）
-    expect(pane).toContain('const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.slow) * 1000 + 60')
+    // 留场时长 = 动效档 + 一帧余量，且由动效 token 推出（不手写裸数）
+    expect(pane).toContain('const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.base) * 1000 + 60')
   })
 
-  it('slides with transform+opacity only — the width is never animated', () => {
-    expect(pane).toContain('@keyframes pm-workbench-in { from { opacity: 0; transform: translateX(24px); } }')
-    expect(pane).toContain('@keyframes pm-workbench-out { to { opacity: 0; transform: translateX(24px); } }')
+  it('reveals with a right-edge clip at the left sidebar tempo — no fade, never a width', () => {
+    // 与左侧 Sider 的 `all ${motionDurationMid}`（0.16s，缺省 ease）逐值对齐
+    expect(pane).toContain('@keyframes pm-workbench-in { from { clip-path: inset(0 0 0 100%); } }')
+    expect(pane).toContain('@keyframes pm-workbench-out { to { clip-path: inset(0 0 0 100%); } }')
     // 模板字面量形态断言（文件里是 TS 模板，运行时才插值成 token 值）
-    expect(pane).toContain('animation: pm-workbench-in ${MOTION.slow} ${EASE};')
-    expect(pane).toContain('animation: pm-workbench-out ${MOTION.base} ${EASE} forwards;')
+    expect(pane).toContain('animation: pm-workbench-in ${MOTION.base} ease;')
+    expect(pane).toContain('animation: pm-workbench-out ${MOTION.base} ease forwards;')
+    // 旧形态（淡入 + 24px 位移）退役——它和左侧的宽度收放不是同一运动语言
+    expect(pane).not.toContain('translateX(24px)')
+    expect(pane).not.toContain('opacity: 0; transform')
     // 退场壳不可点；入场无 fill mode（动画结束即自然样式，聊天动效模块同一规矩）
     expect(pane).toContain("pointerEvents: leaving ? 'none' : undefined")
+    // 宽度永不动画（三方消费红线）
     expect(pane).not.toMatch(/transition:[^;]*width/)
+    expect(pane).not.toMatch(/animation:[^;]*\bwidth\b/)
   })
 
-  it('collapses under reduced motion', () => {
+  it('tweens the chat reserve only across the open/close flip, same tempo', () => {
+    // 预留的 tween 住在一枚gate 类里，与面板 clip 同频（0.16s ease）
+    expect(chatView).toContain("const RESERVE_TWEEN_CLASS = 'pm-reserve-tween'")
+    expect(chatView).toContain('.${RESERVE_TWEEN_CLASS} { transition: padding-right ${MOTION.base} ease; }')
+    // 翻转那一拍挂类，到点摘类（渲染期调整 + effect 计时器，setState 只在回调里）
+    expect(chatView).toContain('if (workbenchOpen !== reserveOpen) {')
+    expect(chatView).toContain('setReserveTween((n) => n + 1)')
+    expect(chatView).toContain('className={reserveTween > 0 ? RESERVE_TWEEN_CLASS : undefined}')
+    // 预留的过渡只在类名下——inline 样式里不得出现 transition 键
+    expect(chatView).toContain("paddingRight: workbenchOpen ? clampPaneWidth(workbenchWidth, chatAreaWidth)")
+    expect(chatView).not.toContain("transition: 'padding-right")
+    expect(chatView.match(/transition: padding-right/g) ?? []).toHaveLength(1)
+    // reduced-motion 两侧都收掉
+    expect(chatView).toContain('@media (prefers-reduced-motion: reduce) { .${RESERVE_TWEEN_CLASS} { transition: none; } }')
     expect(pane).toContain('@media (prefers-reduced-motion: reduce) {')
     expect(pane).toContain('.${WORKBENCH_ENTER_CLASS}, .${WORKBENCH_EXIT_CLASS} { animation: none; }')
   })
