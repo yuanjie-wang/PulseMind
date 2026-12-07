@@ -40,4 +40,9 @@ export interface BackendAdapter {
    *  (app-view only): the CDP idle-disconnect invalidates old Page handles,
    *  and a command holding one re-resolves through here instead of failing. */
   refreshTab?(tabId: string): Promise<BackendTab>
+  /** The conversation's cookie/storage jar (2026-12-05). Present only where
+   *  the backend OWNS a per-conversation context (managed); the app-view pane
+   *  shares the user's real browser session, so it deliberately omits this —
+   *  cookies/storage commands answer UNSUPPORTED_BACKEND there. */
+  contextForScope?(scopeId: string): Promise<BrowserContext | null>
 }

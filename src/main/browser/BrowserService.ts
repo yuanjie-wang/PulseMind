@@ -9,8 +9,9 @@
 import { prefixedId } from '../utils/id'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, shell, type WebContents, type WebContentsView } from 'electron'
+import type { BrowserContext } from 'playwright-core'
 import {
   assertAllowedUrl,
   browserError,
@@ -59,6 +60,10 @@ import { takeDomSnapshot } from './snapshot-refs'
 import { browserFavoriteStore } from '../storage/browser-favorite-store'
 import { runBrowserCode, type BrowserRunOutput } from './kernel'
 import { composeNotes, PageNotes, watchPage, withPageNotes, type NoteScope } from './page-watch'
+import { NetworkLog, watchNetworkPage } from './network-log'
+import { summarizeCookies, capStorageState, parseStorageState } from './context-state'
+import { RouteRegistry } from './network-routes'
+import { buildTracePath } from './trace-artifacts'
 import { safeExternalUrl } from '../utils/external-url'
 
 /** Playwright ops that change page state — the audit-worthy subset. Real-input
@@ -87,6 +92,17 @@ const MUTATING_METHODS = new Set([
   'keyboardUp',
   'clipboardRead',
   'clipboardWrite',
+  // A SENSITIVE READ, not a mutation: the export carries session credentials
+  // (the same reason clipboardRead is here). cookiesList stays out — it is
+  // metadata only, values never leave the host.
+  'storageState',
+  // Second cut: traffic interception, login-state import and trace recording
+  // all change what the conversation's browser does (or where artifacts land).
+  'networkRoute',
+  'networkUnroute',
+  'storageRestore',
+  'traceStart',
+  'traceStop',
 ])
 
 /** Page-initiated popup flood gates (review_20260929 中8): every window.open
@@ -136,6 +152,14 @@ export interface BrowserRunPayload {
 export class BrowserService {
   private backends = new Map<string, BackendAdapter>()
   private tabs = new Map<string, ServiceTab>()
+  /** Network fact rings, one per conversation scope (network-log.ts). Created
+   *  the first time the agent touches a tab of the scope; dropped when the
+   *  scope's last tab closes — a conversation's traffic never outlives it. */
+  private networkLogs = new Map<string, NetworkLog>()
+  /** Active route/mock rules per scope (network-routes.ts). Managed only. */
+  private routeRegistries = new Map<string, RouteRegistry>()
+  /** Running traces per scope (trace-artifacts.ts): startedAt + output path. */
+  private traces = new Map<string, { startedAt: number; path: string }>()
   /** Per-conversation backend choice (协议 §5.1: one choice per task). */
   private activeBackend = new Map<string, 'managed' | 'app-view'>()
   /** Settings-derived defaults; re-read on every runCode call so settings
@@ -632,6 +656,204 @@ export class BrowserService {
         case 'clipboardWrite':
           clipboard.writeText(cmd.text)
           return browserOk()
+        // ── Network observation (read-only, 2026-12-05) ──
+        case 'networkRequests':
+          return browserOk(this.networkLogFor(scopeId).query(cmd))
+        case 'networkWaitForResponse': {
+          const target = cmd.tabId ? this.resolveTab(cmd.tabId, scopeId) : this.latestScopeTab(scopeId)
+          if (!target) {
+            return browserError('NO_TAB', '当前会话还没有标签页——先 await agent.browsers.open(url)')
+          }
+          const timeout = Math.min(Math.max(cmd.timeoutMs ?? 15_000, 1_000), 60_000)
+          const started = Date.now()
+          try {
+            const res = await target.tab.page.waitForResponse(
+              (r) => r.url().includes(cmd.urlContains),
+              { timeout },
+            )
+            const out: {
+              met: boolean
+              status: number
+              ok: boolean
+              url: string
+              method: string
+              elapsedMs: number
+              contentType?: string
+              body?: string
+            } = {
+              met: true,
+              status: res.status(),
+              ok: res.ok(),
+              url: res.url(),
+              method: res.request().method(),
+              elapsedMs: Date.now() - started,
+            }
+            const contentType = res.headers()['content-type']
+            if (contentType) out.contentType = contentType
+            if (cmd.includeBody) {
+              out.body = (await res.text().catch(() => '')).slice(0, 4096)
+            }
+            return browserOk(out)
+          } catch (err) {
+            if (err instanceof Error && /timeout|timed out/i.test(err.message)) {
+              return browserOk({
+                met: false,
+                elapsedMs: Date.now() - started,
+                note: `等待超时：没有响应 URL 包含 "${cmd.urlContains}"。不要盲目重试——用 network.requests() 看实际发出了什么请求，或先确认这一步真的触发了请求`,
+              })
+            }
+            throw err
+          }
+        }
+        // ── Cookie / storage read-back (managed only, 2026-12-05) ──
+        case 'cookiesList': {
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', 'Cookie 读取不支持当前后端（应用内浏览器共享用户真实会话，刻意不提供）')
+          }
+          return browserOk(summarizeCookies(await context.cookies(cmd.urls)))
+        }
+        case 'storageState': {
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', '登录态导出不支持当前后端（应用内浏览器共享用户真实会话，刻意不提供）')
+          }
+          return browserOk(capStorageState(await context.storageState()))
+        }
+        // ── Network WRITE + login-state import + tracing (second cut) ──
+        case 'networkRoute': {
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', '请求拦截不支持当前后端（应用内浏览器共享用户真实会话，刻意不提供）')
+          }
+          const registry = this.routeRegistryFor(scopeId)
+          const added = registry.add({
+            urlContains: cmd.urlContains,
+            action: cmd.action,
+            status: cmd.status,
+            headers: cmd.headers,
+            body: cmd.body,
+            contentType: cmd.contentType,
+          })
+          try {
+            // SAME predicate+handler objects are reused by unroute — see
+            // network-routes.ts (Playwright matches the matcher identity).
+            await context.route(added.predicate, added.handler)
+          } catch (err) {
+            registry.remove(added.id)
+            throw err
+          }
+          return browserOk({
+            id: added.id,
+            urlContains: added.urlContains,
+            action: added.action,
+            note:
+              added.action === 'block'
+                ? `命中 URL 含 "${added.urlContains}" 的请求将被中止；network.unroute('${added.id}') 解除`
+                : `命中 URL 含 "${added.urlContains}" 的请求将返回 ${added.status ?? 200}；network.unroute('${added.id}') 解除`,
+          })
+        }
+        case 'networkUnroute': {
+          const registry = this.routeRegistries.get(scopeId)
+          if (!registry || registry.size === 0) {
+            return browserOk({ removed: 0, note: '当前会话没有生效的路由规则' })
+          }
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', '请求拦截不支持当前后端')
+          }
+          if (cmd.id === 'all') {
+            const entries = registry.drain()
+            for (const entry of entries) {
+              await context.unroute(entry.predicate, entry.handler).catch(() => {})
+            }
+            this.routeRegistries.delete(scopeId)
+            return browserOk({ removed: entries.length })
+          }
+          const entry = registry.remove(cmd.id)
+          if (!entry) {
+            return browserOk({ removed: 0, note: `没有 id 为 ${cmd.id} 的路由（unroute('all') 清空全部）` })
+          }
+          await context.unroute(entry.predicate, entry.handler)
+          if (registry.size === 0) this.routeRegistries.delete(scopeId)
+          return browserOk({ removed: 1 })
+        }
+        case 'storageRestore': {
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', '登录态导入不支持当前后端（应用内浏览器共享用户真实会话，刻意不提供）')
+          }
+          const parsed = parseStorageState(cmd.state)
+          if (!parsed.ok) return browserError('INVALID_PARAMS', parsed.reason)
+          if (parsed.value.cookies.length > 0) await context.addCookies(parsed.value.cookies)
+          // localStorage has no context-level API: an init script is the only
+          // way to seed it for pages that load LATER. Already-open pages keep
+          // their own localStorage until reloaded — the return note says so.
+          let injected = 0
+          for (const origin of parsed.value.origins) {
+            if (origin.localStorage.length === 0) continue
+            const content = `(() => { try { if (location.origin === ${JSON.stringify(origin.origin)}) { const items = ${JSON.stringify(origin.localStorage)}; for (const item of items) localStorage.setItem(item.name, item.value) } } catch {} })()`
+            await context.addInitScript({ content })
+            injected++
+          }
+          return browserOk({
+            cookies: parsed.value.cookies.length,
+            origins: parsed.value.origins.length,
+            note: injected > 0
+              ? `localStorage 已通过 init script 注入（${injected} 个 origin）：对之后加载的页面生效，已打开的页面请 reload`
+              : '仅恢复了 cookies（没有 localStorage 条目）',
+          })
+        }
+        case 'traceStart': {
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            return browserError('UNSUPPORTED_BACKEND', 'trace 录制不支持当前后端（应用内浏览器共享用户真实会话，刻意不提供）')
+          }
+          const running = this.traces.get(scopeId)
+          if (running) {
+            return browserOk({
+              tracing: true,
+              path: running.path,
+              startedAt: running.startedAt,
+              note: '已在录制——trace.stop() 之后取文件',
+            })
+          }
+          const workspaceDir = getConversationWorkspaceDir(scopeId)
+          if (!workspaceDir) return browserError('NO_WORKSPACE', '当前会话没有工作区，无法存放 trace 文件')
+          const filePath = buildTracePath(workspaceDir)
+          await mkdir(dirname(filePath), { recursive: true })
+          await context.tracing.start({ screenshots: true, snapshots: true })
+          const startedAt = Date.now()
+          this.traces.set(scopeId, { startedAt, path: filePath })
+          return browserOk({ tracing: true, path: filePath, startedAt })
+        }
+        case 'traceStop': {
+          const running = this.traces.get(scopeId)
+          if (!running) return browserOk({ stopped: false, note: '当前没有在录制——先 trace.start()' })
+          const context = await this.contextForScope(scopeId)
+          if (!context) {
+            this.traces.delete(scopeId)
+            return browserError('UNSUPPORTED_BACKEND', 'trace 录制不支持当前后端')
+          }
+          try {
+            await context.tracing.stop({ path: running.path })
+          } finally {
+            this.traces.delete(scopeId)
+          }
+          let bytes: number | undefined
+          try {
+            bytes = statSync(running.path).size
+          } catch {
+            /* the zip is gone before we could measure it */
+          }
+          const out: { stopped: boolean; path: string; bytes?: number; elapsedMs: number } = {
+            stopped: true,
+            path: running.path,
+            elapsedMs: Date.now() - running.startedAt,
+          }
+          if (bytes !== undefined) out.bytes = bytes
+          return browserOk(out)
+        }
         default:
           break
       }
@@ -1280,10 +1502,89 @@ export class BrowserService {
     if (entry.notes.watching) this.watchEntry(entry)
   }
 
-  /** Attach the page-watch listeners (dialogs + fault ring). Idempotent per Page
-   *  handle inside watchPage, so calling it on every agent command is free. */
+  /** Attach the page-watch listeners (dialogs + fault ring) and the network
+   *  fact ring. Idempotent per Page handle inside both watchers, so calling it
+   *  on every agent command is free. Same arming policy as dialogs: traffic is
+   *  recorded only for tabs the agent actually touches. */
   private watchEntry(entry: ServiceTab): void {
     watchPage(entry.tab.page, entry.notes)
+    watchNetworkPage(this.networkLogFor(entry.scopeId), entry.tab.page, entry.id)
+  }
+
+  /** The scope's request ring, created on first use. */
+  private networkLogFor(scopeId: string): NetworkLog {
+    const existing = this.networkLogs.get(scopeId)
+    if (existing) return existing
+    const created = new NetworkLog()
+    this.networkLogs.set(scopeId, created)
+    return created
+  }
+
+  /** The scope's route registry, created on first route. */
+  private routeRegistryFor(scopeId: string): RouteRegistry {
+    const existing = this.routeRegistries.get(scopeId)
+    if (existing) return existing
+    const created = new RouteRegistry()
+    this.routeRegistries.set(scopeId, created)
+    return created
+  }
+
+  /** Most recently created tab of a scope — network.waitForResponse's default
+   *  target when the caller names no tab. */
+  private latestScopeTab(scopeId: string): ServiceTab | null {
+    let latest: ServiceTab | null = null
+    for (const tab of this.tabs.values()) {
+      if (tab.scopeId !== scopeId) continue
+      if (!latest || tab.createdAt > latest.createdAt) latest = tab
+    }
+    return latest
+  }
+
+  /** The conversation's cookie jar, when the backend owns one. */
+  private async contextForScope(scopeId: string): Promise<BrowserContext | null> {
+    const backend = this.backendFor(this.activeBackendId(scopeId))
+    if (!backend.contextForScope) return null
+    return backend.contextForScope(scopeId)
+  }
+
+  /** Is the backend's browser already up? Teardown must never LAUNCH one just
+   *  to unroute a rule or flush a trace nobody asked about. */
+  private backendBrowserRunning(scopeId: string): boolean {
+    const backend = this.backendFor(this.activeBackendId(scopeId))
+    return Boolean(backend.rawBrowser()?.isConnected?.())
+  }
+
+  /** Drop every route rule of a scope — called when its last tab closes, so a
+   *  hidden rule can never keep intercepting traffic in a context that
+   *  outlives its tabs (the jar deliberately persists for login state). */
+  private async unrouteAll(scopeId: string): Promise<void> {
+    const registry = this.routeRegistries.get(scopeId)
+    this.routeRegistries.delete(scopeId)
+    if (!registry || registry.size === 0) return
+    if (!this.backendBrowserRunning(scopeId)) return
+    const entries = registry.drain()
+    try {
+      const context = await this.contextForScope(scopeId)
+      if (!context) return
+      for (const entry of entries) await context.unroute(entry.predicate, entry.handler).catch(() => {})
+    } catch {
+      /* browser went away between the check and the call */
+    }
+  }
+
+  /** Flush a running trace to its file (best-effort; a lost trace is better
+   *  than a blocked teardown). */
+  private async stopTraceFor(scopeId: string): Promise<void> {
+    const running = this.traces.get(scopeId)
+    if (!running) return
+    this.traces.delete(scopeId)
+    if (!this.backendBrowserRunning(scopeId)) return
+    try {
+      const context = await this.contextForScope(scopeId)
+      if (context) await context.tracing.stop({ path: running.path })
+    } catch {
+      /* best-effort */
+    }
   }
 
   /** 观察与交互都会碰页面几何的命令：把这些标签页切到窗格前台再执行。 */
@@ -1368,6 +1669,16 @@ export class BrowserService {
     } catch {
       /* already gone */
     }
+    // The scope's traffic never outlives its last tab (the ring would
+    // otherwise sit in memory for every conversation ever browsed). Route
+    // rules and a running trace go with it: a hidden mock must not keep
+    // intercepting traffic in a context that survives for login state, and a
+    // trace should be flushed to disk rather than dropped.
+    if (![...this.tabs.values()].some((t) => t.scopeId === entry.scopeId)) {
+      this.networkLogs.delete(entry.scopeId)
+      await this.unrouteAll(entry.scopeId)
+      await this.stopTraceFor(entry.scopeId)
+    }
   }
 
   private audit(cmd: BrowserCommand, scopeId: string): void {
@@ -1375,19 +1686,21 @@ export class BrowserService {
     const target =
       'url' in cmd
         ? cmd.url
-        : 'expression' in cmd
-          ? auditPreview(cmd.expression)
-          : 'op' in cmd
-            ? `${cmd.op} ${cmd.selector.slice(0, 80)}`
-            : 'key' in cmd
-              ? cmd.key
-              : 'text' in cmd
-                ? auditPreview(cmd.text)
-                : 'x' in cmd
-                  ? `${cmd.x},${cmd.y}`
-                  : 'tabId' in cmd
-                    ? cmd.tabId
-                    : cmd.method
+        : 'urlContains' in cmd
+          ? cmd.urlContains
+          : 'expression' in cmd
+            ? auditPreview(cmd.expression)
+            : 'op' in cmd
+              ? `${cmd.op} ${cmd.selector.slice(0, 80)}`
+              : 'key' in cmd
+                ? cmd.key
+                : 'text' in cmd
+                  ? auditPreview(cmd.text)
+                  : 'x' in cmd
+                    ? `${cmd.x},${cmd.y}`
+                    : 'tabId' in cmd
+                      ? cmd.tabId
+                      : cmd.method
     auditStore.record({
       scope: 'browser',
       actor: scopeId,

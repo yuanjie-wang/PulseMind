@@ -55,6 +55,45 @@ describe('api-policy', () => {
       }
     }
   })
+
+  // The reverse direction (2026-12-05): a capability implemented on the facade
+  // but missing from the manifest is INVISIBLE — documentation() never lists
+  // it, so the model only finds it by guessing. Adding a member must add its
+  // manifest row. Objects are allowed their own documented entry; the one
+  // alias is agent.browsers.documentation (documented as agent.documentation).
+  it('every public function on the facade is declared in the manifest', async () => {
+    const facade = createBrowserFacade({
+      execute: async () => ({ ok: true }),
+      emitImage: () => {},
+    })
+    const roots: Array<[string, Record<string, unknown>, string]> = [
+      ['agent.browsers', facade.agent.browsers as unknown as Record<string, unknown>, 'agent.browsers.documentation'],
+      ['agent.browsers.network', facade.agent.browsers.network as unknown as Record<string, unknown>, ''],
+      ['agent.browsers.cookies', facade.agent.browsers.cookies as unknown as Record<string, unknown>, ''],
+      ['agent.browsers.storage', facade.agent.browsers.storage as unknown as Record<string, unknown>, ''],
+      ['agent.browsers.trace', facade.agent.browsers.trace as unknown as Record<string, unknown>, ''],
+      ['agent.browsers.tabs', facade.agent.browsers.tabs as unknown as Record<string, unknown>, ''],
+      ['agent.browsers.favorites', facade.agent.browsers.favorites as unknown as Record<string, unknown>, ''],
+    ]
+    for (const [objectName, object, aliasOf] of roots) {
+      const declared = BROWSER_API_MANIFEST.objects[objectName]
+      const members = declared?.members ?? {}
+      for (const [key, value] of Object.entries(object)) {
+        if (typeof value === 'function') {
+          expect(members[key], `${objectName}.${key} is callable but not in the manifest`).toBeDefined()
+          continue
+        }
+        if (value !== null && typeof value === 'object') {
+          const own = `${objectName}.${key}`
+          const documented = Boolean(BROWSER_API_MANIFEST.objects[own])
+          expect(
+            documented || (objectName === 'agent.browsers' && own === aliasOf),
+            `${objectName}.${key} is an object but has no manifest entry`,
+          ).toBe(true)
+        }
+      }
+    }
+  })
 })
 
 describe('documentation', () => {

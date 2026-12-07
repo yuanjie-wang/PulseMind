@@ -103,6 +103,7 @@ describe('wiring scans (M1 + M3)', () => {
     expect(pane).toContain('收藏此页')
     // 删除入口（review 修正）：下拉行与空态行都要有 hover 显形的取消收藏按钮。
     expect(pane).toContain('data-pm-fav-del')
-    expect(pane).toContain('StarOff')
+    expect(pane).toContain('StarOutlined')
+    // 收藏态是实心星（StarFilled），未收藏是描边星（StarOutlined）。
   })
 })

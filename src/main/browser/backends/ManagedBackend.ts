@@ -41,7 +41,7 @@ export class ManagedBackend implements BackendAdapter {
         // browser 清单必须与 facade 的 browser 级成员对齐（2026-11-13 漏报教训：
         // favorites/downloads 明明能用、清单没有——上次是多报 recording，这次
         // 是反向漏报；漏报会让模型低估工具面）。
-        browser: ['open', 'tabs', 'favorites', 'downloads', 'documentation', 'fetchRendered'],
+        browser: ['open', 'tabs', 'favorites', 'downloads', 'documentation', 'network', 'cookies', 'storage', 'fetchRendered'],
         tab: ['navigate', 'snapshot', 'readText', 'waitFor', 'screenshot', 'playwright', 'evaluate', 'download'],
       },
     }
@@ -53,6 +53,15 @@ export class ManagedBackend implements BackendAdapter {
 
   contextOf(tab: BackendTab): BrowserContext | null {
     return tab.page.context()
+  }
+
+  /** The scope's shared context — the jar `cookies.list()` / `storage.state()`
+   *  read. Same object the scope's tabs live in, so the answer is exactly the
+   *  state those tabs carry. Creating it lazily is safe: an empty context has
+   *  no cookies. */
+  async contextForScope(scopeId: string): Promise<BrowserContext | null> {
+    await this.start()
+    return this.contextFor(scopeId)
   }
 
   async start(): Promise<void> {

@@ -51,7 +51,10 @@ describe('browser skill manual content', () => {
     // definition signature and the seeded SKILL.md signature never agree, and
     // the provenance upgrade arm strands (2026-11-04 lesson).
     expect(BROWSER_SKILL_PROMPT.endsWith('\n')).toBe(false)
-    expect(BROWSER_SKILL_PROMPT.endsWith('mega-script.`')).toBe(false)
-    expect(BROWSER_SKILL_PROMPT.endsWith('mega-script.')).toBe(true)
+    // No trailing whitespace at all, and the template-literal delimiter never
+    // leaks into the body. (The old tail-text assertion pinned a sentence that
+    // legitimately moves when the manual grows — 2026-12-05.)
+    expect(BROWSER_SKILL_PROMPT).toBe(BROWSER_SKILL_PROMPT.trimEnd())
+    expect(BROWSER_SKILL_PROMPT.endsWith('`')).toBe(false)
   })
 })
