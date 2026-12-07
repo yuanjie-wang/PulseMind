@@ -8,6 +8,7 @@ import { dumpLlmRequest, dumpLlmResponse } from '../llm/request-dump'
 import { createChunkCoalescer } from '../llm/stream-chunk-coalescer'
 import { ensureLaunchHooks } from '../hooks-runner'
 import { resolveEnvVarsInString, findUnresolvedEnvVar } from '../../shared/env'
+import { isQuotaExhaustedError, parseQuotaError } from '../../shared/quota-errors'
 import { withProxyDispatcher, ProxyConfigError } from '../utils/proxy'
 
 /**
@@ -175,6 +176,21 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
 }
 
+/** Peek (through a clone; the original stays unconsumed for the caller) whether
+ *  an error response body is a TERMINAL quota exhaustion — code 1308,
+ *  insufficient_quota, 「使用上限」… The reset clock lives on the provider's
+ *  side: backoff cannot out-wait it, so the retry loop must hand the response
+ *  back at once (2026-12-07 【测试创建计划工具】: two quota errors each burned
+ *  the full 20-attempt backoff ≈ 5 minutes — sub-agent and main agent paid it
+ *  one after the other and the chain read as 「卡死」). */
+async function isQuotaExhaustionResponse(response: Response): Promise<boolean> {
+  try {
+    return isQuotaExhaustedError(await response.clone().text())
+  } catch {
+    return false
+  }
+}
+
 /** Per-attempt cap: DNS/TLS/request-write/response-headers must land within
  *  CONNECT_TIMEOUT_MS or the attempt aborts with a distinguishable error.
  *  The 60s idle watchdog below only arms AFTER `fetch()` resolves — before
@@ -266,6 +282,13 @@ async function fetchWithRetry(
     try {
       const response = await fetchWithAttemptTimeout(request.url, request.options, signal, CONNECT_TIMEOUT_MS)
       if (response.ok || !isRetryable(response.status, extraRetryCodes) || attempt >= maxRetries) {
+        return response
+      }
+      // 终端额度错误（1308 / insufficient_quota /「使用上限」）不在退避里
+      // 恢复——重置时钟在供应商手里。先探一眼错误体（克隆，原件留给调用方
+      // 读取），命中就立刻交回响应，别把一次失败放大成 20 轮 ≈ 5 分钟。
+      if (await isQuotaExhaustionResponse(response)) {
+        console.log(`[API-Proxy] Quota exhausted (HTTP ${response.status}) — retry suppressed`)
         return response
       }
       const delay = (attempt + 5) * 1000
@@ -453,7 +476,16 @@ export async function performLlmStream(
       } catch {
         /* ignore parse error */
       }
-      sinks.onError(`HTTP ${response.status}: ${errText.slice(0, 1000)}`)
+      // 终端额度错误把原始 JSON 壳换成中性前缀（渲染端 ErrorDisplay 按同一
+      // 判据换专属卡片；扩展面板等直接显示错误串的宿主也读得懂）。前缀保持
+      // 语言中立——这里的文案写死在主进程，中文前缀会让英文界面混排；解释
+      // 交给渲染端的 i18n 标题/提示，正文只保留供应商原文（含重置时间）。
+      const quota = parseQuotaError(errText)
+      sinks.onError(
+        quota
+          ? `HTTP ${response.status}${quota.code ? ` · code ${quota.code}` : ''}: ${quota.providerMessage ?? errText.slice(0, 500)}`
+          : `HTTP ${response.status}: ${errText.slice(0, 1000)}`,
+      )
       return
     }
 

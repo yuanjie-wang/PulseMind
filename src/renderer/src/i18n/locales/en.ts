@@ -295,6 +295,9 @@ const en: TranslationDict = {
       title: 'Error',
       dismiss: 'Dismiss',
       retry: 'Retry',
+      quotaTitle: 'Provider quota exhausted',
+      quotaHint:
+        "Automatic retries stopped — the limit only resets on the provider's clock. Try again after the reset, or switch to another model/provider.",
       imageUnsupportedHint:
         'The current model (or gateway) rejected the image input. Turn off "Vision" for this model in Settings → Models and retry — attachments will then be sent as file-path text and the model can still read them with the OCR tool — or switch to a vision-capable model.',
     },
