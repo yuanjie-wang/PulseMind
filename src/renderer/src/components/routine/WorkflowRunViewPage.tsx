@@ -16,6 +16,7 @@ import { ArrowLeftOutlined, LeftOutlined, RightOutlined } from '@ant-design/icon
 import { useTranslation } from '../../i18n/useTranslation'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { RUN_STATUS_TAG } from './RoutineWorkspace'
+import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import { WorkflowCanvas } from './WorkflowCanvas'
 import { TranscriptView } from '../chat/TranscriptView'
 import { useColumnDrag } from '../../hooks/useColumnDrag'
@@ -148,7 +149,7 @@ function ArtifactLinks({ artifacts, workspaceDir }: { artifacts: string[]; works
           style={{
             maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             padding: '1px 8px', borderRadius: 10, border: '1px solid var(--pm-separator-faint)',
-            background: 'var(--pm-fill)', color: 'var(--pm-link)', fontSize: 11.5,
+            background: 'var(--pm-fill)', color: 'var(--pm-link)', fontSize: 12,
             cursor: 'pointer', fontFamily: 'inherit',
           }}
         >
@@ -497,11 +498,15 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
       </div>
 
       {missing ? (
-        <div style={{ color: 'var(--pm-text-muted)', fontSize: 12.5, padding: 32, textAlign: 'center' }}>
+        <div style={{ color: 'var(--pm-text-muted)', fontSize: 13, padding: 32, textAlign: 'center' }}>
           {t('workflow.runViewRunMissing')}
         </div>
       ) : !run || !def ? (
-        <div style={{ color: 'var(--pm-text-muted)', fontSize: 12.5, padding: 32, textAlign: 'center' }}>…</div>
+        <Skeleton label={t('common.loading')} style={{ padding: 32 }}>
+          <SkeletonBar height={220} />
+          <SkeletonBar width="70%" height={12} style={{ marginTop: 16 }} />
+          <SkeletonBar width="45%" height={12} style={{ marginTop: 8 }} />
+        </Skeleton>
       ) : (
         <div ref={rowRef} style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', gap: RUN_VIEW_GAP }}>
           <div style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', background: 'var(--pm-bg)', border: '1px solid var(--pm-separator-faint)', borderRadius: IMMERSIVE_CARD_RADIUS, overflow: 'hidden' }}>
@@ -603,7 +608,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                   <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--pm-text-muted)', marginBottom: 4 }}>
                     {t('workflow.runViewObjectiveLabel')}
                   </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--pm-text-strong)', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                  <div style={{ fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
                     {run.objective?.trim() || t('workflow.runPanelNoObjective')}
                   </div>
                 </div>
@@ -629,16 +634,16 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                   {t('workflow.runViewFinalResult')}
                 </div>
                 {run.conclusion ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 12.5, color: 'var(--pm-text-strong)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5, flexShrink: 0 }}>
                     {run.conclusion}
                   </div>
                 ) : run.status === 'failed' && run.error ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 12.5, color: 'var(--pm-error)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 13, color: 'var(--pm-error)', lineHeight: 1.5, flexShrink: 0 }}>
                     {run.error}
                   </div>
                 ) : finalStage ? (
                   <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', flexShrink: 0 }}>
-                    <div style={{ fontSize: 12.5, color: 'var(--pm-text-strong)', lineHeight: 1.5 }}>
+                    <div style={{ fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5 }}>
                       {t('workflow.runViewCompletedNoSummary')}
                     </div>
                     {finalStage.artifacts && finalStage.artifacts.length > 0 && (
@@ -664,7 +669,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                   {activeStage?.verdict && (
                     <span
                       style={{
-                        fontSize: 10.5,
+                        fontSize: 11,
                         fontWeight: 600,
                         // 颜色跟着状态的语义走（不认词面：成功/失败 也是合法词表）。
                         color:
@@ -679,14 +684,14 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                     </span>
                   )}
                   {activeStage && !activeStage.finishedAt && (
-                    <span style={{ fontSize: 10.5, color: 'var(--pm-link)' }}>{t('workflow.runBadgeRunning')}</span>
+                    <span style={{ fontSize: 11, color: 'var(--pm-link)' }}>{t('workflow.runBadgeRunning')}</span>
                   )}
                 </div>
                 {/* 多次执行（RETRY/回边）：面板顶部选择条（user 2026-11-17
                     「浮窗让用户选择」——内嵌选择条比跟随画布坐标的浮窗稳）。 */}
                 {nodeStages.length > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 0 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--pm-text-muted)' }}>
+                    <span style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>
                       {t('workflow.runPanelExecPick', { count: nodeStages.length })}
                     </span>
                     {nodeStages.map((s, i) => {

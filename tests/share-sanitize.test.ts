@@ -27,7 +27,7 @@ const fullRoutine: Record<string, unknown> = {
   enabled: true,
   skills: ['office'],
   workspaceDir: '/Users/someone/work',
-  approvalMode: 'outside-ask',
+  approvalMode: 'always-ask',
   profileId: 'p_1',
   batch: { csvPath: '/Users/someone/team.csv', concurrency: 3 },
   triggers: [

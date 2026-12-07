@@ -6,7 +6,7 @@
 
 import { message } from 'antd'
 import type { MenuProps } from 'antd'
-import { Check, Eye, FileDiff, FolderOpen, PenLine, RotateCw, Save, Search } from 'lucide-react'
+import { CheckOutlined, DiffOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons'
 import { detectFileKind } from '../../../../shared/preview/file-kind'
 import { isDirty } from '../../stores/preview-edit'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
@@ -96,7 +96,7 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   return [
     {
       key: 'edit',
-      icon: editOn ? <Eye size={13} /> : <PenLine size={13} />,
+      icon: editOn ? <EyeOutlined style={{ fontSize: 13 }} /> : <EditOutlined style={{ fontSize: 13 }} />,
       label: editDisabled ? t('previewPane.editNotAvailable') : editOn ? t('previewPane.view') : t('previewPane.edit'),
       disabled: editDisabled,
       onClick: toggleSource,
@@ -105,7 +105,7 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
       ? [
           {
             key: 'element',
-            icon: <Check size={13} style={{ visibility: elementOn ? 'visible' : 'hidden' }} />,
+            icon: <CheckOutlined style={{ fontSize: 13, visibility: elementOn ? 'visible' : 'hidden' }} />,
             label: t('htmlEdit.modeToggle'),
             onClick: toggleElement,
           },
@@ -113,14 +113,14 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
       : []),
     {
       key: 'diff',
-      icon: <FileDiff size={13} />,
+      icon: <DiffOutlined style={{ fontSize: 13 }} />,
       label: diffOn ? t('previewPane.diffHide') : t('previewPane.diffShow'),
       disabled: diffDisabled,
       onClick: toggleDiff,
     },
     {
       key: 'searchReplace',
-      icon: <Search size={13} />,
+      icon: <SearchOutlined style={{ fontSize: 13 }} />,
       label: t('previewPane.searchReplace'),
       disabled: editDisabled,
       onClick: openSearchReplace,
@@ -128,14 +128,14 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
     { type: 'divider' as const },
     {
       key: 'save',
-      icon: <Save size={13} />,
+      icon: <SaveOutlined style={{ fontSize: 13 }} />,
       label: t('previewPane.save'),
       disabled: !dirty,
       onClick: saveActive,
     },
     {
       key: 'refresh',
-      icon: <RotateCw size={12} />,
+      icon: <ReloadOutlined style={{ fontSize: 12 }} />,
       label: t('previewPane.refresh'),
       disabled: !activePath,
       onClick: () => activePath && usePreviewPaneStore.getState().bumpReload(activePath),
@@ -143,7 +143,7 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
     { type: 'divider' as const },
     {
       key: 'revealInFolder',
-      icon: <FolderOpen size={13} />,
+      icon: <FolderOpenOutlined style={{ fontSize: 13 }} />,
       label: t('previewPane.revealInFolder'),
       disabled: !activePath,
       onClick: revealInFolder,

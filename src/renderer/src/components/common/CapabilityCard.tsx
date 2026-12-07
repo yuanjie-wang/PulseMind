@@ -19,7 +19,7 @@
 // as the skill cards with the same head/radius/action row.
 
 import React from 'react'
-import { Button, Card, Empty, Switch, Tooltip } from 'antd'
+import { Button, Card, Switch, Tooltip } from 'antd'
 import { DeleteOutlined } from '@ant-design/icons'
 
 /** The capability pane's inset. It has to live *inside* the scroll container's clip,
@@ -188,32 +188,6 @@ export function CapabilityDeleteButton({
     <Tooltip title={tooltip}>
       <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={onClick} />
     </Tooltip>
-  )
-}
-
-/** The empty state shared by the three capability panels. */
-export function CapabilityEmpty({
-  title,
-  hint,
-  action
-}: {
-  title: string
-  hint?: React.ReactNode
-  action?: React.ReactNode
-}): React.ReactElement {
-  return (
-    <Empty
-      image={Empty.PRESENTED_IMAGE_SIMPLE}
-      style={{ marginTop: 48 }}
-      description={
-        <span style={{ fontSize: 13, color: 'var(--pm-text-secondary)' }}>
-          {title}
-          {hint && <span style={{ display: 'block', fontSize: 12, color: 'var(--pm-text-faint)', marginTop: 4 }}>{hint}</span>}
-        </span>
-      }
-    >
-      {action}
-    </Empty>
   )
 }
 

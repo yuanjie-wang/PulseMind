@@ -49,7 +49,7 @@ describe('刀四：自动清扫接线', () => {
 })
 
 describe('固化运行的关键语义（源码锚点）', () => {
-  it('授权用 auto：outside-ask 会拒 exec 层，验证门结构性死亡', () => {
+  it('授权用 auto：always-ask 会拒 exec 层，验证门结构性死亡', () => {
     const src = read('src/main/agent/sop-runner.ts')
     expect(src).toContain("approvalMode: 'auto'")
   })

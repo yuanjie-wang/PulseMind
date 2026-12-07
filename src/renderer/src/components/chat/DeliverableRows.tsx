@@ -123,7 +123,7 @@ export function DeliverableRows({
                 borderRadius: 4,
                 background: 'var(--pm-tile-soft)',
                 color: 'var(--pm-text-dim)',
-                fontSize: 9,
+                fontSize: 11,
                 fontWeight: 600,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -142,7 +142,7 @@ export function DeliverableRows({
                   borderRadius: 4,
                   background: 'var(--pm-tag-success-bg)',
                   color: 'var(--pm-tag-success-ink)',
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: 600
                 }}
               >

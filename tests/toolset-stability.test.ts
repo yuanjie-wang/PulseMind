@@ -190,39 +190,24 @@ describe('recall 读 + memory_save 写是 ALWAYS base 工具（PLAN-recall-unifi
   })
 })
 
-describe('context_compact is an ALWAYS base tool (PLAN-context-compact-tool, user ruling 2026-10-01)', () => {
-  it('defined always + session — 压缩是会话元操作（2026-11-08 分类裁定；「不是记忆」的旧裁定保持：user 2026-10-10）', () => {
-    const def = BUILT_IN_TOOLS.find((t) => t.name === 'context_compact')
-    expect(def).toBeDefined()
-    expect(def?.availability).toBe('always')
-    expect(def?.category).toBe('session')
-    // An always tool needs no triggers — the keyword door is inert for it.
-    expect(def?.triggers).toBeUndefined()
+describe('context_compact is retired (user 2026-12-06)', () => {
+  it('no longer ships in the built-in registry or the dormant toolset', async () => {
+    expect(BUILT_IN_TOOLS.find((t) => t.name === 'context_compact')).toBeUndefined()
+    const names = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
+    expect(names).not.toContain('context_compact')
+    const protocols = buildToolProtocols(await collectEnabledTools(deps(), fullToolManager()))
+    expect(protocols).not.toContain('## context_compact')
   })
 
-  it('类目成员（2026-11-08 重划）：session 收编压缩，tool_result_search 并入 memory；memory 类目无 gated 残留', () => {
+  it('tool_result_search stays in the memory category; memory has no gated members', () => {
     const cat = (n: string): string | undefined => BUILT_IN_TOOLS.find((t) => t.name === n)?.category
-    expect(cat('context_compact')).toBe('session')
     expect(cat('tool_result_search')).toBe('memory')
     // memory 类目全 always——关键词门对该类目自然失效，没有半激活的中间态
     const memoryGated = BUILT_IN_TOOLS.filter((t) => t.category === 'memory' && t.availability === 'gated')
     expect(memoryGated).toHaveLength(0)
   })
 
-  it('ships in the dormant base toolset with no activation, and its manual rides Tool Protocols', async () => {
-    const names = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
-    expect(names).toContain('context_compact')
-    const protocols = buildToolProtocols(await collectEnabledTools(deps(), fullToolManager()))
-    expect(protocols).toContain('## context_compact')
-  })
-
-  it('the manual is byte-stable across activation states (it sits in the shared trunk)', async () => {
-    const activated = await collectEnabledTools(deps({ selectedBuiltinTools: GATED_NAMES }), fullToolManager())
-    const dormant = await collectEnabledTools(deps(), fullToolManager())
-    expect(buildToolProtocols(activated)).toBe(buildToolProtocols(dormant))
-  })
-
-  it('the new member did not move the gated tail shape: activated gated schemas still ride last', async () => {
+  it('the gated tail shape is unchanged: activated gated schemas still ride last', async () => {
     const names = (await collectEnabledTools(
       deps({ selectedBuiltinTools: ['git_status'] }),
       fullToolManager(),

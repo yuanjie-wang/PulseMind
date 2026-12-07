@@ -4,8 +4,8 @@
  * pill radius, frosted white, `0 5px 20px 2px rgb(80 100 200 / 20%)` shadow,
  * 24px primary circle send button) and components/chat/InputArea.tsx for the two
  * footer controls: 授权 (in the prefix slot there: icon + label + caret, a
- * dropdown of the three levels) and 模型 (in the trailing slot there: label +
- * caret, a dropdown of `settings.profiles`).
+ * dropdown of the three levels with a one-line explanation each) and 模型 (in
+ * the trailing slot there: label + caret, a dropdown of `settings.profiles`).
  *
  * What is deliberately absent: attachments and expert @-mentions. Those need
  * the desktop's file dialogs and profile store; the panel's job is 说一句话 —
@@ -35,12 +35,20 @@ export function clampComposerInput(value: string): string {
   return value.length > COMPOSER_MAX_CHARS ? value.slice(0, COMPOSER_MAX_CHARS) : value
 }
 
-/** Approval levels, most restrictive first — the chat's order and wording
- *  (InputArea's APPROVAL_LEVELS + 授权文案). */
-const APPROVAL_LEVELS: Array<{ mode: SandboxApprovalMode; label: string; icon: 'lock' | 'safety' | 'thunderbolt' }> = [
-  { mode: 'always-ask', label: '始终询问', icon: 'lock' },
-  { mode: 'outside-ask', label: '按需确认', icon: 'safety' },
-  { mode: 'auto', label: '全部允许', icon: 'thunderbolt' },
+/** Approval levels, most restrictive first — the chat's order, wording and
+ *  one-line explanations (InputArea's APPROVAL_LEVELS + 授权文案 /
+ *  chatView.approval.desc.*). Three steps, one axis: everything asks → nothing
+ *  asks but the workspace jail holds → nothing asks and the jail is lifted.
+ *  (The 2026-12-04 ruling removed the middle 'only commands ask' rung.) */
+const APPROVAL_LEVELS: Array<{
+  mode: SandboxApprovalMode
+  label: string
+  desc: string
+  icon: 'lock' | 'thunderbolt' | 'unlock'
+}> = [
+  { mode: 'always-ask', label: '全部确认', desc: '每次写入和执行都要确认', icon: 'lock' },
+  { mode: 'auto', label: '自主模式', desc: '工具自动执行，写入仍限工作区', icon: 'thunderbolt' },
+  { mode: 'no-sandbox', label: '完全访问', desc: '写入不限工作区，敏感目录仍拦截', icon: 'unlock' },
 ]
 
 /** The desktop composer's 模型分组 rule, verbatim (InputArea `modelItems`):
@@ -99,8 +107,10 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
 
   // Until the desktop reports a level (no session yet, or the service is
   // unreachable) the button shows the shared default rather than a hardcoded
-  // 'auto': a brand-new session is held at 按需确认, and the panel must not
-  // claim it is unrestricted while the ladder is gating its calls.
+  // 'auto': a brand-new session is held at 全部确认, and the panel must not
+  // claim it is unrestricted while the ladder is gating its calls. A level the
+  // ladder no longer has (retired 'outside-ask' from an old desktop build)
+  // misses the first find and lands on the same default.
   const active =
     APPROVAL_LEVELS.find((l) => l.mode === approvalMode) ??
     APPROVAL_LEVELS.find((l) => l.mode === DEFAULT_APPROVAL_MODE) ??
@@ -133,10 +143,13 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
   )
   const modelGroups = modelMenuGroups(profiles)
 
-  // 全部允许 = 工具调用不再经过批准，是唯一「无人拦截」的一档，所以它的图标和
+  // 自主模式 = 工具调用不再经过批准，是唯一「无人拦截」的一档，所以它的图标和
   // 文案一起转警示橙（InputArea 的 UNRESTRICTED_COLOR，同一值同一用意）。加在
   // 按钮 / 菜单项这些容器上，图标与文案由样式表的后代选择器一起染色。
-  const autoTint = (mode: SandboxApprovalMode): string => (mode === 'auto' ? ' pm-approval-auto' : '')
+  // 完全访问再进一步（连 workspace 写监狱一起解），所以单独用红
+  // （InputArea 的 NO_SANDBOX_COLOR / --pm-error）：橙 = 不问，红 = 不关。
+  const autoTint = (mode: SandboxApprovalMode): string =>
+    mode === 'no-sandbox' ? ' pm-approval-nosandbox' : mode === 'auto' ? ' pm-approval-auto' : ''
 
   return (
     <div className="pm-composer">
@@ -190,7 +203,10 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
                     <span className="pm-approval-item-icon">
                       <Icon name={level.icon} />
                     </span>
-                    <span className="pm-approval-item-label">{level.label}</span>
+                    <span className="pm-approval-item-text">
+                      <span className="pm-approval-item-label">{level.label}</span>
+                      <span className="pm-approval-item-desc">{level.desc}</span>
+                    </span>
                   </button>
                 ))}
               </div>

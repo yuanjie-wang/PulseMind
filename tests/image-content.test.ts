@@ -163,7 +163,7 @@ describe('image block pricing', () => {
 
   it('nano 的逐块定价与 estimateBlocksTokens 同价（同一常量、同一判据）', () => {
     const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
-    expect(compactor).toContain("return estimateTextTokens(tr.content || '') + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)")
+    expect(compactor).toContain("price = estimateTextTokens(tr.content || '') + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)")
     const estimate = read('src/renderer/src/agent/engine/context-estimate.ts')
     expect(estimate).toContain('export const IMAGE_BLOCK_TOKEN_ESTIMATE = 1600')
   })

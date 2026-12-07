@@ -224,16 +224,24 @@ function reconcileToolResults(messages: AgentMessage[]): void {
  * genuinely stable across a tool loop:
  *   1. the last tool definition — the schema list is fixed for the session;
  *   2. the last system block — system prompt + appendices, stable per turn;
- *   3. the last markable content block of the final message — the SLIDING tail.
- *      Prefix caching is cumulative, so marker 3 alone lets the next request
- *      read back everything above it, including tool traffic that just landed.
- *      "Markable": the API rejects cache_control on thinking blocks, so the
- *      marker lands on the newest text/tool_use/tool_result block instead.
+ *   3. the last markable content block of the final PERSISTED message — the
+ *      SLIDING tail. Prefix caching is cumulative, so marker 3 alone lets the
+ *      next request read back everything above it, including tool traffic that
+ *      just landed. "Markable": the API rejects cache_control on thinking
+ *      blocks, so the marker lands on the newest text/tool_use/tool_result
+ *      block instead. When the request ends on a transient message (the
+ *      session-state tail, `transientTailMessage`) the marker sits one message
+ *      EARLIER: a cache entry written after a block that never repeats at that
+ *      position is dead on arrival, and next request's byte there (a real
+ *      message) differs — the whole conversation chain would break at the
+ *      system/tools level on EVERY turn. The transient block rides unmarked
+ *      and is billed fresh; it is small.
  *
  * Only the current turn's own tail below marker 3 is re-billed — the protocol's
  * minimum. The other half of the bargain is the compactor's: history bytes must
- * not churn between requests (see LIGHT_RECLAIM_MARGIN_RATIO in
- * context-compactor).
+ * not churn between requests (one trigger T, one landing floor, and a frozen
+ * epoch base in between — each cut breaks the chain at the frontier and re-bills
+ * everything behind it, on the wire-measured providers).
  */
 const CACHE_CONTROL = { type: 'ephemeral' } as const
 
@@ -264,8 +272,11 @@ function markLastContentBlock(content: unknown): unknown {
 /** Add the three breakpoints to an already-built request body, in place. Every
  *  touched container is shallow-copied FIRST: `apiMessages` shares its block
  *  objects with the copy the compactor handed us, and a marker must never leak
- *  back into engine state (it would then ride the persisted history). */
-function applyCacheBreakpoints(body: Record<string, unknown>): void {
+ *  back into engine state (it would then ride the persisted history).
+ *  `transientTail` = the wire ends on a request-scoped message (the session-
+ *  state block) that will not exist at that position in any follow-up: the
+ *  sliding tail marker moves back to the last persisted message. */
+function applyCacheBreakpoints(body: Record<string, unknown>, transientTail = false): void {
   // 1. system — the API accepts either a string or a block array, but only the
   // array form can carry a marker.
   if (typeof body.system === 'string' && body.system.length > 0) {
@@ -280,14 +291,20 @@ function applyCacheBreakpoints(body: Record<string, unknown>): void {
     body.tools = tools
   }
 
-  // 3. messages — the sliding tail marker.
+  // 3. messages — the sliding tail marker, kept on the last PERSISTED message
+  // (see the transientTail note above). A transient-only payload (no persisted
+  // message at all) gets NO message marker: there is nothing chainable to
+  // write, and system/tools carry the prefix.
   if (Array.isArray(body.messages) && body.messages.length > 0) {
     const messages = body.messages.slice()
-    const last = messages[messages.length - 1] as Record<string, unknown>
-    const marked = markLastContentBlock(last.content)
-    if (marked !== last.content) {
-      messages[messages.length - 1] = { ...last, content: marked }
-      body.messages = messages
+    const idx = transientTail ? messages.length - 2 : messages.length - 1
+    if (idx >= 0) {
+      const target = messages[idx] as Record<string, unknown>
+      const marked = markLastContentBlock(target.content)
+      if (marked !== target.content) {
+        messages[idx] = { ...target, content: marked }
+        body.messages = messages
+      }
     }
   }
 }
@@ -320,7 +337,7 @@ export const anthropicAdapter: LlmAdapter = {
     // Explicit cache breakpoints — see applyCacheBreakpoints. An
     // Anthropic-compatible gateway that rejects unknown fields can opt out
     // through `promptCache: false`; nothing else changes.
-    if (params.promptCache !== false) applyCacheBreakpoints(body)
+    if (params.promptCache !== false) applyCacheBreakpoints(body, params.transientTailMessage === true)
 
     return {
       url: apiUrl,

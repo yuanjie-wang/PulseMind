@@ -100,7 +100,7 @@ describe('buildDroppedReadReminder: pure function', () => {
     expect(reminder).not.toContain('rid-2') // the placeholder IS its own pointer
   })
 
-  it('dedupes by file path keeping the newest read, and caps at 10 with an overflow note', () => {
+  it('dedupes by call identity keeping the newest, and caps at 20 with an overflow note', () => {
     const dropped: AgentMessage[] = []
     for (let i = 0; i < 13; i++) {
       // same path f-dup.txt read three times (i = 2, 7, 12) — newest wins
@@ -115,20 +115,49 @@ describe('buildDroppedReadReminder: pure function', () => {
       }
     }
     // Unique paths: the replaced reads (i=2,7,12) removed f-2/f-7/f-12, so
-    // f-0,f-1,f-3..f-6,f-8..f-11 (10) + f-dup (1) = 11; the 10-line cap leaves 1 over.
+    // f-0,f-1,f-3..f-6,f-8..f-11 (10) + f-dup (1) = 11 — under the 20 cap.
     const reminder = buildDroppedReadReminder(dropped, []) as string
     const pathLines = reminder.split('\n').filter((l) => l.startsWith('- '))
-    expect(pathLines).toHaveLength(10) // the cap
+    expect(pathLines).toHaveLength(11)
     const dupMatches = reminder.match(/f-dup\.txt（tool_result_id: rid-\d+）/g)
     expect(dupMatches).toHaveLength(1)
     expect(dupMatches![0]).toContain('rid-12') // the newest dup read wins
-    expect(reminder).toContain('另有 1 个更早的已归档读取未列出')
+    expect(reminder).not.toContain('另有')
   })
 
-  it('returns null when nothing qualifies', () => {
+  it('caps the all-tool list at 20 and counts the rest in one overflow line', () => {
+    const dropped: AgentMessage[] = []
+    for (let i = 0; i < 25; i++) {
+      dropped.push(...readCycle(i, { resultContent: 'x'.repeat(20) }))
+    }
+    const reminder = buildDroppedReadReminder(dropped, []) as string
+    const lines = reminder.split('\n').filter((l) => l.startsWith('- '))
+    expect(lines).toHaveLength(20)
+    expect(lines[0]).toContain('rid-24') // newest first
+    expect(reminder).toContain('另有 5 个更早的已归档工具调用未列出')
+  })
+
+  it('lists non-read tools too — light drops whole cycles, so exec/search need pointers', () => {
+    const dropped = [
+      ...readCycle(0, { resultContent: 'ok', toolName: 'exec' }),
+      ...readCycle(1, { resultContent: 'ok', toolName: 'search' }),
+    ]
+    // Search/exec calls carry their identifying argument in the input.
+    ;(dropped[0].contentBlocks[0] as ToolUseBlock).input = { command: 'grep -rn "甲方" src/' }
+    ;(dropped[2].contentBlocks[0] as ToolUseBlock).input = { query: '违约金 条款' }
+    const reminder = buildDroppedReadReminder(dropped, []) as string
+    expect(reminder).toContain('- search 违约金 条款（tool_result_id: rid-1）')
+    expect(reminder).toContain('- exec grep -rn "甲方" src/（tool_result_id: rid-0）')
+  })
+
+  it('returns null when nothing qualifies (no persisted id, error, placeholder or visible result)', () => {
     expect(buildDroppedReadReminder([], [])).toBeNull()
-    const nonRead = readCycle(0, { resultContent: 'ok', toolName: 'exec' })
-    expect(buildDroppedReadReminder(nonRead, [])).toBeNull()
+    expect(buildDroppedReadReminder(readCycle(0, { resultContent: 'ok', noResultId: true }), [])).toBeNull()
+    expect(buildDroppedReadReminder(readCycle(0, { resultContent: 'boom', isError: true }), [])).toBeNull()
+    expect(buildDroppedReadReminder(
+      readCycle(0, { resultContent: '[tool_result_id: rid-old] — nano already pointed here' }),
+      [],
+    )).toBeNull()
   })
 })
 
@@ -155,12 +184,13 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
     const kinds = final.map((m) => {
       const b0 = m.contentBlocks[0]
       const t = b0 && 'text' in b0 ? (b0 as { text: string }).text : ''
+      if (t.includes('【任务契约·钉住】')) return 'contract'
       if (t.includes('【历史对话摘要】')) return 'summary'
-      if (t.includes('【已归档读取提醒】')) return 'reminder'
+      if (t.includes('【已归档工具提醒】')) return 'reminder'
       if (t.includes('当前指令')) return 'tail'
       return 'replay-or-other'
     })
-    expect(kinds).toEqual(['summary', 'reminder', 'tail'])
+    expect(kinds).toEqual(['contract', 'summary', 'reminder', 'tail'])
     expect(compactor.lastReminderCount).toBe(1)
   })
 
@@ -175,7 +205,7 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
     const { compactor } = makeCompactor(original)
 
     const final = await compactor.injectHistorySummary(original, tail)
-    expect(final.some((m) => (m.contentBlocks[0] as { text?: string }).text?.includes('【已归档读取提醒】'))).toBe(false)
+    expect(final.some((m) => (m.contentBlocks[0] as { text?: string }).text?.includes('【已归档工具提醒】'))).toBe(false)
     expect(compactor.lastReminderCount).toBe(0)
   })
 
@@ -198,9 +228,10 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
     const reminders = compactor.lastReminderCount // 1
     expect(replays).toBe(1)
     expect(replays + reminders).toBe(2)
-    expect(final.length).toBe(tail.length + replays + reminders + 1) // +1 = the summary message
+    // +1 the summary message, +1 the pinned task contract.
+    expect(final.length).toBe(tail.length + replays + reminders + 2)
     // The reminder line carries the retrieval pointer contract.
-    const reminder = final.find((m) => (m.contentBlocks[0] as { text?: string }).text?.includes('【已归档读取提醒】'))
+    const reminder = final.find((m) => (m.contentBlocks[0] as { text?: string }).text?.includes('【已归档工具提醒】'))
     expect((reminder!.contentBlocks[0] as { text: string }).text).toContain('rid-0')
   })
 })

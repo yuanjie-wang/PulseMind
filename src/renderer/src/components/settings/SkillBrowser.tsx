@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Button, Segmented, Spin, Tag, Tree, Typography } from 'antd'
+import { Button, Segmented, Tag, Tree, Typography } from 'antd'
 import { ArrowLeftOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { CodeHighlight, PlainCode, resolveCodeLang } from '../common/CodeHighlight'
+import { Skeleton } from '../common/Skeleton'
 import { FILE_TREE_BASE_CSS } from '../workbench/file-tree-style'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useMarkdownThemeClass } from '../../theme/mode'
 import type { SkillState } from '../../skills/types'
 import type { MemoryPageRecord } from '../../../../shared/memory-pages'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 const { Text } = Typography
 const { DirectoryTree } = Tree
@@ -213,7 +215,8 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
     if (!selectedFile) {
       return <Text type="secondary" style={{ fontSize: 12 }}>{t('skills.browser.pickFile')}</Text>
     }
-    if (contentLoading) return <Spin />
+    // 内容在途：按文档形状占位（骨架），不甩一个停在面板左上角的 Spin。
+    if (contentLoading) return <Skeleton lines={8} label={t('common.loading')} />
     if (contentState === 'missing') {
       return <Text type="secondary" style={{ fontSize: 12 }}>{t('skills.browser.unreadable')}</Text>
     }
@@ -296,7 +299,18 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
               return (
                 <div
                   key={key}
+                  className={PRESS_ROW_CLASS}
+                  tabIndex={0}
+                  role="button"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onSelect(key)
+                    }
+                  }}
                   onClick={() => onSelect(key)}
+                  onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = 'var(--pm-fill)' }}
+                  onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = 'transparent' }}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -305,7 +319,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                     marginBottom: 2,
                     borderRadius: 8,
                     cursor: 'pointer',
-                    fontSize: 12.5,
+                    fontSize: 13,
                     opacity: dimmed ? 0.55 : 1,
                     background: isActive ? 'var(--pm-hover)' : undefined,
                     fontWeight: isActive ? 600 : undefined,
@@ -332,7 +346,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                         skill.definition.name,
                         skill.definition.name,
                         !skill.enabled ? (
-                          <Tag style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('skills.browser.disabledTag')}
                           </Tag>
                         ) : undefined
@@ -348,7 +362,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                         skill.definition.name,
                         skill.definition.name,
                         !skill.enabled ? (
-                          <Tag style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('skills.browser.disabledTag')}
                           </Tag>
                         ) : undefined
@@ -357,9 +371,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                   </>
                 )}
                 {expLoading ? (
-                  <div style={{ padding: '10px', textAlign: 'center' }}>
-                    <Spin />
-                  </div>
+                  <Skeleton variant="rows" rows={3} label={t('common.loading')} style={{ padding: '2px 0' }} />
                 ) : experiences.length > 0 ? (
                   <>
                     {groupLabel(t('skillsSection.experience'))}
@@ -368,19 +380,19 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
                         experienceKey(page.id),
                         page.title,
                         page.supersededBy ? (
-                          <Tag style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('memoryPages.superseded')}
                           </Tag>
                         ) : page.retiredAt ? (
-                          <Tag style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('memoryPages.retired')}
                           </Tag>
                         ) : page.enabled === false ? (
-                          <Tag style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('skills.browser.disabledTag')}
                           </Tag>
                         ) : page.maturity === 'sop' ? (
-                          <Tag color="gold" style={{ fontSize: 10, lineHeight: '15px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
+                          <Tag color="gold" style={{ fontSize: 11, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0, flexShrink: 0 }}>
                             {t('skills.browser.sopTag')}
                           </Tag>
                         ) : undefined,
@@ -406,9 +418,7 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
           }}
         >
           {loadingFiles ? (
-            <div style={{ padding: 24, textAlign: 'center' }}>
-              <Spin />
-            </div>
+            <Skeleton variant="rows" rows={5} label={t('common.loading')} style={{ padding: '4px 0' }} />
           ) : files.length === 0 ? (
             <Text type="secondary" style={{ fontSize: 12, padding: '0 8px' }}>
               {t('skills.browser.emptyFiles')}

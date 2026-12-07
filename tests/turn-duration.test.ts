@@ -452,11 +452,16 @@ describe('turn duration: user send → last output character', () => {
     const idleSites = pers.match(/setAgentStatus\(\{ status: 'idle' \}\)/g) ?? []
     expect(idleSites.length).toBe(4)
     for (const seg of pers.split("setAgentStatus({ status: 'idle' })").slice(1)) {
-      const clear = seg.slice(0, 200)
+      // 2026-12-05：hydrate 冷打开把**本会话**持久化的压缩事实种回环浮窗，
+      // 所以该站不再是 null，而是刚载入会话自己的 lastCompaction。关键是来源
+      // 必须是 fullConv/镜像，而不是上一会话残留。
+      const clear = seg.slice(0, 400)
       expect(clear).toContain('setTurnMs(undefined)')
       expect(clear).toContain('setEpochTarget(undefined)')
-      expect(clear).toContain('setLastCompaction(null)')
+      expect(clear).toMatch(/setLastCompaction\((?:null|engine \? engine\.lastCompaction : \(fullConv\.lastCompaction \?\? null\))\)/)
     }
+    // 冷打开站的来源确实是 hydrate 带回的本会话事实（与入镜像的 seed 同源）。
+    expect(pers).toContain('engine.seedLastCompaction(fullConv.lastCompaction ?? null)')
     // 接线：controller 传下 setter（漏传 = 调用点当场 TypeError）。
     const ctrl = read('../src/renderer/src/hooks/useChatController.ts')
     expect(ctrl).toContain('setTurnMs: engine.setTurnMs')

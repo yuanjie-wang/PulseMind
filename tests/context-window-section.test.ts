@@ -1,35 +1,23 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildContextWindowSection } from '../src/renderer/src/agent/system-prompt-builder'
 import { contextTokensOf, copyTokensOf } from '../src/renderer/src/agent/engine/context-estimate'
 import { COPY_CALIBRATION_MAX } from '../src/renderer/src/agent/engine/context-compactor'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 /**
- * 上下文窗口仪表上送（user 2026-10-10）。
+ * 上下文使用情况已从组装上下文里退役（user 2026-12-06：「组装上下文时，
+ * 不要拼接上下文使用情况了」）。
  *
- * 背景：context_compact 的守卫 ③ 以 `contextTokens() < contextLength × 0.55`
- * 拒绝调用，但这个数此前从不上送——模型对窗口占用全盲，「判断阶段边界」
- * 只能靠读感，试探性调用浪费一轮。修复：state block 加 `## Context Window`
- * 节。
+ * 退役的是 state block 的 `## Context Window` 节（连同 CONTEXT_GAUGE_SENTINEL
+ * 与引擎的管线后替换臂）。**保留**：
+ *   · composer 的上下文圆环（界面读数，与提示词无关）；
+ *   · `copyTokensOf` / `priceFullCopy` / 校准回路（触发线、max_tokens 钳制与
+ *     CompactionEvent 的 before/after 仍读它们）。
  *
- * 口径（2026-11-21 三次修正）：分子 = 本请求管线后 copy 的内容价
- * （copyTokensOf(finalMessages, fixedOverhead)）——prepareLoopRequest 先以哨
- * 兵占位（管线的 overhead 估算需要 state block 字节长度，先有鸡先有蛋），管
- * 线跑完 finalMessages 已知后单次替换。两代旧口径都死在同一个坑上：
- * 2026-10-20 的 requestTokensOf（wire 锚点 + 原始尾段）恒高估恰好管线会压掉
- * 的份额——工具密集回合把刻度钉在 79–96% 而 wire 实载 ~60%（
- * conv_20261021155951「上下文只剩不到 4%，我必须小批量并一次成功」）；
- * 2026-10-24 换上的 contextTokensOf（max-guard 全转录）则被「骑在消息上的上
- * 次 wire 报告」毒化——压缩刀一切，报告还标着切割前的 110,535，刻度便钉在
- * ~74% 而 copy 实载 54,005（36%），同一份毒还顺着 CompactionEvent.tokensAfter
- * 传给环的投影通道，环/仪表/模型三方各说各话（conv_20261120152212，2026-11-21
- * 凌晨实锤）。守卫 ③ 仍读转写压力（触发侧的正确单位），拒绝信封自打百分比。
- *
- * 载体纪律：state block 是逐回合易变值的钦点载体，且是请求最后一条消息
- * ——它变了只重计自己；钟每请求都变，尾部重计费本来就在付。节放在
- * Turn Continuation 之前，续跑指令的 last-but-clock 契约不动。
+ * 当年这一节的存在理由（user 2026-10-10）：context_compact 的守卫让模型对窗口
+ * 占用全盲。工具退役后该理由消失，节随之下线——提示词里不再有「用了百分之
+ * 多少」的自我暗示，模型靠自动压缩的提醒与工具回执判断节奏。
  */
 
 const ROOT = join(__dirname, '..')
@@ -67,10 +55,10 @@ describe('copyTokensOf：copy 自身的诚实价（锚点毒化不可回归）',
     expect(after).toBeLessThan(30_000)
     // 切割前 > 切割后（CompactionEvent 的 before/after 语义成立）。
     expect(copyTokensOf(api, OVH)).toBeGreaterThan(after)
-    // overhead 计入（gauge 的窗口分母含系统提示+工具+state block）。
+    // overhead 计入（fixedOverhead = 系统提示 + 工具 + state block）。
     expect(copyTokensOf([], 5_000)).toBe(5_000)
     // 负向对照：这正是换 reader 的理由——锚点读数被 110,535 的旧报告钉死，
-    // 触发链要的就是这个转写压力（契约不动），但刻度/事件绝不能读它。
+    // 触发链要的就是这个转写压力（契约不动），但上限钳制/事件不能读它。
     expect(contextTokensOf(final, OVH)).toBeGreaterThanOrEqual(110_535)
   })
 
@@ -101,71 +89,50 @@ describe('copyTokensOf：copy 自身的诚实价（锚点毒化不可回归）',
   })
 })
 
-describe('buildContextWindowSection 的算术', () => {
-  it('百分比取整、K 格式化', () => {
-    const s = buildContextWindowSection({ tokens: 86_800, window: 140_000 })
-    expect(s).toContain('## Context Window')
-    expect(s).toContain('~62% used (~87K / 140K tokens)')
-  })
-
-  it('口径教学在场：管线后规模 + 不为省上下文克扣工作 + compact 阶段边界', () => {
-    const s = buildContextWindowSection({ tokens: 10_000, window: 128_000 })
-    expect(s).toContain('~8% used')
-    // 2026-10-24 口径：数字是本请求管线后的规模；旧「refused below 55%」
-    // 引用的是转写压力单位（守卫 ③ 的口径），对着另一个单位的数字念阈值
-    // 就是新谎——拒绝信封自己打印诚实的压力百分比。
-    expect(s).toContain('after automatic compaction')
-    expect(s).toContain('do not rush to finish or ration detail')
-    expect(s).toContain('context_compact at a phase boundary')
-    expect(s).not.toContain('55%')
-  })
-
-  it('越过窗口钳到 100%（估算器可能高估）', () => {
-    const s = buildContextWindowSection({ tokens: 150_000, window: 140_000 })
-    expect(s).toContain('~100% used')
-    expect(s).not.toContain('107%')
-  })
-})
-
-describe('wiring 扫描：引擎传数、节在钟前、续跑指令契约不动', () => {
+describe('上下文使用情况的退役面（user 2026-12-06）', () => {
   const BUILDER = 'src/renderer/src/agent/system-prompt-builder.ts'
   const ENGINE = 'src/renderer/src/agent/AgentEngine.ts'
 
-  it('buildStateBlock 在续跑指令之前推入 Context Window 节（哨兵或成品皆然）', () => {
+  it('builder 不再有刻度节、哨兵与 contextUsage 参数', () => {
     const src = read(BUILDER)
-    const push = src.indexOf('if (contextUsage) {')
-    // 2026-11-12 todo 收口门与早停守卫共用这一个推入点（continuationNudgeSection
-    // 按值分支选节），last-but-clock 的既有契约不破。
-    const nudge = src.indexOf('if (continuationNudge) sections.push(continuationNudgeSection(continuationNudge))')
-    expect(push).toBeGreaterThan(-1)
-    expect(nudge).toBeGreaterThan(push) // 钟最后、nudge 次之的既有契约不破
+    expect(src).not.toContain('## Context Window')
+    expect(src).not.toContain('CONTEXT_GAUGE_SENTINEL')
+    expect(src).not.toContain('buildContextWindowSection')
+    expect(src).not.toContain('contextUsage')
   })
 
-  it('引擎传哨兵（tokens: null）并在管线后换真数——刻度是本请求管线后 copy 的内容价', () => {
+  it('引擎不再传哨兵、不再做管线后替换', () => {
     const src = read(ENGINE)
-    // pass 1：管线还没跑，state block 只能带哨兵（管线的 overhead 估算又
-    // 需要 state block 的字节长度——先有鸡先有蛋，哨兵解环）。
-    expect(src).toContain('contextUsage: { tokens: null, window: this.opts.contextLength || 128_000 }')
-    // 管线后：finalMessages 已知，哨兵一次性替换为 copyTokensOf(final) 的
-    // 真实刻度节。两代旧口径各有死法：requestTokensOf（wire 锚点+原始尾段）
-    // 恒高估管线会压掉的份额（conv_20261021155951，79–96% vs ~60%）；
-    // contextTokensOf 的 max-guard 被「骑在消息上的上次 wire 报告」毒化——
-    // 压缩一切，报告还标着切割前规模，刻度钉在切割前（conv_20261120152212，
-    // ~74% vs 36%）。
-    // 2026-10-24 harness review: the swap targets the LAST occurrence — user
-    // content rendered before the gauge must not eat it (first-match replace
-    // silently dropped the gauge when a literal sentinel rode user bytes).
-    expect(src).toContain('stateBlockText.lastIndexOf(CONTEXT_GAUGE_SENTINEL)')
-    // 2026-11-22：这份价格被提成 `requestPrice` —— 表盘与 max_tokens 的钳制必须
-    // 读同一份（否则「告诉模型多大」与「按多大窗口发出去」会各算一次）。
-    // 2026-11-28 M1：取数位换锚定价 priceFullCopy——报告段精确、后缀校准，
-    // 「告诉模型多大」与真实 wire 收敛到一条刻度。
+    expect(src).not.toContain('CONTEXT_GAUGE_SENTINEL')
+    expect(src).not.toContain('buildContextWindowSection')
+    expect(src).not.toContain('contextUsage')
+    expect(src).not.toContain('## Context Window')
+  })
+
+  it('真调用：state block 不含上下文使用情况，钟仍是最后一节', async () => {
+    const { buildSystemPrompt } = await import('../src/renderer/src/agent/system-prompt-builder')
+    const { systemPrompt, stateBlock } = await buildSystemPrompt({
+      opts: {},
+      messages: [],
+      plan: null,
+    })
+    expect(systemPrompt.length).toBeGreaterThan(0)
+    expect(stateBlock).not.toContain('## Context Window')
+    expect(stateBlock).not.toContain('% used')
+    expect(stateBlock).toContain('## Current Date')
+    // 钟恒最后（state-block 契约）。
+    expect(stateBlock.trimEnd().endsWith('</session-state>')).toBe(true)
+    const body = stateBlock!.slice(0, stateBlock!.lastIndexOf('## Current Date'))
+    expect(body).not.toContain('tokens)')
+  })
+
+  it('校准回路没有跟着退役：requestPrice 与 lastBuildCopyEstimate 仍由引擎写入', () => {
+    const src = read(ENGINE)
     expect(src).toContain('const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
-    expect(src).toContain('buildContextWindowSection({ tokens: requestPrice, window: this.opts.contextLength || 128_000 })')
-    // 负扫：锚点读数不得回到 gauge/事件的取数位（触发链里 contextTokensOf
-    // 住在 compactor.contextTokens，那里才是它的家）。
-    expect(src).not.toContain('contextTokensOf(finalMessages')
-    expect(src).not.toContain('contextTokensOf(apiMessages')
+    expect(src).toContain('this.lastBuildCopyEstimate = copyTokensOf(finalMessages, fixedOverhead)')
+    expect(src).toContain('const wanted = measuredTokens / raw')
+    expect(src).toContain('this.compactor.setCopyCalibration(wanted)')
+    expect(src).toContain('[ContextCalibration]')
   })
 
   it('CompactionEvent 的 before/after 同一口径（锚定 copy 价），锚点毒化不可回归', () => {
@@ -186,80 +153,17 @@ describe('wiring 扫描：引擎传数、节在钟前、续跑指令契约不动
     expect(compactor).not.toMatch(/contextTokensOf\((original|final)\)/)
   })
 
-  it('刻度按上次实测 wire 校准（估算 vs 实测的斜差不可回归）', () => {
+  it('校准器语义在位：钳制与纯函数包装', () => {
     const src = read(ENGINE)
     const runner = read('src/renderer/src/agent/engine/stream-runner.ts')
     const compactor = read('src/renderer/src/agent/engine/context-compactor.ts')
-    // 构建时记下 RAW 价（校准分母——标定比继续学 raw→wire、只乘锚后缀），
-    // 刻度发锚定价。
+    // 构建时记下 RAW 价（校准分母——标定比继续学 raw→wire、只乘锚后缀）。
     expect(src).toContain('this.lastBuildCopyEstimate = copyTokensOf(finalMessages, fixedOverhead)')
-    expect(src).toContain('this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
     // usage 落地即喂校准（stream-runner 主回合路径；旁路 one-shot 不经此）。
     expect(runner).toContain('this.engine.noteCopyCalibration(usage.inputTokens)')
-    expect(src).toContain('const wanted = measuredTokens / raw')
-    expect(src).toContain('this.compactor.setCopyCalibration(wanted)')
-    // 2026-11-22 新增：raw/wire 配对必须落进持久日志，否则事后无法算真机精度
-    // （renderer console 不进 main.log）。
-    expect(src).toContain('[ContextCalibration]')
-    expect(src).toContain("getHost().logDiagnostic?.('ContextCalibration', line)")
-    // 校准器语义在位：钳制与纯函数包装。边界常量化，钳制表达式引用它们。
+    expect(src).toContain('getHost().logDiagnostic?.(\'ContextCalibration\', line)')
     expect(compactor).toContain('private copyCalibration = 1')
     expect(compactor).toContain('Math.min(COPY_CALIBRATION_MAX, Math.max(COPY_CALIBRATION_MIN, ratio))')
     expect(compactor).toContain('copyTokensOf(messages, fixedOverhead) * this.copyCalibration')
-  })
-
-  it('contextUsage 缺席不出节（派生会话/测试的零负担面）', () => {
-    const src = read(BUILDER)
-    expect(src).toContain('if (contextUsage) {')
-  })
-})
-
-// 端到端真调用（review_20261011 高4 的漏网原因正是「三个 wiring 断言全是
-// readFileSync 源码扫描、没有任何用例执行 buildSystemPrompt」——生产端在
-// 传、消费端在等，顶层解构与 buildStateBlock 转发两跳漏写，类型 optional
-// 无声，源码扫描全绿而功能落库即死）。
-describe('buildSystemPrompt 端到端：contextUsage 真转发到 state block', () => {
-  it('传入 contextUsage → state block 含 ## Context Window 节，且在钟之前', async () => {
-    const { buildSystemPrompt } = await import('../src/renderer/src/agent/system-prompt-builder')
-    const { systemPrompt, stateBlock } = await buildSystemPrompt({
-      opts: {},
-      messages: [],
-      plan: null,
-      contextUsage: { tokens: 86_800, window: 140_000 },
-    })
-    expect(systemPrompt.length).toBeGreaterThan(0)
-    expect(stateBlock).toContain('## Context Window')
-    expect(stateBlock).toContain('~62% used (~87K / 140K tokens)')
-    // 节序契约：Context Window 在 Current Date（钟，恒最后）之前
-    expect(stateBlock.indexOf('## Context Window')).toBeLessThan(stateBlock.indexOf('## Current Date'))
-    expect(stateBlock.trimEnd().endsWith('</session-state>')).toBe(true)
-  })
-
-  it('缺省负控：不传 contextUsage → 不出节（真调用，非扫描）', async () => {
-    const { buildSystemPrompt } = await import('../src/renderer/src/agent/system-prompt-builder')
-    const { stateBlock } = await buildSystemPrompt({ opts: {}, messages: [], plan: null })
-    expect(stateBlock).not.toContain('## Context Window')
-    expect(stateBlock).toContain('## Current Date')
-  })
-
-  it('哨兵模式（tokens: null）→ state block 带且仅带一次哨兵，替换后节序不变', async () => {
-    const { buildSystemPrompt, CONTEXT_GAUGE_SENTINEL, buildContextWindowSection } = await import('../src/renderer/src/agent/system-prompt-builder')
-    const { stateBlock } = await buildSystemPrompt({
-      opts: {},
-      messages: [],
-      plan: null,
-      contextUsage: { tokens: null, window: 100_000 },
-    })
-    // 恰好一次出现（用户内容 git/AGENTS.md 理论上可撞字符串——单次替换
-    // 换的是第一个出现，节位又在块尾，撞不上）。
-    expect(stateBlock.split(CONTEXT_GAUGE_SENTINEL).length - 1).toBe(1)
-    expect(stateBlock).not.toContain('## Context Window')
-    // prepareLoopRequest 的替换形状：单次 replace 换入完整节。
-    const swapped = stateBlock.replace(CONTEXT_GAUGE_SENTINEL, buildContextWindowSection({ tokens: 60_000, window: 100_000 }))
-    expect(swapped).toContain('## Context Window')
-    expect(swapped).toContain('~60% used (~60K / 100K tokens)')
-    // 节序契约在替换后保持：gauge 在钟之前、钟恒最后。
-    expect(swapped.indexOf('## Context Window')).toBeLessThan(swapped.indexOf('## Current Date'))
-    expect(swapped.trimEnd().endsWith('</session-state>')).toBe(true)
   })
 })

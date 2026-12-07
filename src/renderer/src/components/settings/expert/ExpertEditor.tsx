@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Button, Form, Modal } from 'antd'
+import { Button, Form, Modal, Tooltip } from 'antd'
 import { ArrowLeftOutlined, DeleteOutlined, PlusOutlined, UserOutlined, SaveOutlined, FormOutlined } from '@ant-design/icons'
 import type { ExpertProfile } from '../../../../../shared/types/expert'
 import type { ExpertFormDraft } from './expert-assist'
@@ -309,7 +309,9 @@ export default function ExpertEditor({
           >
             {t('expertCenter.backToList')}
           </Button>
-          <Button size="small" type="text" icon={<PlusOutlined />} title={t('expertCenter.newExpert')} onClick={() => handleSelect(null)} />
+          <Tooltip title={t('expertCenter.newExpert')}>
+            <Button size="small" type="text" icon={<PlusOutlined />} aria-label={t('expertCenter.newExpert')} onClick={() => handleSelect(null)} />
+          </Tooltip>
         </div>
         <div className="auto-hide-scroll" style={{ flex: 1, overflowY: 'auto' }}>
           {/* No 新建专家 row here: the header's + is the single "add" affordance,
@@ -446,18 +448,20 @@ function ListRow({
       </span>
       <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
       {onDelete && (
-        <Button
-          size="small"
-          type="text"
-          danger
-          icon={<DeleteOutlined />}
-          title={deleteTitle ?? t('common.delete')}
-          style={{ opacity: hover || active ? 1 : 0, pointerEvents: hover || active ? 'auto' : 'none', flexShrink: 0 }}
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete()
-          }}
-        />
+        <Tooltip title={deleteTitle ?? t('common.delete')}>
+          <Button
+            size="small"
+            type="text"
+            danger
+            icon={<DeleteOutlined />}
+            aria-label={deleteTitle ?? t('common.delete')}
+            style={{ opacity: hover || active ? 1 : 0, pointerEvents: hover || active ? 'auto' : 'none', flexShrink: 0 }}
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete()
+            }}
+          />
+        </Tooltip>
       )}
     </div>
   )

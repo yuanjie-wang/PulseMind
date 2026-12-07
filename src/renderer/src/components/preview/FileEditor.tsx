@@ -11,6 +11,7 @@
 // save, Tab indents via indentUnit ('  ', the old textarea's two spaces).
 
 import React, { Suspense } from 'react'
+import { Skeleton } from '../common/Skeleton'
 
 interface Props {
   value: string
@@ -35,9 +36,7 @@ const CodeMirrorEditor = React.lazy(() => import('./CodeMirrorEditor'))
 export function FileEditor({ value, onChange, onSave, path, readOnly, revealLine, viewDiffBase }: Props): React.ReactElement {
   return (
     <Suspense
-      fallback={
-        <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-faint)', fontSize: 12 }}>…</div>
-      }
+      fallback={<Skeleton lines={10} label="正在加载编辑器" style={{ padding: 24 }} />}
     >
       <CodeMirrorEditor
         value={value}

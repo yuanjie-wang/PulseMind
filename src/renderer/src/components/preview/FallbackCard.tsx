@@ -7,7 +7,7 @@
 
 import React, { useEffect, useState } from 'react'
 import { Button } from 'antd'
-import { ExternalLink } from 'lucide-react'
+import { ExportOutlined } from '@ant-design/icons'
 import { baseName, type FileKind } from '../../../../shared/preview/file-kind'
 import { formatFileSize } from '../../../../shared/file-size'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -42,7 +42,7 @@ export function FallbackCard({ path, kind, hint }: { path: string; kind: FileKin
         {info.mtime ? ` · ${new Date(info.mtime).toLocaleString()}` : ''}
       </div>
       <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', margin: '12px 0 16px' }}>{hint ?? t('previewPane.binaryHint')}</div>
-      <Button size="small" icon={<ExternalLink size={12} />} onClick={() => void window.electronAPI.openFolder(path).catch(() => {})}>
+      <Button size="small" icon={<ExportOutlined style={{ fontSize: 12 }} />} onClick={() => void window.electronAPI.openFolder(path).catch(() => {})}>
         {t('previewPane.openInOs')}
       </Button>
     </div>

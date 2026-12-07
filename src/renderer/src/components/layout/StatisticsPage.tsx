@@ -13,7 +13,7 @@
 // change, so a theme toggled with the page open just re-skins the same instance.
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Typography, Spin, Empty } from 'antd'
+import { Typography } from 'antd'
 import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
@@ -21,6 +21,8 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useThemeMode } from '../../theme/mode'
 import CenteredPage from './CenteredPage'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import type { TokenStats } from '../../types/conversation'
 
 const { Text, Title } = Typography
@@ -106,13 +108,20 @@ function StatisticsPage(): React.ReactElement {
   return (
     <CenteredPage>
       {loading ? (
-        <div style={{ textAlign: 'center', paddingTop: 80 }}>
-          <Spin size="large" />
-        </div>
+        // 按页面自己的形状占位：三个数字块 + 一张图——数据落地时不跳。
+        <Skeleton label={t('common.loading')} style={{ paddingTop: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 48 }}>
+            {[0, 1, 2].map((i) => (
+              <div key={i}>
+                <SkeletonBar width={72} height={12} />
+                <SkeletonBar width={96} height={26} style={{ marginTop: 6 }} />
+              </div>
+            ))}
+          </div>
+          <SkeletonBar height={260} style={{ marginTop: 40 }} />
+        </Skeleton>
       ) : !hasData ? (
-        <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 80 }}>
-          <Empty description={<Text type="secondary">{t('statisticsDrawer.noData')}</Text>} />
-        </div>
+        <EmptyState title={t('statisticsDrawer.noData')} style={{ paddingTop: 48 }} />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 40, paddingBottom: 24 }}>
           {/* 累计口径说明（PLAN-parallel-experts L14）：token_usage 不随会话删除，
@@ -175,7 +184,7 @@ function StatBlock({ label, value, dot }: { label: string; value: string; dot: s
         {dot && <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0 }} />}
         <span>{label}</span>
       </div>
-      <div style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.25, color: 'var(--pm-text)', fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+      <div style={{ fontSize: 24, fontWeight: 600, lineHeight: 1.25, color: 'var(--pm-text)', fontVariantNumeric: 'tabular-nums' }}>{value}</div>
     </div>
   )
 }

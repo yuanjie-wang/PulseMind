@@ -12,17 +12,40 @@
 // 构造好经 chatSlot 注入（WorkbenchPane 不反向依赖 ChatView，避免环）。
 
 import React, { useRef } from 'react'
-import { X } from 'lucide-react'
+import { Tooltip } from 'antd'
+import { CloseOutlined } from '@ant-design/icons'
 import { WORKBENCH_CARD_MARGIN, clampPaneWidth, PANE_DRAG_HANDLE_WIDTH, type BrowserPaneAction, type BrowserPaneUpdate } from '../../../../shared/browser/pane'
 import { IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, reconcileActiveTab, sideTabsFor, type WorkbenchTab } from '../../stores/workbenchStore'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
+import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
 import { PlanGraphView } from './PlanGraphView'
 import { WorkspacePane } from './WorkspacePane'
 import type { Plan } from '../../types/agent'
 
 const TAB_STRIP_HEIGHT = 32
+
+/** Tool-tab chips: hover wash + the eased fade, in a tiny injected sheet —
+ *  inline styles can't express :hover, and the inline background needs
+ *  !important to lose to the hover rule. fontWeight/boxShadow stay
+ *  untransitioned on purpose: they are the activation state, not a wash
+ *  (2026-12-05 hand-feel pass 2). */
+const WS_TAB_CSS = `
+.pm-ws-tab { transition: background 0.15s ease, color 0.15s ease, filter 0.09s ease, opacity 0.09s ease; }
+.pm-ws-tab:hover { background: var(--pm-tile-soft) !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pm-ws-tab { transition: none !important; }
+}
+`
+
+let wsTabCssInjected = false
+if (typeof document !== 'undefined' && !wsTabCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = WS_TAB_CSS
+  document.head.appendChild(el)
+  wsTabCssInjected = true
+}
 
 interface Props {
   conversationId: string | undefined
@@ -207,7 +230,16 @@ export function WorkbenchPane({
             return (
               <div
                 key={tab.id}
+                className={`pm-ws-tab ${PRESS_ROW_CLASS}`}
                 onClick={() => !active && setActiveTab(key, tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    if (!active) setActiveTab(key, tab.id)
+                  }
+                }}
+                tabIndex={0}
+                role="button"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -227,10 +259,10 @@ export function WorkbenchPane({
                 {tab.badge && (
                   <span
                     style={{
-                      fontSize: 10,
-                      lineHeight: '14px',
+                      fontSize: 11,
+                      lineHeight: '15px',
                       padding: '0 5px',
-                      borderRadius: 7,
+                      borderRadius: 999,
                       color: '#fff',
                       background: tab.id === 'plan' ? 'var(--pm-link)' : 'var(--pm-badge-muted)',
                     }}
@@ -242,23 +274,27 @@ export function WorkbenchPane({
             )
           })}
         </div>
-        <div
-          onClick={() => setOpen(key, false)}
-          title="收起工作台"
-          style={{
-            width: 22,
-            height: 22,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: 5,
-            color: 'var(--pm-text-quiet)',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <X size={13} />
-        </div>
+        <Tooltip title="收起工作台">
+          <button
+            type="button"
+            onClick={() => setOpen(key, false)}
+            aria-label="收起工作台"
+            className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+            style={{
+              width: 22,
+              height: 22,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 6,
+              color: 'var(--pm-text-quiet)',
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <CloseOutlined style={{ fontSize: 13 }} />
+          </button>
+        </Tooltip>
       </div>
 
       {/* Active tool view */}

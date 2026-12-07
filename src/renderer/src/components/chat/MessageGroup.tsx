@@ -23,14 +23,16 @@ import {
   ReloadOutlined,
   BellOutlined
 } from '@ant-design/icons'
-import { Dropdown } from 'antd'
+import { Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 import { isBackgroundNoticeText, backgroundNoticeBody } from '../../../../shared/background-notice'
-import { describeSentAtText, describeSentAtTitle } from '../../utils/relative-time'
-import { cacheHitRate, formatTokenCount } from '../../../../shared/ui/message-stats'
+import { describeSentAtText, describeSentAt, describeSentAtTitle, type SentAt } from '../../utils/relative-time'
+import { cacheHitRate, formatDurationHms, formatTokenCount } from '../../../../shared/ui/message-stats'
 import type { TurnMessageStats } from '../../../../shared/agent-session/message-stats'
 import type { AgentMessage, ToolUseBlock, ToolResultBlock, ThinkingBlock, ImageBlock } from '../../types/agent'
 import CommandCard, { AskUserBatchCard } from '../terminal/CommandCard'
@@ -49,6 +51,7 @@ import { createKnowledgeSaveAction } from './knowledge-save'
 import { stripMessageIdSuffix } from './message-segments'
 import { useMarkdownThemeClass } from '../../theme/mode'
 import { CollapseBody, POP_ANIM, SHAKE_ANIM } from './motion'
+import { hoverCardStyles } from '../common/hover-card'
 
 // --- Bubble styles ---
 
@@ -80,6 +83,15 @@ const assistantBubbleStyle: React.CSSProperties = {
  *  row's recipe one size down, so a bubble does not carry a second full-height
  *  action row. Reveal and opacity live in the global `.pm-user-tools` rules
  *  (src/renderer/index.html), not here. */
+// 回合统计 count-up（手感批次 B）：数字从 0 短滚到终值。hook 放独立小组件
+// 而非 MessageGroup 体内——组件体在统计渲染之前有早退 return，hooks 规则
+// 不允许条件调用（lint rules-of-hooks 抓过）；小组件的生命周期自成一体。
+// since = 回合完成时刻：历史水合（>15s）直显不动画（useAnimatedNumber 契约）。
+function TweenedTokenStat({ value, since }: { value: number; since?: string }): React.ReactElement {
+  const shown = useAnimatedNumber(value, { since })
+  return <>{formatTokenCount(Math.round(shown))}</>
+}
+
 const userToolBtnStyle: React.CSSProperties = {
   background: 'transparent',
   border: 'none',
@@ -197,6 +209,7 @@ function CollapsibleToolBlock({
       {/* Collapsible header bar */}
       <div
         data-tool-head={block.id}
+        className={PRESS_ROW_CLASS}
         onClick={() => setCollapsed(!collapsed)}
         style={{
           display: 'flex',
@@ -268,6 +281,7 @@ function CollapsibleToolBlock({
         {/* File preview button */}
         {previewableFile && (
           <span
+            className={PRESS_CLASS}
             onClick={(e) => {
               e.stopPropagation()
               openInPreviewPane(previewableFile)
@@ -281,6 +295,7 @@ function CollapsibleToolBlock({
             one session view. Never a second transcript renderer here. */}
         {canOpenSession && (
           <span
+            className={PRESS_CLASS}
             data-open-subagent={subConvId}
             onClick={(e) => {
               e.stopPropagation()
@@ -440,7 +455,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   // a streaming message can gain displayable content mid-flight, and a hook
   // below that gate would change the hook count between renders.
   const [extractingRoutine, setExtractingRoutine] = useState(false)
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   // The markdown theme family is a class, not a variable (theme/mode.ts).
   const mdClass = useMarkdownThemeClass()
 
@@ -832,31 +847,35 @@ export const MessageGroup = React.memo(function MessageGroup({
               {sentAt}
             </time>
           )}
-          <button
-            style={userToolBtnStyle}
-            onClick={handleCopy}
-            title={t('chatView.copy')}
-            aria-label={t('chatView.copy')}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-          >
-            {copied ? <CheckOutlined /> : <CopyOutlined />}
-          </button>
-          {onResendUserMessage && (
+          <Tooltip title={t('chatView.copy')}>
             <button
-              data-testid="user-msg-resend"
+              className={PRESS_CLASS}
               style={userToolBtnStyle}
-              // Images the message already carried ride the resend (2026-11-29):
-              // the stored text keeps the [file:] markers, so a text-only resend
-              // would send a message that points at pictures it no longer ships.
-              onClick={() => onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)}
-              title={t('chatView.resend')}
-              aria-label={t('chatView.resend')}
+              onClick={handleCopy}
+              aria-label={t('chatView.copy')}
               onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
             >
-              <ReloadOutlined />
+              {copied ? <CheckOutlined /> : <CopyOutlined />}
             </button>
+          </Tooltip>
+          {onResendUserMessage && (
+            <Tooltip title={t('chatView.resend')}>
+              <button
+                className={PRESS_CLASS}
+                data-testid="user-msg-resend"
+                style={userToolBtnStyle}
+                // Images the message already carried ride the resend (2026-11-29):
+                // the stored text keeps the [file:] markers, so a text-only resend
+                // would send a message that points at pictures it no longer ships.
+                onClick={() => onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)}
+                aria-label={t('chatView.resend')}
+                onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+              >
+                <ReloadOutlined />
+              </button>
+            </Tooltip>
           )}
         </div>
       )}
@@ -893,29 +912,34 @@ export const MessageGroup = React.memo(function MessageGroup({
             paddingLeft: 0,
           }}
         >
-          <button
-            style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
-            onClick={handleCopy}
-            title={t('chatView.copy')}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-          >
-            {copied ? <CheckOutlined style={{ animation: POP_ANIM }} /> : <CopyOutlined />}
-          </button>
-          <button
-            className={actions === 'full' ? 'pm-msg-btn-collapse' : undefined}
-            style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
-            onClick={handleDownload}
-            title={t('chatView.download')}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-          >
-            <DownloadOutlined />
-          </button>
+          <Tooltip title={t('chatView.copy')}>
+            <button
+              className={PRESS_CLASS}
+              style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
+              onClick={handleCopy}
+              aria-label={t('chatView.copy')}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+            >
+              {copied ? <CheckOutlined style={{ animation: POP_ANIM }} /> : <CopyOutlined />}
+            </button>
+          </Tooltip>
+          <Tooltip title={t('chatView.download')}>
+            <button
+              className={actions === 'full' ? `pm-msg-btn-collapse ${PRESS_CLASS}` : PRESS_CLASS}
+              style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
+              onClick={handleDownload}
+              aria-label={t('chatView.download')}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <DownloadOutlined />
+            </button>
+          </Tooltip>
           {actions === 'full' && (
             <>
               <button
-                className="pm-msg-btn-collapse"
+                className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
                 style={{ ...btnBase, color: liked ? 'var(--pm-text-soft)' : 'var(--pm-text-faint)' }}
                 onClick={() => {
                   const next = !liked
@@ -930,7 +954,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 {liked ? <LikeFilled style={likedPop ? { animation: POP_ANIM } : undefined} /> : <LikeOutlined />}
               </button>
               <button
-                className="pm-msg-btn-fav"
+                className={`pm-msg-btn-fav ${PRESS_CLASS}`}
                 data-testid="knowledge-save"
                 aria-label={favorited ? t('chatView.favorited') : t('chatView.favorite')}
                 style={{ ...btnBase, color: favorited ? 'var(--pm-text-soft)' : 'var(--pm-text-faint)', cursor: savingFavorite ? 'wait' : 'pointer', opacity: savingFavorite ? 0.6 : 1 }}
@@ -956,7 +980,7 @@ export const MessageGroup = React.memo(function MessageGroup({
               </button>
               {onExtractRoutine && (
                 <button
-                  className="pm-msg-btn-collapse"
+                  className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
                   data-testid="routine-extract"
                   aria-label={extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine')}
                   style={{ ...btnBase, color: 'var(--pm-text-faint)', cursor: extractingRoutine ? 'wait' : 'pointer', opacity: extractingRoutine ? 0.6 : 1 }}
@@ -980,7 +1004,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 getPopupContainer={(trigger) => trigger.parentElement ?? document.body}
               >
                 <button
-                  className="pm-msg-overflow"
+                  className={`pm-msg-overflow ${PRESS_CLASS}`}
                   data-testid="msg-actions-more"
                   aria-label={t('chatView.moreActions')}
                   style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
@@ -1011,62 +1035,112 @@ export const MessageGroup = React.memo(function MessageGroup({
             // completedAt 只在 TurnMessageStats 上（AgentMessage 无此字段），
             // union 上的取值必须走可选链回落 msg.createdAt——tsc 的约束，钉在
             // tests/turn-message-stats.test.ts。
-            const doneAt = describeSentAtText(turnStats?.completedAt ?? msg.createdAt, t)
-            const doneAtTitle = doneAt ? describeSentAtTitle(turnStats?.completedAt ?? msg.createdAt, t) : null
+            const completedStamp = turnStats?.completedAt ?? msg.createdAt
+            const doneAt = describeSentAtText(completedStamp, t)
             if (!doneAt && stats.inputTokens == null && stats.outputTokens == null && stats.promptCacheHitTokens == null) return null
             // 与下方实际渲染面一致：cache-hit 段以 inputTokens 存在为前提，
             // 所以「有 token 可显」= input 或 output 任一存在。
             const hasTokens = stats.inputTokens != null || stats.outputTokens != null
-            return (
-              <span
+            // 「本轮信息」说明面板（2026-12-04 user）：上行、下行、缓存命中率
+            // 与完成时间任一处悬停都浮出同一块——token 是回合 Σ（与行内同源），
+            // 命中率沿用 token 加权口径（不是每请求比例的算术平均），开始时间
+            // 是回合开头那条普通用户消息的 createdAt，结束时间是回合最后一条
+            // assistant 的 createdAt，经历时长 = 两者之差。面板只解释既有事实，
+            // 不读时钟（render 纯度），缺字段显示破折号而不是编一个值。
+            const missing = '—'
+            const started = describeSentAt(turnStats?.startedAt)
+            const ended = describeSentAt(completedStamp)
+            const startMs = turnStats?.startedAt ? Date.parse(turnStats.startedAt) : NaN
+            const endMs = completedStamp ? Date.parse(completedStamp) : NaN
+            const elapsedMs =
+              Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null
+            const stamped = (s: SentAt | null): string =>
+              s ? t('chatView.sentAtDateWithYear', { year: s.year, month: s.month, day: s.day, time: s.clockSeconds }) : missing
+            const cacheRate =
+              stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0
+                ? cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)
+                : missing
+            const panelLabel: React.CSSProperties = { opacity: 0.72 }
+            const panelValue: React.CSSProperties = { textAlign: 'right', fontVariantNumeric: 'tabular-nums' }
+            const turnPanel = (
+              <div
+                data-pm-turn-stats-panel
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  // Wraps internally as a second safety net: a column narrower
-                  // than the stats' own min-content (a hand-shrunk main window)
-                  // breaks the segments across lines instead of clipping them.
-                  flexWrap: 'wrap',
-                  gap: 12,
-                  rowGap: 4,
-                  marginLeft: 6,
-                  color: 'var(--pm-text-faint)',
+                  display: 'grid',
+                  gridTemplateColumns: 'auto auto',
+                  columnGap: 20,
+                  rowGap: 3,
                   fontSize: 12,
-                  lineHeight: 1,
-                  // Tooltip-only row: `help` instead of the text I-beam `auto`
-                  // renders over selectable-looking spans.
-                  cursor: 'help',
-                  // Timestamps and token counts align their digit columns across
-                  // neighboring messages instead of jittering with each render.
-                  fontVariantNumeric: 'tabular-nums'
+                  lineHeight: 1.6,
+                  minWidth: 210
                 }}
               >
-                {hasTokens && (
-                  <span className="pm-msg-stats-tokens" style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
-                    <span style={{ color: 'var(--pm-separator)' }}>|</span>
-                    {stats.inputTokens != null && (
-                      <span title={t('chatView.inputTokens')}><ArrowUpOutlined style={{fontSize:10,marginRight:2}} />{formatTokenCount(stats.inputTokens)}</span>
-                    )}
-                    {stats.outputTokens != null && (
-                      <span title={t('chatView.outputTokens')}><ArrowDownOutlined style={{fontSize:10,marginRight:2}} />{formatTokenCount(stats.outputTokens)}</span>
-                    )}
-                    {stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0 && (
-                      <span title={t('chatView.promptCacheHit')}><AimOutlined style={{fontSize:10,marginRight:2}} />{cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)}</span>
-                    )}
-                  </span>
-                )}
-                {doneAt && (
-                  <>
-                    <span style={{ color: 'var(--pm-separator)' }}>|</span>
-                    <time
-                      dateTime={turnStats?.completedAt ?? msg.createdAt}
-                      title={doneAtTitle ?? undefined}
-                      style={{ fontSize: 11, whiteSpace: 'nowrap', userSelect: 'none' }}
-                    >
-                      {doneAt}
-                    </time>
-                  </>
-                )}
-              </span>
+                <div style={{ gridColumn: '1 / -1', fontWeight: 600, marginBottom: 2 }}>{t('chatView.turnStatsTitle')}</div>
+                <span style={panelLabel}>{t('chatView.inputTokens')}</span>
+                <span style={panelValue}>{stats.inputTokens != null ? formatTokenCount(stats.inputTokens) : missing}</span>
+                <span style={panelLabel}>{t('chatView.outputTokens')}</span>
+                <span style={panelValue}>{stats.outputTokens != null ? formatTokenCount(stats.outputTokens) : missing}</span>
+                <span style={panelLabel}>{t('chatView.turnStatsCacheHit')}</span>
+                <span style={panelValue}>{cacheRate}</span>
+                <span style={panelLabel}>{t('chatView.turnStatsStartedAt')}</span>
+                <span style={panelValue}>{stamped(started)}</span>
+                <span style={panelLabel}>{t('chatView.turnStatsEndedAt')}</span>
+                <span style={panelValue}>{stamped(ended)}</span>
+                <span style={panelLabel}>{t('chatView.turnStatsDuration')}</span>
+                <span style={panelValue}>{elapsedMs != null ? formatDurationHms(elapsedMs, locale) : missing}</span>
+              </div>
+            )
+            return (
+              <Tooltip title={turnPanel} placement="top" mouseEnterDelay={0.12} styles={hoverCardStyles(380)}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    // Wraps internally as a second safety net: a column narrower
+                    // than the stats' own min-content (a hand-shrunk main window)
+                    // breaks the segments across lines instead of clipping them.
+                    flexWrap: 'wrap',
+                    gap: 12,
+                    rowGap: 4,
+                    marginLeft: 6,
+                    color: 'var(--pm-text-faint)',
+                    fontSize: 12,
+                    lineHeight: 1,
+                    // Tooltip-only row: `help` instead of the text I-beam `auto`
+                    // renders over selectable-looking spans.
+                    cursor: 'help',
+                    // Timestamps and token counts align their digit columns across
+                    // neighboring messages instead of jittering with each render.
+                    fontVariantNumeric: 'tabular-nums'
+                  }}
+                >
+                  {hasTokens && (
+                    <span className="pm-msg-stats-tokens" style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+                      <span style={{ color: 'var(--pm-separator)' }}>|</span>
+                      {stats.inputTokens != null && (
+                        <span><ArrowUpOutlined style={{fontSize:11,marginRight:2}} /><TweenedTokenStat value={stats.inputTokens} since={completedStamp} /></span>
+                      )}
+                      {stats.outputTokens != null && (
+                        <span><ArrowDownOutlined style={{fontSize:11,marginRight:2}} /><TweenedTokenStat value={stats.outputTokens} since={completedStamp} /></span>
+                      )}
+                      {stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0 && (
+                        <span><AimOutlined style={{fontSize:11,marginRight:2}} />{cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)}</span>
+                      )}
+                    </span>
+                  )}
+                  {doneAt && (
+                    <>
+                      <span style={{ color: 'var(--pm-separator)' }}>|</span>
+                      <time
+                        dateTime={completedStamp}
+                        style={{ fontSize: 11, whiteSpace: 'nowrap', userSelect: 'none' }}
+                      >
+                        {doneAt}
+                      </time>
+                    </>
+                  )}
+                </span>
+              </Tooltip>
             )
           })()}
         </div>

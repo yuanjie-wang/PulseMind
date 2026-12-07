@@ -16,6 +16,14 @@ export interface LlmRequestParams {
    *  turn caching off without losing the rest of the adapter. Providers whose
    *  caching is automatic (OpenAI/DeepSeek prefix cache) ignore it. */
   promptCache?: boolean
+  /** Anthropic path only: the LAST message is request-scoped — the session-
+   *  state tail, never persisted, never repeated at that position. The sliding
+   *  tail breakpoint then sits on the last PERSISTED message instead (a marker
+   *  on the transient block writes a cache entry no follow-up request can hit,
+   *  and the conversation chain dies at the system/tools level every turn).
+   *  Set by the engine when it appends the state block; ignored by OpenAI
+   *  adapters. */
+  transientTailMessage?: boolean
 }
 
 export interface LlmRequest {

@@ -22,6 +22,7 @@ import { Tooltip } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined, CaretDownFilled } from '@ant-design/icons'
 import { measureStepTarget, type UserPromptAnchor } from './message-navigator'
 import { ENTER_ANIM } from './motion'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { COMPOSER_MAX_WIDTH } from './Composer'
 import { useTranslation } from '../../i18n/useTranslation'
 
@@ -34,6 +35,29 @@ const ICON_BTN: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
+}
+
+/** Hover wash + the transition that keeps the press classes eased, in a tiny
+ *  injected sheet — inline styles can't express :hover (the BrowserPaneChrome
+ *  precedent). The transition carries transform/filter: it lands later in the
+ *  head than press.ts's own at the same specificity, so carrying the same
+ *  items keeps the squash eased instead of overriding it to instant.
+ *  :not(:disabled) keeps the greyed-out steppers grey on hover; reduced motion
+ *  collapses to instant. */
+const NAV_BUTTON_CSS = `
+.pm-nav-btn { transition: background 0.12s ease, color 0.12s ease, transform 0.09s ease, filter 0.09s ease; }
+.pm-nav-btn:not(:disabled):hover { background: var(--pm-hover); color: var(--pm-ink); }
+@media (prefers-reduced-motion: reduce) {
+  .pm-nav-btn { transition: none !important; }
+}
+`
+
+let navButtonCssInjected = false
+if (typeof document !== 'undefined' && !navButtonCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = NAV_BUTTON_CSS
+  document.head.appendChild(el)
+  navButtonCssInjected = true
 }
 
 export interface MessageNavControlsProps {
@@ -111,6 +135,9 @@ export const MessageNavControls = React.memo(function MessageNavControls({
       <Tooltip title={t('chatView.navigator.toBottom')}>
         <button
           type="button"
+          // Row-style press: the squash's scale() would lose to the inline
+          // translateX(-50%) centering anyway; the darken reads just as well.
+          className={`pm-nav-btn ${PRESS_ROW_CLASS}`}
           aria-label={t('chatView.navigator.toBottom')}
           onClick={onJumpToBottom}
           style={{
@@ -156,6 +183,7 @@ export const MessageNavControls = React.memo(function MessageNavControls({
           <Tooltip title={t('chatView.navigator.prev')}>
             <button
               type="button"
+              className={`pm-nav-btn ${PRESS_CLASS}`}
               aria-label={t('chatView.navigator.prev')}
               disabled={!canStep.up}
               onClick={() => {
@@ -171,6 +199,7 @@ export const MessageNavControls = React.memo(function MessageNavControls({
           <Tooltip title={t('chatView.navigator.next')}>
             <button
               type="button"
+              className={`pm-nav-btn ${PRESS_CLASS}`}
               aria-label={t('chatView.navigator.next')}
               disabled={!canStep.down}
               onClick={() => {

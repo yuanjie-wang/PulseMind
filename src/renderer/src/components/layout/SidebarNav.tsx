@@ -71,7 +71,7 @@ function SidebarNav({ canCreateNew, onCreateNew, onCreateNewWithMode }: SidebarN
             {item.submenu?.length ? (
               <span className="nav-split">
                 {t(item.labelKey)}
-                <RightOutlined style={{ fontSize: 10, color: 'var(--pm-text-tertiary)' }} />
+                <RightOutlined style={{ fontSize: 11, color: 'var(--pm-text-tertiary)' }} />
               </span>
             ) : (
               t(item.labelKey)

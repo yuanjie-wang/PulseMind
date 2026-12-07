@@ -14,6 +14,7 @@ import { Sender } from '@ant-design/x'
 import { Button } from 'antd'
 import { ArrowUpOutlined, LoadingOutlined } from '@ant-design/icons'
 import { hsvToCss } from '../../../../shared/hash-color'
+import { PRESS_CLASS } from '../common/press'
 import { MAX_USER_INPUT_CHARS } from '../../agent/engine/engine-constants'
 
 /** The Sender's imperative handle. Derived from the component itself because the
@@ -371,7 +372,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   size="small"
                   type="primary"
                   shape="circle"
-                  className={accent ? 'pm-accent-send' : 'pm-send'}
+                  className={`${accent ? 'pm-accent-send' : 'pm-send'} ${PRESS_CLASS}`}
                   icon={isRequesting ? <LoadingOutlined /> : <ArrowUpOutlined className="pm-send-arrow" />}
                   disabled={sendDisabled}
                   style={
@@ -427,10 +428,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     (pm-collapse-compact, hung by InputArea) and the model
                     picker swaps to a robot glyph (pm-collapse-only) — 28px
                     icons whose colour/tooltip still name the choice.
-           (Former stage ≤ 700 hid the compaction chip; the chip retired on
-           2026-11-21 — 压缩信息只在 ContextRing 浮窗里 — and the stage went
-           with it. The worst row it rescued, pending chip ≈ 692px, no longer
-           exists: 493px fits everywhere above 500.)
+           (Former stage ≤ 700 hid the compaction chip; the chip and the
+           context ring both retired, so the stage went with them. The worst
+           row it rescued, pending chip ≈ 692px, no longer exists: 493px fits
+           everywhere above 500.)
            The breakpoint is the column's width (container pm-composer above),
            which equals the card's width everywhere below its 952 cap; the
            model name span (minWidth 0 + ellipsis) is the row's last absorber,

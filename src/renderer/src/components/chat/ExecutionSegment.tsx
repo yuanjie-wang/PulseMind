@@ -7,6 +7,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { toolBlockSummary, toolDisplayName, type ToolTranslator } from './tool-summary'
 import { summarizeEditChanges, type EditChangesSummary } from '../../../../shared/tool-display/edit-diff'
 import { CollapseBody } from './motion'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 // Injected once into <head> to avoid creating a new <style> element on every render
 // 纯透明度过渡：段头文字切换只淡入，不做位移（user 2026-12-01：除了透明度
@@ -27,15 +28,17 @@ ensureSegmentKeyframes()
 // The header badge's per-block memo: buildEditDiffModel runs an LCS (bounded by
 // the generator's guards, but not free) and this memo re-runs on every commit of
 // the segment's messages while the block object itself persists across them —
-// the same discipline as CommandCard's string-keyed useMemo (P0-4).
-const editChangesCache = new WeakMap<ToolUseBlock, EditChangesSummary | null>()
+// the same discipline as CommandCard's string-keyed useMemo (P0-4). The failure
+// flag joins the cache key because the same block object turns from "no result
+// yet" to "error result" without being replaced.
+const editChangesCache = new WeakMap<ToolUseBlock, { failed: boolean; summary: EditChangesSummary | null }>()
 
-function editChangesOf(block: ToolUseBlock): EditChangesSummary | null {
+function editChangesOf(block: ToolUseBlock, failed: boolean): EditChangesSummary | null {
   const hit = editChangesCache.get(block)
-  if (hit !== undefined) return hit
-  const result = summarizeEditChanges([block])
-  editChangesCache.set(block, result)
-  return result
+  if (hit && hit.failed === failed) return hit.summary
+  const summary = summarizeEditChanges([{ name: block.name, status: block.status, input: block.input, isError: failed }])
+  editChangesCache.set(block, { failed, summary })
+  return summary
 }
 
 // --- Props ---
@@ -147,6 +150,20 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
     // surfaced in the collapsed header so the user sees it move without expanding.
     let liveOutput: string | null = null
 
+    // A settled call is not necessarily a SUCCESSFUL one: a write/edit refused
+    // by the sandbox (or the read-before-write gate) still settles
+    // 'completed', with an error tool_result. The narrative follows the RESULT,
+    // not the status — the same pairing rule collectDeliverables lives by —
+    // otherwise a refused write reads as 「修改 1 个文件」 and the badge prints
+    // a diff the file never received. `exec` stays exempt: a non-zero exit is
+    // still a command that ran (is_error is overloaded there).
+    const failedToolIds = new Set<string>()
+    for (const msg of props.messages) {
+      for (const block of msg.contentBlocks) {
+        if (block.type === 'tool_result' && block.is_error) failedToolIds.add(block.tool_use_id)
+      }
+    }
+
     for (const msg of props.messages) {
       if (msg.role !== 'user') {
         texts.push(...contentBlocksToTexts(msg.contentBlocks, t))
@@ -177,17 +194,20 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
           // not yet "跑了一条命令". M5 (review 2026-09-18): a REJECTED call
           // touched nothing — counting it as "修改 1 个文件" lied about what
           // the agent did to the user's files, so rejections are narrated in
-          // their own part instead.
+          // their own part instead. An ERROR result is the same lie one step
+          // later (status still settles 'completed'): sandbox-refused writes
+          // and failed reads count nothing.
           if (block.status === 'rejected') rejections++
           else if (block.status === 'completed') {
-            if (block.name === 'read') reads++
-            else if (block.name === 'write' || block.name === 'edit') writes++
+            const failed = failedToolIds.has(block.id)
+            if (block.name === 'read') { if (!failed) reads++ }
+            else if (block.name === 'write' || block.name === 'edit') { if (!failed) writes++ }
             else if (block.name === 'exec') execs++
-            // Badge input: completed edits only (rejected calls touched
-            // nothing — the rule the counts above already live by); write has
-            // no old side to diff against and rides the file count alone.
+            // Badge input: completed AND applied edits only (rejected calls
+            // touched nothing — the rule the counts above already live by);
+            // write has no old side to diff against and rides the file count alone.
             if (block.name === 'edit') {
-              const changes = editChangesOf(block)
+              const changes = editChangesOf(block, failed)
               if (changes) {
                 diffAdded += changes.added
                 diffRemoved += changes.removed
@@ -291,6 +311,7 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
       {/* Collapsed header */}
       <div
         data-segment-head=""
+        className={PRESS_ROW_CLASS}
         onClick={() => setExpanded(!expanded)}
         style={{
           display: 'flex',

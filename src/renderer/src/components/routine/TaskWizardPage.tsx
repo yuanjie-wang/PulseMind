@@ -43,6 +43,7 @@ import {
   workflowFormSnapshot,
 } from './workflow-assist'
 import { applyAssistantPatch, draftToRoutineInput, EMPTY_DRAFT, routineToDraft, validateDraft, draftScheduleFromCron } from './routine-form-model'
+import { PRESS_ROW_CLASS } from '../common/press'
 import type { RoutineDraftState } from './routine-form-model'
 import { draftFromTemplate, routineTemplateById } from './routine-templates'
 import { autoWorkflowLayout } from '../../../../shared/workflow/layout'
@@ -1056,7 +1057,18 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
           {conversations.map((conv) => (
             <div
               key={conv.id}
+              className={PRESS_ROW_CLASS}
+              tabIndex={0}
+              role="button"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setExtractTarget(conv.id)
+                }
+              }}
               onClick={() => setExtractTarget(conv.id)}
+              onMouseEnter={(e) => { if (extractTarget !== conv.id) e.currentTarget.style.background = 'var(--pm-fill)' }}
+              onMouseLeave={(e) => { if (extractTarget !== conv.id) e.currentTarget.style.background = 'transparent' }}
               style={{
                 padding: '8px 12px',
                 borderRadius: 8,
@@ -1064,6 +1076,9 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                 fontSize: 13,
                 border: extractTarget === conv.id ? '1px solid var(--pm-text-strong)' : '1px solid var(--pm-border-hairline)',
                 background: extractTarget === conv.id ? 'rgba(0,0,0,0.04)' : 'transparent',
+                // RoutineForm's eased selection fade; filter/opacity carried for
+                // pm-press-row's darken (press.ts interplay).
+                transition: 'background 0.15s ease, border-color 0.15s ease, filter 0.09s ease, opacity 0.09s ease',
               }}
             >
               {conv.title}

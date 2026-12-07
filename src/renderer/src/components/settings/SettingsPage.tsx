@@ -30,6 +30,7 @@ import MemorySettings from './MemorySettings'
 import VoiceSettings from './VoiceSettings'
 import AboutPage from './AboutPage'
 import { runSettingsLeaveGuard } from './settings-leave-guard'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 type SettingsTab = NonNullable<AppView['settingsTab']>
 
@@ -119,6 +120,18 @@ function SettingsPage({ memoryManager, onReloadConversations }: SettingsPageProp
               <div
                 key={item.key}
                 data-settings-menu={item.key}
+                // Keyboard-reachable + press feedback (2026-12-05 hand-feel pass 2):
+                // the mouse side keeps its JS hover guards, the class adds the
+                // darken press and the :focus-visible ring for Tab walkers.
+                className={PRESS_ROW_CLASS}
+                tabIndex={0}
+                role="button"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    selectTab(item.key)
+                  }
+                }}
                 onClick={() => selectTab(item.key)}
                 style={{
                   display: 'flex',
@@ -129,7 +142,9 @@ function SettingsPage({ memoryManager, onReloadConversations }: SettingsPageProp
                   cursor: 'pointer',
                   fontSize: 13,
                   color: 'var(--pm-text-strong)',
-                  transition: 'background 0.15s',
+                  // filter/opacity carried so pm-press-row's darken stays eased —
+                  // an inline transition overrides the class's own (press.ts).
+                  transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
                   background: tab === item.key ? 'var(--pm-border-hairline)' : 'transparent',
                 }}
                 onMouseEnter={(e) => {

@@ -125,7 +125,7 @@ describe('wiring: the IPC whitelist carries the run context', () => {
     expect(HANDLER).toContain('assertRunContext(patch)')
     // The approval whitelist is closed — a garbage mode would silently change
     // what the unattended gates allow.
-    expect(HANDLER).toContain("'auto', 'outside-ask', 'always-ask'")
+    expect(HANDLER).toContain("'auto', 'always-ask', 'no-sandbox'")
     expect(HANDLER).toContain('checkWorkspacePathFormat')
   })
 })
@@ -136,7 +136,7 @@ describe('wiring: the runner applies the run context', () => {
   it('resolves the run context through the shared task kernel (P1: same resolver as the workflow engine)', () => {
     // user 2026-11-08 (任务抽象一层): the workspace fallback / column seeding
     // moved into src/main/task/run-context.ts — the routine keeps the
-    // 'outside-ask' default literal and the batch workspace override.
+    // 'auto' unattended default literal and the batch workspace override.
     expect(RUNNER).toContain("from '../task/run-context'")
     expect(RUNNER).toContain('resolveTaskRunContext(')
     expect(RUNNER).toMatch(/resolveTaskRunContext\(\n\s+convId,/)
@@ -343,7 +343,7 @@ describe('the runner seeds the run context (driven for real)', () => {
     await vi.waitFor(() => expect(askMock).toHaveBeenCalled())
     // The literal, not the shared constant: a UI default move must not
     // retroactively change what an unattended conversation continues at.
-    expect(seedApprovalMock).toHaveBeenCalledWith('routine_x', 'outside-ask')
+    expect(seedApprovalMock).toHaveBeenCalledWith('routine_x', 'auto')
   })
 
   it('a routine with no pinned model leaves profile_id alone — the active profile at run time is not this conversation\'s choice', async () => {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { Button, Typography, Space, Spin } from 'antd'
-import { PlayCircleOutlined, CloseCircleOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined, SendOutlined, CloseOutlined, CheckOutlined, CommentOutlined, SettingOutlined, HourglassOutlined, EditOutlined, ExportOutlined } from '@ant-design/icons'
+import { DownOutlined, RightOutlined, PlayCircleOutlined, CloseCircleOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined, SendOutlined, CloseOutlined, CheckOutlined, CommentOutlined, SettingOutlined, HourglassOutlined, EditOutlined, ExportOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { ToolUseBlock } from '../../types/agent'
 import { toolDisplayName, toolObjectSummary } from '../chat/tool-summary'
@@ -613,7 +613,7 @@ function ScriptCard({ code }: { code: string }): React.ReactElement {
           style={{ color: '#8a8a8a', fontSize: 11, padding: '0 4px' }}
           aria-label={open ? '折叠脚本源码' : '展开脚本源码'}
         >
-          {open ? '▾' : '▸'} 脚本源码（{lines.length} 行）
+          {open ? <DownOutlined /> : <RightOutlined />} 脚本源码（{lines.length} 行）
         </Button>
         {!open && firstLine && (
           <span style={{ color: '#6a6a6a', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>

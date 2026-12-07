@@ -188,7 +188,7 @@ describe('execMemoryTool：撞名回落按 holder 类型分流（手动路径不
 
 describe('memory_save 手册：导向同提取协议，supersede 承诺诚实化', () => {
   const manual = read('src/renderer/src/tools/tool-instructions.ts')
-  const section = manual.slice(manual.indexOf('memory_save: `## memory_save'), manual.indexOf('context_compact:'))
+  const section = manual.slice(manual.indexOf('memory_save: `## memory_save'), manual.indexOf('pick_skill:'))
 
   it('类型定义与 USER-LENS 导向在场（同 SessionReviewAgent A 节口径）', () => {
     expect(section).toContain('### Page types (same bar as automatic extraction)')

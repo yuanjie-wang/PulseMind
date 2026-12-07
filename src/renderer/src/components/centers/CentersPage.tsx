@@ -170,7 +170,7 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
                     />
                   )}
                 </div>
-                <span style={{ fontSize: 10, color: '#999', whiteSpace: 'nowrap' }}>{`${displayImport.current}/${displayImport.total}`}</span>
+                <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap' }}>{`${displayImport.current}/${displayImport.total}`}</span>
               </div>
             ) : knowledgeState?.stats ? (
               <Tooltip title={<span style={{ fontSize: 11 }}>当前库的源文件总数 / 已编译文件数 / Wiki页面数</span>}>

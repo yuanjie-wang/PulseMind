@@ -194,7 +194,7 @@ export function SelectionToolbar({ containerRef, onAsk }: SelectionToolbarProps)
         .pm-selection-toolbar-btn {
           padding: 5px 9px;
           border: 0;
-          border-radius: 5px;
+          border-radius: 6px;
           background: transparent;
           color: var(--pm-text-strong, #1f1f1f);
           font: inherit;

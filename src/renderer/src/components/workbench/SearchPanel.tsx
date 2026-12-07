@@ -57,7 +57,7 @@ const SEARCH_CSS = `
 .pm-search-hit:hover { background: var(--pm-hover); }
 .pm-search-hit-head { display: flex; align-items: baseline; gap: 2px; min-width: 0; }
 .pm-search-hit-path { font-size: 11px; font-weight: 500; color: var(--pm-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pm-search-hit-line { font-family: Menlo, Consolas, monospace; font-size: 10px; color: var(--pm-text-faint); flex: none; }
+.pm-search-hit-line { font-family: Menlo, Consolas, monospace; font-size: 11px; color: var(--pm-text-faint); flex: none; }
 .pm-search-hit-text { display: block; font-size: 11px; line-height: 1.5; color: var(--pm-text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
 .pm-search-hit-mark { background: var(--pm-warn-bg); color: var(--pm-text); border-radius: 2px; padding: 0 1px; }

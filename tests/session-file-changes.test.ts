@@ -8,8 +8,9 @@
  * `file_changes` 事件 / snapshot / engineCall getFileChanges → mirror fold +
  * sessionFileChangesStore → WorkspaceTree 的 fileChangeMarks 画行。
  *
- * 这里钉：台账语义、paint map 的目录上卷规则、树的「最近已加载祖先」选择、
- * mirror fold、真 executor 的五处记账点、以及各连接处的 wiring。
+ * 这里钉：台账语义（计数 + diff 段）、paint map 的目录上卷规则、
+ * 树的「最近已加载祖先」选择、mirror fold、真 executor 的五处记账点、
+ * 以及各连接处的 wiring。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -97,6 +98,37 @@ describe('SessionFileLedger', () => {
     // A new conversation starts clean: the same path can be countable again.
     ledger.note('/ws/a.docx', 'modified', { added: 4, removed: 4 })
     expect(ledger.list()).toEqual([{ path: '/ws/a.docx', kind: 'modified', added: 4, removed: 4 }])
+  })
+
+  it('diffFor joins the segments a counted write left, in touch order; uncountable shapes record none', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.ts', 'created', { added: 2, removed: 0 }, '@@ -0,0 +1,2 @@\n+one\n+two')
+    ledger.note('/ws/a.ts', 'modified', { added: 1, removed: 1 }, '@@ -1,1 +1,1 @@\n-one\n+ONE')
+    const both = '@@ -0,0 +1,2 @@\n+one\n+two\n@@ -1,1 +1,1 @@\n-one\n+ONE'
+    expect(ledger.diffFor('/ws/a.ts')).toBe(both)
+    // A no-delta touch on a counted file drops the counts but keeps the old
+    // segments — true statements; the unknown counts just hide the row's button.
+    ledger.note('/ws/a.ts', 'modified')
+    expect(ledger.diffFor('/ws/a.ts')).toBe(both)
+    // Sticky uncountable: the rejected note records nothing new.
+    expect(ledger.note('/ws/a.ts', 'modified', { added: 5, removed: 0 }, '@@ -1,1 +1,1 @@\n-x\n+y')).toBe(false)
+    expect(ledger.diffFor('/ws/a.ts')).toBe(both)
+    // A delta without a diff text records counts only; unknown path → null.
+    ledger.note('/ws/b.md', 'created', { added: 1, removed: 0 })
+    expect(ledger.diffFor('/ws/b.md')).toBeNull()
+    expect(ledger.diffFor('/ws/never.md')).toBeNull()
+    // Spelling normalization: the tree's row key finds segments noted oddly.
+    ledger.note('/ws/./c//d.md', 'created', { added: 1, removed: 0 }, '+seg')
+    expect(ledger.diffFor('/ws/c/d.md')).toBe('+seg')
+  })
+
+  it('list() stays counts-only even when a diff rode along (protocol ruling); clear drops the segments', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.ts', 'created', { added: 1, removed: 0 }, '+x')
+    expect(ledger.list()).toEqual([{ path: '/ws/a.ts', kind: 'created', added: 1, removed: 0 }])
+    expect(ledger.diffFor('/ws/a.ts')).toBe('+x')
+    ledger.clear()
+    expect(ledger.diffFor('/ws/a.ts')).toBeNull()
   })
 })
 
@@ -376,6 +408,32 @@ describe('ToolExecutor records into the session ledger', () => {
     expect(byPath(`${WS}/src/new.ts`)).toEqual({ path: `${WS}/src/new.ts`, kind: 'created', added: 2, removed: 0 })
   })
 
+  it('the session diff rides the same paths: write/edit/patch leave segments, office/export do not', async () => {
+    await run('write', { file_path: 'new.md', content: 'x\ny\n' })
+    // Fresh write: a true all-added hunk (the trailing-newline rule matches countTextLines).
+    expect(ex.fileChanges.diffFor(`${WS}/new.md`)).toContain('@@ -0,0 +1,2 @@')
+    expect(ex.fileChanges.diffFor(`${WS}/new.md`)).toContain('+x')
+    // An append joins as a bare added-lines segment — no fabricated base position.
+    await run('write', { file_path: 'new.md', content: 'z', append: true })
+    expect(ex.fileChanges.diffFor(`${WS}/new.md`)).toContain('+z')
+    // edit old/new: the same buildUnifiedDiff the card's model builds from.
+    touch(`${WS}/a.ts`)
+    await run('read', { file_path: 'a.ts' })
+    await run('edit', { file_path: 'a.ts', old_str: 'line1', new_str: 'LINE1' })
+    const aDiff = ex.fileChanges.diffFor(`${WS}/a.ts`)
+    expect(aDiff).toContain('-line1')
+    expect(aDiff).toContain('+LINE1')
+    // edit diff form: the model's own diff rides along verbatim.
+    touch(`${WS}/b.ts`)
+    await run('read', { file_path: 'b.ts' })
+    await run('edit', { file_path: 'b.ts', diff: '@@ -1,1 +1,1 @@\n-line1\n+LINE1' })
+    expect(ex.fileChanges.diffFor(`${WS}/b.ts`)).toContain('+LINE1')
+    // Office edits produce no text segment (and no counts) — nothing to fake.
+    touch(`${WS}/doc.docx`)
+    await run('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text', find: 'a', replace: 'b' }] })
+    expect(ex.fileChanges.diffFor(`${WS}/doc.docx`)).toBeNull()
+  })
+
   it('an unmeasurable write drops the file to unknown instead of guessing a delta', async () => {
     await run('write', { file_path: 'n.md', content: 'x' })
     expect(byPath(`${WS}/n.md`)).toEqual({ path: `${WS}/n.md`, kind: 'created', added: 1, removed: 0 })
@@ -401,8 +459,13 @@ describe('AgentEngine: ledger → onFileChangesChanged', () => {
     engine.toolExecutor.fileChanges.note('/ws/a.md', 'created')
     expect(fired).toEqual([[{ path: '/ws/a.md', kind: 'created' }]])
     expect(engine.getFileChanges()).toEqual([{ path: '/ws/a.md', kind: 'created' }])
+    // getFileDiff reads the same ledger's segments (0.5.3 阶段 C 另一半).
+    engine.toolExecutor.fileChanges.note('/ws/b.md', 'modified', { added: 1, removed: 1 }, '-old\n+new')
+    expect(engine.getFileDiff('/ws/b.md')).toBe('-old\n+new')
+    expect(engine.getFileDiff('/ws/none.md')).toBeNull()
     engine.reset()
     expect(engine.getFileChanges()).toEqual([])
+    expect(engine.getFileDiff('/ws/b.md')).toBeNull()
     expect(fired[fired.length - 1]).toEqual([])
     engine.dispose()
   })
@@ -430,6 +493,8 @@ describe('session file-change wiring', () => {
     expect(sm).toContain("onFileChangesChanged: (changes: SessionFileChange[]) => this.emit(sessionId, { type: 'file_changes', changes })")
     expect(sm).toContain('fileChanges: entry.engine.getFileChanges()')
     expect(sm).toContain("case 'getFileChanges': return entry.engine.getFileChanges()")
+    expect(sm).toContain("case 'getFileDiff': return entry.engine.getFileDiff(args[0] as string)")
+    expect(read('renderer/src/agent/AgentEngine.ts')).toContain('getFileDiff(path: string): string | null')
     expect(read('shared/types/electron-bridge.ts')).toContain('fileChanges: unknown[] } | null>')
     expect(read('preload/index.ts')).toContain('fileChanges: unknown[] } | null> =>')
   })

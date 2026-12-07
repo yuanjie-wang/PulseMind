@@ -14,7 +14,9 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { message } from 'antd'
-import { FileText } from 'lucide-react'
+import { FileTextOutlined } from '@ant-design/icons'
+import { EmptyState } from '../common/EmptyState'
+import { FONT_SIZE } from '../../theme/tokens'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { useHtmlEditStore } from '../../stores/htmlEditStore'
 import { serializeDraft } from '../../stores/preview-edit'
@@ -145,16 +147,15 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
           alignItems: 'center',
           justifyContent: 'center',
           padding: 24,
-          fontSize: 12,
-          color: 'var(--pm-text-muted)',
-          textAlign: 'center',
         }}
       >
-        {/* The decorative icon keeps its literal grey: a hue-neutral ink that
-            reads on both grounds, like the status dots below. */}
-        <FileText size={20} style={{ display: 'block', margin: '0 auto 8px', color: '#d9d9d9' }} />
-        在左侧目录树中点击文件预览
-        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--pm-text-faint)' }}>AI 写入的文件也会在这里实时打开</div>
+        {/* The illustration wears --pm-border: the same light grey it always
+            had, now the theme's own rung instead of a literal that ignored dark. */}
+        <EmptyState
+          icon={<FileTextOutlined style={{ fontSize: FONT_SIZE.display, color: 'var(--pm-border)' }} />}
+          title="在左侧目录树中点击文件预览"
+          hint="AI 写入的文件也会在这里实时打开"
+        />
       </div>
     )
   }

@@ -54,7 +54,7 @@ export interface FormAssistSession<P extends object> {
   refreshOptions: () => void
   /** The conversation's tool-approval level; `undefined` = never chosen (row
    *  absent or the column null) — the composer renders the shared default
-   *  按需确认, exactly as a fresh main conversation reads. */
+   *  全部确认, exactly as a fresh main conversation reads. */
   approvalMode: SandboxApprovalMode | undefined
   /** Pick a level: optimistic locally, then the main chat's own two-step —
    *  write `conversations.approval_mode` (stub-inserting the row when the

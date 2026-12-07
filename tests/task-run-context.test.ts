@@ -39,20 +39,20 @@ describe('resolveTaskRunContext', () => {
   })
 
   it('workspace 三级回落：显式 > 任务配置 > mint', async () => {
-    const a = await resolveTaskRunContext('c1', { workspaceDir: '/task/dir' }, 'outside-ask', '/explicit/dir')
+    const a = await resolveTaskRunContext('c1', { workspaceDir: '/task/dir' }, 'auto', '/explicit/dir')
     expect(a.workspaceDir).toBe('/explicit/dir')
-    const b = await resolveTaskRunContext('c2', { workspaceDir: '/task/dir' }, 'outside-ask')
+    const b = await resolveTaskRunContext('c2', { workspaceDir: '/task/dir' }, 'auto')
     expect(b.workspaceDir).toBe('/task/dir')
-    const c = await resolveTaskRunContext('c3', {}, 'outside-ask')
+    const c = await resolveTaskRunContext('c3', {}, 'auto')
     expect(c.workspaceDir).toBe('/tmp/pm-mint-1')
   })
 
   it('授权档播种先于 createSession（解析即播种；缺省档来自调用方字面量）', async () => {
-    const r = await resolveTaskRunContext('c1', {}, 'outside-ask')
-    expect(r.approvalMode).toBe('outside-ask')
-    expect(seeded).toEqual([{ convId: 'c1', mode: 'outside-ask' }])
-    const r2 = await resolveTaskRunContext('c2', { approvalMode: 'auto' }, 'outside-ask')
-    expect(r2.approvalMode).toBe('auto')
+    const r = await resolveTaskRunContext('c1', {}, 'auto')
+    expect(r.approvalMode).toBe('auto')
+    expect(seeded).toEqual([{ convId: 'c1', mode: 'auto' }])
+    const r2 = await resolveTaskRunContext('c2', { approvalMode: 'always-ask' }, 'auto')
+    expect(r2.approvalMode).toBe('always-ask')
   })
 
   it('模型仅 pin 时播种；profileId 缺席不调用 setConversationProfile', async () => {
@@ -81,7 +81,7 @@ describe('task kernel wiring', () => {
 
   it('两侧执行器共用同一 resolver（routine-runner + pipeline-engine）', () => {
     expect(runner).toContain('resolveTaskRunContext')
-    expect(runner).toContain("'outside-ask'")
+    expect(runner).toContain("'auto'")
     expect(engine).toContain('resolveTaskRunContext')
     expect(engine).toContain("'auto'")
     // routine-runner 不得再直调列 setter（红线：全部经共享内核）。

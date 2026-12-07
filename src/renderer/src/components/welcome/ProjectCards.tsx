@@ -27,6 +27,7 @@ import { StarterPrompts } from './StarterPrompts'
 import { useProjectStore, projectHue } from '../../stores/projectStore'
 import { useNewTaskStore } from '../../stores/newTaskStore'
 import { useWelcomeShake, playWelcomeEnter } from '../../utils/welcome-shake'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { ProjectModal } from '../project/ProjectModal'
 import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
 import { hsvToCss } from '../../../../shared/hash-color'
@@ -298,6 +299,7 @@ export function ProjectCards({
               </span>
               <button
                 type="button"
+                className={PRESS_CLASS}
                 onClick={() => setProjectId(null)}
                 style={{
                   flexShrink: 0,
@@ -312,7 +314,9 @@ export function ProjectCards({
                   fontSize: 13,
                   fontWeight: 500,
                   color: 'var(--pm-text-quiet)',
-                  transition: 'background 0.15s, color 0.15s',
+                  // transform/filter carried so pm-press's squash stays eased —
+                  // an inline transition would override the class's own (press.ts).
+                  transition: 'background 0.15s, color 0.15s, transform 0.09s ease, filter 0.09s ease',
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = CARD_BG
@@ -357,6 +361,7 @@ export function ProjectCards({
             content edge, so the pill lines up with the cards below it. */}
               <button
                 type="button"
+                className={PRESS_CLASS}
                 onClick={() => {
                   setEditTarget(null) // create mode, even if an edit modal just closed
                   setModalOpen(true)
@@ -374,7 +379,8 @@ export function ProjectCards({
                   fontSize: 13,
                   fontWeight: 500,
                   color: 'var(--pm-text-quiet)',
-                  transition: 'background 0.15s, color 0.15s',
+                  // Same carried transition as 更换 above — keeps the squash eased.
+                  transition: 'background 0.15s, color 0.15s, transform 0.09s ease, filter 0.09s ease',
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = CARD_BG
@@ -421,6 +427,7 @@ export function ProjectCards({
                     type="button"
                     data-project-empty
                     data-action="create-project"
+                    className={PRESS_ROW_CLASS}
                     onClick={() => setModalOpen(true)}
                     style={{
                       gridColumn: 'span 3',
@@ -464,6 +471,7 @@ export function ProjectCards({
                   <button
                     type="button"
                     data-action="create-project"
+                    className={PRESS_ROW_CLASS}
                     onClick={() => setModalOpen(true)}
                     style={{
                       border: `1px dashed ${DASH_BORDER}`,
@@ -611,6 +619,7 @@ function ProjectCard({
         ref={cardRef}
         role="button"
         tabIndex={0}
+        className={PRESS_ROW_CLASS}
         onClick={onSelect}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
@@ -664,6 +673,7 @@ function ProjectCard({
           {hovered && (
             <button
               type="button"
+              className={PRESS_CLASS}
               aria-label={t('appLayout.editProject')}
               title={t('appLayout.editProject')}
               onClick={(e) => {

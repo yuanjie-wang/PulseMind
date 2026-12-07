@@ -13,7 +13,7 @@
 // 卸载——卡节点保留在壳里 display:none，草稿与转录不会丢。
 
 import React from 'react'
-import { Button, Modal } from 'antd'
+import { Button, Modal, Tooltip } from 'antd'
 import { LeftOutlined, PlusOutlined, RightOutlined, RobotOutlined } from '@ant-design/icons'
 import { TranscriptView } from '../chat/TranscriptView'
 import { InputArea } from '../chat/InputArea'
@@ -136,15 +136,16 @@ export function FormAssistColumn<P extends object>({
         )}
         {framed && (
           // 收起向右：助手栏贴在页面右端，箭头指右 = 往右缩成窄条。
-          <Button
-            size="small"
-            type="text"
-            icon={<RightOutlined />}
-            aria-label={t('formAssist.collapse')}
-            title={t('formAssist.collapse')}
-            data-form-assist-collapse
-            onClick={onToggleCollapsed}
-          />
+          <Tooltip title={t('formAssist.collapse')}>
+            <Button
+              size="small"
+              type="text"
+              icon={<RightOutlined />}
+              aria-label={t('formAssist.collapse')}
+              data-form-assist-collapse
+              onClick={onToggleCollapsed}
+            />
+          </Tooltip>
         )}
       </span>
     </div>
@@ -217,15 +218,16 @@ export function FormAssistColumn<P extends object>({
     <div style={shellStyle} data-pm-form-assist data-form-assist-collapsed={isCollapsed ? 'true' : 'false'}>
       {isCollapsed && (
         <div data-form-assist-rail style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, flex: 1, minHeight: 0 }}>
-          <Button
-            size="small"
-            type="text"
-            icon={<LeftOutlined />}
-            aria-label={t('formAssist.expand')}
-            title={t('formAssist.expand')}
-            data-form-assist-expand
-            onClick={onToggleCollapsed}
-          />
+          <Tooltip title={t('formAssist.expand')} placement="right">
+            <Button
+              size="small"
+              type="text"
+              icon={<LeftOutlined />}
+              aria-label={t('formAssist.expand')}
+              data-form-assist-expand
+              onClick={onToggleCollapsed}
+            />
+          </Tooltip>
           <span
             data-form-assist-rail-title
             style={{

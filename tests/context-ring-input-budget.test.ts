@@ -205,14 +205,15 @@ describe('ContextRing — 刻度几何', () => {
     expect(ring).toContain("cacheHit.reliable ? 'chatView.contextRing.cacheDetail' : 'chatView.contextRing.cacheTentative'")
   })
 
-  it('压缩行只报结果：条数 + 释放量 + pending 分档（user 2026-11-21 四刀）', () => {
-    // 每策略一行的机制名+效果描述用户不必看，回到计数形态。droppedMessages
-    // 只计 light+hard（nano 是 1:1 不丢条数），释放量取 pass 前后实测差；
-    // 非 request 来源的 pass 下次请求才落副本，hint 分档保留。
-    expect(ring).toContain('chatView.contextRing.compacted')
-    expect(ring).toContain('tokensBefore - lastCompaction.tokensAfter')
-    expect(ring).toContain("lastCompaction.source !== 'request'")
-    expect(ring).toContain('strategiesPending')
+  it('压缩行只报会话级累计：次数 + 累计释放量（user 2026-12-05）', () => {
+    // droppedMessages 不再出现在浮窗：nano/light 混合口径下条数已经不准
+    // （user 同日裁定去掉）。次数与释放量取事件上的 passCount/totalFreedTokens
+    // ——引擎发射漏斗写入、随 last_compaction 落库，重启后仍是会话级累计。
+    // 累计值描述整个会话，单次 pass 的「下次请求生效」注解随之退役。
+    expect(ring).toContain('chatView.contextRing.stats')
+    expect(ring).toContain('compactionStatsOf(lastCompaction)')
+    expect(ring).not.toContain('lastCompaction.droppedMessages')
+    expect(ring).not.toContain('strategiesPending')
     expect(ring).toContain('if (lastCompaction)')
     // 机制词表与效果描述已随明细行退役，不许在组件里长回来。
     expect(ring).not.toContain('STRATEGY_LABEL_KEYS')
@@ -227,7 +228,6 @@ describe('K 单位约定：token 显示一律十进制 K（/1000），/1024 是�
   const read = (p: string): string => src(p).replace(/\/\/[^\n]*/g, '')
   const files: Array<[string, string]> = [
     ['src/renderer/src/components/chat/ContextRing.tsx', '环浮窗 inK/freedK'],
-    ['src/renderer/src/agent/executors/domain-tools.ts', 'compact 信封（拒绝 + 结果）'],
     ['src/renderer/src/hooks/useChatController.ts', '压缩 toast'],
     ['src/extension/ui/StateStrip.tsx', '面板压缩条'],
   ]
@@ -331,15 +331,18 @@ describe('i18n — 浮窗标签与占位符齐全（两 locale）', () => {
   it.each([
     ['zh', zh],
     ['en', en],
-  ])('%s: compacted 行带 dropped+freed 两个占位符，pending 文案在', (_name, text) => {
-    // 少一个占位符只会在浮窗里原样显示 {{dropped}}。机制词表
-    // （strategy/strategyDesc）已随明细行退役，不许在 locale 里残留。
+  ])('%s: stats 行带 count+freed 两个占位符，dropped/pending 已退役', (_name, text) => {
+    // 少一个占位符只会在浮窗里原样显示 {{count}}。条数口径已退役
+    // （user 2026-12-05），locale 里不许再留 dropped 占位符；累计值也不该
+    // 挂单次 pass 的「下次请求生效」注解。
     const block = text.match(/contextRing: \{([\s\S]*?)\n {4}\},/)?.[1]
     expect(block).toBeDefined()
-    const line = block!.match(/compacted: '([^']+)'/)?.[1]
-    expect(line).toContain('{{dropped}}')
+    const line = block!.match(/stats: '([^']+)'/)?.[1]
+    expect(line).toContain('{{count}}')
     expect(line).toContain('{{freed}}')
-    expect(block!.match(/strategiesPending: '([^']+)'/)?.[1]).toBeDefined()
+    expect(line).not.toContain('{{dropped}}')
+    expect(block).not.toContain('compacted:')
+    expect(block).not.toContain('strategiesPending')
     expect(block).not.toContain('strategy:')
     expect(block).not.toContain('strategyDesc:')
     expect(block).not.toContain('strategiesApplied:')
@@ -373,8 +376,9 @@ describe('投影：线只做开关，深度来自引擎热态线', () => {
   const line = fitLineOf(total, 16_000) // 171_000
   const anchor = 130_000
 
-  /** 24 个 tier-1 工具批（2500 CJK chars ≈ 2500 tokens each）。tier-1 帽 10
-   *  ⇒ 最多归档 14 个；保护窗 4 只挡最新四条，不改变可归档上限。 */
+  /** 24 个 exec 工具批（2500 CJK chars ≈ 2500 tokens each）。quota 路径的
+   *  hot budget 28K 保护最新 11 条，exec 保留表再保 3 条 ⇒ 14 条整价、
+   *  10 条候选。 */
   const tail: AgentMessage[] = Array.from({ length: 24 }, (_, i) => [
     {
       id: `a${i}`, role: 'assistant' as const, createdAt: '2026-11-28T00:00:00.000Z',
@@ -392,7 +396,7 @@ describe('投影：线只做开关，深度来自引擎热态线', () => {
     const noWindow = estimateAfterNanoTokens(tail, undefined, anchor)
     expect(bySmall).toBe(byLarge)
     expect(byLarge).toBe(noWindow)
-    // quota 路径真的归档了一部分（tier-1 两满批留最新一批 → 10 个）。
+    // quota 路径真的归档了一部分（10 个候选全拿 → 14 条整价）。
     expect(byLarge).toBeLessThan(anchor + 24 * 2_500)
     expect(byLarge).toBeGreaterThan(0)
   })
@@ -402,9 +406,9 @@ describe('投影：线只做开关，深度来自引擎热态线', () => {
     const projected = estimateAfterNanoTokens(tail, line, anchor, line)
     expect(projected).toBeLessThan(anchor + 24 * 2_500)
     expect(anchor + projected).toBeLessThanOrEqual(line)
-    // 没给深度（hosted / RoutineWorkspace 宿主）时只剩 quota 路径：它按整批
-    // 拿走（tier-1 两满批 → 14 个），在这个只越线 19K 的 tail 上反而拿得比
-    // 定向需要的多 —— quota 保证「至少压掉一整批」，不保证贴线；定向贴线。
+    // 没给深度（hosted / RoutineWorkspace 宿主）时只剩 quota 路径：它把 10 个
+    // 候选全拿（回收 ~24.5K），在这个只越线 19K 的 tail 上反而拿得比定向需要
+    // 的多 —— quota 保证「压掉整段可归档区」，不保证贴线；定向贴线（8 个）。
     expect(projected).toBeGreaterThan(estimateAfterNanoTokens(tail, line, anchor))
   })
 
@@ -419,7 +423,8 @@ describe('投影：线只做开关，深度来自引擎热态线', () => {
     const quota = estimateAfterNanoTokens(tail, line, anchor)
     expect(estimateAfterNanoTokens(tail, line, anchor, Number.NaN)).toBe(quota)
     expect(estimateAfterNanoTokens(tail, line, anchor, -1)).toBe(quota)
-    // 0 = 「压到空」：会把可归档的 tier-1 全压掉（帽 14），比 quota 的 10 更多。
+    // 0 = 「压到空」：hot budget 缩到 12K（保护 4 + 保留 3 = 7 条），17 个
+    // 候选全压掉，比 quota 的 10 个更多。
     expect(estimateAfterNanoTokens(tail, line, anchor, 0)).toBeLessThan(quota)
   })
 
@@ -432,7 +437,7 @@ describe('投影：线只做开关，深度来自引擎热态线', () => {
   })
 })
 
-describe('投影深度线 == 引擎热态 epochTarget（D9：浅线 T，不是 T − Δ）', () => {
+describe('投影深度线 == 引擎热态 epochTarget（落点 = floor，不是触发线 T）', () => {
   const total = 200_000
   const line = fitLineOf(total, 16_000)
   const anchor = 130_000
@@ -447,12 +452,12 @@ describe('投影深度线 == 引擎热态 epochTarget（D9：浅线 T，不是 T
     },
   ]).flat()
 
-  it('引擎把浅线 T 本身发出去（D9 的落点分歧已裁定）', () => {
-    // PLAN 原文写「投影到 T − Δ」，实现取 T：nano 是浅层族，越过 T 就压、
-    // 压到 T 以下就停 —— 投影到更深处会在升格门不放行时系统性低估占用。
-    // 低估是这个读数唯一不能走的方向，所以 engine 发布的必须是 line。
+  it('引擎把 floor 本身发出去（一次切割的目标就是 floor）', () => {
+    // PLAN-compaction-bands D3：nano 是阶梯的一环，阶梯停在 floor；T 只决定
+    // 「什么时候切」。投影的目标必须是 floor，否则切除后每回合都系统性
+    // 低估占用——低估是这个读数唯一不能走的方向。
     const engine = src('src/renderer/src/agent/AgentEngine.ts')
-    expect(engine).toContain('this.epochTarget = line')
+    expect(engine).toContain('this.epochTarget = floor')
     // 重置点归零（会话切换/引擎重置）。
     expect(engine).toContain('this.epochTarget = 0')
     // 旧口径的两个来源都已退役，且不留调用形态。
@@ -460,8 +465,7 @@ describe('投影深度线 == 引擎热态 epochTarget（D9：浅线 T，不是 T
     expect(src('src/renderer/src/agent/engine/context-compactor.ts')).not.toMatch(/epochLines\s*\(/)
   })
 
-  it('深线（T − Δ）与浅线读数确实不同：取错口径会低估', () => {
-    // 同一个 tail：浅线 171K 压到线以下；深线（例如 T − 30K）压得更狠。
+  it('更深的投影目标读得更低：取错口径会低估', () => {
     const shallow = estimateAfterNanoTokens(tail, line, anchor, line)
     const deep = estimateAfterNanoTokens(tail, line, anchor, line - 30_000)
     expect(deep).toBeLessThan(shallow)

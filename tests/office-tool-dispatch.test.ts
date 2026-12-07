@@ -1,6 +1,6 @@
 // office_inspect dispatch consistency (review_20260919 H10).
 // The tool was registered with an executor case in execWorkspaceTool, but the
-// DISPATCH side never knew the name: 全部允许 routed it to execOtherTool →
+// DISPATCH side never knew the name: 无需确认 routed it to execOtherTool →
 // "Unknown tool", and an approval release fell through approveTool's branches
 // into the shell default — with a model-supplied `command` field executed as a
 // shell command. The fix puts office_inspect on the read tier and gives both

@@ -33,7 +33,7 @@
 // machinery inside the CSP's script-src.
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { LeftOutlined, RightOutlined } from '@ant-design/icons'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import type { FileKind } from '../../../../shared/preview/file-kind'
 import {
@@ -52,8 +52,10 @@ import {
 } from '../../../../shared/preview/pdf'
 import { formatFileSize } from '../../../../shared/file-size'
 import { FallbackCard } from './FallbackCard'
+import { Skeleton, SkeletonBar } from '../common/Skeleton'
+import { RADIUS } from '../../theme/tokens'
 import { FileInfoBar } from './FileInfoBar'
-import { ZoomControls, MIN_ZOOM, ZOOM_BUTTON, ZOOM_STEP_FACTOR, clampZoom } from './ZoomControls'
+import { ZoomControls, MIN_ZOOM, ZoomIconButton, ZOOM_STEP_FACTOR, clampZoom } from './ZoomControls'
 import { useWheelZoom, anchoredScroll, type ZoomAnchor } from './useWheelZoom'
 import { visualCenterPaddingX } from './visual-center'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -384,7 +386,18 @@ function PdfDocument({ path, kind }: { path: string; kind: FileKind }): React.Re
           )}
         </div>
         {status === 'loading' && (
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--pm-text-faint)', fontSize: 12, background: 'var(--pm-bg)' }}>…</div>
+          // 文档在途：一页纸的形状（页框 + 正文行），不是一个停在正中、最淡墨的「…」。
+          <Skeleton
+            label="正在加载 PDF"
+            style={{ position: 'absolute', inset: 0, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: 24, background: 'var(--pm-bg)', overflow: 'hidden' }}
+          >
+            <div style={{ width: '100%', maxWidth: 480, padding: 28, background: 'var(--pm-elevated)', borderRadius: RADIUS.xs, boxShadow: 'var(--pm-shadow-page)' }}>
+              <SkeletonBar width="50%" height={16} />
+              {Array.from({ length: 12 }, (_, i) => (
+                <SkeletonBar key={i} height={11} width={i % 5 === 4 ? '62%' : '100%'} style={{ marginTop: 9 }} />
+              ))}
+            </div>
+          </Skeleton>
         )}
       </div>
       {pages && pages.length > 0 && (
@@ -400,9 +413,9 @@ function PdfDocument({ path, kind }: { path: string; kind: FileKind }): React.Re
             borderTop: '1px solid var(--pm-separator-faint)',
           }}
         >
-          <div style={ZOOM_BUTTON} title={t('previewPane.pdfPrevPage')} onClick={() => goToPage(current - 1)}>
-            <ChevronLeft size={12} />
-          </div>
+          <ZoomIconButton title={t('previewPane.pdfPrevPage')} onClick={() => goToPage(current - 1)}>
+            <LeftOutlined style={{ fontSize: 12 }} />
+          </ZoomIconButton>
           <input
             data-pdf-page-input
             value={jumpDraft ?? String(current)}
@@ -429,9 +442,9 @@ function PdfDocument({ path, kind }: { path: string; kind: FileKind }): React.Re
             }}
           />
           <span style={{ fontSize: 11, color: 'var(--pm-text-secondary)', fontVariantNumeric: 'tabular-nums' }}>/ {totalPages}</span>
-          <div style={ZOOM_BUTTON} title={t('previewPane.pdfNextPage')} onClick={() => goToPage(current + 1)}>
-            <ChevronRight size={12} />
-          </div>
+          <ZoomIconButton title={t('previewPane.pdfNextPage')} onClick={() => goToPage(current + 1)}>
+            <RightOutlined style={{ fontSize: 12 }} />
+          </ZoomIconButton>
         </div>
       )}
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 2, padding: '4px 12px', borderTop: '1px solid var(--pm-border-hairline)' }}>

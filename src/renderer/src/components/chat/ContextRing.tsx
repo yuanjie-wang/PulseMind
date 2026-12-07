@@ -4,6 +4,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import type { AgentMessage } from '../../types/agent'
 import type { CompactionEvent } from '../../../../shared/agent-protocol'
 import type { CacheHitRate } from '../../../../shared/agent-session/cache-hit-rate'
+import { compactionStatsOf } from '../../../../shared/agent-session/compaction-stats'
 import { estimateAfterNanoTokens } from '../../agent/engine/context-compactor'
 
 // ── Context usage ring ────────────────────────────────────────────────
@@ -98,17 +99,16 @@ export function ContextRing({
     })
   }
   // 压缩行只报结果，不报机制（user 2026-11-21 四刀：外层 chip 退役后这里
-  // 是压缩信息唯一展示面；每策略一行的机制名+效果描述用户不必看，回到
-  // 「压缩了多少条、释放多少」的计数形态）。droppedMessages 只计 light+hard
-  //（nano 是 1:1 占位替换，不丢条数），释放量取 pass 前后的实测差；非
-  // request 来源（prewarm / manual）的 pass 要到下一次请求构建才真正落
-  // 副本，hint 说明，不把「已执行」说成「已生效」。
+  // 是压缩信息唯一展示面）。2026-12-05 改为**会话级累计**：执行次数与累计
+  // 释放量由事件上的 passCount/totalFreedTokens 携带（引擎发射漏斗写入、
+  // 随 last_compaction 落库），不再展示 droppedMessages——条数在 nano/light
+  // 混合口径下已经不准（user 同日裁定去掉）。累计值描述的是整个会话，不再
+  // 挂「下次请求生效」之类的单次 pass 注解——那会让累计数字读成「尚未生效」。
   if (lastCompaction) {
-    const freedK = (Math.max(0, lastCompaction.tokensBefore - lastCompaction.tokensAfter) / 1000).toFixed(1)
+    const stats = compactionStatsOf(lastCompaction)
     rows.push({
       label: t('chatView.contextRing.strategies'),
-      value: t('chatView.contextRing.compacted', { dropped: lastCompaction.droppedMessages, freed: freedK }),
-      hint: lastCompaction.source !== 'request' ? t('chatView.contextRing.strategiesPending') : undefined,
+      value: t('chatView.contextRing.stats', { count: stats.count, freed: (stats.freedTokens / 1000).toFixed(1) }),
     })
   }
 

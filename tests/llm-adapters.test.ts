@@ -642,6 +642,35 @@ describe('anthropicAdapter.buildRequest — cache breakpoints', () => {
     expect(apiMessages[1].content).toEqual([{ type: 'text', text: 'ok', cache_control: cacheControl }])
   })
 
+  it('a transient tail moves the sliding marker to the last PERSISTED message', () => {
+    // The session-state block is request-scoped (never persisted, never
+    // repeated at this position): marking it would write a cache entry no
+    // follow-up can hit and leave the conversation chain uncached from
+    // system/tools onward on EVERY turn.
+    const req = anthropicAdapter.buildRequest('https://api.anthropic.com', 'k', {
+      model: 'c', maxTokens: 10,
+      messages: [msg('user', [text('hi')], 'm1'), msg('assistant', [text('reply')], 'm2'),
+        msg('user', [text('<session-state>\n## Current Date\n…</session-state>')], 'm3')],
+      tools: [], systemPrompt: 'S', stream: true, transientTailMessage: true,
+    })
+    const apiMessages = req.body.messages as Array<Record<string, unknown>>
+    expect(apiMessages).toHaveLength(3)
+    const marked = apiMessages
+      .map((m, i) => (JSON.stringify(m).includes('"cache_control"') ? i : -1))
+      .filter((i) => i >= 0)
+    expect(marked).toEqual([1]) // m2 carries the tail marker; the state block rides unmarked
+  })
+
+  it('a transient-only payload marks no message at all (nothing chainable)', () => {
+    const req = anthropicAdapter.buildRequest('https://api.anthropic.com', 'k', {
+      model: 'c', maxTokens: 10, messages: [msg('user', [text('state only')])],
+      tools: [], systemPrompt: 'S', stream: true, transientTailMessage: true,
+    })
+    expect(JSON.stringify(req.body.messages)).not.toContain('"cache_control"')
+    // the prefix breakpoints still ride through
+    expect(req.body.system).toEqual([{ type: 'text', text: 'S', cache_control: cacheControl }])
+  })
+
   it('promotes a bare-string final content into a markable block array', () => {
     const req = anthropicAdapter.buildRequest('https://api.anthropic.com', 'k', {
       model: 'c', maxTokens: 10, messages: [msg('user', [text('only')])], tools: [], systemPrompt: '', stream: true,

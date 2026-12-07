@@ -9,7 +9,7 @@
 
 import React, { useState } from 'react'
 import { Input, Select, Modal, message } from 'antd'
-import { Undo2, RotateCcw, Trash2, ChevronRight, Sparkles } from 'lucide-react'
+import { DeleteOutlined, RightOutlined, RollbackOutlined, ThunderboltOutlined, UndoOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useHtmlEditStore, consumeFailure, sendToFrame, STALE_WRITE_TOAST_PREFIX } from '../../stores/htmlEditStore'
 import { usePreviewPaneStore } from '../../stores/previewPaneStore'
@@ -19,6 +19,7 @@ import { categoryOf } from '../../../../shared/html-edit/categories'
 import { decodedInnerText } from '../../../../shared/html-edit/patch'
 import { useSettings } from '../../hooks/SettingsContext'
 import { createLlmAdapter } from '../../llm'
+import { PRESS_CLASS } from '../common/press'
 
 // Element categories moved to shared/html-edit/categories — the picker's
 // double-click gate must agree with the panel's controls byte for byte.
@@ -318,8 +319,9 @@ export function ElementEditPanel({ path }: { path: string }): React.ReactElement
         <div style={{ display: 'flex', alignItems: 'center', gap: 2, overflow: 'hidden', flex: 1, minWidth: 0 }}>
           {crumbs.map((crumb, i) => (
             <React.Fragment key={crumb.pmPath}>
-              {i > 0 && <ChevronRight size={10} style={{ color: 'var(--pm-text-faint)', flexShrink: 0 }} />}
+              {i > 0 && <RightOutlined style={{ fontSize: 11, color: 'var(--pm-text-faint)', flexShrink: 0 }} />}
               <span
+                className="pm-crumb"
                 onClick={() => sendToFrame(path, { type: 'pm:reselect', pmPath: crumb.pmPath })}
                 title={crumb.pmPath}
                 style={{
@@ -338,13 +340,13 @@ export function ElementEditPanel({ path }: { path: string }): React.ReactElement
           ))}
         </div>
         <ActionIcon title={t('htmlEdit.undo')} disabled={session.undo.length === 0} onClick={() => void undo()}>
-          <Undo2 size={12} />
+          <UndoOutlined style={{ fontSize: 12 }} />
         </ActionIcon>
         <ActionIcon title={t('htmlEdit.restoreOriginal')} onClick={restoreOriginal}>
-          <RotateCcw size={12} />
+          <RollbackOutlined style={{ fontSize: 12 }} />
         </ActionIcon>
         <ActionIcon title={t('htmlEdit.delete')} danger onClick={deleteElement}>
-          <Trash2 size={12} />
+          <DeleteOutlined style={{ fontSize: 12 }} />
         </ActionIcon>
       </div>
 
@@ -353,7 +355,7 @@ export function ElementEditPanel({ path }: { path: string }): React.ReactElement
         <Input
           size="small"
           style={{ fontSize: 12, flex: 1 }}
-          prefix={<Sparkles size={12} style={{ color: 'var(--pm-text-muted)' }} />}
+          prefix={<ThunderboltOutlined style={{ fontSize: 12, color: 'var(--pm-text-muted)' }} />}
           placeholder={t('htmlEdit.aiPlaceholder')}
           value={aiText}
           disabled={session.aiBusy}
@@ -487,6 +489,29 @@ function innerOf(fileText: string, location: { inner: { start: number; end: numb
   return fileText.slice(location.inner.start, location.inner.end)
 }
 
+/** Hover wash + press easing for the panel's ActionIcons and breadcrumb, in a
+ *  tiny injected sheet — inline styles can't express :hover, and the inline
+ *  background/color need !important to lose to a hover rule. Danger keeps its
+ *  standing wash (excluded from the hover swap); disabled icons take no class
+ *  at all, so a greyed-out undo never squashes. */
+const PANEL_FEEDBACK_CSS = `
+.pm-action-icon { transition: background 0.12s ease, transform 0.09s ease, filter 0.09s ease; }
+.pm-action-icon:not(.pm-action-icon-danger):hover { background: var(--pm-hover) !important; }
+.pm-crumb { transition: color 0.12s ease; }
+.pm-crumb:hover { color: var(--pm-text-strong) !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pm-action-icon, .pm-crumb { transition: none !important; }
+}
+`
+
+let panelFeedbackCssInjected = false
+if (typeof document !== 'undefined' && !panelFeedbackCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = PANEL_FEEDBACK_CSS
+  document.head.appendChild(el)
+  panelFeedbackCssInjected = true
+}
+
 function ActionIcon(props: {
   title: string
   danger?: boolean
@@ -498,6 +523,12 @@ function ActionIcon(props: {
     <span
       title={props.title}
       onClick={props.disabled ? undefined : props.onClick}
+      // Span form is load-bearing: probe-html-element-edit locates the undo
+      // button as `span[title="撤销"]`. Press classes are omitted while
+      // disabled — a greyed-out icon must not squash.
+      className={
+        props.disabled ? undefined : `pm-action-icon${props.danger ? ' pm-action-icon-danger' : ''} ${PRESS_CLASS}`
+      }
       style={{
         width: 22,
         height: 22,

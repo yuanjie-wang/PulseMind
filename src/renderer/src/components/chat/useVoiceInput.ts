@@ -230,6 +230,11 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
    */
   const transcribeSegment = useCallback(async (samples: Float32Array): Promise<string> => {
     const r = await window.electronAPI.asrTranscribe(samples, SAMPLE_RATE, { language: languageRef.current })
+    // 热路径单段 ~140ms；>500ms 基本就是冷启动（子进程 + 228MB 模型）没被
+    // 预热盖住。诊断时与 capture ready 那行对照看。
+    if ((r?.ms ?? 0) > 500) {
+      window.electronAPI.logDiagnostic?.('voice', `transcribe ${r.ms}ms (cold engine/model load likely)`)
+    }
     return (r?.text ?? '').trim()
   }, [])
 
@@ -283,9 +288,13 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
 
   const startRecording = useCallback(async (): Promise<void> => {
     try {
+      // 采集链耗时进 main.log（「按下快捷键后响应很慢」的可观测面）：
+      // getUserMedia 受系统/蓝牙设备唤醒影响，AudioContext+worklet 是本地开销。
+      const t0 = performance.now()
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       })
+      const micMs = Math.round(performance.now() - t0)
       streamRef.current = stream
       const ctx = new AudioContext({ sampleRate: SAMPLE_RATE })
       ctxRef.current = ctx
@@ -314,6 +323,13 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
       mute.connect(ctx.destination)
 
       setPhaseSafe('recording')
+      // 按下 → 真正可收音的分解耗时（诊断「快捷键响应慢」时先看这一行：
+      // mic 大 = 设备唤醒/权限，worklet 大 = 本地脚本加载）。
+      const lastMs = Math.round(performance.now() - t0)
+      window.electronAPI.logDiagnostic?.(
+        'voice',
+        `capture ready: total=${lastMs}ms (mic=${micMs}ms, context+worklet=${lastMs - micMs}ms)`,
+      )
       // 快照必须在真正开录之后取：麦克风被拒时不该留下一个可回滚的假快照
       draftSnapshotRef.current = readDraftRef.current ? readDraftRef.current() : null
     } catch (e) {
@@ -371,6 +387,17 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
   const start = useCallback((): void => {
     if (phaseRef.current !== 'idle') return
     cancelledRef.current = false
+    // 预热引擎/模型（不转写）：与麦克风采集并行，把子进程冷启 + 228MB 模型
+    // 加载（本机实测 ~1.2s，空闲 5 分钟释放后每次首按都要重付）藏进用户开口
+    // 的时间里。invoke 立即 resolve，失败静默——真正的错误由后续转写给出。
+    // 旧 preload（热更新到一半）没有这个方法时直接跳过。
+    const warmEngine = (): void => {
+      try {
+        void window.electronAPI.asrWarmup?.({ language: languageRef.current })?.catch(() => {})
+      } catch {
+        /* older preload */
+      }
+    }
     // 无模型的首按不进录音——引导卡才是这一按的答案
     if (!modelInstalled) {
       void queryModelInstalled().then((installed) => {
@@ -379,12 +406,14 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
           setGuideVisible(true)
           notify.warning(t('voiceInput.noModel'))
         } else {
-          // 查询到已装（广播还没到）——直接开录
+          // 查询到已装（广播还没到）——预热 + 直接开录
+          warmEngine()
           void startRecording()
         }
       })
       return
     }
+    warmEngine()
     void startRecording()
   }, [modelInstalled, startRecording, t])
 

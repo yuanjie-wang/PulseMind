@@ -15,6 +15,7 @@
 //   结束（DONE，target 端口）芯片；不可拖不可删。
 
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react'
+import { Tooltip } from 'antd'
 import { DeleteOutlined, EditOutlined, WarningOutlined } from '@ant-design/icons'
 import type { WorkflowNode } from '../../../../shared/workflow/types'
 import { resolveVerdictColorIndex, verdictColorVar } from '../../../../shared/workflow/verdict-colors'
@@ -104,40 +105,42 @@ export function WorkflowStageCard({ data }: NodeProps<WorkflowStageFlowNode>): R
           它们，按下这颗钮会被当成拖节点），stopPropagation 挡住画布的选中。
           运行视图没有「编辑」这回事（定义在运行期是死的），两颗钮整体退场。 */}
       {!runMode && (
-        <button
-          type="button"
-          className="wf-node-edit nodrag nopan"
-          data-workflow-node-edit
-          aria-label={editLabel}
-          title={editLabel}
-          onClick={(e) => {
-            e.stopPropagation()
-            onEdit(node.id)
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <EditOutlined />
-        </button>
+        <Tooltip title={editLabel}>
+          <button
+            type="button"
+            className="wf-node-edit nodrag nopan"
+            data-workflow-node-edit
+            aria-label={editLabel}
+            onClick={(e) => {
+              e.stopPropagation()
+              onEdit(node.id)
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <EditOutlined />
+          </button>
+        </Tooltip>
       )}
       {/* 删除钮紧挨编辑钮（在其左侧 4px）：同一组悬停显形规则、同样 nodrag/nopan
           与 stopPropagation。二次确认归画布（`onDelete` 里先弹 confirm）——这里
           只管把 id 交回去，节点被删时它自己所在的卡片也会随之消失。
           运行视图与编辑钮一起退场（定义在运行期是死的）。 */}
       {!runMode && (
-        <button
-          type="button"
-          className="wf-node-delete nodrag nopan"
-          data-workflow-node-delete
-          aria-label={deleteLabel}
-          title={deleteLabel}
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete(node.id)
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <DeleteOutlined />
-        </button>
+        <Tooltip title={deleteLabel}>
+          <button
+            type="button"
+            className="wf-node-delete nodrag nopan"
+            data-workflow-node-delete
+            aria-label={deleteLabel}
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete(node.id)
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <DeleteOutlined />
+          </button>
+        </Tooltip>
       )}
       <div className="wf-stage-head">
         <span className="wf-stage-title">{node.title || node.id}</span>

@@ -16,6 +16,7 @@ import type { AgentMessage, ContentBlock } from '../../types/agent'
 import { storedMessagesToAgentMessages } from '../../utils/message-utils'
 import { TranscriptView } from '../chat/TranscriptView'
 import { DECLARED_STATUS_LABEL } from '../../../../shared/plan/graph'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 
 export interface SubAgentSessionViewProps {
   /** The sub-conversation this session runs in (plan node / spawn block link). */
@@ -139,7 +140,9 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           background: 'var(--pm-bg)',
         }}
       >
-        <div
+        <button
+          type="button"
+          className={PRESS_CLASS}
           onClick={onBack}
           title="返回主对话"
           style={{
@@ -148,17 +151,23 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
             gap: 5,
             padding: '4px 10px',
             borderRadius: 6,
+            border: 'none',
+            background: 'transparent',
+            fontFamily: 'inherit',
             fontSize: 12,
             color: 'var(--pm-text-body)',
             cursor: 'pointer',
             flexShrink: 0,
+            // transform/filter carried so pm-press's squash stays eased — an
+            // inline transition overrides the class's own (press.ts).
+            transition: 'background 0.15s, transform 0.09s ease, filter 0.09s ease',
           }}
           onMouseEnter={e => { e.currentTarget.style.background = 'var(--pm-tile-soft)' }}
           onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
         >
           <ArrowLeftOutlined style={{ fontSize: 12 }} />
           <span>返回主对话</span>
-        </div>
+        </button>
         <div style={{ width: 1, height: 16, background: 'var(--pm-pop-border)', flexShrink: 0 }} />
         <div
           style={{ fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -194,7 +203,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           style={{
             fontSize: 11,
             padding: '2px 8px',
-            borderRadius: 9,
+            borderRadius: 999,
             flexShrink: 0,
             color: paused ? 'var(--pm-warn)' : live ? 'var(--pm-link)' : 'var(--pm-text-muted)',
             background: paused ? 'var(--pm-warn-bg)' : live ? 'var(--pm-link-bg)' : 'var(--pm-fill)',
@@ -208,7 +217,18 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           per-poll render cost bounded (M12). */}
       {messages.length > visibleLimit && (
         <div
+          className={PRESS_ROW_CLASS}
+          tabIndex={0}
+          role="button"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              setWindowState((s) => ({ ...s, limit: s.limit * 2 }))
+            }
+          }}
           onClick={() => setWindowState((s) => ({ ...s, limit: s.limit * 2 }))}
+          onMouseEnter={e => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+          onMouseLeave={e => { e.currentTarget.style.background = 'var(--pm-wash)' }}
           style={{
             flexShrink: 0,
             textAlign: 'center',
@@ -218,6 +238,8 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
             cursor: 'pointer',
             borderBottom: '1px solid var(--pm-border-hairline)',
             background: 'var(--pm-wash)',
+            // filter/opacity carried so pm-press-row's darken stays eased (press.ts).
+            transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
           }}
         >
           加载更早的消息（还有 {messages.length - visibleLimit} 条）

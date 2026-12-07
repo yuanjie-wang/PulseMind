@@ -228,6 +228,12 @@ const zh = {
     copy: '复制',
     resend: '重发',
     resendBusy: '当前回合还在跑，结束后再重发',
+    /** 空转录占位（2026-12-04）：首条消息已发出、主进程还没回声，或排队等
+     *  全局并发槽位——welcome 已让位，转录这时是空的，得说一句在等什么。 */
+    pendingTurn: {
+      sending: '正在发送…',
+      queued: '排队中：前面的任务结束后自动开始',
+    },
     sentAtDate: '{{month}}月{{day}}日 {{time}}',
     sentAtDateWithYear: '{{year}}年{{month}}月{{day}}日 {{time}}',
     download: '下载',
@@ -247,6 +253,11 @@ const zh = {
     inputTokens: '上行 Token',
     outputTokens: '下行 Token',
     promptCacheHit: '缓存命中率',
+    turnStatsTitle: '本轮信息',
+    turnStatsCacheHit: '平均缓存命中率',
+    turnStatsStartedAt: '开始时间',
+    turnStatsEndedAt: '结束时间',
+    turnStatsDuration: '经历时长',
     error: '错误',
     dismiss: '关闭',
     selectionToolbar: {
@@ -295,8 +306,7 @@ const zh = {
       cacheDetail: '{{count}} 次请求',
       cacheTentative: '仅 {{count}} 次请求，仅供参考',
       strategies: '压缩策略',
-      compacted: '已压缩 {{dropped}} 条 · 释放 ~{{freed}}K',
-      strategiesPending: '下次请求生效',
+      stats: '已执行 {{count}} 次 · 共释放 ~{{freed}}K',
     },
     compaction: {
       noConversation: '还没有会话，先发一条消息再压缩',
@@ -308,9 +318,17 @@ const zh = {
     approval: {
       label: '授权方式',
       tooltip: '{{level}} · 工具调用审批',
-      'always-ask': '始终询问',
-      'outside-ask': '按需确认',
-      auto: '全部允许',
+      'always-ask': '全部确认',
+      auto: '自主模式',
+      'no-sandbox': '完全访问',
+      // 每档一行说明（授权下拉第二行）。三档按「还会问什么」一条轴递进：
+      // 全部确认 = 写入和命令都问；自主模式 = 都不问但写入仍限工作区；
+      // 完全访问 = 都不问且解除工作区写限制（拒绝根仍在）。
+      desc: {
+        'always-ask': '每次写入和执行都要确认',
+        auto: '工具自动执行，写入仍限工作区',
+        'no-sandbox': '写入不限工作区，敏感目录仍拦截',
+      },
     },
     gitBranch: {
       label: '当前分支',
@@ -444,6 +462,11 @@ const zh = {
     honestBoundary: '仅统计直接写入/编辑的文件；命令行间接产物不在此列',
     opCreate: '新增',
     opEdit: '编辑',
+  },
+
+  codeBlock: {
+    copy: '复制代码',
+    copied: '已复制',
   },
 
   htmlCard: {
@@ -1058,7 +1081,7 @@ const zh = {
     canvasRedo: '重做（⇧⌘Z）',
     runSettings: '运行设置',
     approvalLabel: '授权方式',
-    approvalDefault: '全部允许（默认）',
+    approvalDefault: '自主模式（默认）',
     approvalPlaceholderWorkflow: '工作流定义：{{label}}',
     approvalHint: '无人值守运行时，该等级不允许的操作会被自动跳过，不会卡住等待。',
     modelLabel: '模型',
@@ -1171,6 +1194,7 @@ const zh = {
     duplicated: '已复制，新任务见任务列表',
     recentRuns: '近期运行',
     recentRunsEmpty: '暂无运行记录',
+    deletedTask: '已删除的任务',
     bucketToday: '今天',
     bucketYesterday: '昨天',
     bucketThisWeek: '本周',
@@ -1222,6 +1246,8 @@ const zh = {
     pin: '置顶',
     unpin: '取消置顶',
     delete: '删除',
+    deleteTitle: '删除会话？',
+    deleteContent: '「{{label}}」将从列表和数据库中移除，此操作不可撤销。',
     rename: '重命名',
     popOut: '弹出为独立窗口',
     renameTitle: '重命名会话',
@@ -1232,6 +1258,24 @@ const zh = {
     groupEarlier: '更早',
     showMore: '显示更多（还有 {{count}} 条）',
     bgRunning: '{{count}} 个后台任务运行中',
+    // 悬停信息面板（2026-12-04）：会话行与项目头的同一个浮窗。
+    infoProject: '所属项目',
+    infoStatus: '状态',
+    infoMessages: '消息',
+    infoFirstActive: '首次活动',
+    infoLastActive: '最后活动',
+    infoWorkspace: '工作区',
+    infoConversations: '会话',
+    noProject: '未归属项目',
+    messageCount: '{{count}} 条',
+    conversationCount: '{{count}} 个',
+    light: {
+      running: '运行中',
+      waiting: '待确认',
+      error: '异常',
+      unread: '未读',
+      idle: '空闲',
+    },
     time: {
       justNow: '刚刚',
       minutesAgo: '{{count}}分钟前',

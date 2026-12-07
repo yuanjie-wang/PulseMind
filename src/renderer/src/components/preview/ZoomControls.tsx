@@ -14,8 +14,10 @@
 //  to the same range the buttons respect.
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Minus, Plus, Scaling } from 'lucide-react'
+import { Tooltip } from 'antd'
+import { ExpandOutlined, MinusOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 
 /** One − / + click multiplies the scale by this much (its reciprocal shrinks). */
 export const ZOOM_STEP_FACTOR = 1.8
@@ -38,7 +40,35 @@ export function parseZoomInput(text: string): number | null {
   return Number.isFinite(parsed) ? clampZoom(parsed / 100) : null
 }
 
-export const ZOOM_BUTTON: React.CSSProperties = {
+/** Hover wash + the transition that keeps pm-press's squash eased, in a tiny
+ *  injected sheet — inline styles can't express :hover. The transition MUST
+ *  carry transform/filter: .pm-zoom-btn lands later in the head than press.ts's
+ *  .pm-press at the same specificity, so a bare `transition: background` here
+ *  would override the press transition and drop the squash to instant (the
+ *  interplay press.ts documents); carrying the same items keeps both eased.
+ *  Reduced motion collapses to instant. */
+const ZOOM_BUTTON_CSS = `
+.pm-zoom-btn { transition: background 0.12s ease, color 0.12s ease, transform 0.09s ease, filter 0.09s ease; }
+.pm-zoom-btn:hover { background: var(--pm-hover); color: var(--pm-ink); }
+@media (prefers-reduced-motion: reduce) {
+  .pm-zoom-btn { transition: none !important; }
+}
+`
+
+let zoomButtonCssInjected = false
+if (typeof document !== 'undefined' && !zoomButtonCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = ZOOM_BUTTON_CSS
+  document.head.appendChild(el)
+  zoomButtonCssInjected = true
+}
+
+/** One zoom-bar icon button's shared look. 2026-12-05 hand-feel pass: these
+ *  were divs with cursor:pointer and zero feedback; they are real <button>s
+ *  now, so the UA resets (background/border/padding/font) live HERE and every
+ *  consumer — the six ZoomControls instances and PdfPreview's page steppers —
+ *  stays style-identical. Hover/press/focus-ring come from the classes. */
+const ZOOM_BUTTON: React.CSSProperties = {
   width: 22,
   height: 22,
   display: 'flex',
@@ -48,6 +78,44 @@ export const ZOOM_BUTTON: React.CSSProperties = {
   color: 'var(--pm-text-secondary)',
   flexShrink: 0,
   cursor: 'pointer',
+  background: 'transparent',
+  border: 'none',
+  padding: 0,
+  fontFamily: 'inherit',
+}
+
+/** A zoom-bar icon button: hover wash (.pm-zoom-btn), squash press + keyboard
+ *  focus ring (PRESS_CLASS), keyboard-reachable by construction. Its label is
+ *  an antd Tooltip — the app-wide rule for icon-only buttons (a native title
+ *  here would be the one OS-styled bubble among styled ones). */
+export function ZoomIconButton({
+  title,
+  onClick,
+  children,
+}: {
+  title: string
+  onClick: () => void
+  children: React.ReactNode
+}): React.ReactElement {
+  return (
+    <Tooltip title={title}>
+      <button type="button" className={`pm-zoom-btn ${PRESS_CLASS}`} style={ZOOM_BUTTON} aria-label={title} onClick={onClick}>
+        {children}
+      </button>
+    </Tooltip>
+  )
+}
+
+/** The percentage read-out's shared look — a <button> when editable (the title
+ *  carries the hint), a plain div when a viewer passes no onZoomSet. Buttons
+ *  don't inherit font, hence the explicit family here. */
+const ZOOM_LABEL: React.CSSProperties = {
+  minWidth: 40,
+  textAlign: 'center',
+  fontSize: 11,
+  color: 'var(--pm-text-secondary)',
+  fontVariantNumeric: 'tabular-nums',
+  fontFamily: 'inherit',
 }
 
 /** Apply a zoom command: `current` times `factor`, clamped. A ratio rather
@@ -105,12 +173,12 @@ export function ZoomControls({
   if (editing) {
     return (
       <>
-        <div style={ZOOM_BUTTON} onClick={onFit} title={t(`previewPane.${fitKey}`)}>
-          <Scaling size={12} />
-        </div>
-        <div style={ZOOM_BUTTON} onClick={onZoomOut} title={t('previewPane.zoomOut')}>
-          <Minus size={12} />
-        </div>
+        <ZoomIconButton title={t(`previewPane.${fitKey}`)} onClick={onFit}>
+          <ExpandOutlined style={{ fontSize: 12 }} />
+        </ZoomIconButton>
+        <ZoomIconButton title={t('previewPane.zoomOut')} onClick={onZoomOut}>
+          <MinusOutlined style={{ fontSize: 12 }} />
+        </ZoomIconButton>
         <input
           ref={inputRef}
           value={draft}
@@ -137,39 +205,40 @@ export function ZoomControls({
             borderRadius: 0,
           }}
         />
-        <div style={ZOOM_BUTTON} onClick={onZoomIn} title={t('previewPane.zoomIn')}>
-          <Plus size={12} />
-        </div>
+        <ZoomIconButton title={t('previewPane.zoomIn')} onClick={onZoomIn}>
+          <PlusOutlined style={{ fontSize: 12 }} />
+        </ZoomIconButton>
       </>
     )
   }
 
   return (
     <>
-      <div style={ZOOM_BUTTON} onClick={onFit} title={t(`previewPane.${fitKey}`)}>
-        <Scaling size={12} />
-      </div>
-      <div style={ZOOM_BUTTON} onClick={onZoomOut} title={t('previewPane.zoomOut')}>
-        <Minus size={12} />
-      </div>
-      <div
-        data-zoom-label
-        onClick={beginEdit}
-        title={onZoomSet ? t('previewPane.zoomInput') : undefined}
-        style={{
-          minWidth: 40,
-          textAlign: 'center',
-          fontSize: 11,
-          color: 'var(--pm-text-secondary)',
-          fontVariantNumeric: 'tabular-nums',
-          cursor: onZoomSet ? 'text' : 'default',
-        }}
-      >
-        {Math.round(zoom * 100)}%
-      </div>
-      <div style={ZOOM_BUTTON} onClick={onZoomIn} title={t('previewPane.zoomIn')}>
-        <Plus size={12} />
-      </div>
+      <ZoomIconButton title={t(`previewPane.${fitKey}`)} onClick={onFit}>
+        <ExpandOutlined style={{ fontSize: 12 }} />
+      </ZoomIconButton>
+      <ZoomIconButton title={t('previewPane.zoomOut')} onClick={onZoomOut}>
+        <MinusOutlined style={{ fontSize: 12 }} />
+      </ZoomIconButton>
+      {onZoomSet ? (
+        <button
+          type="button"
+          data-zoom-label
+          className={`pm-zoom-btn ${PRESS_ROW_CLASS}`}
+          onClick={beginEdit}
+          title={t('previewPane.zoomInput')}
+          style={{ ...ZOOM_LABEL, cursor: 'text' }}
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+      ) : (
+        <div data-zoom-label style={ZOOM_LABEL}>
+          {Math.round(zoom * 100)}%
+        </div>
+      )}
+      <ZoomIconButton title={t('previewPane.zoomIn')} onClick={onZoomIn}>
+        <PlusOutlined style={{ fontSize: 12 }} />
+      </ZoomIconButton>
     </>
   )
 }

@@ -13,6 +13,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Input, Modal } from 'antd'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useCommandPaletteStore } from '../../stores/commandPaletteStore'
+import { PRESS_ROW_CLASS } from '../common/press'
 import { filterCommandItems, type CommandItem } from '../../navigation/command-palette-items'
 
 function CommandPalette({ items }: { items: CommandItem[] }): React.ReactElement {
@@ -112,6 +113,7 @@ function CommandPalette({ items }: { items: CommandItem[] }): React.ReactElement
                 )}
                 <div
                   data-idx={idx}
+                  className={PRESS_ROW_CLASS}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => runItem(item)}
                   style={{
@@ -124,7 +126,7 @@ function CommandPalette({ items }: { items: CommandItem[] }): React.ReactElement
                     background: idx === activeIdx ? 'var(--pm-hover)' : 'transparent',
                   }}
                 >
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13.5, color: 'var(--pm-text-title)' }}>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14, color: 'var(--pm-text-title)' }}>
                     {item.label}
                   </span>
                   {item.hint && <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{item.hint}</span>}

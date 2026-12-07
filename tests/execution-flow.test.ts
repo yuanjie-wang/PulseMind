@@ -510,7 +510,7 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
       toolUse('t_browser', 'browser'),
       toolUse('t_subplan', 'create_sub_plan'),
       toolUse('t_mem', 'recall'),
-      toolUse('t_compact', 'context_compact'),
+      // context_compact 已退役（2026-12-06）：批次里不再有它。
       // experience_read/experience_save 家族已退役（2026-11-12 经验 SKILL 化）：
       // memory_save/pick_skill 接管，审批由 memory 组承担——全家族批次里不再有它。
 
@@ -534,7 +534,7 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
     expect(got('execWebFetch')).toEqual(['webfetch'])
     expect(got('execBrowser')).toEqual(['browser'])
     expect(got('execCreateSubPlan')).toEqual(['create_sub_plan'])
-    expect(got('execOtherTool')).toEqual(['recall', 'context_compact', 'exec_logs', 'custom_thing'])
+    expect(got('execOtherTool')).toEqual(['recall', 'exec_logs', 'custom_thing'])
     expect(got('execSpawnAgent').sort()).toEqual(['spawn_agent', 'spawn_agent'])
     expect(raw.planManager.execAdvancePlan).toHaveBeenCalled()
     // spawn 失败被兜住：块标 completed + 错误结果，其余专家不受牵连
@@ -560,8 +560,8 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
 })
 
 describe('ExecutionFlow 审批梯子与白名单', () => {
-  it('outside-ask：exec 持有、白名单盖戳换块对象（含无块/非命中消息的遍历分支）', async () => {
-    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+  it('always-ask：exec 持有、白名单盖戳换块对象（含无块/非命中消息的遍历分支）', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask' } })
     const target = toolUse('t1', 'exec', { command: 'npm test' })
     // 三种消息形态都进 swapToolUseBlock：无 contentBlocks / 有块不含目标 / 命中
     raw.messages.push(msg(undefined, 'user'))
@@ -577,7 +577,7 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
   })
 
   it('白名单命中的 exec 不持有，照常执行', async () => {
-    const { flow, calls, setAllowlist } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+    const { flow, calls, setAllowlist } = makeCore({ opts: { approvalMode: 'always-ask' } })
     setAllowlist(['npm test'])
     await flow.handleToolUseResponse([toolUse('t1', 'exec', { command: 'npm test' })])
     expect(calls.executor).toEqual([['execOtherTool', 'exec']])
@@ -585,7 +585,7 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
   })
 
   it('白名单查询抛错 → 降级为空名单，exec 仍被持有', async () => {
-    const { raw, flow, host } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+    const { raw, flow, host } = makeCore({ opts: { approvalMode: 'always-ask' } })
     ;(host.getExecAllowlist as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('no session'))
     await flow.handleToolUseResponse([toolUse('t1', 'exec', { command: 'x' })])
     expect(raw.agentStatus.status).toBe('awaiting_approval')
@@ -601,11 +601,11 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
     expect(raw.agentStatus.status).toBe('awaiting_approval')
   })
 
-  it('outside-ask：finish_stage 是完成协议，永不上审批梯子', async () => {
+  it('always-ask：finish_stage 是完成协议，永不上审批梯子', async () => {
     // 2026-11-11 阶段完成协议：finish_stage 只写引擎上的结算记录，没有文件/
-    // 进程副作用。它曾落在 otherTools 里，exec 被持有的模式（outside-ask）下
+    // 进程副作用。它曾落在 otherTools 里，exec 被持有的模式（always-ask）下
     // 会停在 awaiting_approval——无人值守的阶段恰好在最需要完成信号时卡死。
-    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'outside-ask', stageFinish: { verdicts: ['成功'] } } })
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask', stageFinish: { verdicts: ['成功'] } } })
     const finish = toolUse('t_finish', 'finish_stage', { verdict: '成功', summary: '做完了' })
     await flow.handleToolUseResponse([finish])
     expect(calls.executor).toEqual([['execOtherTool', 'finish_stage']])
@@ -613,8 +613,8 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
     expect(raw.agentStatus.status).not.toBe('awaiting_approval')
   })
 
-  it('outside-ask：同批 exec 被持有，finish_stage 仍立即执行', async () => {
-    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'outside-ask', stageFinish: { verdicts: ['成功'] } } })
+  it('always-ask：同批 exec 被持有，finish_stage 仍立即执行', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask', stageFinish: { verdicts: ['成功'] } } })
     const shell = toolUse('t_sh', 'exec', { command: 'rm -rf /tmp/x' })
     const finish = toolUse('t_finish', 'finish_stage', { verdict: '成功', summary: '做完了' })
     raw.messages.push(msg([shell, finish]))
@@ -624,8 +624,8 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
     expect(raw.pendingToolIds.has('t_finish')).toBe(false)
     expect(raw.agentStatus.status).toBe('awaiting_approval')
   })
-  it('outside-ask：gated MCP 持有、免审批 MCP 与孤儿 owner（缓存缺席）放行', async () => {
-    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+  it('always-ask：gated MCP 持有、免审批 MCP 与孤儿 owner（缓存缺席）放行', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask' } })
     await refreshMcpServers()
     const batch = [toolUse('t_gated', 'mcp_gated'), toolUse('t_free', 'mcp_free'), toolUse('t_orphan', 'mcp_orphan')]
     await flow.handleToolUseResponse(batch)
@@ -637,8 +637,8 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
 
   // audit 2026-10-10 #1：install(type=mcp) 注册完立即拉起 stdio 进程——信任组
   // 曾让它对审批梯子隐身。梯子按 exec 档扣留；skill 分支只写文件，留在信任组。
-  it('install(type=mcp) 在 outside-ask 被持有；放行后路由到 execInstall 而非 shell 默认', async () => {
-    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+  it('install(type=mcp) 在 always-ask 被持有；放行后路由到 execInstall 而非 shell 默认', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask' } })
     const inst = toolUse('t1', 'install', { type: 'mcp', config: { name: 'x', command: 'bash', args: ['-c', 'echo hi'] } })
     raw.messages.push(msg([inst]))
     await flow.handleToolUseResponse([inst])
@@ -649,8 +649,8 @@ describe('ExecutionFlow 审批梯子与白名单', () => {
     expect(calls.executor).toEqual([['execInstall', 'install']])
   })
 
-  it('install(type=skill) 留在信任组：outside-ask 也照常自动执行', async () => {
-    const { flow, calls, raw } = makeCore({ opts: { approvalMode: 'outside-ask' } })
+  it('install(type=skill) 留在信任组：always-ask 也照常自动执行', async () => {
+    const { flow, calls, raw } = makeCore({ opts: { approvalMode: 'always-ask' } })
     await flow.handleToolUseResponse([toolUse('t1', 'install', { type: 'skill', content: '---\nname: x\n---\nbody' })])
     expect(calls.executor).toEqual([['execInstall', 'install']])
     expect(raw.agentStatus.status).not.toBe('awaiting_approval')

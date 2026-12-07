@@ -6,7 +6,7 @@
 // 顶栏/保存/运行设置各段已上收到向导步骤。
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { App as AntdApp, Button, Collapse, Dropdown, Input, Modal, Switch } from 'antd'
+import { App as AntdApp, Button, Collapse, Dropdown, Input, Modal, Switch, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import { DeleteOutlined, DownOutlined, MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import {
@@ -1203,7 +1203,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
         {/* 面板体仍只在选中态挂载：关闭动画期间不留一份旧内容给读屏/探针读。 */}
         {selectedNode ? (
           <div data-workflow-node-panel style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--pm-text-muted)', fontFamily: 'monospace' }}>{selectedNode.id}</div>
+            <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', fontFamily: 'monospace' }}>{selectedNode.id}</div>
             <label style={LABEL_STYLES}>
               {t('workflow.canvasTitleLabel')}
               <Input
@@ -1238,7 +1238,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
                     label: <span data-workflow-context-label>{t('workflow.canvasContextSection')}</span>,
                     children: (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                        <span style={{ fontSize: 11.5, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>
+                        <span style={{ fontSize: 12, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>
                           {t('workflow.canvasContextHint')}
                         </span>
                         {(['objective', 'upstream', 'inputs'] as const).map((k) => (
@@ -1255,7 +1255,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
                           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
                           data-workflow-precise-row
                         >
-                          <span style={{ fontSize: 11.5, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>
+                          <span style={{ fontSize: 12, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>
                             {t('workflow.canvasPreciseHint')}
                           </span>
                           <span data-workflow-var-insert style={{ flexShrink: 0 }}>
@@ -1279,7 +1279,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
                                   padding: 10,
                                   maxHeight: 260,
                                   overflow: 'auto',
-                                  fontSize: 11.5,
+                                  fontSize: 12,
                                   lineHeight: 1.6,
                                   background: 'var(--pm-fill, rgba(127,127,127,0.08))',
                                   borderRadius: 8,
@@ -1364,16 +1364,17 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
                             <DownOutlined />
                           </button>
                         </Dropdown>
-                        <Button
-                          type="text"
-                          size="small"
-                          danger
-                          icon={<MinusCircleOutlined />}
-                          aria-label={t('workflow.canvasVerdictRemove')}
-                          title={t('workflow.canvasVerdictRemove')}
-                          disabled={selectedNode.verdicts.length <= 1}
-                          onClick={() => removeVerdict(i)}
-                        />
+                        <Tooltip title={t('workflow.canvasVerdictRemove')}>
+                          <Button
+                            type="text"
+                            size="small"
+                            danger
+                            icon={<MinusCircleOutlined />}
+                            aria-label={t('workflow.canvasVerdictRemove')}
+                            disabled={selectedNode.verdicts.length <= 1}
+                            onClick={() => removeVerdict(i)}
+                          />
+                        </Tooltip>
                       </div>
                     </div>
                   )
@@ -1382,7 +1383,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
                   {t('workflow.canvasVerdictAdd')}
                 </Button>
               </div>
-              <span style={{ fontSize: 11.5, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>{t('workflow.canvasVerdictsHint')}</span>
+              <span style={{ fontSize: 12, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>{t('workflow.canvasVerdictsHint')}</span>
             </div>
           </div>
         ) : null}
@@ -1495,7 +1496,7 @@ const CANVAS_STYLES = `
   .wf-stage-verdicts { position: relative; height: 14px; margin: 0 -12px; }
   .wf-stage-verdict {
     position: absolute; top: 0; transform: translateX(-50%);
-    font-size: 10px; line-height: 14px; color: var(--pm-text-muted); text-align: center;
+    font-size: 11px; line-height: 14px; color: var(--pm-text-muted); text-align: center;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   /* 未接线的结果状态（2026-11-18）：卡头一颗琥珀感叹号 + 对应状态名虚线底。
@@ -1521,7 +1522,7 @@ const CANVAS_STYLES = `
   .wf-verdict-color-btn {
     display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px;
     border: none; border-radius: 6px; background: transparent;
-    color: var(--pm-text-muted); font-size: 9px; cursor: pointer;
+    color: var(--pm-text-muted); font-size: 11px; cursor: pointer;
   }
   .wf-verdict-color-btn:hover { background: var(--pm-hover-weak); color: var(--pm-text-secondary); }
   .wf-verdict-menu-item { display: inline-flex; align-items: center; gap: 8px; }
@@ -1566,7 +1567,7 @@ const CANVAS_STYLES = `
   }
   .wf-dock-btn {
     display: flex; align-items: center; justify-content: center;
-    width: 30px; height: 30px; padding: 0; border: none; border-radius: 7px;
+    width: 30px; height: 30px; padding: 0; border: none; border-radius: 8px;
     background: transparent; color: var(--pm-text-secondary); font-size: 15px;
     cursor: pointer; transition: background-color 0.15s, color 0.15s;
   }
@@ -1630,7 +1631,7 @@ const CANVAS_STYLES = `
   .wf-run-badge {
     position: absolute; top: 6px; right: 6px; z-index: 2; max-width: 60px;
     overflow: hidden; text-overflow: ellipsis;
-    font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
     background: var(--pm-hover-weak); color: var(--pm-text-secondary);
     white-space: nowrap;
   }

@@ -73,6 +73,45 @@ describe('guardPath — writes (workspace-write)', () => {
   })
 })
 
+describe('guardPath — no-sandbox (jail lifted, deny roots kept)', () => {
+  const lift = { ...base, allowWritesOutsideWorkspace: true }
+  it('allow writes outside the workspace', () => {
+    const d = guardPath({ ...lift, target: '/Users/dev/Desktop/ok.txt', operation: 'write' })
+    expect(d.ok).toBe(true)
+  })
+  it('still deny the secret roots', () => {
+    const ssh = guardPath({ ...lift, target: `${HOME}/.ssh/id_rsa`, operation: 'write' })
+    expect(ssh.ok).toBe(false)
+    const profile = guardPath({ ...lift, target: `${HOME}/.aws/credentials`, operation: 'write' })
+    expect(profile.ok).toBe(false)
+  })
+  it('still deny the app surface under ~/.pulsemind', () => {
+    for (const target of [
+      `${HOME}/.pulsemind/hooks/app-start.js`,
+      `${HOME}/.pulsemind/settings.json`,
+      `${HOME}/.pulsemind/mcp/mcp-servers.json`,
+      `${HOME}/.pulsemind/db/pulsemind.db`,
+    ]) {
+      expect(guardPath({ ...lift, target, operation: 'write' }).ok, target).toBe(false)
+    }
+  })
+  it('still deny a symlink landing in a secret root', () => {
+    const d = guardPath({ ...lift, target: '/tmp/innocent', operation: 'write', realTarget: `${HOME}/.ssh/id_rsa` })
+    expect(d.ok).toBe(false)
+  })
+  it('keep relative paths anchored to the workspace', () => {
+    expect(resolveTarget(WORKSPACE, 'notes.txt')).toBe(`${WORKSPACE}/notes.txt`)
+    expect(guardPath({ ...lift, target: 'notes.txt', operation: 'write' }).ok).toBe(true)
+  })
+  it('leave reads unchanged (deny roots still govern)', () => {
+    expect(guardPath({ ...lift, target: `${HOME}/.ssh/id_rsa`, operation: 'read' }).ok).toBe(false)
+    expect(guardPath({ ...lift, target: '/usr/local/share/x.json', operation: 'read' }).ok).toBe(true)
+  })
+  it('the flag is opt-in — the default base still jails', () => {
+    expect(guardPath({ ...base, target: '/Users/dev/Desktop/evil.txt', operation: 'write' }).ok).toBe(false)
+  })
+})
+
 describe('guardPath — baseline (no session)', () => {
   const baselineRoots = buildBaselineDenyRoots(HOME, 'darwin')
   it('allows app-internal writes into ~/.pulsemind', () => {
@@ -363,5 +402,40 @@ describe('guardFsTarget — the glue passes the skills root (real fs, throwaway 
     })
     await inside
     try { rmSync(`${downloads}/report.pdf`) } catch { /* cleanup */ }
+  })
+
+  // 'no-sandbox' is a session-level widening: the guard reads it off the ALS
+  // context (engine opts are not visible to the services layer). Same glue,
+  // two contexts, one path — the only difference is the level.
+  it('lifts the write jail for a no-sandbox session while deny roots still hold', async () => {
+    const { guardFsTarget } = await import('../src/main/sandbox/guard')
+    const { sessionSandbox } = await import('../src/main/sandbox/session-context')
+    const { homedir, tmpdir } = await import('node:os')
+    const { mkdirSync, mkdtempSync, rmSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const root = mkdtempSync(join(tmpdir(), 'pm-nosandbox-'))
+    const workspace = join(root, 'ws')
+    const outside = join(root, 'outside')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    const target = join(outside, 'a.txt')
+    try {
+      const jailed = await sessionSandbox.run({ sessionId: 'conv_glue', workspaceDir: workspace }, () =>
+        guardFsTarget(target, 'write'),
+      )
+      expect(jailed.ok).toBe(false)
+      const lifted = await sessionSandbox.run(
+        { sessionId: 'conv_glue', workspaceDir: workspace, approvalMode: 'no-sandbox' },
+        () => guardFsTarget(target, 'write'),
+      )
+      expect(lifted.ok).toBe(true)
+      const secret = await sessionSandbox.run(
+        { sessionId: 'conv_glue', workspaceDir: workspace, approvalMode: 'no-sandbox' },
+        () => guardFsTarget(`${homedir()}/.ssh/id_rsa`, 'write'),
+      )
+      expect(secret.ok).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

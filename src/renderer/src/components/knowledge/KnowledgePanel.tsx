@@ -1158,8 +1158,14 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
               }
               return (
                 <Tooltip title="开始编译">
-                  <PlayCircleOutlined
-                    style={{ fontSize: 15, color: 'var(--pm-success-status)', cursor: 'pointer' }}
+                  {/* Same text-button idiom as the actions column — the bare
+                      icon had cursor:pointer but no hover wash, no press, no
+                      focus ring; antd supplies all three. The green stays on
+                      the icon: it is the status semantic, not the button ink. */}
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<PlayCircleOutlined style={{ fontSize: 15, color: 'var(--pm-success-status)' }} />}
                     onClick={() => enqueueCompileOne(record.id)}
                   />
                 </Tooltip>

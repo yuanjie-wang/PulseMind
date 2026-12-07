@@ -1351,15 +1351,15 @@ describe('M4.5 模型切换', () => {
   it('session.setApprovalMode answers what the service settled on, not what it was asked for', async () => {
     // A pinned, unattended run keeps its own level however the column is
     // written. The reply is what the panel echoes, so it must be the service's
-    // answer — otherwise a click on 全部允许 would look applied while the run
+    // answer — otherwise a click on 自主模式 would look applied while the run
     // still held its calls.
     const sessions = makeFakeSessions()
-    sessions.setApprovalMode = async () => 'outside-ask'
+    sessions.setApprovalMode = async () => 'always-ask'
     const { handle } = await start('test-token', sessions)
     try {
       const { client, sessionId } = await openWithSession(handle)
       const res = await client.request('session.setApprovalMode', { sessionId, mode: 'auto' })
-      expect(res.result).toMatchObject({ ok: true, mode: 'outside-ask' })
+      expect(res.result).toMatchObject({ ok: true, mode: 'always-ask' })
       client.close()
     } finally {
       await handle.close()

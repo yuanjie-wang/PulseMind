@@ -5,6 +5,7 @@
 
 import React, { useCallback, useState } from 'react'
 import { App as AntdApp, Modal, Radio, Tag } from 'antd'
+import { WarningOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { ShareImportMode, SharePreviewItem } from '../../../../shared/share/types'
 
@@ -73,9 +74,12 @@ export function ShareImportModal({ open, importToken, items, error, onClose }: S
             </div>
             <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', marginTop: 2 }}>{item.summary}</div>
             {item.warnings.length > 0 && (
-              <div style={{ fontSize: 12, color: 'var(--pm-warn-ink, #d46b08)', marginTop: 4, display: 'grid', gap: 2 }}>
+              <div style={{ fontSize: 12, color: 'var(--pm-warn)', marginTop: 4, display: 'grid', gap: 2 }}>
                 {item.warnings.map((w, i) => (
-                  <span key={i}>⚠ {w}</span>
+                  <span key={i}>
+                    <WarningOutlined style={{ marginRight: 4 }} />
+                    {w}
+                  </span>
                 ))}
               </div>
             )}

@@ -25,7 +25,7 @@ describe('pendingApprovalStore', () => {
     usePendingApprovalStore.setState({ mode: null })
   })
 
-  it('starts empty, so the welcome composer falls back to 按需确认', () => {
+  it('starts empty, so the welcome composer falls back to 仅命令确认', () => {
     expect(usePendingApprovalStore.getState().mode).toBeNull()
   })
 
@@ -50,8 +50,8 @@ describe('pendingApprovalStore', () => {
   it('keeps the latest choice when the user changes their mind', () => {
     usePendingApprovalStore.getState().setMode('auto')
     usePendingApprovalStore.getState().setMode('always-ask')
-    usePendingApprovalStore.getState().setMode('outside-ask')
-    expect(takePendingApprovalMode()).toBe('outside-ask')
+    usePendingApprovalStore.getState().setMode('no-sandbox')
+    expect(takePendingApprovalMode()).toBe('no-sandbox')
   })
 })
 
@@ -106,8 +106,8 @@ describe('desktop 授权 wiring (new conversation)', () => {
     // the pre-add list: it found nothing AND wrote the old list back over the
     // just-added item. The conversation lost its approvalMode (and projectId),
     // the later bare re-add from title generation restored it without either,
-    // and the composer flipped back to 按需确认 the moment the first message
-    // was sent — while the DB and the engine were at 全部允许 all along.
+    // and the composer flipped back to 仅命令确认 the moment the first message
+    // was sent — while the DB and the engine were at 无需确认 all along.
     // The sdk's per-item setConversation reads the store's live list, which
     // addConversation updated synchronously one statement earlier.
     expect(persistenceSrc).toContain('partialOf(id, { approvalMode: mode })')
@@ -122,8 +122,8 @@ describe('desktop 授权 wiring (new conversation)', () => {
   })
 
   it('resets the held choice when a new conversation is started', () => {
-    // Otherwise 新会话默认按需确认 would depend on what the user picked the last
-    // time they composed one: abandon a new chat after choosing 全部允许 and the
+    // Otherwise 新会话默认仅命令确认 would depend on what the user picked the last
+    // time they composed one: abandon a new chat after choosing 无需确认 and the
     // following conversation would silently start unrestricted.
     const from = persistenceSrc.indexOf('const createNewConversation = useCallback')
     expect(from).toBeGreaterThan(-1)

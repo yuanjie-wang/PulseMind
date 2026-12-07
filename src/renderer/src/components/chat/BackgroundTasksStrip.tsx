@@ -161,7 +161,7 @@ export function BackgroundTasksStrip({ conversationId }: { conversationId?: stri
           gap: 6,
           height: 26,
           padding: '0 12px',
-          borderRadius: 13,
+          borderRadius: 999,
           background: 'var(--pm-elevated)',
           border: '1px solid var(--pm-pop-border)',
           boxShadow: 'var(--pm-shadow-soft)',

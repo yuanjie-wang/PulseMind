@@ -7,7 +7,7 @@ const { buildSystemPrompt } = await import('../src/renderer/src/agent/system-pro
 import type { AgentEngineOptions } from '../src/renderer/src/agent/AgentEngine'
 
 /**
- * 内建工具的 `instructions` 使用手册（tool-instructions.ts，36 篇，每篇自带
+ * 内建工具的 `instructions` 使用手册（tool-instructions.ts，每篇自带
  * `## <tool>` 标题）曾经只被赋值、从未被注入任何请求——模型只看得到两三句的
  * description。实测后果（2026-09-16 猪的位置查询会话）：mimo-v2.5 在收到
  * completed 的 spawn_agent 结果后连续重新委派同一任务 5 次，因为没有任何
@@ -143,6 +143,29 @@ describe('browser manual lives in the built-in skill, not the shared trunk', () 
     // 触发词播种进 state block 的 matchSkills（沿 A 方案拟定的关键词集）。
     expect(skill.triggers).toEqual(['浏览器', '网页', '网址', '网站', 'browser'])
     expect(skill.builtIn).toBe(true)
+  })
+})
+
+// ── tool_result_search 的手册（2026-12-06，user「tool_result_search不见了」）──
+// 工具本体一直在（35 个内置、memory 类目、模型 tools[] 里有它）；缺的是主干里
+// 的手册——它的 `## tool_result_search` 于 2026-10-28 随「规则移到失败时教学」
+// 被摘掉，今天 context_compact 的手册（最后一段讲归档/取回循环的提示词文字）
+// 也退役，主干再无一处解释这个工具。手册补回后必须真的进 Tool Protocols。
+describe('tool_result_search ships a manual in the shared trunk', () => {
+  it('the definition carries a manual and it reaches # Tool Protocols', () => {
+    const def = BUILT_IN_TOOLS.find((t) => t.name === 'tool_result_search')!
+    expect(def.availability).toBe('always')
+    const manual = (def.instructions || '').trim()
+    expect(manual.startsWith('## tool_result_search')).toBe(true)
+    // 新内置技能/手册不得以换行结尾（parse 会 trim，签名永不互认）。
+    expect(def.instructions).toBe(manual)
+    const protocols = buildToolProtocols(BUILT_IN_TOOLS)
+    expect(protocols).toContain('## tool_result_search')
+    // 红线：id 必须逐字复制——凭空构造的 uuid 匹配不到任何归档。
+    expect(manual).toContain('VERBATIM')
+    expect(manual).toContain('NEVER guess')
+    // 与 recall 的分工写清（它不是第二个 recall）。
+    expect(manual).toContain('recall')
   })
 })
 

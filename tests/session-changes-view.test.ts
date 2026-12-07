@@ -2,9 +2,11 @@
  * 会话改动视图 + 地址栏标记（PLAN-ide-linkage 刀三，2026-10-30）。
  *
  * 树着色回答「在哪个目录」，这一刀补「一共改了啥」：改动列表行上的
- * 「查看 diff」走 git 读动作（pathspec 限定单文件、cwd=工作区）；台账不依赖
- * git，非仓库工作区列表照常可用并如实告知。git 侧用真仓库驱动（git-repo-gate
- * 同款 harness）——pathspec 参数是本刀唯一动过的服务面。
+ * 「查看 diff」最初走 git 读动作（pathspec 限定单文件、cwd=工作区）；台账不
+ * 依赖 git，非仓库工作区列表照常可用并如实告知。0.5.3 阶段 C 另一半起改
+ * 会话优先——先拉台账的 diff 段（engineCall getFileDiff，单文件按需，事件/
+ * 快照仍只带计数），段缺席时 modified 落回原 git 读动作、created 如实告知。
+ * git 侧用真仓库驱动（git-repo-gate 同款 harness）。
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -63,14 +65,21 @@ describe('git diff 的单文件 pathspec（真仓库）', () => {
 describe('wiring 扫描', () => {
   const src = (p: string): string => readFileSync(join(root, p), 'utf8')
 
-  it('WorkspaceTree：diff 面板走 gitInvoke 单文件 pathspec + 四态文案 + 仅过滤态放行 onDiff', () => {
+  it('WorkspaceTree：diff 面板会话优先（getFileDiff 按需拉段）+ git 兜底 + 六态文案 + 仅过滤态放行 onDiff', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
+    // 会话优先：台账段是「本次改动」的诚实答案（0.5.3 阶段 C 另一半）。
+    expect(tree).toContain("agentSessionEngineCall(conversationId, 'getFileDiff', [entry.path])")
+    expect(tree).toContain("setDiffState({ kind: 'session', text: seg })")
+    // git 兜底原样保留（段缺席的竞态：modified 落回 git 视角）。
     expect(tree).toContain("action: 'diff', cwd: workspaceDir, files: [entry.path]")
     expect(tree).toContain('非 git 仓库——列表照常可用，但没有 diff 可看')
     expect(tree).toContain('无未暂存改动（可能已暂存，或文件已还原）')
+    expect(tree).toContain('本会话没有这处改动的 diff 记录（该写入形态产生不了文本 diff）')
     expect(tree).toContain('onDiff={onlyChanges ? showDiff : undefined}')
-    // modified 行才有 diff 按钮（created 无 git 历史可比）
-    expect(tree).toContain('onDiff && mark === ')
+    // 按钮挂在有计数的行（= 台账必有段）：created 带计数也有按钮，uncountable 无。
+    expect(tree).toContain('onDiff && diffable')
+    // created 拿不到段时不落 git（git 对它没有历史），如实告知。
+    expect(tree).toContain("marks.get(entry.path) === 'created'")
   })
 
   it('TreeRow diff 按钮不抢选择/展开（stopPropagation 纪律）', () => {

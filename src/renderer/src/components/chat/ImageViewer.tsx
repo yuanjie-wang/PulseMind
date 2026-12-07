@@ -10,6 +10,8 @@ import {
 } from '@ant-design/icons'
 import { message } from 'antd'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
+import { LIGHTBOX_IN_ANIM, VEIL_IN_ANIM } from './motion'
+import { PRESS_CLASS } from '../common/press'
 
 const MIME_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }
 
@@ -53,7 +55,9 @@ const btnStyle: React.CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  transition: 'background 0.15s'
+  // transform/filter carried so pm-press's squash keeps its eased 0.09s — an
+  // inline transition would otherwise override the class's own (press.ts).
+  transition: 'background 0.15s, transform 0.09s ease, filter 0.09s ease'
 }
 
 export function ImageViewer({
@@ -172,7 +176,8 @@ export function ImageViewer({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        userSelect: 'none'
+        userSelect: 'none',
+        animation: VEIL_IN_ANIM
       }}
       ref={containerRef}
       onClick={handleMaskClick}
@@ -183,6 +188,7 @@ export function ImageViewer({
     >
       {/* Close button */}
       <button
+        className={PRESS_CLASS}
         style={{
           position: 'fixed', top: 16, right: 16, zIndex: 1060,
           ...btnStyle
@@ -204,7 +210,7 @@ export function ImageViewer({
           display: 'flex',
           gap: 10,
           padding: '10px 18px',
-          borderRadius: 14,
+          borderRadius: 16,
           background: 'rgba(0,0,0,0.6)',
           backdropFilter: 'blur(8px)',
           zIndex: 1060
@@ -220,6 +226,7 @@ export function ImageViewer({
         ].map(({ icon, title, onClick }, i) => (
           <button
             key={i}
+            className={PRESS_CLASS}
             style={btnStyle}
             title={title}
             onClick={(e) => { e.stopPropagation(); onClick() }}
@@ -254,7 +261,11 @@ export function ImageViewer({
           transform: `scale(${scale}) rotate(${rotation}deg) translate(${offset.x}px, ${offset.y}px)`,
           transition: 'transform 0.1s',
           cursor: scale > 1 ? 'grab' : 'default',
-          borderRadius: 4
+          borderRadius: 4,
+          // Entrance only, no fill mode: the keyframe hands back to the inline
+          // transform, which at mount is scale(1) rotate(0) — it settles
+          // exactly on it, so no lingering transform ever fights the drag.
+          animation: LIGHTBOX_IN_ANIM
         }}
         onDragStart={(e) => e.preventDefault()}
       />

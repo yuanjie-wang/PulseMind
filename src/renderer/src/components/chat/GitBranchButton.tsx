@@ -4,8 +4,8 @@
 // (switch/branch_create) both ride the existing GIT_INVOKE channel, so the
 // agent's git tools and this UI share one service, one jail and one audit path.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Input, Modal, Popover, Spin } from 'antd'
-import { BranchesOutlined, CheckOutlined, DownOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Button, Input, Modal, Popover, Spin, Tooltip } from 'antd'
+import { BranchesOutlined, CheckOutlined, DownOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import { useGitBranch } from '../../hooks/useGitBranch'
@@ -213,7 +213,7 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12 }}>
         <span className="pm-git-branch-row-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {b.current && <CheckOutlined style={{ fontSize: 10, marginRight: 4 }} />}
+          {b.current && <CheckOutlined style={{ fontSize: 11, marginRight: 4 }} />}
           {b.name}
           {b.current && <span style={{ fontSize: 11, color: 'var(--pm-link)', marginLeft: 6 }}>{t('chatView.gitBranch.current')}</span>}
         </span>
@@ -233,13 +233,15 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
     <div style={{ width: 300 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <span style={{ fontSize: 14, fontWeight: 500 }}>{t('chatView.gitBranch.panelTitle')}</span>
-        <Button
-          type="text"
-          size="small"
-          title={t('chatView.gitBranch.refresh')}
-          icon={loading ? <Spin size="small" /> : <ReloadOutlined />}
-          onClick={() => void refresh()}
-        />
+        <Tooltip title={t('chatView.gitBranch.refresh')}>
+          <Button
+            type="text"
+            size="small"
+            aria-label={t('chatView.gitBranch.refresh')}
+            icon={loading ? <Spin size="small" /> : <ReloadOutlined />}
+            onClick={() => void refresh()}
+          />
+        </Tooltip>
       </div>
       <div
         style={{
@@ -294,7 +296,7 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
               onClick={() => setRemoteOpen((v) => !v)}
               style={{ fontSize: 11, color: 'var(--pm-text-quiet)', padding: '8px 8px 4px', cursor: 'pointer' }}
             >
-              {t('chatView.gitBranch.remote')} ({filteredRemote.length}) {remoteOpen ? '▾' : '▸'}
+              {t('chatView.gitBranch.remote')} ({filteredRemote.length}){' '}{remoteOpen ? <DownOutlined /> : <RightOutlined />}
             </div>
             {remoteOpen && filteredRemote.map((b, idx) => renderRow(b, idx, true))}
           </>
@@ -341,7 +343,7 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
           <span className="pm-branch-label" style={{ marginLeft: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {currentName}
           </span>
-          <DownOutlined className="pm-branch-label" style={{ fontSize: 10, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
+          <DownOutlined className="pm-branch-label" style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
         </Button>
       </Popover>
     </>

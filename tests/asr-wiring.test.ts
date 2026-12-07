@@ -32,16 +32,16 @@ describe('依赖纪律（P4）', () => {
 })
 
 describe('IPC 三件套', () => {
-  it('五个通道在 shared/ipc-channels.ts', () => {
+  it('六个通道在 shared/ipc-channels.ts', () => {
     const ch = read('src/shared/ipc-channels.ts')
-    for (const key of ['ASR_GET_STATE', 'ASR_TRANSCRIBE', 'ASR_IMPORT_MODEL', 'ASR_REMOVE_MODEL', 'ASR_MODELS_CHANGED']) {
+    for (const key of ['ASR_GET_STATE', 'ASR_TRANSCRIBE', 'ASR_WARMUP', 'ASR_IMPORT_MODEL', 'ASR_REMOVE_MODEL', 'ASR_MODELS_CHANGED']) {
       expect(ch).toContain(`${key}:`)
     }
   })
 
   it('preload 暴露 asr* API + 广播订阅（unsub 返回卸载函数）', () => {
     const preload = read('src/preload/index.ts')
-    for (const fn of ['asrGetState', 'asrTranscribe', 'asrImportModel', 'asrRemoveModel', 'onAsrModelsChanged']) {
+    for (const fn of ['asrGetState', 'asrTranscribe', 'asrWarmup', 'asrImportModel', 'asrRemoveModel', 'onAsrModelsChanged']) {
       expect(preload).toContain(`${fn}:`)
     }
     expect(preload).toContain('IPC_CHANNELS.ASR_MODELS_CHANGED, handler')
@@ -49,7 +49,7 @@ describe('IPC 三件套', () => {
 
   it('electron-bridge 声明同名方法', () => {
     const bridge = read('src/shared/types/electron-bridge.ts')
-    for (const fn of ['asrGetState', 'asrTranscribe', 'asrImportModel', 'asrRemoveModel', 'onAsrModelsChanged']) {
+    for (const fn of ['asrGetState', 'asrTranscribe', 'asrWarmup', 'asrImportModel', 'asrRemoveModel', 'onAsrModelsChanged']) {
       expect(bridge).toContain(`${fn}:`)
     }
   })
@@ -621,5 +621,54 @@ describe('渲染端接线', () => {
     const p = join(REPO, 'resources', 'asr', 'fixtures', 'zh.wav')
     const head = readFileSync(p).subarray(0, 4).toString('ascii')
     expect(head).toBe('RIFF')
+  })
+})
+
+describe('冷启动预热（2026-12-04，user「快捷键按下后响应很慢」）', () => {
+  it('renderer 在开录前先预热，两条入口（已装 / 查询到刚装）都覆盖', () => {
+    const hook = read('src/renderer/src/components/chat/useVoiceInput.ts')
+    const body = hook.slice(hook.indexOf('const start = useCallback'), hook.indexOf('// Esc 取消'))
+    // warmEngine() 只出现在调用点（定义是 `const warmEngine = (): void =>`，不匹配）
+    const warms = [...body.matchAll(/warmEngine\(\)/g)].map((m) => m.index ?? 0)
+    const starts = [...body.matchAll(/startRecording\(\)/g)].map((m) => m.index ?? 0)
+    expect(warms).toHaveLength(2)
+    // 每个预热都必须紧挨在对应开录之前（先排预热，再开麦）
+    for (const warmAt of warms) {
+      expect(starts.some((startAt) => startAt > warmAt && startAt - warmAt < 200)).toBe(true)
+    }
+    // 旧 preload 没有方法时不能把开录打挂
+    expect(body).toContain('window.electronAPI.asrWarmup?.(')
+    expect(body).toContain('?.catch(() => {})')
+  })
+
+  it('handler 只把预热排进后台，不等模型就绪（失败只记日志）', () => {
+    const handler = read('src/main/ipc/asr.handler.ts')
+    expect(handler).toContain('IPC_CHANNELS.ASR_WARMUP')
+    expect(handler).toContain('void warmAsr(')
+    expect(handler).not.toContain('await warmAsr(')
+    expect(handler).toContain("logMain('WARN', 'asr', `warmup failed:")
+    // 无模型时预热直接返回（真正的「没模型」仍走转写/引导卡）
+    expect(handler).toContain('if (!model) return')
+  })
+
+  it('采集与转写耗时写进 main.log（诊断「按下后慢」的两行）', () => {
+    const hook = read('src/renderer/src/components/chat/useVoiceInput.ts')
+    expect(hook).toContain('logDiagnostic?.(')
+    expect(hook).toContain('capture ready: total=')
+    expect(hook).toContain('mic=')
+    expect(hook).toContain('cold engine/model load likely')
+    // >500ms 才记转写慢路径（热路径约 140ms，不刷日志）
+    expect(hook).toContain('(r?.ms ?? 0) > 500')
+  })
+
+  it('warmAsr 建 host 但绝不跑推理，且与 OCR/转写共用串行闸', () => {
+    const rec = read('src/main/services/asr-recognizer.ts')
+    const body = rec.slice(rec.indexOf('export async function warmAsr'), rec.indexOf('export async function transcribeSamples'))
+    expect(body).toContain('enqueueInference(')
+    expect(body).toContain('await ensureHost(')
+    expect(body).toContain('touchIdleTimer()')
+    // 预热不得造 stream / decode / postMessage（那是 transcribeSamples 的事）
+    expect(body).not.toContain('postMessage')
+    expect(body).not.toContain('createOfflineStream')
   })
 })

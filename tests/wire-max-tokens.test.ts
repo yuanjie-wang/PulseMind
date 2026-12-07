@@ -139,11 +139,11 @@ describe('接线：请求构建点用的是钳制后的值', () => {
   })
 
   it('钳制读的是本版请求已经算好的输入价', () => {
-    // M1 起取数位是锚定读数 priceFullCopy（报告段精确、后缀校准）——钳制与
-    // 表盘继续读同一份，且那份与真实 wire 收敛。
+    // M1 起取数位是锚定读数 priceFullCopy（报告段精确、后缀校准）。该份价格
+    // 只喂 max_tokens 钳制与校准回路——提示词里的上下文刻度已退役
+    // （2026-12-06），不再有第二处消费。
     expect(src).toContain('const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)')
-    // 同一份价格还要喂表盘，别算第二遍（两处口径必须同一时刻同一份 copy）。
-    expect(src).toMatch(/buildContextWindowSection\(\{ tokens: requestPrice,/)
+    expect(src).not.toContain('buildContextWindowSection')
   })
 
   it('×1.5 只活在一个地方（window-budget），引擎里不再有第二份', () => {

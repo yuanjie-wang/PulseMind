@@ -16,9 +16,10 @@ import { generateMcpSummaries } from '../../agent/mcp-summary-service'
 import CapabilityCard, {
   CAPABILITY_GRID,
   CapabilityDeleteButton,
-  CapabilityEmpty,
   CapabilitySwitch
 } from '../common/CapabilityCard'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 import { notifyFailure } from '../../utils/notify'
 
 /** A dot, not a filled Tag: on a ~260px card a colored status pill competes with
@@ -197,7 +198,7 @@ function McpServerCard({
             <span style={{ fontSize: 11, color: 'var(--pm-wash-ink)', flexShrink: 0, fontFamily: 'monospace' }}>$</span>
           )}
           <Tooltip title={endpoint}>
-            <code style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: 'var(--pm-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <code style={{ flex: 1, minWidth: 0, fontSize: 12, color: 'var(--pm-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {endpoint}
             </code>
           </Tooltip>
@@ -215,7 +216,7 @@ function McpServerCard({
               padding: '6px 8px',
               borderRadius: 6,
               background: 'var(--pm-error-bg)',
-              fontSize: 11.5,
+              fontSize: 12,
               lineHeight: 1.5,
               color: 'var(--pm-error)'
             }}
@@ -246,7 +247,10 @@ export interface MCPSettingsHandle {
 }
 
 const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_props, ref) {
-  const [servers, setServers] = useState<MCPManagedServer[]>([])
+  // 三态（手感批次 C）：undefined = 首载未落定（mcpListServers IPC 在途）→
+  // 骨架卡；[] = 确认空 → EmptyState；数组 = 就绪。原来 [] 起步会让打开
+  // 设置的头几百 ms 闪「还没有连接器」的误导性空态。
+  const [servers, setServers] = useState<MCPManagedServer[] | undefined>(undefined)
   const [loading, setLoading] = useState<Record<string, boolean>>({})
   const [formOpen, setFormOpen] = useState(false)
   const [transportCategory, setTransportCategory] = useState('local')
@@ -412,8 +416,11 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
   const content = (
     <>
       <style>{CARD_CSS}</style>
-      {servers.length === 0 ? (
-        <CapabilityEmpty title="还没有连接器" hint="点右上角「添加连接器」新建，或用「重新加载」读取配置文件" />
+      {servers === undefined ? (
+        // 骨架卡与真卡同栅格（CAPABILITY_GRID）、同圆角——数据落地时网格不跳。
+        <Skeleton variant="cards" count={3} label="正在加载连接器" cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
+      ) : servers.length === 0 ? (
+        <EmptyState title="还没有连接器" hint="点右上角「添加连接器」新建，或用「重新加载」读取配置文件" />
       ) : (
         <div style={CAPABILITY_GRID}>
           {servers.map((server) => (

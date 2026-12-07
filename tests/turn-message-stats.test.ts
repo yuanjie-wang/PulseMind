@@ -57,6 +57,7 @@ describe('collectTurnMessageStats: the turn aggregate', () => {
     expect(stats.size).toBe(1)
     const entry = stats.get('a4') // 键 = 回合最后一条 assistant 消息（seq 计数：u1,a2,a3,a4）
     expect(entry).toEqual({
+      startedAt: '2026-11-21T10:00:00.000Z', // 回合开头普通用户消息 = 提问时刻
       completedAt: '2026-11-21T10:03:00.000Z', // 末次请求完成 = 输出完成时刻
       inputTokens: 700,
       outputTokens: 60,
@@ -75,14 +76,15 @@ describe('collectTurnMessageStats: the turn aggregate', () => {
     ]
     const stats = collectTurnMessageStats(msgs)
     expect(stats.size).toBe(2)
-    expect(stats.get('a4')).toMatchObject({ inputTokens: 300, outputTokens: 30 }) // u1,a2,u3,a4：tool_result 载体不分回合
-    expect(stats.get('a6')).toMatchObject({ inputTokens: 400, outputTokens: 40 })
+    expect(stats.get('a4')).toMatchObject({ startedAt: '2026-11-21T10:00:00.000Z', inputTokens: 300, outputTokens: 30 }) // u1,a2,u3,a4：tool_result 载体不分回合
+    expect(stats.get('a6')).toMatchObject({ startedAt: '2026-11-21T10:05:00.000Z', inputTokens: 400, outputTokens: 40 }) // 新回合从它自己的提问时刻起算
   })
 
   it('a turn whose requests reported no usage still carries its completion timestamp', () => {
     // 时间是逐消息事实，不是用量报告：网关不报 usage 的回合也有完成时刻。
     const stats = collectTurnMessageStats([user(), assistant({ at: '2026-11-21T10:02:00.000Z' })])
     expect(stats.get('a2')).toEqual({
+      startedAt: '2026-11-21T10:00:00.000Z',
       completedAt: '2026-11-21T10:02:00.000Z',
       inputTokens: undefined,
       outputTokens: undefined,
@@ -114,19 +116,26 @@ describe('turn stats wiring: both clients hang the aggregate on the turn-final r
   const zh = read('src/renderer/src/i18n/locales/zh.ts')
   const en = read('src/renderer/src/i18n/locales/en.ts')
 
-  it('MessageGroup renders the completion stamp and the turn Σ, no duration anywhere', () => {
+  it('MessageGroup renders the completion stamp, the turn Σ and the shared hover panel', () => {
     // 统计源 = turnStats ?? msg（无回合宿主回落逐消息）；完成时间走
     // describeSentAtText——与用户气泡发送时间同一格式化通道。completedAt 只在
     // TurnMessageStats 上（AgentMessage 无此字段），取值必须走 turnStats?.
     // 的可选链回落 msg.createdAt——union 上的直接访问过不了 tsc。
     expect(group).toContain('const stats = turnStats ?? msg')
-    expect(group).toContain('describeSentAtText(turnStats?.completedAt ?? msg.createdAt, t)')
-    expect(group).toContain('describeSentAtTitle(turnStats?.completedAt ?? msg.createdAt, t)')
+    expect(group).toContain('const completedStamp = turnStats?.completedAt ?? msg.createdAt')
+    expect(group).toContain('describeSentAtText(completedStamp, t)')
     expect(group).toContain('if (hideStats) return null')
-    // 耗时不残留：formatDuration 与 processingMs 都不再上屏。
-    expect(group).not.toMatch(/formatDuration\b/)
+    // 行内不再有耗时；「经历时长」只出现在悬停面板（与开始/结束时间同一事实源）。
     expect(group).not.toContain('msg.processingMs')
+    expect(group).toContain('formatDurationHms(elapsedMs, locale)')
     expect(group).toContain('cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)')
+    // 上行 / 下行 / 命中率 / 完成时间共用同一块面板：Tooltip 包住整条统计行，
+    // 行内逐项 title 退役。
+    expect(group).toContain('data-pm-turn-stats-panel')
+    expect(group).toContain("t('chatView.turnStatsStartedAt')")
+    expect(group).toContain("t('chatView.turnStatsDuration')")
+    expect(zh).toContain('turnStatsCacheHit')
+    expect(en).toContain('turnStatsCacheHit')
   })
 
   it('SegmentView threads both props; hosts without them keep the fallback', () => {

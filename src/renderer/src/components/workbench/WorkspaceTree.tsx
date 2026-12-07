@@ -34,10 +34,13 @@
 // (工作区/浏览器/工作计划).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Tree, Tooltip, Button, Input, Spin, Modal, message, Dropdown } from 'antd'
+import { Tree, Tooltip, Button, Input, Modal, message, Dropdown } from 'antd'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 import type { DataNode, EventDataNode } from 'antd/es/tree'
 import {
   CheckCircleOutlined,
+  CloseOutlined,
   DeleteOutlined,
   DiffOutlined,
   EditOutlined,
@@ -198,22 +201,12 @@ function replaceLevel(entries: WorkspaceNode[], workspaceDir: string, dir: strin
   return dir === workspaceDir ? keepSubtrees(entries, children) : withChildren(entries, dir, children)
 }
 
-/** Centered one-line hint for the no-workspace / unreadable / empty states. */
+/** The tree column's whole-body states (no workspace / unreadable / empty /
+ *  no search hits) on the shared EmptyState — compact, the column is narrow. */
 function Hint({ text }: { text: string }): React.ReactElement {
   return (
-    <div
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '0 16px',
-        color: 'var(--pm-text-muted)',
-        fontSize: 12,
-        textAlign: 'center',
-      }}
-    >
-      {text}
+    <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 16px' }}>
+      <EmptyState compact title={text} />
     </div>
   )
 }
@@ -290,9 +283,16 @@ interface RowProps {
   /** Rename-in-place (PLAN-project-ide 刀三): opens the name Modal. */
   onRename: (entry: WorkspaceEntry) => void
   /** The session-diff action (PLAN-ide-linkage 刀三): only handed down in
-   *  「只看改动」 mode, and the button only renders on modified files — a
-   *  created file has no git past to diff against. */
+   *  「只看改动」 mode. Since 0.5.3 阶段 C 另一半 the button renders on rows
+   *  whose ledger entry carries counts (`diffable`) — exactly the writes the
+   *  ledger also recorded a diff segment for, created files included (their
+   *  diff is the session's all-added hunk). Uncountable shapes (office
+   *  export, script write, whole-file overwrite) stay button-less: nothing
+   *  honest to show. */
   onDiff?: (entry: WorkspaceEntry) => void
+  /** The row's ledger entry carries counts — the session-diff pull will have
+   *  a segment to render. Undefined/absent = not diffable. */
+  diffable?: boolean
 }
 
 /** The name with every case-insensitive hit of `highlight` painted; an empty
@@ -332,67 +332,71 @@ function noFocusSteal(e: React.MouseEvent): void {
 /** One row's title: the name, then the hover actions. Rendered through
  *  `titleRender` so the handlers are always the current ones while the tree
  *  data stays plain data. */
-function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff }: RowProps): React.ReactElement {
+function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff, diffable }: RowProps): React.ReactElement {
   return (
     <span className="pm-ws-row" data-ws-path={entry.path}>
       <span className={mark ? `pm-ws-name pm-ws-${mark}` : 'pm-ws-name'} data-ws-mark={mark}>
         <HighlightedName name={entry.name} highlight={highlight} />
       </span>
       <span className="pm-ws-actions">
-        {onDiff && mark === 'modified' && (
+        {onDiff && diffable && (
+          <Tooltip title="查看本次改动 diff">
+            <button
+              type="button"
+              className="pm-ws-btn"
+              aria-label={`查看 diff ${entry.name}`}
+              onMouseDown={noFocusSteal}
+              onClick={(e) => {
+                e.stopPropagation()
+                onDiff(entry)
+              }}
+            >
+              <DiffOutlined />
+            </button>
+          </Tooltip>
+        )}
+        <Tooltip title="在系统中打开">
           <button
             type="button"
             className="pm-ws-btn"
-            title="查看本次改动 diff"
-            aria-label={`查看 diff ${entry.name}`}
+            aria-label={`在系统中打开 ${entry.name}`}
             onMouseDown={noFocusSteal}
             onClick={(e) => {
               e.stopPropagation()
-              onDiff(entry)
+              onOpenOs(entry)
             }}
           >
-            <DiffOutlined />
+            <FolderOpenOutlined />
           </button>
-        )}
-        <button
-          type="button"
-          className="pm-ws-btn"
-          title="在系统中打开"
-          aria-label={`在系统中打开 ${entry.name}`}
-          onMouseDown={noFocusSteal}
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpenOs(entry)
-          }}
-        >
-          <FolderOpenOutlined />
-        </button>
-        <button
-          type="button"
-          className="pm-ws-btn"
-          title="重命名"
-          aria-label={`重命名 ${entry.name}`}
-          onMouseDown={noFocusSteal}
-          onClick={(e) => {
-            e.stopPropagation()
-            onRename(entry)
-          }}
-        >
-          <EditOutlined />
-        </button>
-        <button
-          type="button"
-          className="pm-ws-btn pm-ws-btn-danger"
-          title="删除"
-          aria-label={`删除 ${entry.name}`}
-          onMouseDown={noFocusSteal}
-          onClick={(e) => {
-            e.stopPropagation()
-            onDelete(entry)
-          }}
-        >
-          <DeleteOutlined />
-        </button>
+        </Tooltip>
+        <Tooltip title="重命名">
+          <button
+            type="button"
+            className="pm-ws-btn"
+            aria-label={`重命名 ${entry.name}`}
+            onMouseDown={noFocusSteal}
+            onClick={(e) => {
+              e.stopPropagation()
+              onRename(entry)
+            }}
+          >
+            <EditOutlined />
+          </button>
+        </Tooltip>
+        <Tooltip title="删除">
+          <button
+            type="button"
+            className="pm-ws-btn pm-ws-btn-danger"
+            aria-label={`删除 ${entry.name}`}
+            onMouseDown={noFocusSteal}
+            onClick={(e) => {
+              e.stopPropagation()
+              onDelete(entry)
+            }}
+          >
+            <DeleteOutlined />
+          </button>
+        </Tooltip>
       </span>
     </span>
   )
@@ -527,14 +531,25 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   // 旧形态用的是 `changed.nodes.length`，那是合成树的**顶层节点数**——有
   // 目录时一堆文件数成 1 个，与「N 个文件」的文案不符，这里顺手改准。
   const totals = useMemo(() => sessionChangeTotals(changes, workspaceDir), [changes, workspaceDir])
+  // Rows whose ledger entry carries counts (0.5.3 阶段 C 另一半): the diff
+  // button shows on exactly these — every countable write also recorded a
+  // diff segment, so the button never opens a strip with nothing to render.
+  const diffablePaths = useMemo(() => {
+    const set = new Set<string>()
+    for (const c of changes) if (c.added !== undefined || c.removed !== undefined) set.add(normalizeChangePath(c.path))
+    return set
+  }, [changes])
 
-  // ── 改动 diff (PLAN-ide-linkage 刀三) ──
-  // A modified row's 「查看 diff」: one read-only git action, pathspec limited
-  // to that file, cwd = the workspace. The ledger does not depend on git, so a
-  // non-repo workspace keeps its list and says so honestly instead of faking a
-  // diff; an empty diff means the change is staged (or the disk moved back).
+  // ── 改动 diff (PLAN-ide-linkage 刀三；0.5.3 阶段 C 另一半起会话优先) ──
+  // A row's 「查看 diff」 pulls the ledger's session segment first (getFileDiff,
+  // one file on demand — the counts-only event/snapshot ruling stays intact):
+  // what the session itself wrote is the truthful answer to 「本次改动」, and it
+  // works in a non-repo workspace and for created files. When no segment comes
+  // back (engine reset race), a modified row falls back to the original
+  // read-only git action (pathspec limited to that file, cwd = the workspace;
+  // an empty diff means staged or moved back), a created row says so honestly.
   const [diffTarget, setDiffTarget] = useState<string | null>(null)
-  const [diffState, setDiffState] = useState<{ kind: 'loading' | 'repo' | 'norepo' | 'empty' | 'error'; text: string } | null>(null)
+  const [diffState, setDiffState] = useState<{ kind: 'loading' | 'session' | 'repo' | 'nosession' | 'norepo' | 'empty' | 'error'; text: string } | null>(null)
   // ── 验证面板 (PLAN-project-ide 刀一) ──
   // The diff strip's sibling: ONE strip at a time — two half-height strips
   // would starve the tree they sit under. Every opener closes the other;
@@ -554,6 +569,25 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     setVerifyOpen(false)
     setDiffTarget(entry.path)
     setDiffState({ kind: 'loading', text: '' })
+    // 会话 diff 优先：台账记的是本会话亲手写下的文本，对「本次改动」是比 git
+    // 更诚实的答案——工作树后来被手改、非 git 工作区、created 行（无 git 历史
+    // 可比）三者它都成立。按钮只挂在有计数（= 有段）的行上，这里的 null/异常
+    // 是竞态兜底：modified 落回下面的 git 视角，created 如实告知。
+    if (conversationId) {
+      try {
+        const seg = await window.electronAPI.agentSessionEngineCall(conversationId, 'getFileDiff', [entry.path])
+        if (typeof seg === 'string' && seg.length > 0) {
+          setDiffState({ kind: 'session', text: seg })
+          return
+        }
+      } catch {
+        /* no live session — fall through to the git view */
+      }
+      if (marks.get(entry.path) === 'created') {
+        setDiffState({ kind: 'nosession', text: '' })
+        return
+      }
+    }
     try {
       const res = await window.electronAPI.gitInvoke({ action: 'diff', cwd: workspaceDir, files: [entry.path] })
       if (!res.ok) {
@@ -833,6 +867,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         onOpenOs={openInOs}
         onRename={requestRename}
         onDiff={onlyChanges ? showDiff : undefined}
+        diffable={diffablePaths.has(entry.path)}
       />
     )
   }
@@ -1012,6 +1047,21 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
                   }}
                 >
                   <DiffOutlined style={{ fontSize: 11, color: 'var(--pm-text-quiet)', flexShrink: 0 }} />
+                  {diffState?.kind === 'session' && (
+                    <span
+                      style={{
+                        flexShrink: 0,
+                        fontSize: 11,
+                        lineHeight: '15px',
+                        color: 'var(--pm-link)',
+                        border: '1px solid var(--pm-link)',
+                        borderRadius: 4,
+                        padding: '0 4px',
+                      }}
+                    >
+                      会话改动
+                    </span>
+                  )}
                   <span
                     style={{
                       flex: 1,
@@ -1027,28 +1077,29 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
                   >
                     <span style={{ direction: 'ltr', unicodeBidi: 'embed' }}>{diffTarget}</span>
                   </span>
-                  <button
-                    type="button"
-                    className="pm-ws-btn"
-                    title="关闭 diff"
-                    aria-label="关闭 diff"
-                    onClick={() => {
-                      setDiffTarget(null)
-                      setDiffState(null)
-                    }}
-                  >
-                    <DeleteOutlined style={{ transform: 'rotate(45deg)' }} />
-                  </button>
+                  <Tooltip title="关闭 diff">
+                    <button
+                      type="button"
+                      className="pm-ws-btn"
+                      aria-label="关闭 diff"
+                      onClick={() => {
+                        setDiffTarget(null)
+                        setDiffState(null)
+                      }}
+                    >
+                      <CloseOutlined />
+                    </button>
+                  </Tooltip>
                 </div>
                 <div className="auto-hide-scroll" style={{ overflow: 'auto', minHeight: 0, padding: '6px 10px' }}>
                   {!diffState || diffState.kind === 'loading' ? (
-                    <div style={{ padding: '8px 0', textAlign: 'center' }}>
-                      <Spin size="small" />
-                    </div>
+                    <Skeleton lines={6} label="正在读取 diff" />
                   ) : diffState.kind === 'norepo' ? (
                     <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>非 git 仓库——列表照常可用，但没有 diff 可看</div>
                   ) : diffState.kind === 'empty' ? (
                     <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>无未暂存改动（可能已暂存，或文件已还原）</div>
+                  ) : diffState.kind === 'nosession' ? (
+                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>本会话没有这处改动的 diff 记录（该写入形态产生不了文本 diff）</div>
                   ) : diffState.kind === 'error' ? (
                     <div style={{ fontSize: 12, color: 'var(--pm-error)', padding: '4px 0', whiteSpace: 'pre-wrap' }}>{diffState.text}</div>
                   ) : (
@@ -1061,9 +1112,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         )
       ) : searching ? (
         !searchCurrent ? (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Spin size="small" />
-          </div>
+          <Skeleton variant="rows" rows={8} label="正在加载" style={{ padding: '6px 4px' }} />
         ) : searchCurrent.nodes.length === 0 ? (
           <Hint text="无匹配文件" />
         ) : (
@@ -1084,9 +1133,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
           </div>
         )
       ) : !current ? (
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Spin size="small" />
-        </div>
+        <Skeleton variant="rows" rows={8} label="正在加载" style={{ padding: '6px 4px' }} />
       ) : current.failed ? (
         <Hint text="无法读取该目录" />
       ) : current.entries.length === 0 ? (

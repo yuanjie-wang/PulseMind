@@ -32,7 +32,7 @@ import type { GitStatusInfo } from '../src/shared/types/git'
 
 const NOW = '2026-10-24T10:00:00.000Z'
 
-function makeEngine(approvalMode?: 'auto' | 'outside-ask'): InstanceType<typeof AgentEngine> {
+function makeEngine(approvalMode?: 'auto' | 'always-ask'): InstanceType<typeof AgentEngine> {
   const engine = new AgentEngine({
     apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 1024,
     profileId: 'p1',
@@ -54,7 +54,7 @@ describe('mixed batch: ask_user alongside a ladder-held call', () => {
   setHost(new Proxy({}, { get: () => () => Promise.resolve([] as unknown[]) }) as never)
 
   async function runMixed() {
-    const engine = makeEngine('outside-ask')
+    const engine = makeEngine('always-ask')
     const ask = toolUse('t_ask', 'ask_user', { prompt: '选一个', choices: ['生产', '测试'] })
     const exec = toolUse('t_exec', 'exec', { command: 'npm test' })
     engine.messages = [

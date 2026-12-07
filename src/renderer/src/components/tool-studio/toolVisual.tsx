@@ -103,8 +103,8 @@ export function PresetBadge(): React.ReactElement {
     <span
       style={{
         flexShrink: 0,
-        fontSize: 10,
-        lineHeight: '15px',
+        fontSize: 11,
+        lineHeight: '16px',
         padding: '0 4px',
         borderRadius: 4,
         background: token.colorFillQuaternary,

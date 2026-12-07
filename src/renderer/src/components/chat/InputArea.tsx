@@ -8,8 +8,8 @@ import {
   CloseOutlined,
   UserOutlined,
   LockOutlined,
-  SafetyOutlined,
   ThunderboltOutlined,
+  UnlockOutlined,
   RobotOutlined,
   AudioOutlined,
   LoadingOutlined,
@@ -29,7 +29,7 @@ import { usePendingMessageStore, type StagedMessage } from '../../stores/pending
 import type { LlmProfile } from '../../types/settings'
 import type { ExpertProfile } from '../../../../shared/types/expert'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
-import { DEFAULT_APPROVAL_MODE } from '../../../../shared/sandbox/policy'
+import { DEFAULT_APPROVAL_MODE, toSandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import { modelLabel } from '../../../../shared/agent-protocol'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { fileUrlToPath, mergeAttachments, isImageFile } from '../../utils/quick-attach'
@@ -40,6 +40,7 @@ import { normalizePathInput } from '../../../../shared/path-input'
 import { notifyFailure } from '../../utils/notify'
 import { CHAT_COMMANDS } from '../../agent/chat-commands'
 import { GitBranchButton } from './GitBranchButton'
+import { PRESS_CLASS } from '../common/press'
 
 /** 一次提交的应答：只回答「这条输入有没有被收下」。故意不 import hook 里的
  *  SendResult —— 组件层不该反向依赖 useChatController，结构兼容即可（它的
@@ -52,22 +53,27 @@ export type SendAck = { ok: boolean }
 const didSend = (ack: void | SendAck): boolean => ack == null || ack.ok
 
 /** Approval levels, most restrictive first — the order the dropdown lists them
- *  in. The icons are chosen for distinct silhouettes, not for a family: antd's
- *  safety / safety-certificate pair is two shields that read as one glyph at
- *  14px, so the loosest level uses a bolt (goes straight through) instead. */
+ *  in. The icons follow the ladder: a closed padlock (全部确认) → a bolt
+ *  (自主模式, goes straight through) → an open padlock (完全访问, the jail itself
+ *  is lifted). (The 2026-12-04 ruling removed the middle 'only commands ask'
+ *  rung, so SafetyOutlined left the set; keep the silhouettes distinct.) */
 const APPROVAL_LEVELS: Array<{ mode: SandboxApprovalMode; icon: React.ReactNode }> = [
   { mode: 'always-ask', icon: <LockOutlined style={{ fontSize: 14 }} /> },
-  { mode: 'outside-ask', icon: <SafetyOutlined style={{ fontSize: 14 }} /> },
   { mode: 'auto', icon: <ThunderboltOutlined style={{ fontSize: 14 }} /> },
+  { mode: 'no-sandbox', icon: <UnlockOutlined style={{ fontSize: 14 }} /> },
 ]
 
-/** 全部允许 (the 'auto' level) drops the approval ladder entirely: tool calls
+/** 自主模式 (the 'auto' level) drops the approval ladder entirely: tool calls
  *  run unannounced, which is the one setting here that cannot be undone after
  *  the fact. So its icon and its wording are tinted amber — the same role the
  *  待批准 tint plays in the transcript: this is the state to notice, not a
  *  neutral choice. The value is the sheet's `--pm-warn`, which the extension
- *  panel mirrors by hand (it cannot import a TS value) — keep both in step. */
+ *  panel mirrors by hand (it cannot import a TS value) — keep both in step.
+ *  'no-sandbox' goes one step further (it also lifts the workspace write jail)
+ *  and is tinted red (`--pm-error`) — amber is "no confirmation", red is
+ *  "no jail". */
 export const UNRESTRICTED_COLOR = 'var(--pm-warn)'
+export const NO_SANDBOX_COLOR = 'var(--pm-error)'
 
 /** The composer's trigger popup: `/` commands, `@` experts, `$` skills — one
  *  list, sectioned in this fixed order; the typed trigger only decides which
@@ -80,9 +86,10 @@ const TRIGGER_SECTION_ORDER: TriggerKind[] = ['command', 'expert', 'skill']
 /** The 授权 button's colour: only the unrestricted level is tinted; the rest keep
  *  the muted grey every other text button in the footer uses (which also beats
  *  antd's hover colour, so hovering does not brighten it). The dropdown tints its
- *  own 全部允许 item the same way and leaves the other items on antd's menu colour
+ *  own 自主模式 item the same way and leaves the other items on antd's menu colour
  *  — a footer control's grey is not a menu's. */
 function approvalButtonColor(mode: SandboxApprovalMode): string {
+  if (mode === 'no-sandbox') return NO_SANDBOX_COLOR
   return mode === 'auto' ? UNRESTRICTED_COLOR : 'var(--pm-text-secondary)'
 }
 
@@ -742,10 +749,12 @@ function InputAreaImpl({
 
   // 授权 button: the conversation's level drives the icon, the label and the
   // tooltip; the label repeats in the dropdown next to the same icon. An absent
-  // level is the shared default (按需确认), resolved the way the engine resolves
+  // level is the shared default (全部确认), resolved the way the engine resolves
   // it — never a hardcoded 'auto', or a fresh conversation would read as
-  // unrestricted while its calls are actually held.
-  const approvalLabel = approvalMode ?? DEFAULT_APPROVAL_MODE
+  // unrestricted while its calls are actually held. A stored level the ladder
+  // no longer has (retired 'outside-ask') coerces to undefined and falls to the
+  // same default, so the button cannot print a level the engine won't run.
+  const approvalLabel = toSandboxApprovalMode(approvalMode) ?? DEFAULT_APPROVAL_MODE
   const approvalHint = t('chatView.approval.tooltip', { level: t(`chatView.approval.${approvalLabel}`) })
 
   // 已压缩 chip 已退役（user 2026-11-21：压缩信息只在 ContextRing 浮窗里展示，
@@ -1535,6 +1544,7 @@ function InputAreaImpl({
                   </span>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{boundExpert.name}</span>
                   <span
+                    className={PRESS_CLASS}
                     onClick={onUnbindExpert}
                     style={{ cursor: 'pointer', color: 'var(--pm-text-muted)', padding: '0 2px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
                     title={t('chatView.expert.unbind')}
@@ -1561,6 +1571,7 @@ function InputAreaImpl({
                     {getFileName(fp)}
                   </span>
                   <span
+                    className={PRESS_CLASS}
                     onClick={() => removeFolder(i)}
                     style={{ cursor: 'pointer', color: 'var(--pm-text-muted)', padding: '0 2px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
                   >
@@ -1607,6 +1618,7 @@ function InputAreaImpl({
                     {getFileName(fp)}
                   </span>
                   <span
+                    className={PRESS_CLASS}
                     onClick={() => removeFile(i)}
                     style={{ cursor: 'pointer', color: 'var(--pm-text-muted)', padding: '0 2px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
                   >
@@ -1654,6 +1666,7 @@ function InputAreaImpl({
                       {quoteSummary(q.text)}
                     </span>
                     <span
+                      className={PRESS_CLASS}
                       onClick={() => removeQuote(q.id)}
                       style={{ cursor: 'pointer', color: 'var(--pm-text-muted)', padding: '0 2px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
                       title={t('chatView.selectionToolbar.removeQuote')}
@@ -1715,15 +1728,43 @@ function InputAreaImpl({
                 // selectable + selectedKeys is what marks the active level; the
                 // level itself is the item key.
                 menu={{
+                  // Two lines per level (name + one-line explanation): the three
+                  // steps only read as a ladder when the droppable constraint is
+                  // spelled out — names alone were read as unrelated axes.
+                  // minWidth keeps a long locale from squeezing the second line
+                  // into a ragged three-line block.
+                  style: { minWidth: 268 },
                   items: APPROVAL_LEVELS.map(({ mode, icon }) => ({
                     key: mode,
                     icon,
-                    label: t(`chatView.approval.${mode}`),
+                    label: (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                          padding: '2px 0',
+                          lineHeight: 1.35,
+                          whiteSpace: 'normal',
+                        }}
+                      >
+                        <span>{t(`chatView.approval.${mode}`)}</span>
+                        <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>
+                          {t(`chatView.approval.desc.${mode}`)}
+                        </span>
+                      </span>
+                    ),
                     // Tinted on the item, so icon and label inherit one colour in
-                    // the open list — 全部允许 is recognisable before it is picked,
-                    // not only once it is in force. The other two keep antd's menu
-                    // colour: the tint marks one level, it is not a menu theme.
-                    style: mode === 'auto' ? { color: UNRESTRICTED_COLOR } : undefined,
+                    // the open list — 自主模式 (amber) and 完全访问 (red) are
+                    // recognisable before they are picked, not only once in force.
+                    // 全部确认 keeps antd's menu colour: the tint marks the two
+                    // unattended levels, it is not a menu theme.
+                    style:
+                      mode === 'no-sandbox'
+                        ? { color: NO_SANDBOX_COLOR }
+                        : mode === 'auto'
+                          ? { color: UNRESTRICTED_COLOR }
+                          : undefined,
                   })),
                   selectable: true,
                   selectedKeys: [approvalLabel],
@@ -1743,9 +1784,9 @@ function InputAreaImpl({
                       form: Composer's container query (pm-collapse-compact)
                       hides the label and caret once the card narrows past its
                       breakpoint, leaving an icon-only button whose colour (the
-                      全部允许 amber) and tooltip still name the level. */}
+                      自主模式 amber) and tooltip still name the level. */}
                   <span className="pm-collapse-compact">{t(`chatView.approval.${approvalLabel}`)}</span>
-                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 10, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
+                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
                 </Button>
               </Dropdown>
             )}
@@ -1811,7 +1852,7 @@ function InputAreaImpl({
                   >
                     {activeModelLabel}
                   </span>
-                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 10, color: 'var(--pm-text-faint)' }} />
+                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 11, color: 'var(--pm-text-faint)' }} />
                   <RobotOutlined className="pm-collapse-only" style={{ fontSize: 14 }} />
                 </Button>
               </Dropdown>

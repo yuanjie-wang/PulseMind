@@ -7,6 +7,7 @@ import { LocalImage, IMAGE_EXTS, getExt } from './LocalImage'
 import { stringToHue } from '../../../../shared/hash-color'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 // Match [file:/path/to/file] or [folder:/path/to/folder], optionally with |timestamp
 const FILE_REF_RE = /\[(file|folder):([^\]]+?)(?:\|([^\]]*))?\]/g
@@ -168,6 +169,7 @@ export function FileChipComponent(attrs: Record<string, any>): React.ReactElemen
   return (
     <Tooltip title={path}>
       <span
+        className={PRESS_ROW_CLASS}
         onClick={() => {
           // Files open the in-app preview pane (PLAN-preview-pane); folders
           // still go to the system file manager.
@@ -186,7 +188,9 @@ export function FileChipComponent(attrs: Record<string, any>): React.ReactElemen
           margin: '2px 4px',
           userSelect: 'none',
           verticalAlign: 'middle',
-          transition: 'background 0.15s',
+          // filter/opacity carried so pm-press-row's darken stays eased — an
+          // inline transition overrides the class's own (press.ts).
+          transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
           border: '1px solid var(--pm-chip-border)'
         }}
         onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = hoverBgGradient }}
@@ -257,6 +261,7 @@ function WebChip(attrs: Record<string, any>): React.ReactElement {
   return (
     <Tooltip title={url}>
       <span
+        className={PRESS_ROW_CLASS}
         onClick={() => openUrl(url)}
         style={{
           display: 'inline-flex',
@@ -270,7 +275,8 @@ function WebChip(attrs: Record<string, any>): React.ReactElement {
           margin: '2px 4px',
           userSelect: 'none',
           verticalAlign: 'middle',
-          transition: 'background 0.15s',
+          // Same carried transition as the file chip above.
+          transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
           border: '1px solid var(--pm-chip-border)'
         }}
         onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = hoverBgGradient }}

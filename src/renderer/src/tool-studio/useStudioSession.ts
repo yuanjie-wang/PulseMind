@@ -40,7 +40,7 @@ export interface StudioSession {
   refreshOptions: () => void
   /** The conversation's tool-approval level and its setter — the shared
    *  per-conversation state behind the composer's 授权 button. The studio
-   *  seeds 全部允许 on first create (see below), so the button reads it. */
+   *  seeds 自主模式 on first create (see below), so the button reads it. */
   approvalMode: SandboxApprovalMode | undefined
   setApprovalMode: (mode: SandboxApprovalMode) => void
   /** Re-read app.html from disk (header's preview refresh). */
@@ -101,7 +101,7 @@ export function useStudioSession(toolId: string, toolName: string, toolDir: stri
     stateRef.current = state
 
     // Seed the column before the session exists: the studio's approval used to
-    // be PINNED to 全部允许 at create, but a creation-time pin outranks the
+    // be PINNED to 自主模式 at create, but a creation-time pin outranks the
     // column forever (session-manager's effectiveApprovalMode), which would
     // make the 授权 button's click a no-op. Writing the default into the
     // column instead — only while it is unset (no row yet, or the column
@@ -112,13 +112,13 @@ export function useStudioSession(toolId: string, toolName: string, toolDir: stri
     // seeded column rather than falling to the shared default. The resolved
     // column is then MIRRORED into the shared hook's state: the hook's own
     // one-shot read races this chain (its effect registers first) and lands
-    // deterministically pre-seed, which read 按需确认 on the button for the
-    // whole first mount while the session actually ran 全部允许.
+    // deterministically pre-seed, which read 全部确认 on the button for the
+    // whole first mount while the session actually ran 自主模式.
     const seeded = window.electronAPI.getConversation(convId)
       .then((stored) => {
         if (stored?.approvalMode === undefined) {
           // source 'derived'：这不是用户的选择（工作室的历史默认），不许把
-          // 「上次使用」污染成全部允许 —— 见 conversation.handler 的门。
+          // 「上次使用」污染成自主模式 —— 见 conversation.handler 的门。
           return window.electronAPI.setConversationApprovalMode(convId, 'auto', 'derived')
             .then(() => 'auto' as const)
         }

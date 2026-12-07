@@ -30,7 +30,7 @@ function makeEngine(): InstanceType<typeof AgentEngine> {
     adapter: {} as never, // never exercised: continueLoop is stubbed out below
     toolManager: new ToolManager() as never, skillManager: new SkillManager() as never,
     conversationId: 'conv_exec_allow_key',
-    approvalMode: 'outside-ask',
+    approvalMode: 'always-ask',
   } as unknown as AgentEngineOptions)
   engine.continueLoop = async (): Promise<void> => {}
   return engine

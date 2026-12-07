@@ -9,11 +9,13 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, message } from 'antd'
-import { RefreshCw, AlertTriangle } from 'lucide-react'
+import { ReloadOutlined, WarningOutlined } from '@ant-design/icons'
 import { detectFileKind, isPreviewable, extensionOf, type FileKind } from '../../../../shared/preview/file-kind'
 import { capPreviewText, previewLimitLabel } from '../../../../shared/preview/view-cap'
 import { reconstructPreChangeText } from '../../../../shared/diff/reconstruct-baseline'
 import { MarkdownPreview } from './MarkdownPreview'
+import { Skeleton } from '../common/Skeleton'
+import { EmptyState } from '../common/EmptyState'
 import { CsvPreview } from './CsvPreview'
 import { HtmlPreview } from './HtmlPreview'
 import { FileEditor } from './FileEditor'
@@ -112,12 +114,14 @@ function usePreviewFile(
 function ErrorCard({ missing, onRetry }: { missing: boolean; onRetry: () => void }): React.ReactElement {
   const { t } = useTranslation()
   return (
-    <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-muted)', fontSize: 13 }}>
-      <div style={{ marginBottom: 12 }}>{missing ? t('previewPane.notFound') : t('previewPane.loadError')}</div>
-      <Button size="small" icon={<RefreshCw size={12} />} onClick={onRetry}>
-        {t('previewPane.retry')}
-      </Button>
-    </div>
+    <EmptyState
+      title={missing ? t('previewPane.notFound') : t('previewPane.loadError')}
+      action={
+        <Button size="small" icon={<ReloadOutlined style={{ fontSize: 12 }} />} onClick={onRetry}>
+          {t('previewPane.retry')}
+        </Button>
+      }
+    />
   )
 }
 
@@ -147,7 +151,7 @@ function TruncationNotice({ show, children }: { show: boolean; children: React.R
           flexShrink: 0,
         }}
       >
-        <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+        <WarningOutlined style={{ fontSize: 12, flexShrink: 0 }} />
         <span style={{ flex: 1, minWidth: 0 }}>{t('previewPane.viewTruncated', { limit: previewLimitLabel() })}</span>
       </div>
       {children}
@@ -175,7 +179,7 @@ function ConflictBanner({ path }: { path: string }): React.ReactElement {
         flexShrink: 0,
       }}
     >
-      <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+      <WarningOutlined style={{ fontSize: 13, flexShrink: 0 }} />
       <span style={{ flex: 1, minWidth: 0 }}>{t('previewPane.conflictBanner')}</span>
       <Button
         size="small"
@@ -219,12 +223,12 @@ function OfficePreview({ path, kind }: { path: string; kind: FileKind }): React.
     return () => { alive = false }
   }, [path])
 
-  if (state === 'loading') return <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-faint)', fontSize: 12 }}>…</div>
+  if (state === 'loading') return <Skeleton lines={8} label="正在加载" style={{ padding: 24 }} />
   if (state === 'error') return <FallbackCard path={path} kind={kind} />
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 16px' }}>
-        <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5, lineHeight: 1.7, color: 'var(--pm-text-strong)', fontFamily: 'inherit' }}>{markdown}</pre>
+        <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13, lineHeight: 1.7, color: 'var(--pm-text-strong)', fontFamily: 'inherit' }}>{markdown}</pre>
       </div>
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', padding: '4px 12px', borderTop: '1px solid var(--pm-border-hairline)' }}>
         <FileInfoBar path={path} />
@@ -398,7 +402,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   if (!isPreviewable(kind)) return <FallbackCard path={path} kind={kind} />
 
   if (state.status === 'loading') {
-    return <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-faint)', fontSize: 12 }}>…</div>
+    return <Skeleton lines={8} label="正在加载" style={{ padding: 24 }} />
   }
   if (state.status === 'missing' || state.status === 'error') {
     return <ErrorCard missing={state.status === 'missing'} onRetry={reload} />

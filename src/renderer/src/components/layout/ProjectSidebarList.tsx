@@ -26,13 +26,26 @@ import {
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
+import { PRESS_ROW_CLASS } from '../common/press'
+import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
 import { useProjectStore } from '../../stores/projectStore'
 import ConversationRows from './ConversationRows'
+import { ProjectInfoPanel } from './sidebar-info-panel'
+import { hoverCardStyles } from '../common/hover-card'
 import { sortProjectGroups } from './project-sort'
 import type { ConversationLight } from '../../hooks/useConversationEngine'
 import { DEFAULT_PROJECT_ID } from '../../../../shared/types/project'
 import type { Project, ProjectSortMode } from '../../../../shared/types/project'
 import type { ConversationListItem } from '../../types/conversation'
+
+/** Center the hover panel on the sidebar column (same recipe as the
+ *  conversation row's PANEL_CENTER_OFFSET_X). At popup time the pointer has
+ *  been hovering for 1s, so the two-button hover cluster is mounted: the name
+ *  span has chevron 11 + gaps 8/8 + folder 13 = 40px of row to its left and
+ *  gap 8 + 20 + 2 + 20 = 50px to its right, so the span's center rides 5px
+ *  left of the sidebar's center — the Tooltip's align offset nudges the
+ *  popup back by exactly that (rc-align offset, +x = right). */
+const PANEL_CENTER_OFFSET_X = (8 + 20 + 2 + 20 - (11 + 8 + 13 + 8)) / 2
 
 interface ProjectSidebarListProps {
   conversations: ConversationListItem[]
@@ -100,6 +113,14 @@ function ProjectSidebarList({
   // Mounts only while the 项目 tab is active, so every tab switch reloads
   // through the shared store (which also carries renames made elsewhere).
   useEffect(() => { void reload() }, [reload])
+
+  // The hover panel's relative time needs a ticking clock (the same one the
+  // conversation rows run); a minute-granularity refresh is enough.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
+    return () => clearInterval(timer)
+  }, [])
 
   // Toggle a group's conversation list; unknown ids read as expanded.
   const toggleCollapse = (projectId: string): void => {
@@ -215,6 +236,31 @@ function ProjectSidebarList({
     <div style={{ padding: '2px 8px 8px' }}>
       {sorted.map(({ project, conversations: convs }, idx) => {
         const collapsed = collapsedIds.has(project.id)
+        // Hover panel facts, all off the already-loaded group (no IPC): the
+        // newest conversation time is the project's real 最近活动 — the
+        // project row's own updatedAt only moves on metadata edits.
+        const latestAt = convs.reduce<string | undefined>(
+          (max, c) => ((c.updatedAt ?? '') > (max ?? '') ? c.updatedAt : max),
+          undefined
+        )
+        const lastActiveText = describeRelativeTimeText(latestAt, now, t)
+        // 首次活动 = 组内最早建立的会话（ISO 字符串可直接比大小），与
+        // 最近活动同一套模糊描述（刚 / N分钟前 / N天前，更早才落到日期）。
+        const earliestAt = convs.reduce<string | undefined>(
+          (min, c) => (c.createdAt && (!min || c.createdAt < min) ? c.createdAt : min),
+          undefined
+        )
+        const firstActiveText = describeRelativeTimeText(earliestAt, now, t)
+        const messageTotal = convs.reduce((sum, c) => sum + (c.messageCount ?? 0), 0)
+        const counts = { running: 0, waiting: 0, error: 0, unread: 0 }
+        for (const c of convs) {
+          const light = convLights?.[c.key]
+          if (light) counts[light]++
+        }
+        const statusText = (['running', 'waiting', 'error', 'unread'] as const)
+          .filter((k) => counts[k] > 0)
+          .map((k) => `${counts[k]} ${t(`conversationSidebar.light.${k}`)}`)
+          .join(' · ')
         return (
           <div key={project.id}>
             {/* 项目行的上下边距：组间留白是 marginTop 与上一组末行 2px
@@ -223,7 +269,6 @@ function ProjectSidebarList({
             <div
               data-project-header={project.id}
               onClick={() => toggleCollapse(project.id)}
-              title={project.workspaceDir}
               draggable
               onDragStart={(e) => {
                 dragIdRef.current = project.id
@@ -242,6 +287,7 @@ function ProjectSidebarList({
                 }
               }}
               onDrop={(e) => { e.preventDefault(); void handleDrop() }}
+              className={PRESS_ROW_CLASS}
               style={{
                 display: 'flex', alignItems: 'center', gap: 8,
                 padding: '6px 8px', margin: idx === 0 ? '0 0 2px' : '8px 0 2px', borderRadius: 6, cursor: 'pointer',
@@ -257,15 +303,38 @@ function ProjectSidebarList({
             >
               <RightOutlined
                 style={{
-                  fontSize: 10, color: 'var(--pm-text-faint)', flexShrink: 0,
+                  fontSize: 11, color: 'var(--pm-text-faint)', flexShrink: 0,
                   transition: 'transform 0.15s',
                   transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)'
                 }}
               />
               <FolderOutlined style={{ fontSize: 13, color: 'var(--pm-text-muted)', flexShrink: 0 }} />
-              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {project.name}
-              </span>
+              {/* Hover info panel (2026-12-04): attached to the NAME, not the
+                  header row — the row also carries the hover action cluster and
+                  drag-to-reorder, and a row-wide tooltip would both fight the
+                  menu and pop up mid-drag. `open=false` while dragging closes
+                  one that was already showing. */}
+              <Tooltip
+                title={
+                  <ProjectInfoPanel
+                    name={project.name}
+                    workspaceDir={project.workspaceDir}
+                    conversationCount={convs.length}
+                    messageCount={messageTotal}
+                    firstActiveText={firstActiveText}
+                    lastActiveText={lastActiveText}
+                    statusText={statusText}
+                  />
+                }
+                mouseEnterDelay={1}
+                align={{ offset: [PANEL_CENTER_OFFSET_X, 0] }}
+                open={dragId === project.id ? false : undefined}
+                styles={hoverCardStyles(420)}
+              >
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {project.name}
+                </span>
+              </Tooltip>
               {/* Hover: 新建任务 stays a direct button (the frequent action);
                   everything else folds into ⋯ (2026-10-30) — the row's three
                   inline icons made the 20px line box busy, and 沉浸模式 needs a

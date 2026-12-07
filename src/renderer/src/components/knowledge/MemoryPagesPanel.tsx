@@ -9,12 +9,15 @@
 //     同头部/圆角/动作区/栅格，点卡进三栏浏览器。
 // 知识中心不再挂载（E5 还原裁定：知识中心=纯知识库）。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Typography, Input, Segmented, Tag, Empty, Spin, Modal, Popconfirm, Button } from 'antd'
+import { Typography, Input, Segmented, Tag, Modal, Popconfirm, Button } from 'antd'
 import { DeleteOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
-import CapabilityCard, { CAPABILITY_GRID, CapabilityEmpty, CapabilitySwitch } from '../common/CapabilityCard'
+import CapabilityCard, { CAPABILITY_GRID, CapabilitySwitch } from '../common/CapabilityCard'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 import { isLivePage, type MemoryPageRecord, type MemoryPageType } from '../../../../shared/memory-pages'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 const { Text, Paragraph } = Typography
 
@@ -246,14 +249,16 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
       </div>
 
       {/* 换新不塌高（用户报告：切类型标签页面跳回顶部）：已有数据时保留旧列表，
-          半透明过渡到新结果——整卡换成 40px 的 Spin 会让设置面板的内容高度骤减，
-          滚动容器被 clamp 上移且一去不回。Spin 只留给尚无数据的首次加载。 */}
+          半透明过渡到新结果——整卡换成 40px 的占位会让设置面板的内容高度骤减，
+          滚动容器被 clamp 上移且一去不回。骨架只留给尚无数据的首次加载。 */}
       {loading && pages.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: 40 }}><Spin /></div>
+        skillCardStyle
+          ? <Skeleton variant="cards" count={3} label={t('common.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
+          : <Skeleton variant="rows" rows={5} label={t('common.loading')} style={{ padding: 8 }} />
       ) : pages.length === 0 ? (
         skillCardStyle
-          ? <CapabilityEmpty title={submitted ? t('memoryPages.noMatch') : tx('empty')} />
-          : <Empty description={submitted ? t('memoryPages.noMatch') : tx('empty')} />
+          ? <EmptyState title={submitted ? t('memoryPages.noMatch') : tx('empty')} />
+          : <EmptyState compact title={submitted ? t('memoryPages.noMatch') : tx('empty')} />
       ) : skillCardStyle ? (
         // 技能中心经验分区：与 SkillCard 同壳同栅格——头部 icon+title+徽标（SOP/旧版本
         // 站在 内置 徽标的位置），动作区在头部（固化·删除，删除在后且 danger），
@@ -267,11 +272,11 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
               dimmed={!!p.supersededBy}
               badge={
                 p.supersededBy ? (
-                  <Tag style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0 }}>
+                  <Tag style={{ fontSize: 11, lineHeight: '17px', padding: '0 4px', marginInlineEnd: 0 }}>
                     {t('memoryPages.superseded')}
                   </Tag>
                 ) : p.maturity === 'sop' ? (
-                  <Tag color="gold" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0 }}>
+                  <Tag color="gold" style={{ fontSize: 11, lineHeight: '17px', padding: '0 4px', marginInlineEnd: 0 }}>
                     {t('memoryPages.sopBadge', { count: p.files?.length ?? 0 })}
                   </Tag>
                 ) : undefined
@@ -303,10 +308,24 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
           {pages.map((p) => (
             <div
               key={p.id}
+              className={PRESS_ROW_CLASS}
+              tabIndex={0}
+              role="button"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  if (onOpenPage) onOpenPage(p)
+                  else setDetail(p)
+                }
+              }}
               onClick={() => (onOpenPage ? onOpenPage(p) : setDetail(p))}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-fill)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
               style={{
                 border: '1px solid var(--pm-border-hairline)', borderRadius: 10, padding: 12, cursor: 'pointer',
                 opacity: p.supersededBy ? 0.55 : 1,
+                // filter/opacity carried so pm-press-row's darken stays eased (press.ts).
+                transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
               }}
             >
               <div style={{ display: 'flex', gap: 6, marginBottom: 6, alignItems: 'center' }}>

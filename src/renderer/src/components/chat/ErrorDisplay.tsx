@@ -1,7 +1,15 @@
 import React from 'react'
+import { Button } from 'antd'
 import { isImageUnsupportedError } from '../../../../shared/image-errors'
 import { useTranslation } from '../../i18n/useTranslation'
+import { FONT_SIZE, FONT_WEIGHT, RADIUS } from '../../theme/tokens'
 
+/** The transcript's error card. The user's most stressful moment wore the
+ *  app's crudest buttons (bare <button>s, radius 4, no hover/press, the whole
+ *  body painted red) until 2026-12-07: the shell is still the error ramp, but
+ *  the MESSAGE reads in normal ink — red is the headline, not the paragraph —
+ *  and the actions are real antd Buttons (hover/press/focus for free), retry
+ *  as the primary. */
 export function ErrorDisplay({
   message,
   onDismiss,
@@ -17,52 +25,34 @@ export function ErrorDisplay({
   const imageUnsupported = isImageUnsupportedError(message)
   return (
     <div
+      role="alert"
       style={{
         margin: '16px 0',
         padding: 12,
         background: 'var(--pm-error-bg)',
         border: '1px solid var(--pm-error-border)',
-        borderRadius: 6,
-        color: 'var(--pm-error)',
-        fontSize: 13
+        borderRadius: RADIUS.sm,
+        fontSize: FONT_SIZE.md
       }}
     >
-      <div style={{ fontWeight: 600, marginBottom: 4 }}>{t('chatView.errorDisplay.title')}</div>
-      <div>{message}</div>
+      <div style={{ color: 'var(--pm-error)', fontWeight: FONT_WEIGHT.semibold, marginBottom: 4 }}>
+        {t('chatView.errorDisplay.title')}
+      </div>
+      <div style={{ color: 'var(--pm-text)', wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{message}</div>
       {imageUnsupported && (
-        <div style={{ marginTop: 6, lineHeight: 1.6 }}>{t('chatView.errorDisplay.imageUnsupportedHint')}</div>
+        <div style={{ marginTop: 6, lineHeight: 1.6, color: 'var(--pm-text-secondary)' }}>
+          {t('chatView.errorDisplay.imageUnsupportedHint')}
+        </div>
       )}
-      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <button
-          onClick={onDismiss}
-          style={{
-            padding: '4px 12px',
-            background: 'var(--pm-error)',
-            color: 'var(--pm-ink-contrast)',
-            border: 'none',
-            borderRadius: 4,
-            cursor: 'pointer',
-            fontSize: 12
-          }}
-        >
-          {t('chatView.errorDisplay.dismiss')}
-        </button>
+      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
         {onRetry && (
-          <button
-            onClick={onRetry}
-            style={{
-              padding: '4px 12px',
-              background: 'var(--pm-elevated)',
-              color: 'var(--pm-error)',
-              border: '1px solid var(--pm-error)',
-              borderRadius: 4,
-              cursor: 'pointer',
-              fontSize: 12
-            }}
-          >
+          <Button type="primary" size="small" onClick={onRetry}>
             {t('chatView.errorDisplay.retry')}
-          </button>
+          </Button>
         )}
+        <Button size="small" onClick={onDismiss}>
+          {t('chatView.errorDisplay.dismiss')}
+        </Button>
       </div>
     </div>
   )

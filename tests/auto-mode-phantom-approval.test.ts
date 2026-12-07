@@ -20,7 +20,7 @@ setHost(new Proxy({}, { get: () => () => Promise.resolve([] as unknown[]) }) as 
 
 const NOW = '2026-09-25T10:00:00.000Z'
 
-function makeEngine(approvalMode: 'auto' | 'outside-ask'): InstanceType<typeof AgentEngine> {
+function makeEngine(approvalMode: 'auto' | 'always-ask'): InstanceType<typeof AgentEngine> {
   const engine = new AgentEngine({
     apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 1024,
     myName: 'tester', soul: '', yourName: 'user',
@@ -52,7 +52,7 @@ function makeEngine(approvalMode: 'auto' | 'outside-ask'): InstanceType<typeof A
 describe('auto mode must never paint the approval ladder mid-batch', () => {
   /** Drive the real handleToolUseResponse over a [read, exec] batch whose read
    *  completes inside dispatch and whose exec is still draining at the tail. */
-  async function runBatch(mode: 'auto' | 'outside-ask') {
+  async function runBatch(mode: 'auto' | 'always-ask') {
     const engine = makeEngine(mode)
     const readBlock: ToolUseBlock = { type: 'tool_use', id: 't_read', name: 'read', input: { path: 'a.txt' }, status: 'pending' }
     const execBlock: ToolUseBlock = { type: 'tool_use', id: 't_exec', name: 'exec', input: { command: 'ls' }, status: 'pending' }
@@ -90,8 +90,8 @@ describe('auto mode must never paint the approval ladder mid-batch', () => {
     expect(execBlock.status).toBe('running')
   })
 
-  it('outside-ask (control): the same batch still parks the held exec for approval', async () => {
-    const { engine, seen, execBlock } = await runBatch('outside-ask')
+  it('always-ask (control): the same batch still parks the held exec for approval', async () => {
+    const { engine, seen, execBlock } = await runBatch('always-ask')
 
     // The read's result parked the engine on the held exec — the flash fix may
     // not flatten the real ladder. The parked pair is present and stays put.

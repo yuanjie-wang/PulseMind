@@ -38,7 +38,7 @@
   --pm-tool-pending-bg: #fff7e6; /* needsAction: 待批准 */
   --pm-tool-pending-hover: #ffe7ba;
   --pm-tool-pending-border: #ffd591;
-  --pm-warn: #d46b08; /* 待批准提示字色 / 全部允许的图标与文案（components/chat/InputArea.tsx 的 UNRESTRICTED_COLOR，同一个值） */
+  --pm-warn: #d46b08; /* 待批准提示字色 / 自主模式的图标与文案（components/chat/InputArea.tsx 的 UNRESTRICTED_COLOR，同一个值） */
   --pm-ok: #4ec9b0; /* 完成勾 */
   --pm-err: #f44747; /* 失败 / 已拒绝 */
 
@@ -1442,7 +1442,7 @@ button {
 /* 授权按钮不参与页脚的行内挤压：那一行是 授权 + 弹性空白 + 模型 + 发送，行宽
    只有 324px（面板 380 − composer 左右 2×16 − 输入卡左右 2×12）。模型标签上限
    曾是 160px，长模型名把整行挤爆时 flex 按基准宽分摊收缩，授权按钮被压窄，
-   「按需确认」在固定的 24px 高里折成两行（用户实报）。收缩一律由模型按钮的
+   「全部确认」在固定的 24px 高里折成两行（用户实报）。收缩一律由模型按钮的
    省略号吸收（见 .pm-model-label），这里直接退出分配并禁止折行，双保险。 */
 .pm-approval {
   flex: none;
@@ -1463,7 +1463,7 @@ button {
   color: var(--pm-faint);
 }
 
-/* 120px：页脚静止态最宽组合（授权「按需确认」≈101px + 模型按钮的壳 7+8+10+7
+/* 120px：页脚静止态最宽组合（授权「全部确认」≈101px + 模型按钮的壳 7+8+10+7
    ≈32px + 发送 24 + 行 gap 3×4=12 ≈ 169px）在 324px 行宽里给名字留出的量，四字
    档位名（智谱 GLM-4）完整显示，更长的在这里截成省略号。overflow:hidden 顺带把
    这个 span 的 flex 最小尺寸归零 —— 就算行真被挤压（本地化更长的授权文案等），
@@ -1479,7 +1479,7 @@ button {
   display: inline-flex;
 }
 
-/* 全部允许 的图标与文案：#d46b08（InputArea 的 UNRESTRICTED_COLOR），与桌面端
+/* 自主模式 的图标与文案：#d46b08（InputArea 的 UNRESTRICTED_COLOR），与桌面端
    同一套。只写在容器上，图标与文案各自由后代选择器染色 —— 这样既压得过
    .pm-approval-item-icon 自带的灰，也不受 .pm-approval:hover 影响（那条改的是
    容器自身的 color，容器自身不需要变）。 */
@@ -1490,12 +1490,23 @@ button {
   color: var(--pm-warn);
 }
 
-/* 授权下拉：定位在按钮上方（面板贴底，向下会被裁掉） */
+/* 完全访问：#cf1322（InputArea 的 NO_SANDBOX_COLOR / 桌面 --pm-error），
+   比「自主模式」的橙更重一级 —— 那一档只是不问，这一档连 workspace 写监狱
+   也解了。同样只染色容器，图标与文案走后代选择器。 */
+.pm-approval-nosandbox .pm-approval-icon,
+.pm-approval-nosandbox .pm-approval-label,
+.pm-approval-nosandbox .pm-approval-item-icon,
+.pm-approval-nosandbox .pm-approval-item-label {
+  color: var(--pm-error-text);
+}
+
+/* 授权下拉：定位在按钮上方（面板贴底，向下会被裁掉）。min-width 从 168 抬到
+   232：各档现在各带一行说明，宽度不够时说明会折成两行、整菜单高一行。 */
 .pm-approval-menu {
   position: absolute;
   bottom: 34px;
   left: 0;
-  min-width: 168px;
+  min-width: 232px;
   padding: 4px;
   border-radius: 8px;
   background: #fff;
@@ -1538,7 +1549,27 @@ button {
 }
 
 .pm-approval-item {
+  align-items: flex-start;
   gap: 8px;
+}
+
+/* 档位名 + 一行说明的两段式条目标（桌面 InputArea 的授权下拉同款）：图标顶对齐
+   第一行，说明用 11px 的次级色，不参与档位染色（.pm-approval-auto / -nosandbox
+   只染 -label 与 -icon）。 */
+.pm-approval-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 1px 0;
+  line-height: 1.35;
+}
+
+.pm-approval-item-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(0, 0, 0, 0.45); /* antd colorTextDescription */
+  white-space: normal;
 }
 
 .pm-model-item {

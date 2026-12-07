@@ -4,7 +4,7 @@
 // the tool studio. All four share one state hook (useConversationApprovalMode —
 // read the conversation row, optimistic move, then the main chat's exact two
 // steps: column write BEFORE the engine refresh). The studio additionally
-// seeds 全部允许 into the column because its old create-time PIN outranked the
+// seeds 无需确认 into the column because its old create-time PIN outranked the
 // column forever (session-manager.effectiveApprovalMode), which would have made
 // the button's click a no-op; the routine runner now releases its unattended
 // pin when the run settles, so post-run continuations follow the column.
@@ -110,7 +110,7 @@ describe('the tool studio: column seed instead of a create-time pin', () => {
     expect(opts).not.toContain('approvalMode')
   })
 
-  it('seeds 全部允许 into the column, once, before the session exists', () => {
+  it('seeds 无需确认 into the column, once, before the session exists', () => {
     // source 'derived': the seed is the studio's historical default, not the
     // user's choice — it must not update the sticky last-used value.
     const seed = STUDIO.indexOf("setConversationApprovalMode(convId, 'auto', 'derived')")
@@ -182,11 +182,11 @@ describe('main-side support', () => {
     // DEFAULT_APPROVAL_MODE, so a UI default move cannot widen a watched run.
     // (The finish shape is the batch-shared primitive's: 'success' | 'failed',
     // with releaseRunPins inside, ahead of the transcript announce.)
-    // P1 任务共享内核：非空授权档（'outside-ask' 字面量缺省）进了共享
+    // P1 任务共享内核：非空授权档（'auto' 无人值守字面量缺省）进了共享
     // resolver（src/main/task/run-context.ts），runner 把解析值原样传给
     // createSession。
     expect(RUNNER).toContain("from '../task/run-context'")
-    expect(RUNNER).toMatch(/'outside-ask',/)
+    expect(RUNNER).toMatch(/'auto',/)
     const finish = RUNNER.indexOf("const finish = (status: 'success' | 'failed', error?: string): void =>")
     expect(finish).toBeGreaterThan(-1)
     const release = RUNNER.indexOf('agentSessionManager.releaseRunPins(convId)', finish)

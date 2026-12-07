@@ -12,11 +12,15 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Dropdown, Input, Modal, Typography } from 'antd'
 import { MoreOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
+import { Skeleton } from '../common/Skeleton'
 import type { KnowledgeManager } from '../../knowledge/KnowledgeManager'
 import type { KnowledgeBase } from '../../../../shared/types/knowledge'
 import { DEFAULT_BASE_ID } from '../../../../shared/types/knowledge'
 
 const { Text } = Typography
+
+/** Loading rows shaped like real rows (dot + name bar + count), so the rail
+ *  doesn't jump when the list lands — the shared Skeleton's rows shape. */
 
 /** 记忆库（PLAN-memory-wiki M7，用户裁定 2026-10-25）：记忆是与各知识库并列的
  *  特殊库——它不是某个 base 的子页签，而是 rail 上的一个固定条目，选中后主区
@@ -34,7 +38,10 @@ export interface KnowledgeBaseListProps {
 
 export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBase, refreshSignal }: KnowledgeBaseListProps): React.ReactElement {
   const { t } = useTranslation()
-  const [bases, setBases] = useState<KnowledgeBase[]>([])
+  // 三态（照 welcome 卡的 undefined/null 契约）：undefined = 首载未落定 →
+  // 骨架行；[] = 确认空；数组 = 就绪。空数组起步会让加载窗口显示成「没有库」
+  // 的空白——骨架把「正在来」和「真的没有」分开说（手感批次 C）。
+  const [bases, setBases] = useState<KnowledgeBase[] | undefined>(undefined)
   const [baseModal, setBaseModal] = useState<{ open: boolean; editId?: string; name: string }>({ open: false, name: '' })
 
   const loadBases = useCallback(async () => {
@@ -109,7 +116,9 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
         {t('knowledgePanel.title')}
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {bases.map((b) => {
+        {bases === undefined ? (
+          <Skeleton variant="rows" rows={4} label="正在加载知识库" style={{ padding: '4px 0' }} />
+        ) : bases.map((b) => {
           const selected = b.id === selectedBaseId
           const deletable = b.id !== DEFAULT_BASE_ID
           return (
@@ -156,8 +165,8 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
                       marginLeft: 6,
                       padding: '0 5px',
                       borderRadius: 4,
-                      fontSize: 10,
-                      lineHeight: '16px',
+                      fontSize: 11,
+                      lineHeight: '17px',
                       color: 'var(--pm-text-muted)',
                       background: 'var(--pm-fill)',
                       verticalAlign: 'middle',

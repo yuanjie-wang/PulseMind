@@ -8,7 +8,7 @@
 // 消息之前）早已破掉请求前缀，覆盖行零额外缓存代价。
 import { describe, expect, it, vi } from 'vitest'
 import { ContextCompactor, buildSummaryCoverageHeader } from '../src/renderer/src/agent/engine/context-compactor'
-import { HistorySummaryAgent } from '../src/renderer/src/agent/one-shot-agent/HistorySummaryAgent'
+import { HistorySummaryAgent, HISTORY_SUMMARY_BODY_MAX_CHARS } from '../src/renderer/src/agent/one-shot-agent/HistorySummaryAgent'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 const text = (t: string): ContentBlock => ({ type: 'text', text: t })
@@ -25,7 +25,12 @@ describe('HistorySummaryAgent: the structured template', () => {
     for (const s of ['【用户诉求与决策】', '【任务执行情况】', '【文件与产物】']) expect(p).toContain(s)
     expect(p).toContain('不增删节')
     expect(p).not.toContain('不要标题') // the prose-only rule is gone
-    expect(p).toContain('500 字')
+    expect(p).toContain('800 字')
+    // D9 (PLAN-compaction-bands M5): the two re-derivation-expensive facts ride
+    // inside 任务执行情况 explicitly — an implicit "failed lessons" bullet let
+    // both go missing.
+    expect(p).toContain('错误与修复')
+    expect(p).toContain('下一步')
     // The user-message instruction channel is intact (compaction-wiring pins it).
     const userMsg = (agent as unknown as { buildUserMessages: (i: unknown) => { content: string }[] })
       .buildUserMessages({ regionText: 'R', instruction: '重点保留决策' })
@@ -38,7 +43,8 @@ describe('HistorySummaryAgent: the structured template', () => {
     expect(roll).not.toBe(region)
     expect(roll).toContain('摘要链')
     expect(roll).toContain('【交接笔记】')
-    expect(roll).toContain('800 字')
+    expect(roll).toContain('1000 字')
+    expect(roll).toContain('错误与修复')
     expect(prompt({ locale: 'en', mode: 'roll' })).toContain('accumulated chain')
   })
 
@@ -51,13 +57,14 @@ describe('HistorySummaryAgent: the structured template', () => {
     }
   })
 
-  it('parseResponse keeps the structured body, strips fences and lead-ins, caps at 2000', () => {
+  it('parseResponse keeps the structured body, strips fences and lead-ins, caps at 3000', () => {
     const parse = (raw: string): string =>
       (agent as unknown as { parseResponse: (r: string) => string }).parseResponse(raw)
     const body = '【用户诉求与决策】\n- 用 pnpm\n【任务执行情况】\n- 已完成 X\n【文件与产物】\n- a.ts — 已改'
     expect(parse('```markdown\n' + body + '\n```')).toBe(body)
     expect(parse('摘要：' + body)).toBe(body)
-    expect(parse('长'.repeat(2500))).toHaveLength(2000)
+    expect(parse('长'.repeat(3500))).toHaveLength(HISTORY_SUMMARY_BODY_MAX_CHARS)
+    expect(HISTORY_SUMMARY_BODY_MAX_CHARS).toBe(3000)
   })
 
   it('a fenced body with lead-in or trailer prose keeps the body, not the prose (review_20261006 中6)', () => {

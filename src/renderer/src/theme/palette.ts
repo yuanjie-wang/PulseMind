@@ -259,6 +259,14 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  card). Distinct from `--pm-elevated`/`--pm-fill`: both of those darken to
      *  `#1f1f1f`, which would make the card vanish against the editor's ground. */
     '--pm-card': '#ffffff',
+    /** The rich hover cards' ground (sidebar info panels, 本轮信息). Its own
+     *  role, not `--pm-card`: the dark column needs a rung ABOVE the sidebar's
+     *  top stop (#26282a) or the card blends into the very surface it usually
+     *  floats over. Light stays white — the card already sits on the sidebar.
+     *  Alpha .95, not opaque (user 2026-12-04「带一点点透明，0.95」): the card
+     *  is a floating overlay, a hair of the content underneath keeps it reading
+     *  as one. Text stays crisp — only the ground is translucent. */
+    '--pm-tooltip-bg': 'rgba(255, 255, 255, 0.95)',
     /** antd's gold-6: a *status* dot and marker (retrying, unsaved, favourite) —
      *  not the held-approval amber, which has its own warn family. */
     '--pm-gold-accent': '#faad14',
@@ -494,6 +502,9 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-border-faint': '#262626',
     '--pm-row-hover': '#1f1f1f',
     '--pm-card': '#262626',
+    /* One rung above the sidebar's top stop (#26282a), .95 veil — see the light
+     * block. */
+    '--pm-tooltip-bg': 'rgba(48, 48, 48, 0.95)',
     '--pm-gold-accent': '#d89614',
     '--pm-error-status': '#ff7875',
     /* Voice dictation, not a failure — see the light block's note. */

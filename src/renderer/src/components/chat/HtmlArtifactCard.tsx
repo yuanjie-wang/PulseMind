@@ -66,7 +66,7 @@
  * instead, or it would clip the outside toolbar.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button } from 'antd'
+import { Button, Tooltip } from 'antd'
 import { ChromeOutlined, CopyOutlined, ExpandOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { createTextThrottle } from './stream-throttle'
@@ -434,9 +434,15 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
             {t('htmlCard.code')}
           </TabButton>
           <span style={{ width: 1, height: 14, background: 'var(--pm-border-soft)' }} />
-          <Button size="small" type="text" icon={<CopyOutlined />} title={copied ? t('htmlCard.copied') : t('htmlCard.copy')} onClick={() => void onCopy()} />
-          <Button size="small" type="text" icon={<ChromeOutlined />} title={t('htmlCard.openInBrowser')} onClick={() => void onOpenInBrowser()} />
-          <Button size="small" type="text" icon={<ExpandOutlined />} title={t('htmlCard.openInPreview')} onClick={() => void onOpenInPreview()} />
+          <Tooltip title={copied ? t('htmlCard.copied') : t('htmlCard.copy')}>
+            <Button size="small" type="text" icon={<CopyOutlined />} aria-label={t('htmlCard.copy')} onClick={() => void onCopy()} />
+          </Tooltip>
+          <Tooltip title={t('htmlCard.openInBrowser')}>
+            <Button size="small" type="text" icon={<ChromeOutlined />} aria-label={t('htmlCard.openInBrowser')} onClick={() => void onOpenInBrowser()} />
+          </Tooltip>
+          <Tooltip title={t('htmlCard.openInPreview')}>
+            <Button size="small" type="text" icon={<ExpandOutlined />} aria-label={t('htmlCard.openInPreview')} onClick={() => void onOpenInPreview()} />
+          </Tooltip>
         </div>
       </div>
       <div className="pm-html-card-body">
@@ -464,7 +470,7 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
               padding: 12,
               background: 'var(--pm-code-bg)',
               color: 'var(--pm-text-body)',
-              fontSize: 12.5,
+              fontSize: 13,
               lineHeight: 1.55,
               maxHeight: CARD_MAX_HEIGHT,
               overflow: 'auto',

@@ -30,7 +30,7 @@ const HISTORY_LIMIT = 8
 const HOSTNAME_TILE: React.CSSProperties = {
   width: 28,
   height: 28,
-  borderRadius: 7,
+  borderRadius: 8,
   background: 'var(--pm-bg)',
   border: '1px solid var(--pm-separator-faint)',
   display: 'flex',

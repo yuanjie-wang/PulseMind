@@ -12,6 +12,7 @@ import { ArrowRightOutlined, ClockCircleOutlined, DatabaseOutlined, ImportOutlin
 import { useTranslation } from '../../i18n/useTranslation'
 import { StarterPrompts } from './StarterPrompts'
 import { useRoutineRunNow } from '../routine/RoutineRunModal'
+import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
 import { describeCron } from '../../utils/schedule-text'
@@ -113,7 +114,7 @@ export function CardShell({
         textAlign: 'left',
         userSelect: 'none',
         cursor: activate ? 'pointer' : 'default',
-        transition: 'background 0.15s ease, transform 0.16s ease, box-shadow 0.16s ease',
+        transition: 'background 0.15s ease, transform 0.16s ease',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 600, color: 'var(--pm-text-muted)' }}>
@@ -167,16 +168,12 @@ function CardBody({
   )
 }
 
-/** Loading placeholder shaped like a card, so the band doesn't jump when data lands. */
+/** Loading placeholder shaped like a card, so the band doesn't jump when data
+ *  lands — composed from the shared Skeleton (the app's one bar recipe). */
 function SkeletonCard(): React.ReactElement {
-  const bar = (width: number | string, height: number): React.CSSProperties => ({
-    width,
-    height,
-    borderRadius: 5,
-    background: 'var(--pm-skeleton)',
-  })
   return (
-    <div
+    <Skeleton
+      label="正在加载"
       style={{
         flex: 1,
         minWidth: 0,
@@ -189,12 +186,12 @@ function SkeletonCard(): React.ReactElement {
         animation: 'pm-welcome-card-in 0.18s ease-out',
       }}
     >
-      <div style={bar(64, 12)} />
-      <div style={bar('100%', 14)} />
-      <div style={bar('72%', 14)} />
+      <SkeletonBar width={64} height={12} />
+      <SkeletonBar height={14} />
+      <SkeletonBar width="72%" height={14} />
       <div style={{ flex: 1 }} />
-      <div style={bar(92, 12)} />
-    </div>
+      <SkeletonBar width={92} height={12} />
+    </Skeleton>
   )
 }
 
@@ -315,7 +312,7 @@ export function WelcomeSuggestions({
         .pm-welcome-card--interactive:hover .pm-welcome-card-arrow,
         .pm-welcome-card--interactive:focus-visible .pm-welcome-card-arrow { transform: translateX(2px); }
         .pm-welcome-card--interactive:hover,
-        .pm-welcome-card--interactive:focus-visible { transform: translateY(-2px); box-shadow: var(--pm-shadow-pop); }
+        .pm-welcome-card--interactive:focus-visible { transform: translateY(-2px); }
       `}</style>
       {runModal}
       <div style={{ display: 'flex', gap: 14, alignItems: 'stretch', minHeight: 158 }}>

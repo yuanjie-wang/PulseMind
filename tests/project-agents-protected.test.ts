@@ -88,7 +88,7 @@ describe('isProjectInstructionsPath', () => {
 interface Partitioned { auto: ToolUseBlock[]; held: ToolUseBlock[]; denied: ToolUseBlock[] }
 
 function makeFlow(opts: {
-  approvalMode?: 'auto' | 'outside-ask' | 'always-ask'
+  approvalMode?: 'auto' | 'always-ask' | 'no-sandbox'
   spawned?: boolean
 }): { partition: (tools: ToolUseBlock[]) => Partitioned } {
   const core = {
@@ -104,19 +104,14 @@ const writeCall = (filePath: string, id = 't1'): ToolUseBlock =>
   ({ id, name: 'write', input: { file_path: filePath } }) as unknown as ToolUseBlock
 
 describe('post-ruling partition: instructions files are ordinary writes', () => {
-  it('outside-ask (the default 按需确认) lets BOTH files run free', () => {
-    const out = makeFlow({ approvalMode: 'outside-ask' }).partition([
+  it('auto mode lets BOTH files run free', () => {
+    const out = makeFlow({ approvalMode: 'auto' }).partition([
       writeCall('.pulsemind/AGENTS.md', 't1'),
       writeCall('AGENTS.md', 't2'),
     ])
     expect(out.auto).toHaveLength(2)
     expect(out.held).toHaveLength(0)
     expect(out.denied).toHaveLength(0)
-  })
-
-  it('auto mode runs them too', () => {
-    const out = makeFlow({ approvalMode: 'auto' }).partition([writeCall('.pulsemind/AGENTS.md')])
-    expect(out.auto).toHaveLength(1)
   })
 
   it('always-ask still holds them — the session tier is the only gate left', () => {
@@ -126,14 +121,14 @@ describe('post-ruling partition: instructions files are ordinary writes', () => 
   })
 
   it('a spawned sub-agent is flat-denied at every level', () => {
-    for (const approvalMode of ['auto', 'outside-ask', 'always-ask'] as const) {
+    for (const approvalMode of ['auto', 'always-ask', 'no-sandbox'] as const) {
       const out = makeFlow({ spawned: true, approvalMode }).partition([writeCall('.pulsemind/AGENTS.md')])
       expect(out.denied).toHaveLength(1)
       expect(out.auto).toHaveLength(0)
     }
   })
 
-  it('a multi-file diff touching instructions + normal files rides free at outside-ask', () => {
+  it('a multi-file diff touching instructions + normal files rides free at auto', () => {
     const diff = [
       'diff --git a/.pulsemind/AGENTS.md b/.pulsemind/AGENTS.md',
       '--- a/.pulsemind/AGENTS.md',
@@ -148,7 +143,7 @@ describe('post-ruling partition: instructions files are ordinary writes', () => 
       ' a',
       '+b',
     ].join('\n')
-    const out = makeFlow({ approvalMode: 'outside-ask' }).partition([
+    const out = makeFlow({ approvalMode: 'auto' }).partition([
       { id: 't1', name: 'edit', input: { diff } } as unknown as ToolUseBlock,
     ])
     expect(out.auto).toHaveLength(1)

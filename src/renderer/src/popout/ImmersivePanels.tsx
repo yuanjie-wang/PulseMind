@@ -128,10 +128,10 @@ export function ImmersivePanels({
               {tab.badge && (
                 <span
                   style={{
-                    fontSize: 10,
-                    lineHeight: '14px',
+                    fontSize: 11,
+                    lineHeight: '15px',
                     padding: '0 5px',
-                    borderRadius: 7,
+                    borderRadius: 999,
                     color: '#fff',
                     background: tab.id === 'plan' ? 'var(--pm-link)' : 'var(--pm-badge-muted)',
                   }}

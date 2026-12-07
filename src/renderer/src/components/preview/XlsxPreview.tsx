@@ -27,6 +27,8 @@ import {
   type XlsxSheetVM,
 } from '../../../../shared/preview/xlsx'
 import { FallbackCard } from './FallbackCard'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 import { FileInfoBar } from './FileInfoBar'
 import { ZoomControls, MIN_ZOOM, ZOOM_STEP_FACTOR, zoomByFactor } from './ZoomControls'
 import { useWheelZoom, anchoredScroll, type ZoomAnchor } from './useWheelZoom'
@@ -363,11 +365,18 @@ export function XlsxPreview({
             </div>
           )}
           {!sheet && state === 'ready' && sheets.length === 0 && (
-            <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-faint)', fontSize: 12 }}>—</div>
+            <EmptyState compact title="工作簿里没有工作表" style={{ paddingTop: 24 }} />
           )}
         </div>
         {state === 'loading' && (
-          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--pm-text-faint)', fontSize: 12, background: 'var(--pm-bg)' }}>…</div>
+          // 工作簿在途：一张表的形状（表头行 + 数据行）。
+          <Skeleton
+            variant="grid"
+            rows={14}
+            cols={8}
+            label="正在加载表格"
+            style={{ position: 'absolute', inset: 0, padding: '12px 16px', background: 'var(--pm-bg)', overflow: 'hidden' }}
+          />
         )}
       </div>
       {/* Sheet tab strip (Excel keeps these at the bottom; so do we). */}
@@ -418,7 +427,7 @@ const HEADER_CELL: React.CSSProperties = {
   position: 'sticky',
   background: HEADER_BG,
   color: HEADER_INK,
-  fontSize: 10,
+  fontSize: 11,
   fontWeight: 500,
   textAlign: 'center',
   padding: '2px 4px',

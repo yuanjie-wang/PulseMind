@@ -455,9 +455,9 @@ describe('extension panel bridge', () => {
 
     // The desktop's column is the authority: a session list carrying a different
     // mode wins over the tab's local carry-over.
-    client.handlers['session.list'] = () => ({ sessions: [{ sessionId: 'ws_1', title: 'X', approvalMode: 'outside-ask' }] })
+    client.handlers['session.list'] = () => ({ sessions: [{ sessionId: 'ws_1', title: 'X', approvalMode: 'auto' }] })
     const attached = await bridge.handleRequest({ type: 'panel/attach' }, TAB)
-    expect(attached.snapshot?.approvalMode).toBe('outside-ask')
+    expect(attached.snapshot?.approvalMode).toBe('auto')
   })
 
   // ── 授权 for a session the list does not carry (2026-11-02) ─────────
@@ -507,7 +507,7 @@ describe('extension panel bridge', () => {
 
   // review_20261103 高3：doCreateSession 把「上次使用」档位播种进每个无配置的
   // 新会话列，而该会话既进不了 session.list（EXISTS(messages)）也等不到冷快照
-  // （bridge 已持 mirror，snapshot 路径被跳过）——面板显示「按需确认」、引擎
+  // （bridge 已持 mirror，snapshot 路径被跳过）——面板显示「仅命令确认」、引擎
   // 实际按 auto 放行。session.create 现在把列值带回来，createSession 播种缓存，
   // 一处覆盖两个铸造点。
   it('session.create 的 approvalMode 播种缓存：新会话快照显示服务端真实档位', async () => {
@@ -535,9 +535,9 @@ describe('extension panel bridge', () => {
     const bridge = makeBridge(client)
     await bridge.handleRequest({ type: 'panel/ask', content: 'hi' }, TAB)
     await bridge.handleRequest({ type: 'panel/set-approval', mode: 'auto' }, TAB)
-    client.handlers['session.list'] = () => ({ sessions: [{ sessionId: 'ws_1', title: 'X', approvalMode: 'outside-ask' }], model: modelStore })
+    client.handlers['session.list'] = () => ({ sessions: [{ sessionId: 'ws_1', title: 'X', approvalMode: 'auto' }], model: modelStore })
     const attached = await bridge.handleRequest({ type: 'panel/attach' }, TAB)
-    expect(attached.snapshot?.approvalMode).toBe('outside-ask')
+    expect(attached.snapshot?.approvalMode).toBe('auto')
   })
 
   it('relays an approval decision and an ask_user answer as requests (unknown callId must be visible)', async () => {

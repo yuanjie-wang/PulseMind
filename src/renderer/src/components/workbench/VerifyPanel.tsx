@@ -17,10 +17,11 @@
 // 异步回调 setState（react-hooks/set-state-in-effect）。
 
 import React, { useEffect, useState } from 'react'
-import { DeleteOutlined } from '@ant-design/icons'
-import { Spin } from 'antd'
+import { CloseOutlined, PlayCircleOutlined } from '@ant-design/icons'
+import { Spin, Tooltip } from 'antd'
 import { detectVerifyCommands, parseTestFailures, summarizeTestOutput, type TestFailureLocation } from '../../agent/verify-loop'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { Skeleton } from '../common/Skeleton'
 
 /** Idle cap for a verify run — npm/cargo 首次编译可能长时间静默，30s 的默认
  *  idle 帽会误杀；120s 之内无任何输出再杀（wall 帽沿用主进程常量）。 */
@@ -53,9 +54,11 @@ export function VerifyPanel({ workspaceDir, onClose }: Props): React.ReactElemen
     >
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', borderBottom: '1px solid var(--pm-separator-faint)' }}>
         <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', flex: 1, minWidth: 0 }}>验证</span>
-        <button type="button" className="pm-ws-btn" title="关闭验证面板" aria-label="关闭验证面板" onClick={onClose}>
-          <DeleteOutlined style={{ transform: 'rotate(45deg)' }} />
-        </button>
+        <Tooltip title="关闭验证面板">
+          <button type="button" className="pm-ws-btn" aria-label="关闭验证面板" onClick={onClose}>
+            <CloseOutlined />
+          </button>
+        </Tooltip>
       </div>
       {workspaceDir == null ? (
         <Body>
@@ -118,9 +121,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
   return (
     <Body>
       {cmds === null ? (
-        <div style={{ padding: '8px 0', textAlign: 'center' }}>
-          <Spin size="small" />
-        </div>
+        <Skeleton label="正在检测验证命令" lines={2} style={{ padding: '8px 0' }} />
       ) : cmds.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>
           未检测到验证命令（工作区根缺 package.json / Cargo.toml / go.mod / pyproject.toml / Makefile）
@@ -146,7 +147,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                 }}
                 onClick={() => void run(c)}
               >
-                {running === c ? '运行中…' : `▶ ${c}`}
+                {running === c ? '运行中…' : <><PlayCircleOutlined style={{ marginRight: 4 }} />{c}</>}
               </button>
             ))}
           </div>
@@ -163,8 +164,8 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                   style={{
                     fontSize: 11,
                     padding: '0 6px',
-                    borderRadius: 3,
-                    color: ok ? 'var(--pm-success, #52c41a)' : 'var(--pm-error)',
+                    borderRadius: 4,
+                    color: ok ? 'var(--pm-success-status)' : 'var(--pm-error)',
                     background: ok ? 'rgba(82,196,26,0.12)' : 'rgba(255,77,79,0.12)',
                   }}
                 >
@@ -217,7 +218,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                     lineHeight: 1.5,
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all',
-                    background: 'var(--pm-bg-soft, rgba(0,0,0,0.04))',
+                    background: 'var(--pm-well)',
                     borderRadius: 4,
                     padding: '6px 8px',
                   }}

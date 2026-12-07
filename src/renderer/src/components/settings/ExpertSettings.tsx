@@ -1,8 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react'
-import { Button, Typography, Spin, Modal, message } from 'antd'
+import { Button, Typography, Modal, message } from 'antd'
 import {
   UserOutlined,
-  LoadingOutlined,
   PlusOutlined,
   ThunderboltOutlined,
   ApiOutlined,
@@ -15,9 +14,10 @@ import type { ExpertRefOption } from './expert/ExpertFormFields'
 import CapabilityCard, {
   CAPABILITY_GRID,
   CapabilityDeleteButton,
-  CapabilityEmpty,
   CapabilitySwitch
 } from '../common/CapabilityCard'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 
 const { Text, Paragraph } = Typography
 
@@ -233,16 +233,13 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
   }
 
   if (loading) {
-    return (
-      <div style={{ padding: 32, textAlign: 'center' }}>
-        <Spin indicator={<LoadingOutlined />} />
-      </div>
-    )
+    // 骨架卡与真卡同栅格、同圆角——专家列表落地时网格不跳。
+    return <Skeleton variant="cards" count={3} label={t('common.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
   }
 
   if (profiles.length === 0) {
     return (
-      <CapabilityEmpty
+      <EmptyState
         title={t('expertCenter.empty')}
         hint={t('expertCenter.emptyHint')}
         action={

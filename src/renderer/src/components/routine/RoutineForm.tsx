@@ -74,12 +74,12 @@ const BUILTIN_VAR_OPTIONS = [
   { value: 'workspace', label: '工作区路径 {{workspace}}' },
 ]
 
-/** Approval ladder — same three levels and order as the composer's 授权
- *  button (chatView.approval.*); undefined = the unattended default. */
+/** Approval ladder — same levels and order as the composer's 授权 button
+ *  (chatView.approval.*); undefined = the unattended default. */
 export const APPROVAL_OPTIONS = [
-  { value: 'always-ask', label: '始终询问' },
-  { value: 'outside-ask', label: '按需确认' },
-  { value: 'auto', label: '全部允许' },
+  { value: 'always-ask', label: '全部确认' },
+  { value: 'auto', label: '自主模式' },
+  { value: 'no-sandbox', label: '完全访问' },
 ]
 
 /** Labels carry the structure on their own (the section headings are gone),
@@ -600,7 +600,7 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
         <Select
           style={{ width: 220 }}
           value={value.approvalMode}
-          placeholder="按需确认（默认）"
+          placeholder="自主模式（默认）"
           allowClear
           onChange={(approvalMode) => onChange({ approvalMode: approvalMode as SandboxApprovalMode | undefined })}
           options={APPROVAL_OPTIONS}

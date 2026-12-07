@@ -15,8 +15,8 @@
 // pinned rows in the project tab's flat list) render whole, because a pin
 // hidden behind a button is a pin that failed.
 
-import React, { useEffect, useState } from 'react'
-import { Dropdown, Input, Modal } from 'antd'
+import React, { useEffect, useRef, useState } from 'react'
+import { App as AntdApp, Dropdown, Input, Modal, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import {
   DeleteOutlined,
@@ -28,6 +28,10 @@ import {
 import { useTranslation } from '../../i18n/useTranslation'
 import { CLOCK_TICK_MS, bucketDayByDate, describeRelativeTimeText, type DayBucket } from '../../utils/relative-time'
 import { ConversationLightDot, ConversationLightDotStyle } from './ConversationLightDot'
+import { ConversationInfoPanel } from './sidebar-info-panel'
+import { hoverCardStyles } from '../common/hover-card'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { useProjectStore } from '../../stores/projectStore'
 import type { ConversationLight } from '../../hooks/useConversationEngine'
 import type { ConversationListItem } from '../../types/conversation'
 
@@ -37,6 +41,13 @@ const STATUS_GUTTER_WIDTH = 10
  *  never reflows when hover trades the time for the row menu. Sized for the
  *  pin plus the longest common relative time ("N分钟前"). */
 const ACTION_SLOT_WIDTH = 72
+/** Center the hover panel on the sidebar column, not on the title span it
+ *  anchors to (the span attachment itself is kept): the span sits
+ *  STATUS_GUTTER_WIDTH+gap from the row's left edge and ACTION_SLOT_WIDTH+gap
+ *  from its right, so its center rides 31px left of the sidebar's center —
+ *  the Tooltip's align offset nudges the popup back by exactly that
+ *  (rc-align offset, +x = right). */
+const PANEL_CENTER_OFFSET_X = (ACTION_SLOT_WIDTH + 6 - STATUS_GUTTER_WIDTH - 6) / 2
 
 /** Section header of a time group — the routine center's bucket-label recipe
  *  (11px grey small caps), so the app's two grouping surfaces read alike. */
@@ -154,6 +165,14 @@ interface ConversationRowProps {
   label: string
   timeText: string | null
   active: boolean
+  /** Owning project's display name (the hover panel's 所属项目 row); absent
+   *  for loose conversations and while the project store is still loading. */
+  projectName?: string
+  /** Persisted message count from the last list load (hover panel). */
+  messageCount?: number
+  /** 会话创建时刻的相对描述（悬停面板的「首次活动」行）——与 timeText
+   *  同一套模糊口径（刚 / N分钟前 / N小时前 / N天前，更早才落到日期）。 */
+  firstActiveText?: string | null
   /** null = unlit; the light state derives from the conversation's mirrored
    *  agentStatus (statusToLight): running is the slow-blinking blue dot, the
    *  other three are static solid dots — waiting amber, error red, green. */
@@ -167,9 +186,22 @@ interface ConversationRowProps {
   /** The row's dropdown is open — keep the menu revealed together with it. */
   menuOpen: boolean
   menu: MenuProps
+  /** Roving tabindex: exactly one row in the list is a Tab stop. */
+  tabStop: boolean
+  /** 该会话的最后活跃时刻（epoch ms 或 ISO 串）：行挂载时判断「10s 内活跃」
+   *  才播入场短升，历史水合（启动、切 tab 重挂）不动画（手感批次 D）。 */
+  updatedAtMs?: string | number
+  /** 确认删除后、真删除前的收拢动画窗：行播 220ms 收拢，onDelete 由宿主
+   *  延迟到动画完才调（手感批次 D）。 */
+  removing?: boolean
   onSelect: () => void
   onHover: (hovered: boolean) => void
   onMenuOpenChange: (open: boolean) => void
+  /** Double-click on the title (and F2 while focused) opens the rename modal. */
+  onStartRename: () => void
+  /** Keeps the roving Tab stop on whichever row the pointer/keyboard landed on. */
+  onFocus: () => void
+  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void
 }
 
 /** One conversation row: status gutter, single-line label with the relative
@@ -179,34 +211,56 @@ function ConversationRow({
   label,
   timeText,
   active,
+  projectName,
+  messageCount,
+  firstActiveText,
   light,
   backgroundCount,
   pinned,
   hovered,
   menuOpen,
   menu,
+  tabStop,
+  updatedAtMs,
+  removing,
   onSelect,
   onHover,
-  onMenuOpenChange
+  onMenuOpenChange,
+  onStartRename,
+  onFocus,
+  onKeyDown
 }: ConversationRowProps): React.ReactElement {
   const { t } = useTranslation()
+  // 入场动画的一次性判定：挂载时会话 10s 内活跃才播短升——历史水合不动画，
+  // 与 motion.tsx 的水合原则一致。惰性初始化只读一次时钟（useAnimatedNumber
+  // 同纪律），严格模式双跑无害。
+  const [enterOnMount] = useState(() => {
+    const ms = typeof updatedAtMs === 'number' ? updatedAtMs : updatedAtMs != null ? Date.parse(updatedAtMs) : NaN
+    return Number.isFinite(ms) && Date.now() - ms <= 10_000
+  })
   // The active row gets the same treatment as hover: time hidden, row menu
   // revealed — the selected conversation always offers its actions.
   const revealMenu = hovered || menuOpen || active
   return (
-    <div
-      data-conv-row={convKey}
-      onClick={onSelect}
-      onMouseEnter={() => onHover(true)}
-      onMouseLeave={() => onHover(false)}
-      title={label}
-      style={{
-        display: 'flex', alignItems: 'center', gap: 6,
-        padding: '5px 8px', marginBottom: 2, borderRadius: 6, cursor: 'pointer', userSelect: 'none',
-        transition: 'background 0.2s',
-        background: active ? 'var(--pm-hover-strong)' : hovered ? 'var(--pm-hover)' : 'transparent'
-      }}
-    >
+    <Dropdown menu={menu} trigger={['contextMenu']}>
+      <div
+        data-conv-row={convKey}
+        role="button"
+        aria-current={active || undefined}
+        tabIndex={tabStop ? 0 : -1}
+        onClick={onSelect}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        className={`${PRESS_ROW_CLASS}${enterOnMount ? ' pm-row-enter' : ''}${removing ? ' pm-row-removing' : ''}`}
+        onMouseEnter={() => onHover(true)}
+        onMouseLeave={() => onHover(false)}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          padding: '5px 8px', marginBottom: 2, borderRadius: 6, cursor: 'pointer', userSelect: 'none',
+          transition: 'background 0.2s, filter 0.12s ease, opacity 0.12s ease',
+          background: active ? 'var(--pm-hover-strong)' : hovered ? 'var(--pm-hover)' : 'transparent'
+        }}
+      >
       {/* The light sits in a reserved gutter rather than in the flow, so a running task
           never shifts the title sideways. One dot shape for every state; only the
           running dot animates (user ruling 2026-09-30: the ring read badly — a slow
@@ -220,7 +274,7 @@ function ConversationRow({
             data-bg-running={convKey}
             title={t('conversationSidebar.bgRunning', { count: backgroundCount })}
             style={{
-              fontSize: 9, lineHeight: '10px', fontWeight: 600, color: 'var(--pm-link)',
+              fontSize: 11, lineHeight: '14px', fontWeight: 600, color: 'var(--pm-link)',
               fontVariantNumeric: 'tabular-nums', userSelect: 'none',
             }}
           >
@@ -228,9 +282,35 @@ function ConversationRow({
           </span>
         )}
       </span>
-      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--pm-row-ink)', fontSize: 14, lineHeight: '20px' }}>
-        {label}
-      </span>
+      {/* Hover info panel (2026-12-04): attached to the TITLE span, not the
+          row — the row's right slot turns into the ⋯ menu on hover, and a
+          row-wide tooltip would pop while the pointer travelled there. */}
+      <Tooltip
+        title={
+          <ConversationInfoPanel
+            label={label}
+            projectName={projectName}
+            light={light}
+            messageCount={messageCount}
+            firstActiveText={firstActiveText}
+            lastActiveText={timeText}
+          />
+        }
+        mouseEnterDelay={1}
+        align={{ offset: [PANEL_CENTER_OFFSET_X, 0] }}
+        styles={hoverCardStyles(420)}
+      >
+        <span
+          onDoubleClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onStartRename()
+          }}
+          style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--pm-row-ink)', fontSize: 14, lineHeight: '20px' }}
+        >
+          {label}
+        </span>
+      </Tooltip>
       {/* Idle: the relative time (plus the pin for pinned rows) at the row's right.
           Hover or active: the time hides and the row menu takes the slot. The slot
           keeps a fixed width and height across the swap so the row never reflows
@@ -239,6 +319,7 @@ function ConversationRow({
         {revealMenu ? (
           <Dropdown open={menuOpen} onOpenChange={onMenuOpenChange} menu={menu} trigger={['hover']}>
             <span
+              className={PRESS_CLASS}
               onClick={(e) => e.stopPropagation()}
               style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: 4, color: 'var(--pm-text-muted)', fontSize: 14, cursor: 'pointer' }}
             >
@@ -256,7 +337,8 @@ function ConversationRow({
           </>
         )}
       </span>
-    </div>
+      </div>
+    </Dropdown>
   )
 }
 
@@ -273,17 +355,32 @@ function ConversationRows({
   onPopout
 }: ConversationRowsProps): React.ReactElement {
   const { t } = useTranslation()
+  // Destructive action guard: deleting is irreversible from the UI, so the row
+  // menu asks once (same modal.confirm recipe as the other destructive paths).
+  const { modal } = AntdApp.useApp()
+  // Project display names for the hover panel. The project tab's own list
+  // reloads the store; the chats tab only shows loose rows, which have no
+  // project to name.
+  const projects = useProjectStore((s) => s.projects)
   // "Now" is an input to the rendered times, so tick it to keep them current.
   const [now, setNow] = useState(() => Date.now())
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null)
   const [renamingKey, setRenamingKey] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  // Roving tabindex: the row that owns Tab / the last keyboard move. Falls back
+  // to the active conversation, then the first row, whenever the key leaves
+  // the list (deleted row, tab switch).
+  const [focusKey, setFocusKey] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
   // Per-block visible count, keyed by block (bucket name, or 'flat' for the
   // project tab's one list). Absent = the first page. Local to this mount: a
   // tab switch or a collapsed project group starts back at 10, like the rest
   // of the list's transient state (collapsedIds).
   const [limits, setLimits] = useState<Record<string, number>>({})
+  // 确认删除后、真删除前的收拢动画窗（手感批次 D）：行先播 220ms 收拢，
+  // 动画完 onDelete 才落地——瞬间消失读作「闪一下没了」，收拢读作退场。
+  const [removingKeys, setRemovingKeys] = useState<ReadonlySet<string>>(new Set())
   const showMore = (blockKey: string): void =>
     setLimits((prev) => ({ ...prev, [blockKey]: (prev[blockKey] ?? CONVERSATION_PAGE_SIZE) + CONVERSATION_PAGE_SIZE }))
 
@@ -293,6 +390,57 @@ function ConversationRows({
   }, [])
 
   const sorted = [...conversations].sort(byPinnedThenRecency)
+  const presentKeys = new Set(conversations.map((c) => c.key))
+  const tabStopKey =
+    focusKey && presentKeys.has(focusKey)
+      ? focusKey
+      : activeKey && presentKeys.has(activeKey)
+        ? activeKey
+        : sorted[0]?.key ?? null
+
+  // Keep the selected conversation in view — the palette / search can hand us
+  // a key that sits far below the current scroll position, and an active row
+  // that isn't visible reads as "nothing happened".
+  useEffect(() => {
+    if (!activeKey) return
+    const raf = requestAnimationFrame(() => {
+      const target = Array.from(
+        listRef.current?.querySelectorAll<HTMLElement>('[data-conv-row]') ?? []
+      ).find((row) => row.dataset.convRow === activeKey)
+      target?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeKey])
+
+  // Arrow keys walk the rows in DOM order (across day groups too); Enter opens,
+  // F2 renames — the keyboard twin of the pointer gestures below.
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-conv-row]') ?? [])
+    if (rows.length === 0) return
+    e.preventDefault()
+    const current = rows.indexOf(document.activeElement as HTMLElement)
+    const next =
+      current < 0
+        ? e.key === 'ArrowDown' ? 0 : rows.length - 1
+        : Math.max(0, Math.min(rows.length - 1, current + (e.key === 'ArrowDown' ? 1 : -1)))
+    rows[next].focus()
+    setFocusKey(rows[next].dataset.convRow ?? null)
+  }
+
+  const confirmDelete = (conv: ConversationListItem): void => {
+    modal.confirm({
+      title: t('conversationSidebar.deleteTitle'),
+      content: t('conversationSidebar.deleteContent', { label: conv.label }),
+      okText: t('conversationSidebar.delete'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: () => {
+        setRemovingKeys((prev) => new Set(prev).add(conv.key))
+        window.setTimeout(() => onDelete(conv.key), 220)
+      }
+    })
+  }
 
   const menuFor = (conv: ConversationListItem): MenuProps => ({
     items: [
@@ -319,7 +467,7 @@ function ConversationRows({
         icon: <DeleteOutlined />,
         key: 'delete',
         danger: true,
-        onClick: () => { setOpenMenuKey(null); onDelete(conv.key) }
+        onClick: () => { setOpenMenuKey(null); confirmDelete(conv) }
       }
     ]
   })
@@ -343,16 +491,34 @@ function ConversationRows({
       convKey={conv.key}
       label={conv.label}
       timeText={describeRelativeTimeText(conv.updatedAt, now, t)}
+      updatedAtMs={conv.updatedAt}
+      removing={removingKeys.has(conv.key)}
+      firstActiveText={describeRelativeTimeText(conv.createdAt, now, t)}
       active={conv.key === activeKey}
+      projectName={conv.projectId ? projects.find((p) => p.id === conv.projectId)?.name : undefined}
+      messageCount={conv.messageCount}
       light={lights[conv.key] ?? null}
       backgroundCount={backgroundCounts[conv.key] ?? 0}
       pinned={!!conv.pinned}
       hovered={hoveredKey === conv.key}
       menuOpen={openMenuKey === conv.key}
       menu={menuFor(conv)}
+      tabStop={conv.key === tabStopKey}
       onSelect={() => onSelect(conv.key)}
       onHover={(on) => setHoveredKey(on ? conv.key : null)}
       onMenuOpenChange={(open) => setOpenMenuKey(open ? conv.key : null)}
+      onStartRename={() => { setRenamingKey(conv.key); setRenameValue(conv.label) }}
+      onFocus={() => setFocusKey(conv.key)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(conv.key)
+        } else if (e.key === 'F2') {
+          e.preventDefault()
+          setRenamingKey(conv.key)
+          setRenameValue(conv.label)
+        }
+      }}
     />
   )
 
@@ -368,7 +534,7 @@ function ConversationRows({
   const flatVisible = flatRest.slice(0, flatLimit)
 
   return (
-    <>
+    <div ref={listRef} onKeyDown={handleListKeyDown}>
       <ConversationLightDotStyle />
       <style>{`
         .conv-show-more {
@@ -379,6 +545,23 @@ function ConversationRows({
           padding: 4px 8px 4px 24px; margin-bottom: 2px; border-radius: 6px;
         }
         .conv-show-more:hover { color: var(--pm-ink); background: var(--pm-hover); }
+        /* ── 行的进出场（手感批次 D）── */
+        /* 收拢退场：确认删除后行播 220ms 收拢，动画完宿主才调真删除。
+           max-height 是上限，from 32px ≈ 行自然高 30px + 余量——from 帧
+           不改变静止渲染，收拢几乎立即开始。keyframes 覆盖内联 padding/
+           margin（animation 优先于内联 style），行高在此场景恒 30px。 */
+        @keyframes pm-row-collapse {
+          from { max-height: 32px; opacity: 1; padding-top: 5px; padding-bottom: 5px; margin-bottom: 2px; }
+          to { max-height: 0; opacity: 0; padding-top: 0; padding-bottom: 0; margin-bottom: 0; }
+        }
+        .pm-row-removing { animation: pm-row-collapse 0.22s ease-in forwards; overflow: hidden; pointer-events: none; }
+        /* 新会话行入场：只在「行挂载时会话 10s 内活跃」时播一次短升；历史
+           水合（启动、切 tab 重挂）不动画——motion.tsx 的水合原则。 */
+        @keyframes pm-row-enter { from { opacity: 0; transform: translateY(3px); } }
+        .pm-row-enter { animation: pm-row-enter 0.18s ease-out; }
+        @media (prefers-reduced-motion: reduce) {
+          .pm-row-removing, .pm-row-enter { animation-duration: 0.01ms; }
+        }
       `}</style>
       {groups
         ? groups.map((group) => {
@@ -422,10 +605,14 @@ function ConversationRows({
           onChange={(e) => setRenameValue(e.target.value)}
           placeholder={t('conversationSidebar.renamePlaceholder')}
           onPressEnter={handleRenameOk}
+          // Select the whole name so typing replaces it, the way every rename
+          // dialog does: autoFocus alone parks a caret and makes the user
+          // Cmd+A first.
+          onFocus={(e) => e.currentTarget.select()}
           autoFocus
         />
       </Modal>
-    </>
+    </div>
   )
 }
 

@@ -97,16 +97,19 @@ describe('collapse wiring (MessageGroup)', () => {
 
   it('the collapse classes land on the yielding buttons, the favorite keeps its own', () => {
     // 下载 only yields in the full variant — viewOnly hosts never collapse.
-    expect(groupSrc).toContain("actions === 'full' ? 'pm-msg-btn-collapse' : undefined")
-    expect(groupSrc).toContain('className="pm-msg-btn-collapse"\n                  data-testid="routine-extract"')
-    expect(groupSrc).toContain('className="pm-msg-btn-fav"')
+    // 2026-12-05 手感批次 A: the same buttons also carry the press class
+    // (PRESS_CLASS), so the collapse class names now land in template strings.
+    expect(groupSrc).toContain("actions === 'full' ? `pm-msg-btn-collapse ${PRESS_CLASS}` : PRESS_CLASS")
+    expect(groupSrc).toContain('`pm-msg-btn-collapse ${PRESS_CLASS}`}\n                  data-testid="routine-extract"')
+    expect(groupSrc).toContain('className={`pm-msg-btn-fav ${PRESS_CLASS}`}')
   })
 
   it('the ⋯ trigger is always mounted inside the full-variant fragment', () => {
-    expect(groupSrc).toContain('className="pm-msg-overflow"')
+    // 2026-12-05 手感批次 A: the trigger also carries the press class (PRESS_CLASS).
+    expect(groupSrc).toContain('className={`pm-msg-overflow ${PRESS_CLASS}`}')
     expect(groupSrc).toContain('data-testid="msg-actions-more"')
     const fullFrom = groupSrc.indexOf("{actions === 'full' && (")
-    const overflowAt = groupSrc.indexOf('className="pm-msg-overflow"')
+    const overflowAt = groupSrc.indexOf('className={`pm-msg-overflow ${PRESS_CLASS}`}')
     expect(fullFrom).toBeGreaterThan(-1)
     expect(overflowAt).toBeGreaterThan(fullFrom)
     // Same fragment: the Dropdown closes it right after the trigger.

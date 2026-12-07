@@ -170,11 +170,12 @@ describe('buildEditDiffModel — diff mode', () => {
 // declined — don't re-propose them).
 
 describe('summarizeEditChanges — the segment header badge', () => {
-  const edit = (input: Record<string, unknown>, status: unknown = 'completed') => ({
+  const edit = (input: Record<string, unknown>, status: unknown = 'completed', isError?: boolean) => ({
     type: 'tool_use',
     name: 'edit',
     status,
     input,
+    ...(isError === undefined ? {} : { isError }),
   })
 
   it('aggregates the settled edits across both input shapes', () => {
@@ -195,6 +196,18 @@ describe('summarizeEditChanges — the segment header badge', () => {
       edit({ old_str: 'k', new_str: 'K' }), // the only admissible call
     ])
     expect(summary).toEqual({ added: 1, removed: 1 })
+  })
+
+  it('a settled-but-failed edit counts nothing — sandbox refusal, same lie one step later', () => {
+    // 'completed' means the call SETTLED; the error result says it applied
+    // nothing. Counting its input diff would print changes the file never got.
+    expect(summarizeEditChanges([edit({ old_str: 'a', new_str: 'b' }, 'completed', true)])).toBeNull()
+    expect(
+      summarizeEditChanges([
+        edit({ old_str: 'a\nb', new_str: 'a\nB' }, 'completed', true), // refused
+        edit({ old_str: 'x', new_str: 'y' }), // applied
+      ])
+    ).toEqual({ added: 1, removed: 1 })
   })
 
   it('null when nothing counts — the header stays bare, never +0/−0', () => {
@@ -278,5 +291,20 @@ describe('wiring — the badge reaches the collapsed header', () => {
     // The badge composes into the 修改 family line — not a separate part, so
     // the narrative stays 「修改 N 个文件（+a/−d）· 运行 M 条命令」.
     expect(source).toContain('修改 ${writes} 个文件${diffBadge}')
+  })
+
+  it('the narrative follows the tool RESULT, not the settled status (sandbox-refused writes)', () => {
+    const source = read('src/renderer/src/components/chat/ExecutionSegment.tsx')
+    // Failed ids come from the paired tool_result blocks — hydrated sessions
+    // keep is_error, so this rule survives a restart (status does not).
+    expect(source).toContain("block.type === 'tool_result' && block.is_error")
+    expect(source).toContain('failedToolIds')
+    // A failed read/write counts nothing; a settled exec still ran.
+    expect(source).toContain("if (block.name === 'read') { if (!failed) reads++ }")
+    expect(source).toContain("if (block.name === 'write' || block.name === 'edit') { if (!failed) writes++ }")
+    expect(source).toContain("else if (block.name === 'exec') execs++")
+    // The badge shares the rule through the helper parameter.
+    expect(source).toContain('editChangesOf(block, failed)')
+    expect(source).toContain('isError: failed')
   })
 })

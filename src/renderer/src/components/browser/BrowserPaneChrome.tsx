@@ -21,8 +21,24 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowRight, RotateCw, ExternalLink, Globe, Plus, X, Clock, Trash2, Star, StarOff, ChevronDown, Check } from 'lucide-react'
+import {
+  ArrowLeftOutlined,
+  ArrowRightOutlined,
+  CheckOutlined,
+  ClockCircleOutlined,
+  CloseOutlined,
+  DeleteOutlined,
+  DownOutlined,
+  ExportOutlined,
+  GlobalOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  StarFilled,
+  StarOutlined,
+} from '@ant-design/icons'
+import { Tooltip } from 'antd'
 import { StripEdgeFades, useStripFades } from '../common/StripEdgeFades'
+import { ICON_BTN_CLASS, PRESS_CLASS } from '../common/press'
 import {
   PANE_DEFAULT_VIEWPORT,
   PANE_DEVICE_PRESETS,
@@ -76,7 +92,7 @@ const dimInputStyle = (invalid: boolean): React.CSSProperties => ({
   textAlign: 'center',
   padding: '0 4px',
   borderRadius: 6,
-  border: invalid ? '1px solid var(--pm-danger, #e5484d)' : '1px solid transparent',
+  border: invalid ? '1px solid var(--pm-error-status)' : '1px solid transparent',
   outline: 'none',
   color: 'var(--pm-text-strong)',
   background: 'transparent',
@@ -538,7 +554,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       }}
     >
       {/* 滚动条隐藏写不了内联伪元素——组件自带一小段 style（Composer 先例）。 */}
-      <style>{`.pm-pane-tabstrip { scrollbar-width: none; } .pm-pane-tabstrip::-webkit-scrollbar { display: none; } .pm-pane-toolbar-row { scrollbar-width: none; } .pm-pane-toolbar-row::-webkit-scrollbar { display: none; } .pm-pane-empty-item:hover { background: var(--pm-separator-faint); } .pm-pane-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-pane-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-tab-item:hover { background: var(--pm-tile-soft); } .pm-pane-toolbar-btn { height: 24px; padding: 0 8px; border: none; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; background: transparent; color: var(--pm-text-secondary); font-size: 11px; cursor: pointer; flex: none; white-space: nowrap; } .pm-pane-toolbar-btn:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-menu-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; } .pm-pane-menu-item:hover { background: var(--pm-tile-soft); }`}</style>
+      <style>{`.pm-pane-tabstrip { scrollbar-width: none; } .pm-pane-tabstrip::-webkit-scrollbar { display: none; } .pm-pane-toolbar-row { scrollbar-width: none; } .pm-pane-toolbar-row::-webkit-scrollbar { display: none; } .pm-pane-empty-item:hover { background: var(--pm-separator-faint); } .pm-pane-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-pane-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-tab-item { transition: background 0.15s ease, color 0.15s ease; } .pm-pane-tab-item:hover { background: var(--pm-tile-soft) !important; } .pm-pane-toolbar-btn { height: 24px; padding: 0 8px; border: none; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; background: transparent; color: var(--pm-text-secondary); font-size: 11px; cursor: pointer; flex: none; white-space: nowrap; } .pm-pane-toolbar-btn:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-menu-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; } .pm-pane-menu-item:hover { background: var(--pm-tile-soft); }`}</style>
       {/* Tab strip (32px) */}
       <div
         style={{
@@ -557,22 +573,23 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
             the WorkspaceTabStrip's far-left affordance. Greyed but 22px-kept
             with nothing open — the row's geometry must not shift when the
             first tab opens (the file strip's ruling, mirrored). */}
-        <button
-          type="button"
-          ref={tabButtonRef}
-          className="pm-pane-tab-menu"
-          data-pane-tabstrip-menu
-          aria-label="全部标签页"
-          title="全部标签页"
-          onClick={() => {
-            if (pane.tabs.length === 0) return
-            if (menuVisible) setTabMenuOpen(false)
-            else openTabMenu()
-          }}
-          style={{ opacity: pane.tabs.length === 0 ? 0.35 : 1, cursor: pane.tabs.length === 0 ? 'default' : 'pointer' }}
-        >
-          <ChevronDown size={13} />
-        </button>
+        <Tooltip title="全部标签页">
+          <button
+            type="button"
+            ref={tabButtonRef}
+            className="pm-pane-tab-menu"
+            data-pane-tabstrip-menu
+            aria-label="全部标签页"
+            onClick={() => {
+              if (pane.tabs.length === 0) return
+              if (menuVisible) setTabMenuOpen(false)
+              else openTabMenu()
+            }}
+            style={{ opacity: pane.tabs.length === 0 ? 0.35 : 1, cursor: pane.tabs.length === 0 ? 'default' : 'pointer' }}
+          >
+            <DownOutlined style={{ fontSize: 13 }} />
+          </button>
+        </Tooltip>
         <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
           <div
             ref={stripRef}
@@ -583,6 +600,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               <div
                 key={tab.id}
                 data-tab-id={tab.id}
+                className="pm-pane-tab-item"
                 onClick={() => {
                   if (tab.id === activeId) return
                   setOptimisticActive(tab.id)
@@ -609,23 +627,31 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                 }}
               >
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tab.title || tab.url || '新标签页'}</span>
-                <X
-                  size={11}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (tab.id === activeId) setOptimisticActive(null)
-                    onAction({ op: 'closeTab', tabId: tab.id })
-                  }}
-                  style={{ flexShrink: 0, opacity: 0.6 }}
-                />
+                <Tooltip title="关闭标签页" mouseEnterDelay={0.4}>
+                  <button
+                    type="button"
+                    aria-label="关闭标签页"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (tab.id === activeId) setOptimisticActive(null)
+                      onAction({ op: 'closeTab', tabId: tab.id })
+                    }}
+                    className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+                    style={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, borderRadius: 4, color: 'inherit', cursor: 'pointer', opacity: 0.6 }}
+                  >
+                    <CloseOutlined style={{ fontSize: 11 }} />
+                  </button>
+                </Tooltip>
               </div>
             ))}
           </div>
           <StripEdgeFades fades={fades} />
         </div>
-        <div style={{ ...ICON_BUTTON }} onClick={() => onAction({ op: 'newTab' })} title="新建标签页">
-          <Plus size={13} />
-        </div>
+        <Tooltip title="新建标签页">
+          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON }} aria-label="新建标签页" onClick={() => onAction({ op: 'newTab' })}>
+            <PlusOutlined style={{ fontSize: 13 }} />
+          </button>
+        </Tooltip>
       </div>
 
       {/* Address row (36px) — its bottom IS the chrome line the dock docks
@@ -643,32 +669,50 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           background: 'var(--pm-bg)',
         }}
       >
-        <div style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }} onClick={() => activeTab && onAction({ op: 'back', tabId: activeTab.id })} title="后退">
-          <ArrowLeft size={13} />
-        </div>
-        <div
-          style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
-          onClick={() => activeTab && onAction({ op: 'forward', tabId: activeTab.id })}
-          title="前进"
-        >
-          <ArrowRight size={13} />
-        </div>
-        {activeUrl && !isFreshTabUrl(activeUrl) && (
-          <div
-            style={{ ...ICON_BUTTON, color: starred ? 'var(--pm-accent, #4b7bec)' : undefined }}
-            onClick={toggleStar}
-            title={starred ? '取消收藏' : '收藏此页'}
+        <Tooltip title="后退">
+          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }} aria-label="后退" onClick={() => activeTab && onAction({ op: 'back', tabId: activeTab.id })}>
+            <ArrowLeftOutlined style={{ fontSize: 13 }} />
+          </button>
+        </Tooltip>
+        <Tooltip title="前进">
+          <button
+            type="button"
+            className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+            style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
+            aria-label="前进"
+            onClick={() => activeTab && onAction({ op: 'forward', tabId: activeTab.id })}
           >
-            <Star size={12} fill={starred ? 'currentColor' : 'none'} />
-          </div>
+            <ArrowRightOutlined style={{ fontSize: 13 }} />
+          </button>
+        </Tooltip>
+        {activeUrl && !isFreshTabUrl(activeUrl) && (
+          // The favourite star wears --pm-gold-accent — the palette's own
+          // "favourite marker" rung. It used to read a ghost token (--pm-accent,
+          // never in the sheet) and fell through to a foreign blue that ignored
+          // dark mode.
+          <Tooltip title={starred ? '取消收藏' : '收藏此页'}>
+            <button
+              type="button"
+              className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+              style={{ ...ICON_BUTTON, color: starred ? 'var(--pm-gold-accent)' : undefined }}
+              aria-label={starred ? '取消收藏' : '收藏此页'}
+              onClick={toggleStar}
+            >
+              {starred ? <StarFilled style={{ fontSize: 12 }} /> : <StarOutlined style={{ fontSize: 12 }} />}
+            </button>
+          </Tooltip>
         )}
-        <div
-          style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
-          onClick={() => activeTab && onAction({ op: 'reload', tabId: activeTab.id })}
-          title="刷新"
-        >
-          <RotateCw size={12} />
-        </div>
+        <Tooltip title="刷新">
+          <button
+            type="button"
+            className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+            style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
+            aria-label="刷新"
+            onClick={() => activeTab && onAction({ op: 'reload', tabId: activeTab.id })}
+          >
+            <ReloadOutlined style={{ fontSize: 12 }} />
+          </button>
+        </Tooltip>
         <div ref={inputWrapRef} style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', alignSelf: 'stretch' }}>
           <input
             value={shownUrl}
@@ -762,9 +806,9 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                     }}
                   >
                     {s.favorite ? (
-                      <Star size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} fill="currentColor" />
+                      <StarFilled style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-gold-accent)' }} />
                     ) : (
-                      <Clock size={12} style={{ flexShrink: 0, color: 'var(--pm-text-muted)' }} />
+                      <ClockCircleOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-text-muted)' }} />
                     )}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 12, color: 'var(--pm-text-strong)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -785,7 +829,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                         }}
                         style={{ flexShrink: 0, display: 'flex', padding: 2, color: 'var(--pm-text-muted)', cursor: 'pointer' }}
                       >
-                        <StarOff size={12} />
+                        <StarOutlined style={{ fontSize: 12 }} />
                       </div>
                     )}
                   </div>
@@ -805,19 +849,22 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   background: 'var(--pm-wash)',
                 }}
               >
-                <Trash2 size={12} />
+                <DeleteOutlined style={{ fontSize: 12 }} />
                 {confirmingClear ? '确认清除全部浏览记录？' : '清除浏览记录'}
               </div>
             </div>
           )}
         </div>
-        <div
-          style={{ ...ICON_BUTTON, opacity: activeTab?.url ? 1 : 0.35 }}
-          onClick={() => activeTab?.url && onAction({ op: 'openExternal', url: activeTab.url })}
-          title="在系统浏览器打开"
-        >
-          <ExternalLink size={12} />
-        </div>
+        <Tooltip title="在系统浏览器打开">
+          <div
+            role="button"
+            aria-label="在系统浏览器打开"
+            style={{ ...ICON_BUTTON, opacity: activeTab?.url ? 1 : 0.35 }}
+            onClick={() => activeTab?.url && onAction({ op: 'openExternal', url: activeTab.url })}
+          >
+            <ExportOutlined style={{ fontSize: 12 }} />
+          </div>
+        </Tooltip>
       </div>
 
       {/* 空态（T4）：零页签或未导航的 about:blank 页签——两种状态主进程都把
@@ -849,7 +896,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                 flexShrink: 0,
               }}
             >
-              <Globe size={20} color="var(--pm-text-muted)" />
+              <GlobalOutlined style={{ fontSize: 24, color: 'var(--pm-text-muted)' }} />
             </div>
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--pm-text-strong)' }}>打开一个网页，或让 AI 帮你查资料</div>
@@ -885,7 +932,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                           style={{ padding: '5px 10px', borderRadius: 6, cursor: 'pointer', minWidth: 0 }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <Star size={10} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} fill="currentColor" />
+                            <StarFilled style={{ flexShrink: 0, fontSize: 11, color: 'var(--pm-gold-accent)' }} />
                             <div
                               style={{
                                 flex: 1,
@@ -899,19 +946,35 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                             >
                               {f.title || hostLabel(f.url)}
                             </div>
-                            {hoverFav === f.url && (
-                              <div
+                            {/* 常驻占位 + opacity 显形（.pm-user-tools 惯例）：条件挂载会把
+                                ellipsis 标题列压窄再放开——hover 引发布局抖动。 */}
+                            <Tooltip title="取消收藏">
+                              <button
+                                type="button"
                                 data-pm-fav-del
-                                title="取消收藏"
+                                aria-label="取消收藏"
+                                tabIndex={hoverFav === f.url ? 0 : -1}
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   removeFavoriteUrl(f.url)
                                 }}
-                                style={{ flexShrink: 0, display: 'flex', padding: 2, color: 'var(--pm-text-muted)', cursor: 'pointer' }}
+                                className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+                                style={{
+                                  flexShrink: 0,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  padding: 2,
+                                  borderRadius: 4,
+                                  color: 'var(--pm-text-muted)',
+                                  cursor: 'pointer',
+                                  opacity: hoverFav === f.url ? 1 : 0,
+                                  pointerEvents: hoverFav === f.url ? 'auto' : 'none',
+                                }}
                               >
-                                <StarOff size={11} />
-                              </div>
-                            )}
+                                <StarOutlined style={{ fontSize: 11 }} />
+                              </button>
+                            </Tooltip>
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {hostLabel(f.url)}
@@ -979,7 +1042,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               onClick={() => (deviceMenuOpen ? closeMenus() : openMenu('device'))}
             >
               <span>{activeDevice === 'custom' ? '自定义' : DEVICE_LABELS[activeDevice]}</span>
-              <ChevronDown size={11} />
+              <DownOutlined style={{ fontSize: 11 }} />
             </button>
             {/* 宽 × 高（自定义尺寸恒可见；Enter/失焦应用、Esc 还原、非法红框）。 */}
             <input
@@ -1039,7 +1102,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               onClick={() => (zoomMenuOpen ? closeMenus() : openMenu('zoom'))}
             >
               <span>{curZoom === null ? '自适应' : `${Math.round(curZoom * 100)}%`}</span>
-              <ChevronDown size={11} />
+              <DownOutlined style={{ fontSize: 11 }} />
             </button>
           </div>
           <StripEdgeFades fades={rowFades} />
@@ -1099,7 +1162,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                     background: active ? 'var(--pm-tile-soft)' : 'transparent',
                   }}
                 >
-                  <Globe size={12} style={{ flexShrink: 0, color: 'var(--pm-text-muted)' }} />
+                  <GlobalOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-text-muted)' }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
@@ -1174,7 +1237,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                     <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
                       {p.w}×{p.h}
                     </span>
-                    {on && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                    {on && <CheckOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-ink)' }} />}
                   </div>
                 )
               })
@@ -1199,7 +1262,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   >
                     自适应
                   </span>
-                  {curZoom === null && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                  {curZoom === null && <CheckOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-ink)' }} />}
                 </div>
                 {PANE_ZOOM_PRESETS.map((z) => {
                   const on = curZoom === z
@@ -1224,7 +1287,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                       >
                         {Math.round(z * 100)}%
                       </span>
-                      {on && <Check size={12} style={{ flexShrink: 0, color: 'var(--pm-accent, #4b7bec)' }} />}
+                      {on && <CheckOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-ink)' }} />}
                     </div>
                   )
                 })}

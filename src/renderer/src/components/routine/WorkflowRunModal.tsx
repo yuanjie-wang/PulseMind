@@ -13,11 +13,11 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { useSettings } from '../../hooks/SettingsContext'
 import type { WorkflowDefinition } from '../../../../shared/workflow/types'
 
-/** 授权档三档（RoutineForm 同表、同文案）。 */
+/** 授权档（RoutineForm 同表、同文案）。 */
 export const WORKFLOW_APPROVAL_OPTIONS = [
-  { value: 'always-ask', label: '始终询问' },
-  { value: 'outside-ask', label: '按需确认' },
-  { value: 'auto', label: '全部允许' },
+  { value: 'always-ask', label: '全部确认' },
+  { value: 'auto', label: '自主模式' },
+  { value: 'no-sandbox', label: '完全访问' },
 ]
 
 export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: WorkflowDefinition) => void; runModal: React.ReactNode } {
@@ -157,7 +157,7 @@ export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: W
         )}
         <div style={{ display: 'flex', gap: 10 }}>
           {/* 授权/模型是参数级覆盖（P1 任务共享内核）：留空 = 工作流定义的
-              值，定义也没有 = 缺省（全部允许 / 当前模型）——placeholder 按
+              值，定义也没有 = 缺省（自主模式 / 当前模型）——placeholder 按
               真实生效值显示（launch.ts 同序），不写死。 */}
           <label style={{ flex: 1, display: 'grid', gap: 3, fontSize: 12, color: 'var(--pm-text-secondary)' }}>
             {t('workflow.approvalLabel')}

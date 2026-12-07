@@ -21,7 +21,7 @@ setHost(new Proxy({}, { get: () => () => Promise.resolve([] as unknown[]) }) as 
 
 const NOW = '2026-09-30T10:00:00.000Z'
 
-function makeEngine(approvalMode: 'auto' | 'outside-ask'): InstanceType<typeof AgentEngine> {
+function makeEngine(approvalMode: 'auto' | 'always-ask'): InstanceType<typeof AgentEngine> {
   const engine = new AgentEngine({
     apiKey: 'test-key', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 1024,
     myName: 'tester', soul: '', yourName: 'user',
@@ -43,7 +43,7 @@ function makeEngine(approvalMode: 'auto' | 'outside-ask'): InstanceType<typeof A
 
 describe('refill breaker round clock covers every landing path', () => {
   it('an approval-driven round ticks exactly once (dispatch tail; the landing adds no second tick)', async () => {
-    const engine = makeEngine('outside-ask')
+    const engine = makeEngine('always-ask')
     const execBlock: ToolUseBlock = { type: 'tool_use', id: 't_exec', name: 'exec', input: { command: 'ls' }, status: 'pending' }
     const assistantMsg: AgentMessage = { id: 'a1', role: 'assistant', contentBlocks: [execBlock], createdAt: NOW }
     engine.messages = [{ id: 'u1', role: 'user', contentBlocks: [{ type: 'text', text: 'run it' } as ContentBlock], createdAt: NOW }, assistantMsg]

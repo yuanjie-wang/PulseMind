@@ -140,6 +140,12 @@ describe('describeSentAt', () => {
     expect(describeSentAt(noon)).toMatchObject({ clock: '12:00', day: 16 })
     expect(describeSentAt(new Date(noon))).toMatchObject({ clock: '12:00' })
   })
+
+  it('carries a seconds-precision clock for the turn hover panel', () => {
+    // 行内仍只印到分钟；面板的开始/结束时间要能对得上经历时长。
+    expect(describeSentAt(new Date(2026, 8, 16, 18, 2, 7))?.clockSeconds).toBe('18:02:07')
+    expect(describeSentAt(new Date(2026, 8, 16, 0, 0, 0))?.clockSeconds).toBe('00:00:00')
+  })
 })
 
 describe('describeSentAtText', () => {

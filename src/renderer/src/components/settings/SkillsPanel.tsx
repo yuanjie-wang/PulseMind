@@ -13,9 +13,9 @@ import type { SkillState } from '../../skills/types'
 import CapabilityCard, {
   CAPABILITY_GRID,
   CapabilityDeleteButton,
-  CapabilityEmpty,
   CapabilitySwitch
 } from '../common/CapabilityCard'
+import { EmptyState } from '../common/EmptyState'
 import SkillBrowser, { experienceKey } from './SkillBrowser'
 import MemoryPagesBrowser from '../knowledge/MemoryPagesPanel'
 
@@ -102,7 +102,7 @@ function SkillsPanel({
 
   return (
     <div style={{ background: 'transparent' }}>
-      {visibleSkills.length === 0 && <CapabilityEmpty title={t('skills.noSkills')} />}
+      {visibleSkills.length === 0 && <EmptyState title={t('skills.noSkills')} />}
 
       {sectionTitle(t('skillsSection.builtIn'), builtInSkills.length)}
       <div style={CAPABILITY_GRID}>
@@ -160,7 +160,7 @@ function SkillCard({ skill, use, onToggle, onDeleteSkill, onOpen }: SkillCardPro
       name={definition.name}
       badge={
         definition.builtIn ? (
-          <Tag color="default" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', marginInlineEnd: 0 }}>
+          <Tag color="default" style={{ fontSize: 11, lineHeight: '17px', padding: '0 4px', marginInlineEnd: 0 }}>
             {t('common.builtIn')}
           </Tag>
         ) : undefined

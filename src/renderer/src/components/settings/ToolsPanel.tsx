@@ -155,11 +155,11 @@ function BuiltInToolCard({ tool, onToggle }: ToolCardProps): React.ReactElement 
       name={definition.name}
       badge={
         definition.availability === 'gated' ? (
-          <Tag color="gold" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', flexShrink: 0 }}>
+          <Tag color="gold" style={{ fontSize: 11, lineHeight: '17px', padding: '0 4px', flexShrink: 0 }}>
             {t('tools.status.awaitActivation')}
           </Tag>
         ) : (
-          <Tag color="green" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', flexShrink: 0 }}>
+          <Tag color="green" style={{ fontSize: 11, lineHeight: '17px', padding: '0 4px', flexShrink: 0 }}>
             {t('tools.status.activated')}
           </Tag>
         )

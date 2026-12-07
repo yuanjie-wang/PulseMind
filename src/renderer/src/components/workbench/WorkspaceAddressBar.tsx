@@ -18,11 +18,12 @@
 // actions, so the semantics cannot fork between the two surfaces.
 
 import React from 'react'
-import { Dropdown } from 'antd'
-import { FolderOpen, MoreHorizontal } from 'lucide-react'
+import { Dropdown, Tooltip } from 'antd'
+import { EllipsisOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useTranslation } from '../../i18n/useTranslation'
 import { usePreviewFileActions } from './preview-file-actions'
+import { ICON_BTN_CLASS, PRESS_CLASS } from '../common/press'
 
 const ICON_BUTTON: React.CSSProperties = {
   width: 24,
@@ -90,18 +91,22 @@ export function WorkspaceAddressBar({ conversationId }: Props): React.ReactEleme
           {displayPath ?? '当前会话暂无工作目录'}
         </span>
       </div>
-      <div
-        data-ws-open
-        style={{ ...ICON_BUTTON, opacity: displayPath ? 1 : 0.35, cursor: displayPath ? 'pointer' : 'default' }}
-        title={t('previewPane.openInOs')}
-        onClick={() => displayPath && void window.electronAPI.openFolder(displayPath).catch(() => {})}
-      >
-        <FolderOpen size={13} />
-      </div>
+      <Tooltip title={t('previewPane.openInOs')}>
+        <button
+          type="button"
+          data-ws-open
+          className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
+          style={{ ...ICON_BUTTON, opacity: displayPath ? 1 : 0.35, cursor: displayPath ? 'pointer' : 'default' }}
+          aria-label={t('previewPane.openInOs')}
+          onClick={() => displayPath && void window.electronAPI.openFolder(displayPath).catch(() => {})}
+        >
+          <FolderOpenOutlined style={{ fontSize: 13 }} />
+        </button>
+      </Tooltip>
       <Dropdown menu={{ items }} trigger={['click']}>
-        <div data-ws-more style={ICON_BUTTON} title="更多">
-          <MoreHorizontal size={14} />
-        </div>
+        <button type="button" data-ws-more className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={ICON_BUTTON} title="更多" aria-label="更多">
+          <EllipsisOutlined style={{ fontSize: 14 }} />
+        </button>
       </Dropdown>
     </div>
   )

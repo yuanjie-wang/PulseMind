@@ -23,7 +23,8 @@ describe('shared message-stats formatters (the 2026-11-01 min/k wording)', () =>
     // 本地时区钉住：用带时区的构造再读回 parts。
     const at = new Date(2026, 10, 6, 18, 2) // local 2026-11-06 18:02
     const sent = describeSentAt(at.toISOString())
-    expect(sent).toEqual({ clock: '18:02', year: 2026, month: 11, day: 6 })
+    // clockSeconds 是 2026-12-04 的悬停面板加的秒级刻度（行内仍只印 clock）。
+    expect(sent).toEqual({ clock: '18:02', clockSeconds: '18:02:00', year: 2026, month: 11, day: 6 })
     expect(describeSentAt(at.getTime())).toEqual(sent) // number 形同形
     expect(describeSentAt(at)).toEqual(sent) // Date 形同形
     expect(describeSentAt(undefined)).toBeNull()

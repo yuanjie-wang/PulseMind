@@ -373,22 +373,28 @@ describe('commandMatchesAllowlist — token boundary, not string prefix', () => 
 })
 
 describe('requiresApproval allowlisted short-circuit (#5)', () => {
-  it('an allowlisted exec runs at every level above auto', () => {
-    expect(requiresApproval('outside-ask', 'exec', true)).toBe(false)
+  it('an allowlisted exec runs at every level, always-ask included', () => {
     expect(requiresApproval('always-ask', 'exec', true)).toBe(false)
     expect(requiresApproval('always-ask', 'write', true)).toBe(false)
+    expect(requiresApproval('auto', 'exec', true)).toBe(false)
   })
 
-  it('without the flag the ladder is exactly what it was', () => {
+  it('without the flag the ladder is three rungs, one axis', () => {
     expect(requiresApproval('auto', 'exec')).toBe(false)
-    expect(requiresApproval('outside-ask', 'exec')).toBe(true)
-    expect(requiresApproval('outside-ask', 'write')).toBe(false)
+    expect(requiresApproval('auto', 'write')).toBe(false)
+    expect(requiresApproval('always-ask', 'exec')).toBe(true)
     expect(requiresApproval('always-ask', 'write')).toBe(true)
-    expect(requiresApproval('outside-ask', 'read')).toBe(false)
+    expect(requiresApproval('always-ask', 'read')).toBe(false)
   })
 
-  it('default mode stays 按需确认 (outside-ask)', () => {
-    expect(DEFAULT_APPROVAL_MODE).toBe('outside-ask')
+  it('no-sandbox holds nothing back (the jail lives in guardFsTarget, not here)', () => {
+    expect(requiresApproval('no-sandbox', 'read')).toBe(false)
+    expect(requiresApproval('no-sandbox', 'write')).toBe(false)
+    expect(requiresApproval('no-sandbox', 'exec')).toBe(false)
+  })
+
+  it('default mode is the strict end (always-ask / 全部确认)', () => {
+    expect(DEFAULT_APPROVAL_MODE).toBe('always-ask')
   })
 })
 

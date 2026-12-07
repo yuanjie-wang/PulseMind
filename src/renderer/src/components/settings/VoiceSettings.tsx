@@ -8,7 +8,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react'
 import { Drawer, Select, Space, Tag, Typography } from 'antd'
-import { AudioOutlined } from '@ant-design/icons'
+import { AudioOutlined, CheckOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { VoiceGuideCard } from './VoiceGuideCard'
@@ -142,7 +142,7 @@ function VoiceSettingsBody(): React.JSX.Element {
           </Text>
           {(state?.catalog.models ?? []).map((m) => (
             <div key={m.modelId} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-              {m.installed && <Text style={{ color: 'var(--pm-success, #38a00d)' }}>✓</Text>}
+              {m.installed && <Text style={{ color: 'var(--pm-success)' }}><CheckOutlined /></Text>}
               <Text style={{ fontSize: 12 }}>{m.displayName}</Text>
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {m.sizeText}

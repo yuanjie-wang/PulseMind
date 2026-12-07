@@ -75,10 +75,10 @@ beforeEach(() => {
 // the next whole-object save. ──
 describe('last-used keys survive the settings.json round-trip', () => {
   it('get() parses both keys from the raw file', async () => {
-    writeRaw({ lastUsedApprovalMode: 'outside-ask', lastUsedProfileId: 'p2' })
+    writeRaw({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
     const { settingsStore } = await fresh()
     const s = await settingsStore.get()
-    expect(s.lastUsedApprovalMode).toBe('outside-ask')
+    expect(s.lastUsedApprovalMode).toBe('auto')
     expect(s.lastUsedProfileId).toBe('p2')
   })
 
@@ -88,6 +88,13 @@ describe('last-used keys survive the settings.json round-trip', () => {
     const s = await settingsStore.get()
     expect(s.lastUsedApprovalMode).toBeUndefined()
     expect(s.activeProfileId).toBe('p1')
+  })
+
+  it('the retired outside-ask level reads as undefined — the strict default takes over, never a guess (2026-12-04)', async () => {
+    writeRaw({ lastUsedApprovalMode: 'outside-ask' })
+    const { settingsStore } = await fresh()
+    const s = await settingsStore.get()
+    expect(s.lastUsedApprovalMode).toBeUndefined()
   })
 
   it('remember writes the value into the real file (merge-shaped update)', async () => {
@@ -145,17 +152,17 @@ describe('seedLastUsedDefaults — new conversations start at last-used', () => 
   })
 
   it('a conversation that already carries its own choice is never touched (old conversations keep their config)', () => {
-    vi.mocked(dbMocks.getConversationApprovalMode).mockReturnValue('outside-ask')
+    vi.mocked(dbMocks.getConversationApprovalMode).mockReturnValue('auto')
     vi.mocked(dbMocks.getConversationProfileId).mockReturnValue('p1')
-    const settings = asSettings({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
+    const settings = asSettings({ lastUsedApprovalMode: 'always-ask', lastUsedProfileId: 'p2' })
     lastUsed.seedLastUsedDefaults('conv_probe_e', opts(), settings)
     expect(dbMocks.setConversationApprovalMode).not.toHaveBeenCalled()
     expect(dbMocks.setConversationProfile).not.toHaveBeenCalled()
   })
 
   it('a half-chosen conversation only gets its missing half', () => {
-    vi.mocked(dbMocks.getConversationApprovalMode).mockReturnValue('outside-ask')
-    const settings = asSettings({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
+    vi.mocked(dbMocks.getConversationApprovalMode).mockReturnValue('auto')
+    const settings = asSettings({ lastUsedApprovalMode: 'always-ask', lastUsedProfileId: 'p2' })
     lastUsed.seedLastUsedDefaults('conv_probe_f', opts(), settings)
     expect(dbMocks.setConversationApprovalMode).not.toHaveBeenCalled()
     expect(dbMocks.setConversationProfile).toHaveBeenCalledWith('conv_probe_f', 'p2')

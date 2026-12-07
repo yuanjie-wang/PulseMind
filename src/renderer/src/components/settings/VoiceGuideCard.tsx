@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Button, Modal, Space } from 'antd'
-import { ImportOutlined, ReloadOutlined } from '@ant-design/icons'
+import { CheckOutlined, ImportOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 
@@ -211,7 +211,12 @@ export function VoiceGuideCard(props: VoiceGuideCardProps): React.JSX.Element {
             {t('voiceInput.guideRemove')}
           </Button>
         )}
-        {installed && <span style={{ color: 'var(--pm-success, #38a00d)' }}>✓ {t('voiceInput.imported')}</span>}
+        {installed && (
+          <span style={{ color: 'var(--pm-success)' }}>
+            <CheckOutlined style={{ marginRight: 4 }} />
+            {t('voiceInput.imported')}
+          </span>
+        )}
       </Space>
     </div>
   )

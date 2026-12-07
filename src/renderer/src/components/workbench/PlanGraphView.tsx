@@ -17,12 +17,15 @@
 
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AimOutlined } from '@ant-design/icons'
+import { EmptyState } from '../common/EmptyState'
+import { FONT_SIZE } from '../../theme/tokens'
 import type { Plan, PlanNodeStatus } from '../../types/agent'
 import { layoutPlanGraph, type LayoutNode } from '../../../../shared/plan/layout'
 import { blockedNodes, isTodoPlan, planNodeDeclaredLabel, planNodeExecutionLabel } from '../../../../shared/plan/graph'
 import { DRAG_THRESHOLD_PX, planTopologySignature, viewScale } from '../../../../shared/plan/view'
 import { expertLabel } from '../../../../shared/expert-context'
 import { getCachedExpertProfiles, subscribeCache } from '../../agent/mcp-cache'
+import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 
 // ── Card vocabulary ──
 // White cards with grey borders; status rides a glyph, a dash and the ink
@@ -285,11 +288,11 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
 
   if (!plan || plan.nodes.length === 0) {
     return (
-      <div style={{ padding: 24, fontSize: 12, color: 'var(--pm-text-muted)', textAlign: 'center' }}>
-        <AimOutlined style={{ fontSize: 20, display: 'block', marginBottom: 8, color: 'var(--pm-border)' }} />
-        暂无进行中的计划
-        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--pm-text-faint)' }}>让 AI 用 create_plan 拆解委派任务、或用 todo_write 记录清单后，会显示在这里</div>
-      </div>
+      <EmptyState
+        icon={<AimOutlined style={{ fontSize: FONT_SIZE.display, color: 'var(--pm-border)' }} />}
+        title="暂无进行中的计划"
+        hint="让 AI 用 create_plan 拆解委派任务、或用 todo_write 记录清单后，会显示在这里"
+      />
     )
   }
 
@@ -465,7 +468,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
             title={plan.objective}
             style={{
               flex: 1, minWidth: 0,
-              fontSize: 12.5, color: 'var(--pm-text)', fontWeight: 600, lineHeight: `${OBJECTIVE_LINE_H}px`,
+              fontSize: 13, color: 'var(--pm-text)', fontWeight: 600, lineHeight: `${OBJECTIVE_LINE_H}px`,
               overflow: 'hidden',
               display: objectiveExpanded ? 'block' : '-webkit-box',
               WebkitLineClamp: objectiveExpanded ? undefined : OBJECTIVE_LINES,
@@ -489,11 +492,11 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-          <div style={{ flex: 1, height: 4, borderRadius: 2, background: 'var(--pm-border-hairline)', overflow: 'hidden' }}>
-            <div style={{ width: `${pct}%`, height: '100%', borderRadius: 2, background: 'var(--pm-text)', transition: 'width 0.3s' }} />
+          <div style={{ flex: 1, height: 4, borderRadius: 999, background: 'var(--pm-border-hairline)', overflow: 'hidden' }}>
+            <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: 'var(--pm-text)', transition: 'width 0.3s' }} />
           </div>
           <span style={{ fontSize: 11, color: 'var(--pm-graph-ink-dim)', flexShrink: 0 }}>
-            {plan.completed ? '已完成' : `${settled}/${plan.nodes.length}`}
+            {plan.completed ? '已完成' : <AnimatedSettledCount settled={settled} total={plan.nodes.length} />}
           </span>
         </div>
       </div>
@@ -629,6 +632,21 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
   )
 }
 
+// ── Settled counter (手感批次 B) ──
+// 进度条的 width 有 0.3s 过渡，数字却瞬跳——两种步调不同步。计数走
+// useAnimatedNumber：运行中节点落定时数字短滚，与条的步调对齐；面板挂载即
+// 有值（打开旧计划）则直显不动画。独立小组件而非主组件里的 hook：主组件在
+// isTodoPlan 早退 return 之后才算 settled，hook 放那里会因早退路径不同而
+// 违反 hooks 顺序；小组件的生命周期自成一体。
+function AnimatedSettledCount({ settled, total }: { settled: number; total: number }): React.ReactElement {
+  const shown = useAnimatedNumber(settled)
+  return (
+    <>
+      {Math.round(shown)}/{total}
+    </>
+  )
+}
+
 // ── Todo list view (the direct-mode plan) ──────────────────────────────────
 // The checklist rendering for todo_write's plans. Header mirrors the graph's
 // (objective + progress); rows reuse the card vocabulary — the same hand-drawn
@@ -695,15 +713,15 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
           data-objective
           title={plan.objective}
           style={{
-            fontSize: 12.5, color: 'var(--pm-text)', fontWeight: 600, lineHeight: `${OBJECTIVE_LINE_H}px`,
+            fontSize: 13, color: 'var(--pm-text)', fontWeight: 600, lineHeight: `${OBJECTIVE_LINE_H}px`,
             overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: OBJECTIVE_LINES, WebkitBoxOrient: 'vertical',
           }}
         >
           {plan.objective}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-          <div style={{ flex: 1, height: 4, borderRadius: 2, background: 'var(--pm-border-hairline)', overflow: 'hidden' }}>
-            <div style={{ width: `${pct}%`, height: '100%', borderRadius: 2, background: 'var(--pm-text)', transition: 'width 0.3s' }} />
+          <div style={{ flex: 1, height: 4, borderRadius: 999, background: 'var(--pm-border-hairline)', overflow: 'hidden' }}>
+            <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: 'var(--pm-text)', transition: 'width 0.3s' }} />
           </div>
           {plan.completed ? (
             <button
@@ -719,7 +737,7 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
             </button>
           ) : (
             <span style={{ fontSize: 11, color: 'var(--pm-graph-ink-dim)', flexShrink: 0 }}>
-              {settled}/{plan.nodes.length}
+              <AnimatedSettledCount settled={settled} total={plan.nodes.length} />
             </span>
           )}
         </div>

@@ -35,7 +35,7 @@
 // mentioned: the routine webhook trigger and the
 // settlement webhook — ROUTINE_WEBHOOK_UI keeps both surfaces hidden (backend
 // keeps working), so the fact sheet hides them with it. The tool count is
-// BUILT_IN_TOOLS.length (36): page tools are extension-only and
+// BUILT_IN_TOOLS.length (35): page tools are extension-only and
 // create_sub_plan is expert-scoped, neither is counted. Settings-page list
 // mirrors the MENU in SettingsPage.tsx (常规/模型设置/浏览器插件/快捷键/
 // 助手设置/记忆/高级/语音输入/关于 — 经验 is no longer its own section; it lives in
@@ -178,7 +178,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 工具系统
 
-36 个内置工具，默认全部启用：
+35 个内置工具，默认全部启用：
 
 - 文件读写 / 编辑 / 搜索 / 修补，目录浏览；读取自带行号坐标，改哪一行说得清
 - 终端命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
@@ -189,7 +189,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **recall 统一检索** — 记忆页、历史会话、知识库一次查完
 - 计划与子代理编排
 
-**授权三档**——始终询问 / 按需确认 / 全部允许，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。
+**授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。
 
 ## 浏览器
 
@@ -245,7 +245,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
 - **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
 - **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
-- **内置工具** — 36 个默认全开，用不上的可以按需关掉
+- **内置工具** — 35 个默认全开，用不上的可以按需关掉
 
 ## 创作中心
 
@@ -392,7 +392,7 @@ Experiences are working methods grown out of your conversations, distilled to th
 
 ## Tool System
 
-36 built-in tools, all enabled by default:
+35 built-in tools, all enabled by default:
 
 - file read/write/edit/search/patch and directory listing; reads carry line-number coordinates, so edits name the exact line
 - terminal commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
@@ -459,7 +459,7 @@ Experts / connectors / skills / built-in tools — four sections, one page:
 - **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
 - **Connectors** — register any MCP server to extend what the AI can reach
 - **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
-- **Built-in tools** — all 36 on by default; switch off the ones you do not need
+- **Built-in tools** — all 35 on by default; switch off the ones you do not need
 
 ## Studio
 
@@ -471,7 +471,7 @@ Build your own tools from three pieces:
 
 ## The Core That Was Always Here
 
-- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows usage and the compaction line live, with compaction details in its popover
+- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover
 - **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; Anthropic connections can mark prefix-cache breakpoints (on by default)
 - **Memory** — hand-written MEMORY.md always injected; everything else extracted and curated into memory pages (see Memory)
 - **Experiences** — distilled after sessions, distillable into SOPs (see Experiences)

@@ -21,6 +21,7 @@ import { Button, Input, theme } from 'antd'
 import { PlusOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons'
 import type { UserTool } from '../../../../shared/types/user-tool'
 import { PresetBadge, ToolAvatar } from './toolVisual'
+import { PRESS_ROW_CLASS } from '../common/press'
 
 export interface ToolListProps {
   tools: UserTool[]
@@ -68,6 +69,7 @@ const ToolRow = React.memo(function ToolRow({
 }: ToolRowProps): React.ReactElement {
   return (
     <div
+      className={PRESS_ROW_CLASS}
       onMouseEnter={() => onHoverChange(tool.id)}
       onMouseLeave={() => onHoverChange(null)}
       onClick={() => onOpen(tool.id)}
@@ -76,6 +78,10 @@ const ToolRow = React.memo(function ToolRow({
         display: 'flex', alignItems: 'center', gap: 8,
         padding: '0 10px', borderRadius: 8, cursor: 'pointer',
         background: selected ? palette.selectedBg : hovered ? palette.hoverBg : 'transparent',
+        // The eased hover fade these rows never had (ConversationRows
+        // precedent); filter/opacity carried so pm-press-row's darken stays
+        // eased — an inline transition overrides the class's own (press.ts).
+        transition: 'background 0.2s ease, filter 0.09s ease, opacity 0.09s ease',
       }}
     >
       <ToolAvatar tool={tool} size={28} />

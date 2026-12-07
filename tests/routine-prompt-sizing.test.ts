@@ -73,11 +73,13 @@ describe('滚动条：原生绘制（自定义条会让拇指在合成器滚动�
   const html = readFileSync(join(ROOT, 'src/renderer/index.html'), 'utf-8')
   const layout = readFileSync(join(ROOT, 'src/renderer/src/components/layout/AppLayout.tsx'), 'utf-8')
 
-  it('全局声明标准属性（thin + 灰色拇指/透明轨道，落在 * 上）', () => {
+  it('全局声明标准属性（thin + 主题色拇指/透明轨道，落在 * 上）', () => {
     // scrollbar-width 不继承（实测：只写在 html 上时 textarea computed=auto，
     // Win/Linux 会退回宽条），所以这对属性必须打在 * 上。
     expect(html).toMatch(/\*\s*\{[^}]*scrollbar-width:\s*thin/)
-    expect(html).toMatch(/\*\s*\{[^}]*scrollbar-color:\s*rgba\(128,\s*128,\s*128,[^)]*\)\s*transparent/)
+    // 拇指色走主题钩子（2026-12-05 从 .settings-scroll 收编为全局）：
+    // var(--pm-scrollbar, <旧灰>)，fallback 保住 installThemeVars 之前的帧。
+    expect(html).toMatch(/\*\s*\{[^}]*scrollbar-color:\s*var\(--pm-scrollbar,\s*rgba\(128,\s*128,\s*128,[^)]*\)\)\s*transparent/)
   })
 
   it('渲染层不再有任何自定义滚动条（display:none 的隐藏条除外）', () => {
@@ -112,9 +114,9 @@ describe('滚动条：原生绘制（自定义条会让拇指在合成器滚动�
     expect(form).toContain("overscrollBehavior: 'contain'")
   })
 
-  it('设置页只改颜色、不改绘制方式（主题变量仍是唯一钩子）', () => {
-    expect(layout).toContain('.settings-scroll {')
-    expect(layout).toMatch(/\.settings-scroll\s*\{[^}]*scrollbar-color:\s*var\(--pm-scrollbar\)\s+transparent/)
+  it('滚动条主题钩子在全局 * 规则上（设置页局部覆盖已收编，锚点类名保留）', () => {
+    expect(html).toMatch(/scrollbar-color:\s*var\(--pm-scrollbar/)
+    expect(layout).not.toMatch(/\.settings-scroll\s*\{[^}]*scrollbar-color/)
     expect(layout).not.toContain('.settings-scroll::-webkit-scrollbar')
   })
 })

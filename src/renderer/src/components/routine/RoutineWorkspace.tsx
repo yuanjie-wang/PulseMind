@@ -11,6 +11,7 @@ import { App as AntdApp, Button, Dropdown, Progress, Spin, Tooltip } from 'antd'
 import {
   ArrowLeftOutlined,
   CheckCircleFilled,
+  CheckOutlined,
   ClearOutlined,
   CloseCircleFilled,
   DatabaseOutlined,
@@ -34,6 +35,8 @@ import { projectContextUsed } from '../chat/ContextRing'
 import { sessionCacheHitRate } from '../../../../shared/agent-session/message-stats'
 import { describeRelativeTimeText } from '../../utils/relative-time'
 import { PANE_ROW_STYLES } from './pane-styles'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton } from '../common/Skeleton'
 import { stopRunConfirm, stopRoutineRun } from './stop-run'
 import type { Routine, RoutineRun } from '../../../../shared/types/routine'
 import type { MenuProps } from 'antd'
@@ -105,6 +108,10 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
   const { settings, saveSettings } = useSettings()
   const [routineId, setRoutineId] = useState(initialRoutineId)
   const [runs, setRuns] = useState<RoutineRun[]>([])
+  /** False until the first runs round-trip settles. `[]` before that is a
+   *  LOADING state, not「还没有运行记录」— without the flag the pane flashed
+   *  the empty state on every open for the length of the IPC. */
+  const [runsLoaded, setRunsLoaded] = useState(false)
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   /** When runs were fetched — render stays pure by not calling Date.now(). */
@@ -122,6 +129,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
   const openRuns = useCallback(async (id: string, preferRunId?: string): Promise<void> => {
     const list = await window.electronAPI.routineRuns(id, 30).catch(() => [] as RoutineRun[])
     setRuns(list)
+    setRunsLoaded(true)
     setRunsFetchedAt(Date.now())
     const next = (preferRunId ? list.find((r) => r.id === preferRunId) : undefined) ?? list[0] ?? null
     setSelectedRunId(next?.id ?? null)
@@ -247,7 +255,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
         label: '自动清理（全部任务）',
         children: retentionOptions(t).map((o) => ({
           key: `retention:${o.days}`,
-          label: o.days === retentionDays ? `✓ ${o.label}` : o.label,
+          label: o.days === retentionDays ? <><CheckOutlined style={{ marginRight: 4 }} />{o.label}</> : o.label,
         })),
       },
       { type: 'divider' },
@@ -344,7 +352,11 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
           </Dropdown>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '0 10px 12px' }}>
-          {runs.length === 0 && <div style={{ color: 'var(--pm-text-muted)', fontSize: 12, padding: '8px 4px' }}>还没有运行记录。</div>}
+          {!runsLoaded ? (
+            <Skeleton variant="rows" rows={4} label={t('common.loading')} style={{ padding: '4px 0' }} />
+          ) : runs.length === 0 ? (
+            <EmptyState compact title="还没有运行记录。" />
+          ) : null}
           {runs.map((run) => {
             const active = run.id === selectedRunId
             return (
@@ -359,7 +371,9 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                   <span style={{ fontSize: 13, color: 'var(--pm-ink)' }}>
                     {run.batch ? `批量 · ${run.batch.totalRows} 行` : run.trigger === 'schedule' ? '定时' : '手动'}
                   </span>
-                  <span style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginInlineStart: 'auto' }}>
+                  {/* When a run started is information, not decoration: muted ink
+                      (the faintest rung it wore was #bbb on white, 1.9:1). */}
+                  <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', marginInlineStart: 'auto' }}>
                     {describeRelativeTimeText(run.startedAt, runsFetchedAt, t) ?? new Date(run.startedAt).toLocaleString()}
                   </span>
                   {/* 停止 sits in the same hover-revealed action slot as the

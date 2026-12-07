@@ -118,11 +118,12 @@ describe('context ring wiring', () => {
   })
 })
 
-// 圆环分子的 nano 折算（2026-10-24）：尾段的旧工具结果在下一请求会变成
-// [tool_result_id:] 占位符，按原文计价恒高估恰好这份额——工具密集批把圆环
-// 钉在 79–96% 而 wire 实载 ~60%（conv_20261021155951）。estimateAfterNanoTokens
-// 镜像 nanoCompact 的决策（保护窗 + 层配额 + 占位符计价），尾段局部计算：
-// 幼尾（配额不满）按原文计价 = 旧行为，只有马拉松尾才折算。
+// 圆环分子的 nano 折算（2026-10-24；2026-12-06 M2 改为热区 + 保留表）：
+// 尾段的旧工具结果在下一请求会变成 [tool_result_id:] 占位符，按原文计价恒高估
+// 恰好这份额——工具密集批把圆环钉在 79–96% 而 wire 实载 ~60%
+// （conv_20261021155951）。estimateAfterNanoTokens 镜像 nanoCompact 的决策
+// （token 热区 + 按工具保留表 + 占位符计价），尾段局部计算：幼尾（全在热区）
+// 按原文计价 = 旧行为，只有马拉松尾才折算。
 import { estimateAfterNanoTokens } from '../src/renderer/src/agent/engine/context-compactor'
 import { estimateContextUsed, projectContextUsed } from '../src/renderer/src/components/chat/ContextRing'
 import type { AgentMessage } from '../src/renderer/src/types/agent'
@@ -146,19 +147,19 @@ function cycleMsgs(rounds: number, resultText: string): AgentMessage[] {
 }
 
 describe('estimateAfterNanoTokens（nano 决策的确定性镜像）', () => {
-  it('马拉松尾：配额内的旧结果折算成占位符价——远低于原文计价', () => {
-    const big = '核查通过。条款索引与原文一致。'.repeat(200) // ~2.8K tokens/条
-    const msgs = cycleMsgs(50, big) // tier1(exec)=50 → fullTiers=5 → 压 40 条
+  it('马拉松尾：热区与保留表之外的旧结果折算成占位符价——远低于原文计价', () => {
+    const big = '核查通过。条款索引与原文一致。'.repeat(200) // 3K tokens/条
+    const msgs = cycleMsgs(50, big) // 无 target = quota walk：hot 28K（9 条）+ exec 保留 3 条
     const after = estimateAfterNanoTokens(msgs)
-    // 原文计价 ≈ 50×2.8K ≈ 140K；折算 ≈ 40×45 + 10×2.8K ≈ 30K。比值断言
-    // 钉语义：折算价必须远小于原文价（这正是圆环高估的份额）。
-    expect(after).toBeLessThan(35_000)
-    expect(after).toBeGreaterThan(25_000) // 留存的整价份额在场，不是清仓
+    // 原文计价 ≈ 50×3K ≈ 150K；折算 = 12 条整价 + 38 条占位符 ≈ 38K。
+    // 比值断言钉语义：折算价必须远小于原文价（这正是圆环高估的份额）。
+    expect(after).toBeLessThan(40_000)
+    expect(after).toBeGreaterThan(30_000) // 留存的整价份额在场，不是清仓
   })
 
-  it('幼尾：配额不满 → 一律原文计价（昨天的行为，绝不低读）', () => {
+  it('幼尾：全部落在热区内 → 一律原文计价（昨天的行为，绝不低读）', () => {
     const big = '核查通过。'.repeat(200)
-    const msgs = cycleMsgs(10, big) // tier1=10 < 2×10 → 无配额
+    const msgs = cycleMsgs(10, big) // 10×~1K ≪ 28K hot budget → 无候选
     const perResult = 200 * 5 // '核查通过。'=5 字 ×200
     expect(estimateAfterNanoTokens(msgs)).toBeGreaterThan(10 * perResult * 0.8)
     expect(estimateAfterNanoTokens(msgs)).toBeLessThan(10 * perResult * 1.2)
@@ -175,7 +176,7 @@ describe('estimateContextUsed / projectContextUsed 尾段折算', () => {
     const big = '核查通过。条款索引与原文一致。'.repeat(200)
     const tail = cycleMsgs(50, big).map((m, i) => ({ ...m, createdAt: new Date(T0 + 10_000 + i * 1000).toISOString() }))
     const used = estimateContextUsed([anchor, ...tail])
-    // 60K 锚点 + 折算尾(~30K) ≈ 90K；旧口径的原文尾会是 60K + ~140K = 200K。
+    // 60K 锚点 + 折算尾(~38K) ≈ 98K；旧口径的原文尾会是 60K + ~150K = 210K。
     expect(used).toBeGreaterThan(85_000)
     expect(used).toBeLessThan(100_000)
   })
@@ -197,7 +198,7 @@ describe('estimateContextUsed / projectContextUsed 尾段折算', () => {
     const projected = projectContextUsed(messages, event)
     const raw = estimateContextUsed(messages)
     expect(projected).toBeLessThanOrEqual(raw)
-    // tokensAfter(50K) + 折算尾(~30K) ≈ 80K。
+    // tokensAfter(50K) + 折算尾(~38K) ≈ 88K。
     expect(projected).toBeGreaterThan(75_000)
     expect(projected).toBeLessThan(90_000)
   })
