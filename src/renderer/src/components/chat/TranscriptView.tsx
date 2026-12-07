@@ -49,6 +49,10 @@ export interface TranscriptViewProps {
    *  2026-09-25 的「子对话也要闪烁光标」）传 false；tool studio / 表单助手
    *  等宿主维持默认 true。 */
   showCursor?: boolean
+  /** 转写脚部的宿主槽位——渲染在段流之后、错误卡之前（流内，跟随尾部）。
+   *  下钻宿主在这里放「执行中，已运行 X」行（TurnElapsedLine），与主对话
+   *  徽章同位同形。 */
+  foot?: React.ReactNode
   /** Conversation id of the transcript's own session — threaded to the
    *  assistant action row's 「存到知识库」 (full_20261011 M5-P1): without it
    *  the save action's blank-id guard no-ops silently and the two embedded
@@ -79,6 +83,7 @@ export function TranscriptView({
   entranceKey,
   conversationId,
   showCursor = true,
+  foot,
   onApproveTool,
   onRejectTool,
   onKillTool,
@@ -254,6 +259,7 @@ export function TranscriptView({
         />
         )
       })}
+      {foot}
       <StreamingCursor show={showCursor && isRequesting && !hasLiveTextTail(segments)} contentInset={contentInset} />
       {agentStatus.status === 'error' && (
         <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>

@@ -212,9 +212,15 @@ describe('the spawn card opens the one sub-agent session view', () => {
   // header's run-state chip — exactly the main conversation's shape.
   it('threads the live flag into the transcript as isRequesting, with the foot cursor gated off', () => {
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
-      .toContain('isRequesting={live && !paused && !loading}')
+      .toContain('const requesting = live && !paused && !loading')
+    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
+      .toContain('isRequesting={requesting}')
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
       .toContain('showCursor={false}')
+    // 光标退场后，运行指示是同形的「执行中，已运行 X」行（user 2026-12-07
+    // 「执行中，已运行xxx 这一行」）：起点取最后一条普通 user 消息，暂停冻结。
+    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
+      .toContain('<TurnElapsedLine startedAt={turnStartedAt} paused={paused} />')
     // The hook the DOM tests/probe key on. The glyph lives in StreamingCaret
     // (shared with SegmentView's in-text streaming tail since 2026-10-26), and
     // the foot cursor must still draw it.

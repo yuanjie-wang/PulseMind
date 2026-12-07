@@ -15,6 +15,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import type { AgentMessage, ContentBlock } from '../../types/agent'
 import { storedMessagesToAgentMessages } from '../../utils/message-utils'
 import { TranscriptView } from '../chat/TranscriptView'
+import { TurnElapsedLine } from '../chat/TurnElapsedLine'
 import { DECLARED_STATUS_LABEL } from '../../../../shared/plan/graph'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 
@@ -124,6 +125,21 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
     }, POLL_MS)
     return () => { cancelled = true; clearInterval(timer) }
   }, [subConvId, live])
+
+  // 当前回合的起点 = 最后一条普通 user 消息的 createdAt（回合统计同一条
+  // 规则）；全篇没有普通 user 消息时回落首条消息——子会话由任务提示词播种，
+  // 正常都命中前者。运行中的「执行中，已运行 X」行与主对话徽章同形
+  // （2026-12-07 user）；paused 冻结读数、换「已暂停」口径。
+  const requesting = live && !paused && !loading
+  let turnStartedAt: string | undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'user' && !(m.contentBlocks ?? []).some((b) => b.type === 'tool_result')) {
+      turnStartedAt = m.createdAt
+      break
+    }
+  }
+  if (turnStartedAt == null) turnStartedAt = messages[0]?.createdAt
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--pm-bg)', position: 'relative' }}>
@@ -259,7 +275,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         messages={messages.slice(-visibleLimit)}
         agentStatus={{ status: 'idle' }}
         streamingBlocks={[] as ContentBlock[]}
-        isRequesting={live && !paused && !loading}
+        isRequesting={requesting}
         showCursor={false}
         restoring={loading}
         emptyHint={loadError ?? '暂无对话内容'}
@@ -274,6 +290,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         onRespondToTool={noopResponse}
         onClearError={noop}
         onRetry={noop}
+        foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}
       />
     </div>
   )

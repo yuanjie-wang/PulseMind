@@ -1,0 +1,50 @@
+// ── 「执行中，已运行 X」行（2026-12-07，user）──
+// ChatBody 徽章的宿主无关版：plan 节点的子对话下钻、以及任何没有 composer
+// 秒表的转写宿主，运行中都要有同一行（user「执行中，已运行 xxx 这一行」）。
+// 形态与主对话逐项一致：34px 行、TurnStopwatchIcon、13px/22px muted 文本、
+// max-width 1000 居中 + 宿主 inset。计时起点由宿主给（当前回合的起点——
+// 与回合统计同一条规则：最后一条普通 user 消息的 createdAt）；被按住
+// （paused，冻结树）时冻结读数、换「已暂停」口径——主对话徽章的同一语义。
+import React, { useEffect, useState } from 'react'
+import { useTranslation } from '../../i18n/useTranslation'
+import { formatDurationHms } from '../../../../shared/ui/message-stats'
+import { MESSAGE_COLUMN_INSET } from './SegmentView'
+import { TurnStopwatchIcon } from './TurnStopwatchIcon'
+
+export function TurnElapsedLine({
+  startedAt,
+  paused = false,
+  contentInset = MESSAGE_COLUMN_INSET,
+}: {
+  startedAt?: string
+  paused?: boolean
+  contentInset?: number
+}): React.ReactElement | null {
+  const { t, locale } = useTranslation()
+  // 每秒 tick 一次，Date.now() 只在 tick 回调里取（render 期取当前时间是
+  // react-hooks 判定的不纯渲染）。暂停 = 拆掉 interval——lastTick 不再前进，
+  // 读数自然冻住，文案换「已暂停」；恢复运行 interval 重新武装。主对话徽章
+  // 的冻结口径同一形状（引擎侧停表，这里拆表）。
+  const [lastTick, setLastTick] = useState<number | null>(null)
+  useEffect(() => {
+    if (paused || !startedAt) return
+    const timer = window.setInterval(() => setLastTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [paused, startedAt])
+  const startMs = startedAt ? Date.parse(startedAt) : NaN
+  if (!Number.isFinite(startMs)) return null
+  const elapsed = Math.max(0, (lastTick ?? startMs) - startMs)
+  return (
+    <div data-pm-turn-status style={{ maxWidth: 1000, margin: '0 auto', padding: `10px ${contentInset}px 4px` }}>
+      <div style={{ display: 'flex', alignItems: 'center', height: 34, padding: '0 10px', overflow: 'hidden' }}>
+        <TurnStopwatchIcon running={!paused} />
+        <span
+          data-pm-turn-elapsed
+          style={{ fontSize: 13, lineHeight: '22px', color: 'var(--pm-text-muted)', animation: 'pulsemind-fade-in 0.25s ease-out' }}
+        >
+          {t(paused ? 'chatView.turnElapsedPaused' : 'chatView.turnElapsed', { time: formatDurationHms(elapsed, locale) })}
+        </span>
+      </div>
+    </div>
+  )
+}

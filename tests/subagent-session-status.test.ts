@@ -115,17 +115,19 @@ describe('SubAgentSessionView stored status', () => {
   })
 })
 
-// The blinking tail cursor while the node is open (user ruling 2026-09-25:
-// 子对话需要和主对话一样有个闪烁光标). TranscriptView only renders
-// StreamingCursor when its isRequesting prop is true, and the view derives that
-// from `live && !loading` — so presence/absence of the data attribute IS the
-// wiring, asserted through the real component tree rather than a source scan.
-// Default mount stays live: false so the status tests above are unaffected.
+// The run indicator while the node is open — OVERTURNED 2026-12-07 (user
+// 「转写区 UX 和主对话保持一致」：去除光标；执行中显示「执行中，已运行 X」行).
+// TranscriptView only renders its foot slot/cursor per the showCursor gate, and
+// the view derives isRequesting from `live && !loading` — asserted through the
+// real component tree rather than a source scan. Default mount stays live:
+// false so the status tests above are unaffected.
 describe('SubAgentSessionView run cursor', () => {
-  it('blinks the streaming cursor while the sub-agent is live', async () => {
+  it('shows the 执行中，已运行 line and no cursor while the sub-agent is live', async () => {
     const mounted = await mount(true)
     try {
-      expect(mounted.container.querySelector('[data-streaming-cursor]')).not.toBeNull()
+      expect(mounted.container.querySelector('[data-streaming-cursor]')).toBeNull()
+      expect(mounted.container.querySelector('[data-pm-turn-elapsed]')).not.toBeNull()
+      expect(mounted.container.textContent).toContain('已运行')
     } finally {
       await mounted.unmount()
     }
@@ -144,7 +146,9 @@ describe('SubAgentSessionView run cursor', () => {
   // pending，App 侧的 live 因此仍为 true——但那是可恢复的在途工作，不是正在
   // 运行。徽标翻 已暂停、光标熄灭（用户报告：子代理在完成任务后，光标还在 —
   // 按下停止后钻入视图的光标永远闪烁的正是这个洞）。继续执行离开
-  // awaiting_continue 后 paused 变 false，live 光标原样恢复（上面第一例）。
+  // awaiting_continue 后 paused 变 false，「执行中」行原样恢复（上面第一例）；
+// 暂停期间 TurnElapsedLine 冻结读数、换「已暂停，已运行 X」口径，头部状态章
+// 也翻已暂停。
   it('a frozen tree shows 已暂停 and no cursor even though the blocks still read running', async () => {
     const mounted = await mount(true, true)
     try {

@@ -43,6 +43,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { ensureSegmentKeyframes } from './ExecutionSegment'
 import { isWaitingOnUserStatus } from '../../agent/engine/turn-clock'
 import { formatDurationHms } from '../../../../shared/ui/message-stats'
+import { TurnStopwatchIcon } from './TurnStopwatchIcon'
 import type { NewTaskMode } from '../../stores/newTaskStore'
 import type { TailFollow } from '../../../../shared/ui/useTailFollow'
 import type { CacheHitRate } from '../../../../shared/agent-session/cache-hit-rate'
@@ -174,38 +175,6 @@ interface ChatBodyProps {
  *  小档一致（刻度只留主位）；转动复用 segment header 的 pulsemind-spin——
  *  动画定义仍然只此一份。`running`=false（等人冻结）指针停转，与冻结的数字
  *  同源。 */
-function TurnStopwatchIcon({ running }: { running: boolean }): React.ReactElement {
-  const ticks = [0, 90, 180, 270].map((deg) => {
-    const a = (deg * Math.PI) / 180
-    return (
-      <line
-        key={deg}
-        x1={50 + 34 * Math.sin(a)}
-        y1={55 - 34 * Math.cos(a)}
-        x2={50 + 40 * Math.sin(a)}
-        y2={55 - 40 * Math.cos(a)}
-        stroke="var(--pm-text-muted)"
-        strokeWidth={5}
-        strokeLinecap="round"
-      />
-    )
-  })
-  return (
-    <svg width={14} height={14} viewBox="0 0 100 100" aria-hidden data-pm-turn-stopwatch style={{ flexShrink: 0, marginRight: 6 }}>
-      {/* 表冠（秒表的身份特征） */}
-      <rect x={43} y={2} width={14} height={11} rx={3} fill="var(--pm-text-muted)" />
-      {/* 表盘 */}
-      <circle cx={50} cy={55} r={42} fill="none" stroke="var(--pm-text-muted)" strokeWidth={8} />
-      {ticks}
-      {/* 旋转指针（强调色，参考件的秒针着色）+ 中心铆钉 */}
-      <g style={{ transformOrigin: '50px 55px', animation: running ? 'pulsemind-spin 10s linear infinite' : undefined, willChange: 'transform' }}>
-        <line x1={50} y1={55} x2={50} y2={19} stroke="var(--pm-text-muted)" strokeWidth={8} strokeLinecap="round" />
-      </g>
-      <circle cx={50} cy={55} r={7} fill="var(--pm-text-muted)" />
-    </svg>
-  )
-}
-
 export
 function ChatBody({
   welcome,

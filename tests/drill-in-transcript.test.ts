@@ -39,3 +39,62 @@ describe('drill-in transcript alignment', () => {
     expect(body).not.toContain('showCursor')
   })
 })
+
+describe('the live elapsed line', () => {
+  const line = read('src/renderer/src/components/chat/TurnElapsedLine.tsx')
+
+  it('mirrors the main badge — same icon, same wording key, same row shape', () => {
+    const body = read('src/renderer/src/components/chat/ChatBody.tsx')
+    // 同一枚秒表图标（独立模块，两个宿主共用）
+    expect(line).toContain("from './TurnStopwatchIcon'")
+    expect(body).toContain("from './TurnStopwatchIcon'")
+    // 同一句文案（i18n key 就是「执行中，已运行 {{time}}」）
+    expect(line).toContain('chatView.turnElapsedPaused')
+    expect(line).toContain('chatView.turnElapsed')
+    expect(line).toContain('data-pm-turn-elapsed')
+    // 暂停 = 拆 interval 冻结 lastTick（Date.now 只活在 tick 回调里，render
+    // 期取当前时间是 react-hooks 判定的不纯渲染）
+    expect(line).toMatch(/if \(paused \|\| !startedAt\) return/)
+    expect(line).not.toMatch(/useEffect\(\(\) => \{\s*set(FrozenMs|Tick)\(/)
+  })
+
+  it('rides the transcript foot slot, not a fixed footer', () => {
+    // 流内（跟随尾部时可见），与主对话徽章同位
+    expect(tv).toContain('{foot}')
+    expect(tv).toContain('foot?: React.ReactNode')
+    expect(sub).toContain('foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}')
+    // 起点 = 最后一条普通 user 消息（回合统计同一条规则），回落首条消息
+    expect(sub).toMatch(/m\.role === 'user' && !\(m\.contentBlocks \?\? \[\]\)\.some\(\(b\) => b\.type === 'tool_result'\)/)
+    expect(sub).toContain('turnStartedAt = messages[0]?.createdAt')
+  })
+})
+
+describe('the live elapsed line', () => {
+  const line = read('src/renderer/src/components/chat/TurnElapsedLine.tsx')
+
+  it('mirrors the main badge — same icon, same wording keys, same row shape', () => {
+    const body = read('src/renderer/src/components/chat/ChatBody.tsx')
+    // 同一枚秒表图标（独立模块，两个宿主共用）
+    expect(line).toContain("from './TurnStopwatchIcon'")
+    expect(body).toContain("from './TurnStopwatchIcon'")
+    expect(body).not.toMatch(/function TurnStopwatchIcon/)
+    // 同一句文案（i18n key 就是「执行中，已运行 {{time}}」/「已暂停…」）
+    expect(line).toContain('chatView.turnElapsedPaused')
+    expect(line).toContain('chatView.turnElapsed')
+    expect(line).toContain('data-pm-turn-elapsed')
+    // 暂停 = 拆 interval 冻结 lastTick（Date.now 只活在 tick 回调里，render
+    // 期取当前时间是 react-hooks 判定的不纯渲染）
+    expect(line).toMatch(/if \(paused \|\| !startedAt\) return/)
+    expect(line).toContain('const elapsed = Math.max(0, (lastTick ?? startMs) - startMs)')
+  })
+
+  it('rides the transcript foot slot, not a fixed footer', () => {
+    // 流内（跟随尾部时可见），与主对话徽章同位
+    expect(tv).toContain('{foot}')
+    expect(tv).toContain('foot?: React.ReactNode')
+    expect(sub).toContain('foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}')
+    // 起点 = 最后一条普通 user 消息（回合统计同一条规则），回落首条消息
+    expect(sub).toMatch(/m\.role === 'user' && !\(m\.contentBlocks \?\? \[\]\)\.some\(\(b\) => b\.type === 'tool_result'\)/)
+    expect(sub).toContain('turnStartedAt = messages[0]?.createdAt')
+  })
+})
