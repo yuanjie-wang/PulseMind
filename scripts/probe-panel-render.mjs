@@ -195,8 +195,8 @@ const FALLBACK_LABEL = ${JSON.stringify(FALLBACK_LABEL)}
  *  (disconnected) must not draw a picker it has nothing to put in.
  *
  *  A panel that names no approvalMode renders what the real one renders with no
- *  level reported: the shared DEFAULT_APPROVAL_MODE (按需确认), not a harness
- *  hardcode. Panel 0 names 'auto' explicitly because 全部允许's amber is what
+ *  level reported: the shared DEFAULT_APPROVAL_MODE （全部确认）, not a harness
+ *  hardcode. Panel 0 names 'auto' explicitly because 自主模式's amber is what
  *  the tint checks below measure. */
 function Panel({ title, status, session, busy, children, approvalMode, disabled, model = MODEL }) {
   const [mode, setMode] = useState(approvalMode ?? DEFAULT_APPROVAL_MODE)
@@ -233,7 +233,7 @@ const PANELS = [
   {
     title: '主对话对齐',
     status: '就绪',
-    // 全部允许, so the amber assertions below have their subject. TOOL_RESULTS
+    // 自主模式, so the amber assertions below have their subject. TOOL_RESULTS
     // rides between the narration and the final answer exactly where the
     // engine puts it — and must render NOTHING (see the fixture's note).
     approvalMode: 'auto',
@@ -252,7 +252,7 @@ const PANELS = [
   {
     title: '等待回答',
     status: '等待回答',
-    approvalMode: 'outside-ask',
+    approvalMode: 'auto',
     session: shell({
       agentStatus: { status: 'awaiting_user_input' },
       // 'queued', not 'pending': the dispatch-time state of a parked ask is
@@ -880,10 +880,12 @@ check('no label is clipped or collapsed to zero width', layout.clipped.length ==
 check('composer stays inside the 380×900 panel', layout.composerInsidePanel)
 check('no text run is invisible against its backdrop (light theme)', layout.lightLowContrast.length === 0, layout.lightLowContrast.join(', ') || 'all visible')
 
-// ── 全部允许 的图标与文案必须是警示橙 ────────────────────────────────
-// 这一档工具调用不再经过批准，橙色就是那条持续提醒，图标与文案同一套颜色。
-// 桌面端把它写死在 InputArea 的 UNRESTRICTED_COLOR，面板按同一个值复制，所以
-// 这里量的是同一个 rgb(212, 107, 8)：面板 0 是 auto，面板 1 是 always-ask。
+// ── 自主模式 的图标与文案必须是警示橙，完全访问 再重一级是红 ─────────────
+// 自主模式 = 工具调用不再经过批准，橙色就是那条持续提醒，图标与文案同一套颜色。
+// 完全访问再解掉 workspace 写监狱，所以单独用红（橙 = 不问，红 = 不关）。桌面端把
+// 两档写死在 InputArea 的 UNRESTRICTED_COLOR / NO_SANDBOX_COLOR，面板按同一个值
+// 复制，所以这里量的是同一个 rgb(212, 107, 8) 与 rgb(207, 19, 34)：面板 0 是
+// auto，面板 1 是 always-ask。
 const tint = await page.evaluate(() => {
   const el = (i, sel) => window.__panels()[i].querySelector(sel)
   const color = (i, sel) => getComputedStyle(el(i, sel)).color
@@ -894,39 +896,51 @@ const tint = await page.evaluate(() => {
     askLabel: color(1, '.pm-approval-label'),
   }
 })
-check('全部允许 的图标与文案同为警示橙（#d46b08）', tint.autoIcon === 'rgb(212, 107, 8)' && tint.autoLabel === tint.autoIcon, `${tint.autoIcon} / ${tint.autoLabel}`)
+check('自主模式 的图标与文案同为警示橙（#d46b08）', tint.autoIcon === 'rgb(212, 107, 8)' && tint.autoLabel === tint.autoIcon, `${tint.autoIcon} / ${tint.autoLabel}`)
 // 其余档位是 InputArea 给 Button 的 inline color:'#666'（它同时压过 antd 的
 // text-color-hover，所以 hover 也不变色）—— 面板此前用的是 rgba(0,0,0,0.45)。
 check('其余档位的图标与文案是桌面端那个 #666', tint.askIcon === 'rgb(102, 102, 102)' && tint.askLabel === tint.askIcon, `${tint.askIcon} / ${tint.askLabel}`)
 
-// The option is tinted before it is picked, so 全部允许 is recognisable in the
-// open menu too — then closed again so the screenshots stay the resting state.
-// A REAL mouse click, not el.click(): the approval button is a safe action
-// (full_20261011 M13-P0-1) gated on isTrusted — a synthetic click never opened
-// the menu, and the two checks below passed vacuously on an empty list.
-// Playwright locators pierce open shadow roots, so the panel host's nth-child
-// addresses the button inside it (same recipe as the html card above).
+// The option is tinted before it is picked, so 自主模式 / 完全访问 are
+// recognisable in the open menu too — then closed again so the screenshots stay
+// the resting state. A REAL mouse click, not el.click(): the approval button is
+// a safe action (full_20261011 M13-P0-1) gated on isTrusted — a synthetic click
+// never opened the menu, and the two checks below passed vacuously on an empty
+// list. Playwright locators pierce open shadow roots, so the panel host's
+// nth-child addresses the button inside it (same recipe as the html card above).
 const approvalButton = page.locator('#page [data-pulsemind-panel]:nth-child(1) .pm-approval')
 await approvalButton.click()
 await page.waitForTimeout(150)
 const menu = await page.evaluate(() => {
   const items = [...window.__panels()[0].querySelectorAll('.pm-approval-item')]
   return items.map((i) => ({
-    label: i.textContent.trim(),
+    label: i.querySelector('.pm-approval-item-label')?.textContent.trim() ?? '',
+    desc: i.querySelector('.pm-approval-item-desc')?.textContent.trim() ?? '',
     color: getComputedStyle(i.querySelector('.pm-approval-item-label')).color,
     icon: getComputedStyle(i.querySelector('.pm-approval-item-icon')).color,
   }))
 })
-const autoItem = menu.find((i) => i.label === '全部允许')
-const otherItem = menu.find((i) => i.label === '始终询问')
-check('下拉里 全部允许 一项的图标与文案同样标橙', menu.length === 3 && autoItem?.color === 'rgb(212, 107, 8)' && autoItem?.icon === autoItem?.color, menu.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
-check('下拉里其余档位不变色', !!otherItem && otherItem.color !== 'rgb(212, 107, 8)' && otherItem.icon !== 'rgb(212, 107, 8)', `${otherItem?.icon}/${otherItem?.color}`)
+const autoItem = menu.find((i) => i.label === '自主模式')
+const sandboxItem = menu.find((i) => i.label === '完全访问')
+const otherItem = menu.find((i) => i.label === '全部确认')
+check(
+  '下拉恰为三档、按阶梯顺序排列（全部确认 → 自主模式 → 完全访问）',
+  menu.length === 3 && menu.map((i) => i.label).join('|') === '全部确认|自主模式|完全访问',
+  menu.map((i) => i.label).join('|'),
+)
+check('下拉里 自主模式 一项的图标与文案同样标橙、完全访问 标红', autoItem?.color === 'rgb(212, 107, 8)' && autoItem?.icon === autoItem?.color && sandboxItem?.color === 'rgb(207, 19, 34)' && sandboxItem?.icon === sandboxItem?.color, menu.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
+check('下拉里 全部确认 不变色', !!otherItem && otherItem.color !== 'rgb(212, 107, 8)' && otherItem.color !== 'rgb(207, 19, 34)' && otherItem.icon !== 'rgb(212, 107, 8)', `${otherItem?.icon}/${otherItem?.color}`)
+check(
+  '每档都带一行说明（第二行），三句话各不相同且非空',
+  menu.length === 3 && menu.every((i) => i.desc.length > 0) && new Set(menu.map((i) => i.desc)).size === 3,
+  menu.map((i) => `${i.label}：${i.desc || '(空)'}`).join(' / '),
+)
 await approvalButton.click()
 await page.waitForTimeout(150)
 
-// 没有档位可报时的默认值（未连接 / 新会话）：按需确认，图标与文案一起是普通灰。
-// 面板此前硬写 APPROVAL_LEVELS[2]（全部允许），于是它会一边把工具调用拦下来、
-// 一边在按钮上写着「没人拦」—— 默认值现在来自共享的 DEFAULT_APPROVAL_MODE。
+// 没有档位可报时的默认值（未连接 / 新会话）：全部确认，图标与文案一起是普通灰。
+// 面板此前硬写一个固定下标，于是演进档位时它会一边把工具调用拦下来、一边在按钮上
+// 写着「没人拦」—— 默认值现在来自共享的 DEFAULT_APPROVAL_MODE。
 const unset = await page.evaluate(() => {
   const btn = window.__panels()[3].querySelector('.pm-approval')
   return btn
@@ -934,8 +948,8 @@ const unset = await page.evaluate(() => {
     : null
 })
 check(
-  '没有档位上报时显示共享默认（按需确认）而非全部允许',
-  unset?.label === '按需确认' && unset?.color === 'rgb(102, 102, 102)',
+  '没有档位上报时显示共享默认（全部确认）而非更宽的一档',
+  unset?.label === '全部确认' && unset?.color === 'rgb(102, 102, 102)',
   `${unset?.label ?? 'no button'} / ${unset?.color}`,
 )
 
@@ -1058,7 +1072,7 @@ await page.evaluate(() => window.__panels()[0].querySelector('.pm-model').click(
 
 // 最挤的静止态：最长模型名生效时，页脚是 授权 + 弹性空白 + 模型 + 发送 抢同一行
 // 324px（面板 380 − composer 2×16 − 输入卡 2×12）。回归过一次：标签上限 160px
-// 时整行溢出，flex 按基准宽分摊收缩把授权按钮压窄，「按需确认」在固定 24px 高里
+// 时整行溢出，flex 按基准宽分摊收缩把授权按钮压窄，「全部确认」在固定 24px 高里
 // 折成两行。现在的契约：模型标签 120px 封顶自己截断，授权按钮 flex:none + nowrap
 // 永不折行 —— 内联盒的 rect 数就是折行数，这里必须恒为 1。
 const squeezed = await page.evaluate(() => {

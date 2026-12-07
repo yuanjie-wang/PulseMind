@@ -155,9 +155,9 @@ window.__popoutProbe = () => {
     docHasTranscript: !!document.querySelector('[data-pm-chat-scroll]'),
     mainHasTree: !!(main && main.querySelector('[data-pm-tree-column]')),
     mainHasBrowserChrome: !!(main && main.querySelector('input[placeholder="输入网址，回车打开"]')),
-    // 工作台打开 = 收起按钮（title="收起工作台"）在 DOM 里；关着的
+    // 工作台打开 = 收起按钮（aria-label="收起工作台"）在 DOM 里；关着的
     // WorkbenchPane 返回 <></>，什么都不渲染。
-    hasWorkbenchOpen: !!document.querySelector('[title="收起工作台"]'),
+    hasWorkbenchOpen: !!document.querySelector('[aria-label="收起工作台"]'),
     // 文件页签条（工作区 tab 内）：页签文本 + 活动页签（aria-selected）。
     tabTitles: [...document.querySelectorAll('[role="tab"]')].map((t) => (t.textContent || '').trim()),
     activeTabTitle: (document.querySelector('[role="tab"][aria-selected="true"]')?.textContent || '').trim(),

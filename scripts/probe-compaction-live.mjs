@@ -12,14 +12,14 @@
  *
  *   - **窗口被压到 y = 24 000、maxTokens = 4 096**（写进临时 HOME 的
  *     settings.json 里那个被选中的模型）。于是 ask = 6 144、
- *     T = 24 000 − 6 144 − 5 000 = **12 856**、冷启动 Δ = 2 880——十几轮就
- *     能跨过线，真窗口（150K）跑一整个任务也未必触发一次。
- *   - `allowedTools: []`：没有工具结果、没有图片 ⇒ 浅档（nano + 归档图片）
- *     必然是空操作（`strategies.length === 0` ⇒ `cut:false`）⇒ **这里能出现的
- *     真实切割只可能是深档**（`overshoot > EPOCH_DEEP_BAR = 4 000`，
- *     即 price > 16 856）。这不是缺陷，是把「两级门」的升格条件钉在可观测
- *     区间里：price ∈ (12 856, 16 856] = ride（字节同一、前缀全存活），
- *     price > 16 856 = 深切到 12 856 − 2 880 = 9 976。
+ *     T = 24 000 − 6 144 − 5 000 = **12 856**；floorLineOf(24 000) = 21 600
+ *     高于 T，引擎按 `Math.min(line, floorLineOf(y))` 把它钳回 T——这个窗口
+ *     上触发线与落点重合，十几轮就能把「越线即切」跑出来，真窗口（150K）跑
+ *     一整个任务也未必触发一次。
+ *   - `allowedTools: []`：没有工具结果、没有图片 ⇒ nano / 图片归档 / light
+ *     都是空操作（`strategies.length === 0` ⇒ `cut:false`）⇒ **这里能出现的
+ *     真实切割只会来自 thinking 剥离或 hard 截断**，两者都把 `deep` 置
+ *     yes。不是缺陷，是把「一次切割压到落点」的阶梯钉在可观测区间里。
  *   - 每轮喂一段 ~3 000 字的中文技术材料、要求 ≤150 字总结：增长可控但真实。
  *
  * 判据（全部从真实运行里取）：
@@ -122,7 +122,7 @@ async function phaseMain() {
   const origLog = console.log
   const parseFit = (text) => {
     const m =
-      /\[AgentEngine\] fit price=(-?\d+) line=(-?\d+) y=(\d+) ask=(\d+) overshoot=(-?\d+) Δ=(\d+) deep=(\S+) cut=(\w+)(?:\((\w+)\))? target=(-?\d+) → (-?\d+)(?: \[([^\]]+)\])?/.exec(
+      /\[AgentEngine\] fit price=(-?\d+) line=(-?\d+) floor=(-?\d+) y=(\d+) ask=(\d+) overshoot=(-?\d+) deep=(\S+) cut=(\w+)(?:\((\w+)\))? target=(-?\d+) → (-?\d+)(?: \[([^\]]+)\])?/.exec(
         text,
       )
     if (!m) return null
@@ -130,10 +130,10 @@ async function phaseMain() {
       at: Date.now(),
       price: Number(m[1]),
       line: Number(m[2]),
-      y: Number(m[3]),
-      ask: Number(m[4]),
-      overshoot: Number(m[5]),
-      depth: Number(m[6]),
+      floor: Number(m[3]),
+      y: Number(m[4]),
+      ask: Number(m[5]),
+      overshoot: Number(m[6]),
       deep: m[7],
       cut: m[8],
       force: m[9] ?? null,
@@ -252,7 +252,7 @@ async function phaseMain() {
       status,
       before,
       after,
-      fits: fits.slice(marks.fit).map((f) => ({ price: f.price, line: f.line, cut: f.cut, deep: f.deep, strategies: f.strategies, after: f.after })),
+      fits: fits.slice(marks.fit).map((f) => ({ price: f.price, line: f.line, floor: f.floor, cut: f.cut, deep: f.deep, strategies: f.strategies, after: f.after })),
       cuts: cuts.slice(marks.cut).map((c) => ({ strategies: c.strategies, before: c.before, after: c.after })),
       prewarms: prewarms.slice(marks.pre).map((p) => ({ source: p.source, strategies: p.strategies, deep: p.deep, before: p.before, after: p.after })),
       events: compactionEvents
@@ -394,7 +394,7 @@ async function phaseMain() {
   console.log('\n══ cut picture ══')
   for (const f of fits) {
     console.log(
-      `  price=${String(f.price).padStart(6)} line=${f.line} overshoot=${String(f.overshoot).padStart(6)} deep=${f.deep.padEnd(3)} cut=${f.cut}${f.strategies.length ? ` [${f.strategies.join('+')}]` : ''} → ${f.after}`,
+      `  price=${String(f.price).padStart(6)} line=${f.line} floor=${f.floor} overshoot=${String(f.overshoot).padStart(6)} deep=${f.deep.padEnd(3)} cut=${f.cut}${f.strategies.length ? ` [${f.strategies.join('+')}]` : ''} → ${f.after}`,
     )
   }
 

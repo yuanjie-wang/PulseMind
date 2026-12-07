@@ -135,7 +135,7 @@ export function registerConversationHandlers(): void {
   // 这两扇门都带可选的 source：缺省 = 用户的选择，顺手更新「上次使用」
   // （新建会话沿用上次选择的那个全局变量）；工具工作室的首建种子
   // （useStudioSession 的 'auto'）走同一通道，但那不是用户的决定，必须带
-  // 'derived' 进来，否则工作室一开就把 last-used 污染成全部允许。
+  // 'derived' 进来，否则工作室一开就把 last-used 污染成自主模式。
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_APPROVAL_MODE, (_event, id: string, mode: SandboxApprovalMode, source?: 'user' | 'derived') => {
     try {
       setConversationApprovalMode(id, mode)

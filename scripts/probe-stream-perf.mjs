@@ -156,7 +156,7 @@ function Bench() {
         onOpenConversation={() => {}}
         onSendMessage={() => {}} onCancel={() => {}}
         onApproveTool={() => {}} onRejectTool={() => {}} onClearError={() => {}}
-        approvalMode={'outside-ask'}
+        approvalMode={'always-ask'}
         onChangeApprovalMode={() => {}}
         profiles={[]} activeProfileId={''} profilePinned={false}
         onSelectProfile={() => {}} onResetProfile={() => {}}

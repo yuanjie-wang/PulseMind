@@ -6,7 +6,7 @@
  * (features.authorization). The button itself is probe-covered in the chat
  * (probe-chat-approval.mjs §5) — what is NEW here is the composition: the
  * level rides the session (FormAssistSession.approvalMode), an absent level
- * must read as the shared default 按需确认 (a fresh assistant thread has no
+ * must read as the shared default 全部确认 (a fresh assistant thread has no
  * conversation row yet), and a menu pick must reach session.setApprovalMode —
  * the exact path whose desktop twin once "could not be switched".
  *
@@ -14,11 +14,12 @@
  * is a prop, so no hook mounting is needed) and checks what a user experiences:
  *
  *   1. the button renders inside the editor column at the shared default
- *      (按需确认, grey) when the session reports no level
- *   2. the unrestricted level (auto) reads 全部允许 in the amber that marks it,
- *      and stays amber under hover
- *   3. the dropdown lists the three levels, 全部允许 tinted before it is picked
- *   4. a real mouse pick of 全部允许 reaches session.setApprovalMode exactly
+ *      (全部确认, grey) when the session reports no level
+ *   2. the middle level (auto / 自主模式) reads that label in the amber that
+ *      marks it, and stays amber under hover
+ *   3. the dropdown lists the three levels in ladder order, 自主模式 amber and
+ *      完全访问 red before either is picked
+ *   4. a real mouse pick of 自主模式 reaches session.setApprovalMode exactly
  *      once AND moves the button (the optimistic loop renders)
  *   5. the column's other feature (model picker) is still there
  *
@@ -98,7 +99,7 @@ function Harness() {
           {/* Static unrestricted level: the amber that marks it. */}
           <AssistCase name="auto" initial="auto" width={560} />
           {/* The value this harness owns: the pick must move the button. */}
-          <AssistCase name="assist" initial="outside-ask" width={560} />
+          <AssistCase name="assist" initial="always-ask" width={560} />
         </div>
       </TranslationProvider>
     </ConfigProvider>
@@ -134,6 +135,7 @@ await page.addScriptTag({ path: OUT })
 await page.waitForFunction('window.__ready === true')
 
 const AMBER = 'rgb(212, 107, 8)'
+const RED = 'rgb(207, 19, 34)'
 const GREY = 'rgb(102, 102, 102)'
 const APPROVAL_BTN = 'button[title$="工具调用审批"]'
 
@@ -153,49 +155,57 @@ async function approvalButton(name) {
   }, name)
 }
 
-// ── 1. Default: an unreported level reads 按需确认 in grey, never 全部允许 ──
+// ── 1. Default: an unreported level reads 全部确认 in grey, never a wider rung ──
 const unreported = await approvalButton('unreported')
-check('未上报档位时按钮读作共享默认 按需确认', unreported?.label.includes('按需确认'), unreported?.label)
+check('未上报档位时按钮读作共享默认 全部确认', unreported?.label.includes('全部确认'), unreported?.label)
 check('默认档位保持灰（不是警示橙）', unreported?.color === GREY && unreported?.levelIcon === GREY, `${unreported?.color}/${unreported?.levelIcon}`)
 
-// ── 2. auto: 全部允许 in amber, hover-proof ──
+// ── 2. auto: 自主模式 in amber, hover-proof ──
 const auto = await approvalButton('auto')
-check('auto 档按钮读 全部允许 且图标文案同为警示橙', auto?.label.includes('全部允许') && auto?.color === AMBER && auto?.levelIcon === AMBER, `${auto?.label} ${auto?.color}/${auto?.levelIcon}`)
+check('auto 档按钮读 自主模式 且图标文案同为警示橙', auto?.label.includes('自主模式') && auto?.color === AMBER && auto?.levelIcon === AMBER, `${auto?.label} ${auto?.color}/${auto?.levelIcon}`)
 
 const assistBtn = page.locator('[data-case="assist"] ' + APPROVAL_BTN)
-check('列内渲染出授权按钮（初始 按需确认）', (await assistBtn.count()) === 1 && (await assistBtn.textContent()).includes('按需确认'), await assistBtn.textContent())
+check('列内渲染出授权按钮（初始 全部确认）', (await assistBtn.count()) === 1 && (await assistBtn.textContent()).includes('全部确认'), await assistBtn.textContent())
 
-// ── 3. The dropdown lists three levels, 全部允许 tinted before it is picked ──
+// ── 3. The dropdown lists three levels, 自主模式 amber / 完全访问 red before a pick ──
 await assistBtn.click()
 await page.waitForSelector('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item')
 const items = await page.evaluate(() => {
   return Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item')).map((el) => {
     const icon = el.querySelector('.anticon')
-    return { label: (el.textContent || '').trim(), color: getComputedStyle(el).color, icon: icon ? getComputedStyle(icon).color : null }
+    // The two-line label is a flex column of leaf spans; the item's own
+    // textContent concatenates label+desc with no separator.
+    const rows = [...el.querySelectorAll('span')].filter((s) => s.children.length === 0 && s.textContent.trim())
+    return { label: rows[0]?.textContent?.trim() ?? '', desc: rows[1]?.textContent?.trim() ?? '', color: getComputedStyle(el).color, icon: icon ? getComputedStyle(icon).color : null }
   })
 })
-const autoItem = items.find((i) => i.label.includes('全部允许'))
-check('下拉列出三档', items.length === 3, items.map((i) => i.label).join(' / '))
-check('下拉里 全部允许 一项图标与文案同样标橙', autoItem?.color === AMBER && autoItem?.icon === AMBER, `${autoItem?.color}/${autoItem?.icon}`)
+const autoItem = items.find((i) => i.label === '自主模式')
+const sandboxItem = items.find((i) => i.label === '完全访问')
+check('下拉恰为三档、按阶梯顺序排列（全部确认 → 自主模式 → 完全访问）',
+  items.length === 3 && items.map((i) => i.label).join('|') === '全部确认|自主模式|完全访问',
+  items.map((i) => i.label).join(' / '))
+check('下拉里 自主模式 标橙、完全访问 标红',
+  autoItem?.color === AMBER && autoItem?.icon === AMBER && sandboxItem?.color === RED && sandboxItem?.icon === RED,
+  `${autoItem?.color}/${autoItem?.icon} · ${sandboxItem?.color}/${sandboxItem?.icon}`)
 
 // ── 4. A real mouse pick reaches session.setApprovalMode and moves the button ──
-await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item', { hasText: '全部允许' }).last().click()
+await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item', { hasText: '自主模式' }).last().click()
 await page.waitForTimeout(250) // antd menu close + React commit
 const after = await approvalButton('assist')
 const reported = await page.evaluate(() => ({ choice: window.__assistChoice, count: window.__assistChoiceCount }))
-check('点选 全部允许 到达 session.setApprovalMode 且恰好一次', reported.choice?.mode === 'auto' && reported.count === 1, JSON.stringify(reported))
-check('按钮随之改文案并转警示橙', after?.label.includes('全部允许') && after?.color === AMBER && after?.levelIcon === AMBER, `${after?.label} ${after?.color}/${after?.levelIcon}`)
+check('点选 自主模式 到达 session.setApprovalMode 且恰好一次', reported.choice?.mode === 'auto' && reported.count === 1, JSON.stringify(reported))
+check('按钮随之改文案并转警示橙', after?.label.includes('自主模式') && after?.color === AMBER && after?.levelIcon === AMBER, `${after?.label} ${after?.color}/${after?.levelIcon}`)
 check('箭头仍是灰色（它标记的是档位，不是箭头）', after?.labelNode !== AMBER, String(after?.labelNode))
 await assistBtn.hover()
 await page.waitForTimeout(350) // antd text-button hover transition
 const hovered = await approvalButton('assist')
-check('悬停后 全部允许 仍是警示橙', hovered?.color === AMBER && hovered?.levelIcon === AMBER, `${hovered?.color}/${hovered?.levelIcon}`)
+check('悬停后 自主模式 仍是警示橙', hovered?.color === AMBER && hovered?.levelIcon === AMBER, `${hovered?.color}/${hovered?.levelIcon}`)
 
 // ── 5. The column's other feature survived: the model picker is still there ──
 const modelButton = await page.evaluate(() => {
   const scope = document.querySelector('[data-case="assist"]')
   const btns = Array.from(scope.querySelectorAll('button')).map((b) => (b.textContent || '').trim())
-  return btns.some((t) => t.length > 0 && t !== '按需确认' && t !== '全部允许')
+  return btns.some((t) => t.length > 0 && t !== '全部确认' && t !== '自主模式' && t !== '完全访问')
 })
 check('模型选择器仍在（features 未被授权挤掉）', modelButton)
 

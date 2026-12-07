@@ -30,7 +30,7 @@
  *      VISIBLE, count still visible (both thresholds live below this width)
  *   3. mid-narrow (480, conversation): labels visible, count hidden
  *   4. narrow (400, welcome shape): both selectors are ~28px icons, the
- *      全部允许 amber still rides the approval icon, zero overflow
+ *      自主模式 amber still rides the approval icon, zero overflow
  *   5. wide-long (620 + 160px-capped model name): the ellipsis cap holds
  *   6. the collapsed buttons still WORK: real mouse opens both dropdowns
  *   7. the attach plus opens a two-item menu, and each arm asks its OWN dialog
@@ -110,7 +110,7 @@ function Case({ id, width, approvalMode, activeProfileId, conversation }) {
 
 createRoot(document.getElementById('root')).render(
   <TranslationProvider>
-    {/* The colour the 全部允许 tint must resolve to, read from the same sheet */}
+    {/* The colour the 自主模式 tint must resolve to, read from the same sheet */}
     <span id="warn-ref" style={{ color: 'var(--pm-warn)' }} />
     <Case id="wide" width={952} activeProfileId="prof_glm" conversation />
     <Case id="mid" width={620} activeProfileId="prof_glm" conversation />
@@ -211,7 +211,7 @@ console.log('── wide (952, 会话行已输入至接近上限)：满行零收
 const wide = await read('wide')
 check(
   'wide: 授权 label+caret visible',
-  wide.approval.labelDisplay !== 'none' && wide.approval.caretDisplay !== 'none' && wide.approval.labelText === '按需确认',
+  wide.approval.labelDisplay !== 'none' && wide.approval.caretDisplay !== 'none' && wide.approval.labelText === '全部确认',
   JSON.stringify(wide.approval),
 )
 check('wide: 授权 button wider than its icon (label present)', wide.approval.width > 60, `${wide.approval.width.toFixed(0)}px`)
@@ -277,7 +277,7 @@ check(
 )
 await page.screenshot({ path: join(SHOTS, 'narrow.png'), clip: { x: 0, y: 860, width: 1200, height: 290 }, fullPage: true })
 
-console.log('── narrow + 全部允许：色彩随 icon 存活 ──')
+console.log('── narrow + 自主模式：色彩随 icon 存活 ──')
 const auto = await read('narrow-auto')
 check('narrow-auto: collapsed 授权 icon still wears the amber', auto.approval.color === warnColor, `${auto.approval.color} vs warn ${warnColor}`)
 
@@ -329,15 +329,15 @@ await page.locator('[data-case=narrow] .pm-chat-approval').click()
 // Wait for the LAST expected row, not merely "some row": during the opening
 // motion a stale :visible match can satisfy `.first()`, and the read a tick
 // later then sees the newly mounted menu still empty (observed as a flake).
-await visibleItems().filter({ hasText: '始终询问' }).waitFor()
+await visibleItems().filter({ hasText: '全部确认' }).waitFor()
 const approvalItems = await visibleItems().allTextContents()
 check(
   'narrow: approval dropdown opens from the icon with the three levels',
-  approvalItems.length === 3 && approvalItems.some((l) => l.includes('始终询问')),
+  approvalItems.length === 3 && approvalItems.some((l) => l.includes('全部确认')),
   approvalItems.join(' | '),
 )
 await page.screenshot({ path: join(SHOTS, 'narrow-menus.png') })
-await visibleItems().filter({ hasText: '始终询问' }).click()
+await visibleItems().filter({ hasText: '全部确认' }).click()
 await waitMenusShut()
 check(
   'narrow: picking a level lands onChangeApprovalMode',

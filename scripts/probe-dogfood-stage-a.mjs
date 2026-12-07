@@ -122,7 +122,7 @@ const ITEM_DEFS = {
     assertNames: [],
   },
   4: {
-    title: '审批流：outside-ask 卡片 / 本会话总是允许 / 白名单放行',
+    title: '审批流：always-ask 卡片 / 本会话总是允许 / 白名单放行',
     prompt: [
       '依次单独执行下面三条 shell 命令（每次只执行一条，不要合并成一条命令）：',
       '1) git status --short',
@@ -662,7 +662,7 @@ async function closeApp(ctx, log = () => {}) {
 // Copied settings are the real profile/key source (read-only); the ONLY field
 // we rewrite in the temp copy is the last-used approval mode — the real value
 // is whatever the user last picked, and the dogfood matrix needs the product
-// default (outside-ask) so item 4 can observe approval cards at all.
+// default (always-ask) so item 4 can observe approval cards at all.
 async function prepareHome(work) {
   const home = join(work, 'home')
   const userdata = join(work, 'userdata')
@@ -674,7 +674,7 @@ async function prepareHome(work) {
   await copyFile(realSettings, join(pmDir, 'settings.json'))
   const target = join(pmDir, 'settings.json')
   const s = JSON.parse(await readFile(target, 'utf8'))
-  s.lastUsedApprovalMode = process.env.PM_APPROVAL_MODE || 'outside-ask'
+  s.lastUsedApprovalMode = process.env.PM_APPROVAL_MODE || 'always-ask'
   await writeFile(target, JSON.stringify(s, null, 2))
   return { home, userdata }
 }

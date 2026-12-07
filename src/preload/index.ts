@@ -519,6 +519,9 @@ const electronAPI = {
   // structured clone 过 IPC 后主进程侧 transfer 给 worker，渲染端的副本不受影响。
   asrTranscribe: (samples: Float32Array, sampleRate: number, opts?: { language?: string }): Promise<{ text: string; ms: number }> =>
     ipcRenderer.invoke(IPC_CHANNELS.ASR_TRANSCRIBE, samples, sampleRate, opts),
+  // 预热（不转写）：主进程后台起子进程 + 加载模型，invoke 立即 resolve。
+  asrWarmup: (opts?: { language?: string }): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.ASR_WARMUP, opts),
   asrImportModel: (zipPath: string): Promise<
     | { ok: true; status: 'imported'; modelId: string; warning?: string }
     | { ok: false; status: 'hash-mismatch' | 'version-mismatch' | 'wrong-family' | 'invalid-zip' | 'io-error'; message: string }

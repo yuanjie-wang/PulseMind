@@ -196,7 +196,7 @@ const row = (p) => page.locator(`.pm-ws-row[data-ws-path="${p}"]`)
 const nameOf = (p) => row(p).locator('.pm-ws-name')
 const actionsOf = (p) => row(p).locator('.pm-ws-actions')
 const copyBtn = (p) => row(p).locator('button[title="复制路径"]')
-const delBtn = (p) => row(p).locator('button[title="删除"]')
+const delBtn = (p) => row(p).locator('button[aria-label^="删除 "]')
 const tab = (label) => page.getByText(label, { exact: true }).first()
 const cache = () => page.evaluate((d) => window.__stores.tree.getState().expandedByDir[d] ?? [], ROOT)
 const listed = () => page.evaluate(() => window.__listed.slice())
@@ -314,7 +314,7 @@ await hover('/w/b.txt')
 check('a file row has them too', (await visOf('/w/b.txt')) === 'visible')
 check(
   'exactly the two remaining buttons are on the row (打开 + 删除, no 复制路径)',
-  (await row('/w/c.md').locator('button[title="在系统中打开"]').count()) === 1 &&
+  (await row('/w/c.md').locator('button[aria-label^="在系统中打开"]').count()) === 1 &&
     (await delBtn('/w/c.md').count()) === 1 &&
     (await copyBtn('/w/c.md').count()) === 0,
 )
@@ -533,7 +533,7 @@ await page.evaluate(() => {
 const listedBeforeOs = JSON.stringify(await listed())
 const addrBeforeOs = await addressPath()
 await hover('/w/d')
-await page.locator('.pm-ws-row[data-ws-path="/w/d"] button[title="在系统中打开"]').click()
+await page.locator('.pm-ws-row[data-ws-path="/w/d"] button[aria-label^="在系统中打开"]').click()
 await page.waitForTimeout(120)
 const osCalls = await page.evaluate(() => window.__openOsCalls.slice())
 check('在系统中打开 sends one openFolder for the folder’s path', JSON.stringify(osCalls) === '["/w/d"]', JSON.stringify(osCalls))

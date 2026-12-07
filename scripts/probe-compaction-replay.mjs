@@ -14,8 +14,8 @@
  *   node scripts/probe-compaction-replay.mjs [--conv conv_xxx] [--json]
  *   node scripts/probe-compaction-replay.mjs --replay 40 [--verbose] [--budget Y] [--max-tokens N]
  *     --budget 是上下文窗 y（缺省 117_232）；--max-tokens 是模型输出上限，缺省按
- *     产品默认 16384 —— 触发线 T = y − floor(N×1.5) − 5000，深潜目标 T − Δ
- *     （PLAN-compaction-fit-line D1/D6：增长样本只定 Δ，不再定 T）。
+ *     产品默认 16384 —— 触发线 T = y − floor(N×1.5) − 5000，落点 L =
+ *     floorLineOf(y)（PLAN-compaction-bands D1/D3：触发看 T，落点看 L）。
  *   node scripts/probe-compaction-replay.mjs --calibration-audit [--conv conv_xxx] [--replay 40]
  *   node scripts/probe-compaction-replay.mjs --resume-audit     [--conv conv_xxx] [--replay 40]
  *   node scripts/probe-compaction-replay.mjs --resume-bytes --request <dump.request.txt> [--cutoff-rowid N] [--fixed N]
@@ -346,15 +346,15 @@ function cachedOf(prev, cur, m) {
   return acc
 }
 
-/** 现役的线系统（PLAN-compaction-fit-line D1/D6）：唯一的绝对触发线
- *  `T = fitLineOf(y, maxTokens)`，深潜目标 `T − Δ`（Δ 由 `depthFor` 从增长样本
- *  环里定，冷启动 = 12% y）。退役的 `epochLines()` 还暴露过 `growth`，新系统里
- *  样本只喂 Δ，没有对应的线值 —— 探针改报 `overshoot`（实际越线多少），它正是
- *  升格门 `overshoot > EPOCH_DEEP_BAR` 的输入，比 growth 更贴切。 */
+/** 现役的线系统（PLAN-compaction-bands D1/D3）：唯一的绝对触发线
+ *  `T = fitLineOf(y, maxTokens)`、唯一的落点 `L = floorLineOf(y)`
+ *  （L0=20K + 40%×(y−L0)；小窗时 L 可能高于 T，生产取 min(T, L)）。
+ *  δ（浅档余量）与 Δ（epochDepth）都已退役，探针只报实际越线多少
+ *  （`overshoot`）作为诊断。 */
 function fitLines(comp, budget) {
   const trigger = R.fitLineOf(budget, MAX_TOKENS)
-  const depth = comp.depthFor(budget)
-  return { trigger, depth, target: Math.max(0, trigger - depth) }
+  const floor = Math.min(trigger, R.floorLineOf(budget))
+  return { trigger, floor, target: floor, delta: Math.max(0, trigger - floor) }
 }
 
 /** One request through the shipped epoch chain. `live` is this request's
@@ -362,16 +362,18 @@ function fitLines(comp, budget) {
 async function passEpoch(compactor, live, fixed, budget) {
   const lines = fitLines(compactor, budget)
   const copy = compactor.assembleCopy()
-  // Books this request's growth sample — on EVERY request, cut or not: the
-  // curve is what sizes Δ (same reader as the engine).
   const price = compactor.priceRequest(copy, fixed)
   let final = copy
   let cut = null
   if (price > lines.trigger) {
-    // 两档落点是 D2/D3 的核心：`shallowTokens` = T 是「浅档承诺线」，
-    // 缺了它 directCut 会把每次切割都当单档（直潜 T − Δ），浅档/ride
-    // 语义整个消失 —— 探针看到的就不再是线上那条链。
-    cut = await compactor.directCut(lines.target, { overhead: fixed, copy, shallowTokens: lines.trigger })
+    // 触发看 T、落点看 L（PLAN-compaction-bands D1/D3）：triggerTokens 让
+    // directCut 的早退按真实触发线回答，source='passive' 走被动摘要档。
+    cut = await compactor.directCut(lines.target, {
+      overhead: fixed,
+      copy,
+      triggerTokens: lines.trigger,
+      source: 'passive',
+    })
     if (cut.cut) final = cut.messages
   }
   return {
@@ -382,7 +384,7 @@ async function passEpoch(compactor, live, fixed, budget) {
     cut,
     trace: {
       T: lines.trigger,
-      delta: lines.depth,
+      floor: lines.floor,
       target: lines.target,
       overshoot: price - lines.trigger,
       cut: !!cut?.cut,
@@ -390,6 +392,9 @@ async function passEpoch(compactor, live, fixed, budget) {
       strategies: cut?.strategies ?? [],
       dropped: cut?.droppedMessages ?? 0,
       priceAfter: cut?.cut ? cut.priceAfter : price,
+      postCut: cut?.cut ? cut.tokensPostCut : price,
+      retrigger: cut?.cut ? cut.willRetriggerNextTurn : false,
+      bands: cut?.cut ? cut.bands : null,
       summaryChars: compactor.getHistorySummary()?.text.length ?? 0,
       replays: compactor.lastInjectReplayCount,
       reminder: compactor.lastReminderCount,
@@ -811,10 +816,14 @@ async function resumeBytes() {
   let final = copy
   let cut = null
   if (price > lines.trigger) {
-    // Byte fidelity is the whole point of this arm: a live SHALLOW cut re-derived
-    // as deep would rewrite heads that never moved, and every downstream byte
-    // would mismatch for a reason that is the probe's, not the engine's.
-    cut = await comp.directCut(lines.target, { overhead: fixed, copy, shallowTokens: lines.trigger })
+    // Byte fidelity is the whole point of this arm: the cut must replay the
+    // shipped single-landing chain — trigger answered by T, landing at L.
+    cut = await comp.directCut(lines.target, {
+      overhead: fixed,
+      copy,
+      triggerTokens: lines.trigger,
+      source: 'passive',
+    })
     if (cut.cut) final = cut.messages
   }
 
@@ -995,7 +1004,7 @@ if (RESUME_BYTES) {
   console.log(
     `# 回放（最近 ${run.k} 个请求 · b=${run.budget} · 固定地板 A=${run.fixed} / wire=${run.floor} · 摘要种子=${run.meta ? 'DB 前沿' : '无'}）`,
   )
-  console.log('现役链 = assembleCopy → priceRequest → price > T ? directCut(T − Δ)（与 prepareLoopRequest 同构）')
+  console.log('现役链 = assembleCopy → priceRequest → price > T ? directCut(L)（与 prepareLoopRequest 同构）')
   console.log('')
   console.log('指标                       |        现役（epoch） |        DB 实测')
   console.log(
@@ -1028,20 +1037,20 @@ if (RESUME_BYTES) {
   )
   if (VERBOSE) {
     console.log('')
-    console.log('    row |     copy price |      T / Δ (target) | 切 | 前缀存活 | DB wire/hit | 策略 · 丢 N 条 · 摘要字 · 回放')
+    console.log('    row |     copy price |       T / L | 切 | 前缀存活 | DB wire/hit | 策略 · 丢 N 条 · 摘要字 · 回放')
     for (let i = 0; i < run.arr.length; i++) {
       const x = run.arr[i]
       const d = run.observedRows[i]
       const t = x.trace
       console.log(
         `${String(x.row).padStart(7)} | ${k(x.price).padStart(14)} | ` +
-          `${k(x.T).padStart(5)} / ${k(t.delta).padStart(4)} (${k(x.target).padStart(5)}) | ` +
+          `${k(x.T).padStart(5)} / ${k(x.target).padStart(5)} | ` +
           `${x.cut ? '●' : ' '}  | ${hp(x.frac).padStart(8)} | ` +
           `${k(d.w).padStart(5)} ${pct(d.c, d.w).padStart(6)} | ` +
           `${t.strategies.length ? t.strategies.join('+') : '—'} · ${t.dropped} 条 · ${t.summaryChars} · ${t.replays}`,
       )
       console.log(
-        `        ↳ 越线 ${k(Math.max(0, t.overshoot))} · ${x.cut ? `切后 ${k(t.priceAfter)} · ${t.deep ? '深潜' : '浅档'}` : '未切'} · ` +
+        `        ↳ 越线 ${k(Math.max(0, t.overshoot))} · ${x.cut ? `切后 ${k(t.priceAfter)}（ladder ${k(t.postCut)}）· retrigger=${t.retrigger ? 'yes' : 'no'}` : '未切'} · ` +
           `校准 ${x.cal.toFixed(2)}（raw ${k(x.raw)} / wire ${k(x.wire)}）· 提醒 ${t.reminder} · 副本 ${x.api} 条`,
       )
     }

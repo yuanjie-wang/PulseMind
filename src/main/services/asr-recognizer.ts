@@ -319,6 +319,22 @@ export function getAsrEngineStatus(workerAlive = !!host): AsrEngineStatus {
 }
 
 /**
+ * 预热：只把子进程与 recognizer 建起来（sha 门、dlopen、228MB 模型加载都在
+ * 这条路上），不跑推理。快捷键按下时与麦克风采集并行调用——等用户说完第一段
+ * 时引擎已经就绪，否则冷启动（本机实测 recognizer 冷建 ~1.2s）全压在第一段
+ * 转写上，听感就是「说完半天不出字」。空闲 5 分钟释放后同样生效。
+ *
+ * 走同一个 inference 串行闸：模型加载也是内存大户，不该与 OCR/转写并发。
+ * 失败照常抛出（handler 只记日志）；下次 transcribe 自己有可读错误路径。
+ */
+export async function warmAsr(modelDir: string, opts: AsrTranscribeOptions = {}): Promise<void> {
+  await enqueueInference(async () => {
+    await ensureHost(modelDir, opts.language ?? 'auto', opts.useItn !== false)
+    touchIdleTimer()
+  })
+}
+
+/**
  * 转写一段 16k 单声道 PCM。串行闸与 OCR 共享；子进程按需懒加载。
  * modelDir 由调用方给出（model-manager 的已装模型目录）。
  */

@@ -82,7 +82,7 @@ async function main() {
     assert.equal(conv.getConversationProfileId('conv_lastused_plain'), 'p2')
   })
 
-  lu.seedLastUsedDefaults('conv_lastused_routine', { approvalMode: 'outside-ask', profileId: 'p1' }, s)
+  lu.seedLastUsedDefaults('conv_lastused_routine', { approvalMode: 'auto', profileId: 'p1' }, s)
   check('seed: a pinned (routine-shaped) create touches nothing', () => {
     assert.equal(conv.getConversationApprovalMode('conv_lastused_routine'), undefined)
     assert.equal(conv.getConversationProfileId('conv_lastused_routine'), undefined)
@@ -121,11 +121,11 @@ async function main() {
     })
   }
 
-  await agentSessionManager.createSession('conv_lastused_pinned_e2e', { approvalMode: 'outside-ask', profileId: 'p1', workspaceDir: '${JSON.stringify(work)}/ws' })
+  await agentSessionManager.createSession('conv_lastused_pinned_e2e', { approvalMode: 'auto', profileId: 'p1', workspaceDir: '${JSON.stringify(work)}/ws' })
   {
     const entry = agentSessionManager.sessions.get('conv_lastused_pinned_e2e')
     check('e2e: a pinned session keeps its own approval and model', () => {
-      assert.equal(entry.engine.opts.approvalMode, 'outside-ask')
+      assert.equal(entry.engine.opts.approvalMode, 'auto')
       assert.equal(entry.engine.opts.profileId, 'p1')
       assert.equal(entry.engine.opts.model, 'model-one')
     })

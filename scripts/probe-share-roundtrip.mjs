@@ -47,7 +47,7 @@ async function probe() {
     prompt: '写日报',
     enabled: true,
     schedule: { cron: '0 9 * * 1-5' },
-    approvalMode: 'outside-ask',
+    approvalMode: 'auto',
     workspaceDir: '/tmp/source-workspace',
     batch: { csvPath: '/tmp/team.csv', concurrency: 3 },
     triggers: [{ type: 'webhook' }, { type: 'file', paths: ['/tmp/inbox'] }],

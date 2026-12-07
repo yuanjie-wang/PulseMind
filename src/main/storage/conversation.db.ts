@@ -884,6 +884,11 @@ export function getConversationPlan(id: string): string | null {
 export function hydrateConversation(id: string, maxContentLength?: number): Conversation | null {
   const conv = getConversation(id)
   if (!conv) return null
+  // 压缩事实随 hydrate 一并带回（2026-12-05）：环形浮窗的「压缩策略」行是
+  // 会话级累计值（执行次数 + 累计释放量），冷打开时必须从库里恢复，否则
+  // 重启即归零。只读——写入仍只在 setLastCompaction（onCompaction 路径）。
+  const lastCompaction = getLastCompaction(id)
+  if (lastCompaction) conv.lastCompaction = lastCompaction
 
   const database = getDb()
   const rows = (maxContentLength != null

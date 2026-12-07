@@ -805,7 +805,7 @@ window.__areaHome = () => {
 
 // ── the input layer (PLAN-dark-mode M2/T3) ───────────────────────────────────
 // A third root, mounted on demand. It carries the real InputArea (both
-// approval levels, so the amber 全部允许 button and the grey 按需确认 one are
+// approval levels, so the amber 自主模式 button and the grey 全部确认 one are
 // read from the same component), the transcript's file/web chips and the
 // per-turn deliverables card. The ConfigProvider is the app's OWN builder over
 // the resolved mode rather than a pinned token: the send circle's fill IS
@@ -1011,7 +1011,7 @@ window.__inputVector = () => {
     // into it (enabled), input-auto's box is empty (disabled).
     sendDisabled: paint(auto ? auto.querySelector('.pm-send') : null),
     sendEnabled: paint(chat ? chat.querySelector('.pm-send') : null),
-    // the 授权 button at the two levels: grey for the gated ones, amber for 全部允许
+    // the 授权 button at the two levels: grey for the gated ones, amber for 自主模式
     approvalGated: paint(chat ? chat.querySelector('button[title$="工具调用审批"]') : null),
     approvalAuto: paint(auto ? auto.querySelector('button[title$="工具调用审批"]') : null),
     // The two carets of the footer, which deliberately differ: the model
@@ -1039,7 +1039,7 @@ window.__inputVector = () => {
     // the deliverables card: box, title, count badge, then a row and its badges
     turnCard: paint(card ? card.querySelector('[data-testid="turn-deliverables"]') : null),
     turnTitle: paint(card ? card.querySelector('[data-testid="turn-deliverables"] span[style*="font-weight: 600"]') : null),
-    turnBadge: paint(card ? card.querySelector('[data-testid="turn-deliverables"] span[style*="border-radius: 9px"]') : null),
+    turnBadge: paint(card ? card.querySelector('[data-testid="turn-deliverables"] span[style*="border-radius: 999px"]') : null),
     turnRows: paint(card ? card.querySelector('[data-testid="deliverables-rows"]') : null),
     turnRow: paint(row),
     turnGlyph: paint(row ? row.firstElementChild : null),
@@ -1187,7 +1187,7 @@ window.__chromeVector = () => {
     // the chat branch's ground, and the plan strip slotted above the composer
     chatGround: paint(live ? live.firstElementChild : null),
     planStrip: paint(strip),
-    planDot: paint(strip ? strip.querySelector('span[style*="border-radius: 3px"]') : null),
+    planDot: paint(strip ? strip.querySelector('span[style*="border-radius: 50%"]') : null),
     planLink: paint(strip ? strip.querySelector('span[style*="color: var(--pm-link)"]') : null),
     // the retry banner: the row, the spinner's own stroke (mode-independent),
     // the ring's stroke, and the countdown that rides --pm-text-muted
@@ -1945,7 +1945,7 @@ window.__welcomeVector = () => {
     const rkids = cards[1] ? [...cards[1].children] : []
     rows.emptyHeadline = paint(rkids[1])
     rows.emptyDetail = paint(rkids[2])
-    const skel = cards[0] ? [...cards[0].querySelectorAll('div')].find((d) => d.style.borderRadius === '5px') : null
+    const skel = cards[0] ? [...cards[0].querySelectorAll('div')].find((d) => d.style.borderRadius === '4px') : null
     rows.skelBar = paint(skel)
   }
   // projects host: heading row, grid cards, create button, starters. The mount
@@ -2549,7 +2549,7 @@ const ASSIST_SESSION = {
   cancel: () => {},
   engineCall: () => {},
   refreshOptions: () => {},
-  approvalMode: 'outside-ask',
+  approvalMode: 'auto',
   setApprovalMode: () => {},
 }
 function AssistHarness() {
@@ -3138,7 +3138,7 @@ const INPUT_LIGHT_EXPECT = {
   // INK) and in dark is the algorithm's own derivation — see the dark table.
   sendDisabled: { backgroundColor: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)' },
   sendEnabled: { backgroundColor: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)' },
-  // 授权: the gated levels grey (#666), 全部允许 amber (--pm-warn)
+  // 授权: the gated levels grey (#666), 自主模式 amber (--pm-warn)
   approvalGated: { color: 'rgb(102, 102, 102)' },
   approvalAuto: { color: 'rgb(212, 107, 8)' },
   // the footer's two carets, which deliberately differ: the model picker's
@@ -4557,7 +4557,7 @@ await page.waitForFunction(() => {
   const host = document.getElementById('welcome-empty-host')
   if (!host || !host.firstElementChild) return false
   // the hung chat slice renders its skeleton: five rounded bars
-  return !!host.querySelector('div[style*="border-radius: 5px"]')
+  return !!host.querySelector('div[style*="border-radius: 4px"]')
 })
 await page.evaluate(() => window.__mountWelcomeProjects())
 await page.waitForFunction(() => !!document.querySelector('[data-action="create-project"]'))

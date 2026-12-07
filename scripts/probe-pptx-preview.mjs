@@ -344,11 +344,11 @@ check('slide 2 renders 第二页', page2Text === '第二页', String(page2Text))
 
 /* ── 8. Zoom. ── */
 check('适应宽度 sits at 100% (pane 1100 ≥ slide 960, fit only shrinks)', (await zoomLabel().textContent()) === '100%', await zoomLabel().textContent())
-await page.locator('div[title="放大"]').click()
+await page.locator('[title="放大"]').click()
 await page.waitForTimeout(150)
 const zoomedIn = await zoomLabel().textContent()
 check('＋ zooms to 180% (step factor 1.8)', zoomedIn === '180%', zoomedIn)
-await page.locator('div[title="适应宽度"]').click()
+await page.locator('[title="适应宽度"]').click()
 await page.waitForTimeout(150)
 check('适应宽度 returns the fit scale', (await zoomLabel().textContent()) === '100%', await zoomLabel().textContent())
 

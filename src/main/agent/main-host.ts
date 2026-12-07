@@ -4,7 +4,7 @@
  * the agent engine runs HERE, next to SQLite/MCP/terminal services, instead
  * of making an IPC round-trip per operation from the renderer.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { logMain } from '../main-log'
 import { settingsStore } from '../storage/settings-store'
 import {
@@ -101,6 +101,28 @@ function toMemoryEntry(row: MemoryRow): MemoryEntry {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   } as MemoryEntry
+}
+
+// ── MEMORY.md read cache ─────────────────────────────────────────────
+// The manual-memories body rides the system prompt and its reader is called on
+// EVERY tool-loop iteration. An mtime+size key skips the re-read when the file
+// did not move; saveMemoryMd updates it eagerly so a write through the panel is
+// visible immediately even when the filesystem timestamp granularity is coarse.
+let memoryMdCache: { mtimeMs: number; size: number; content: string } | null = null
+
+function readMemoryMdCached(): string {
+  try {
+    const st = statSync(MEMORY_MD_PATH)
+    if (memoryMdCache && memoryMdCache.mtimeMs === st.mtimeMs && memoryMdCache.size === st.size) {
+      return memoryMdCache.content
+    }
+    const content = readFileSync(MEMORY_MD_PATH, 'utf-8')
+    memoryMdCache = { mtimeMs: st.mtimeMs, size: st.size, content }
+    return content
+  } catch {
+    memoryMdCache = null
+    return ''
+  }
 }
 
 // ── The host ─────────────────────────────────────────────────────────
@@ -370,12 +392,17 @@ export const mainHost: PulseHost = {
   deleteMemory: async (id) => {
     deleteMemory(id)
   },
-  getMemoryMd: () => {
-    const content = existsSync(MEMORY_MD_PATH) ? readFileSync(MEMORY_MD_PATH, 'utf-8') : ''
-    return Promise.resolve(content)
-  },
+  getMemoryMd: () => Promise.resolve(readMemoryMdCached()),
   saveMemoryMd: (content) => {
     writeFileSync(MEMORY_MD_PATH, content, 'utf-8')
+    // Eager cache update: same-tick reads must see the write even when the
+    // filesystem timestamp resolution (1s on some FS) would not move mtime.
+    try {
+      const st = statSync(MEMORY_MD_PATH)
+      memoryMdCache = { mtimeMs: st.mtimeMs, size: st.size, content }
+    } catch {
+      memoryMdCache = null
+    }
     return Promise.resolve()
   },
   listMemories: (category) => Promise.resolve(listMemories(category).map(toMemoryEntry)),

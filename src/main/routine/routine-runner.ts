@@ -263,18 +263,21 @@ export function executeUnattended(opts: UnattendedRunOptions): UnattendedRunHand
       const { workspaceDir, approvalMode, profileId: pinnedProfileId } = await resolveTaskRunContext(
         convId,
         { workspaceDir: routine.workspaceDir, approvalMode: routine.approvalMode, profileId: routine.profileId },
-        'outside-ask',
+        'auto',
         opts.workspaceDir,
       )
       // The opts below pin the values only for the run's window —
       // releaseRunPins drops them at settlement and a restart drops them with
       // the process — while the run transcript's composer and every post-run
       // resolution read these columns. Whatever the level, the gates above
-      // answer them without a user: 'outside-ask' rejects exec-tier calls,
-      // 'always-ask' rejects writes+exec (a read-only run), 'auto' gates
-      // nothing. The default is a literal ('outside-ask'), not
-      // DEFAULT_APPROVAL_MODE, which happens to equal it today — a run nobody
-      // is watching must not start widening because a UI default moved.
+      // answer them without a user: 'always-ask' rejects writes+exec (a
+      // read-only run), 'auto' (自主模式) gates nothing, 'no-sandbox' also
+      // lifts the workspace write jail. The default is a literal ('auto'), not
+      // DEFAULT_APPROVAL_MODE ('always-ask' since the middle rung retired,
+      // 2026-12-04): a routine IS unattended work, and always-ask would skip
+      // every write it exists to do. A run nobody is watching must not start
+      // widening because a UI default moved — and must not start refusing
+      // everything because a UI default tightened.
       // Model pin: the session pins the routine's profile, so a global 模型
       // switch mid-run cannot move it; a deleted profile falls back to the
       // active one inside resolveProfile.

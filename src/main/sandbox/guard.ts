@@ -45,7 +45,8 @@ export interface GuardResult {
 
 /**
  * Adjudicate one file path for the caller's context.
- * - Inside an agent session: deny roots + workspace write jail.
+ * - Inside an agent session: deny roots + workspace write jail. A session
+ *   running at 'no-sandbox' keeps the deny roots and lifts only the jail.
  * - Outside (renderer utilities): baseline deny roots only.
  * Throws when blocked — write services catch and surface the reason as the
  * tool error; callers that must not throw should use `checkFsTarget`.
@@ -175,6 +176,10 @@ export async function guardFsTarget(target: string, operation: GuardOperation): 
       { dir: tmpRoot, real: tmpReal },
       { dir: downloadsRoot, real: downloadsReal },
     ],
+    // 'no-sandbox' (授权 dropdown's loosest level) deliberately stops at the
+    // workspace jail only: deny roots were already consulted above and keep
+    // protecting credentials plus the app's executable/config surface.
+    allowWritesOutsideWorkspace: ctx?.approvalMode === 'no-sandbox',
   })
 
   // Audit denials always; writes always (allowed writes are the interesting

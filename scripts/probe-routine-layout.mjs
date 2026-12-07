@@ -1186,7 +1186,7 @@ await page.waitForTimeout(300)
 const fresh = await runContextForm()
 check(
   'run context: a fresh form states the defaults in the placeholders',
-  fresh.workspace !== null && fresh.approval.placeholder?.includes('按需确认') && fresh.model.placeholder?.includes('使用当前模型（GLM）'),
+  fresh.workspace !== null && fresh.approval.placeholder?.includes('自主模式') && fresh.model.placeholder?.includes('使用当前模型（GLM）'),
   JSON.stringify(fresh),
 )
 await page.screenshot({ path: join(SHOTS, 'editor-run-context.png') })
@@ -1205,8 +1205,8 @@ await page.getByText('运行设置', { exact: true }).click()
 await page.waitForSelector('[data-routine-field="model"] .ant-select')
 const approvalSelector = await openListSelector('approval')
 const approvalLabels = await page.locator(approvalSelector).allTextContents()
-check('run context: 授权方式 offers exactly the three levels', approvalLabels.length === 3 && approvalLabels.some((l) => l.includes('全部允许')), approvalLabels.join(' | '))
-await page.locator(approvalSelector, { hasText: '全部允许' }).click()
+check('run context: 授权方式 offers exactly the three levels', approvalLabels.length === 3 && approvalLabels.some((l) => l.includes('自主模式')), approvalLabels.join(' | '))
+await page.locator(approvalSelector, { hasText: '自主模式' }).click()
 
 const modelSelector = await openListSelector('model')
 const modelLabels = await page.locator(modelSelector).allTextContents()
@@ -1244,7 +1244,7 @@ await page.waitForSelector('[data-routine-field="model"] .ant-select')
 await page.waitForTimeout(300)
 const stored = await runContextForm()
 check('run context: editing shows the stored workspace path', stored.workspace === '/tmp/pulse-runs', String(stored.workspace))
-check('run context: editing shows the stored approval level', stored.approval.value === '始终询问', JSON.stringify(stored.approval))
+check('run context: editing shows the stored approval level', stored.approval.value === '全部确认', JSON.stringify(stored.approval))
 check(
   'run context: a deleted model stays visible and marked, not the bare id',
   stored.model.value?.includes('prof_gone') === true && stored.model.value.includes('已删除'),

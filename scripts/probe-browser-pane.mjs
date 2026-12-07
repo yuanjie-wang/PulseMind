@@ -776,7 +776,7 @@ await page.evaluate(() => {
   window.__favoritesFixture = [{ url: 'https://www.baidu.com', title: '百度一下', createdAt: 20, updatedAt: 20 }]
 })
 await page.evaluate((tabs) => window.__mount({ tabs }), TABS)
-const starOn = page.locator('div[title="取消收藏"]')
+const starOn = page.locator('[aria-label="取消收藏"]')
 await starOn.waitFor({ timeout: 2000 })
 const starFill = await starOn.evaluate((el) => el.querySelector('svg')?.getAttribute('fill'))
 check('a favorited active tab shows the filled star (state rides the async has())', starFill === 'currentColor', `fill=${starFill}`)
@@ -791,13 +791,13 @@ check(
   starWrites1.length === 1 &&
     starWrites1[0][0] === 'remove' &&
     starWrites1[0][1] === 'https://www.baidu.com' &&
-    (await page.locator('div[title="收藏此页"]').count()) === 1,
+    (await page.locator('[aria-label="收藏此页"]').count()) === 1,
   JSON.stringify(starWrites1),
 )
 await page.evaluate(() => {
   window.__favWrites = []
 })
-await page.locator('div[title="收藏此页"]').click()
+await page.locator('[aria-label="收藏此页"]').click()
 await page.waitForTimeout(150)
 const starWrites2 = await page.evaluate(() => window.__favWrites)
 check(
@@ -806,13 +806,13 @@ check(
     starWrites2[0][0] === 'add' &&
     starWrites2[0][1] === 'https://www.baidu.com' &&
     starWrites2[0][2] === '百度一下' &&
-    (await page.locator('div[title="取消收藏"]').count()) === 1,
+    (await page.locator('[aria-label="取消收藏"]').count()) === 1,
   JSON.stringify(starWrites2),
 )
 await page.evaluate(() => window.__mount({ tabs: [{ id: 'tab_fresh2', url: 'about:blank', title: '', active: true }] }))
 check(
   'a fresh about:blank tab shows no star at all',
-  (await page.locator('div[title="收藏此页"]').count()) === 0 && (await page.locator('div[title="取消收藏"]').count()) === 0,
+  (await page.locator('[aria-label="收藏此页"]').count()) === 0 && (await page.locator('[aria-label="取消收藏"]').count()) === 0,
 )
 
 await page.evaluate((tabs) => window.__mount({ tabs }), TABS)

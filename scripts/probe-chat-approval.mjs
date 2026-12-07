@@ -28,10 +28,12 @@
  *   4.6 the early-stop continuation (2026-10-08) → the guard's confirmation round
  *      streams below a settled answer and the settled message's copy/download row
  *      stays present, enabled and working (clipboard asserted)
- *   5. the composer's own 授权 button → 全部允许's icon and wording carry the amber
- *      that marks it as the one unrestricted level (and keep it under hover), the
- *      other levels stay grey, and an unreported level resolves to the shared
- *      default (按需确认) rather than reading as 全部允许
+ *   5. the composer's own 授权 button → 自主模式's icon and wording carry the amber
+ *      that marks the no-questions level (and keep it under hover), 完全访问 goes
+ *      one step further to red, 全部确认 stays grey, and an unreported level
+ *      resolves to the shared default (全部确认) rather than reading wider. The
+ *      dropdown lists all three in ladder order, each with its one-line
+ *      explanation on the second row.
  *
  * Section 5 mounts InputArea only when it runs, so the transcript checks above
  * cannot see buttons it drew — the two concerns share this file because both are
@@ -210,7 +212,7 @@ function ComposerCases() {
    *  value owned by the parent, so picking from the menu has to move the button.
    *  That is what a click could not do on a new conversation ("权限选择无法切换"). */
   function WelcomeComposer() {
-    const [mode, setMode] = useState('outside-ask')
+    const [mode, setMode] = useState('always-ask')
     return (
       <div data-case="welcome" style={{ width: 1000 }}>
         <InputArea
@@ -227,7 +229,8 @@ function ComposerCases() {
     <TranslationProvider>
       <div style={{ background: '#f0f2f4', padding: 12, fontFamily: 'system-ui' }}>
         <div data-case="auto" style={{ width: 1000 }}><InputArea {...base} approvalMode="auto" /></div>
-        <div data-case="outside-ask" style={{ width: 1000 }}><InputArea {...base} approvalMode="outside-ask" /></div>
+        <div data-case="no-sandbox" style={{ width: 1000 }}><InputArea {...base} approvalMode="no-sandbox" /></div>
+        <div data-case="always-ask" style={{ width: 1000 }}><InputArea {...base} approvalMode="always-ask" /></div>
         <div data-case="unreported" style={{ width: 1000 }}><InputArea {...base} /></div>
         <WelcomeComposer />
       </div>
@@ -426,8 +429,11 @@ const amberBoxes = () =>
   page.on('pageerror', () => { pageErrors += 1 })
   await page.evaluate(() => window.__scenario('guardContinuation'))
   await page.waitForTimeout(300)
-  const copyBtn = page.locator('button[title="复制"]')
-  const downloadBtn = page.locator('button[title="下载"]')
+  // Scoped to the assistant action row: the user bubble's hover toolbar carries
+  // its own 复制 too (and this harness does not load index.html's hover-only
+  // opacity rule, so it counts as visible) — the row under test is the answer's.
+  const copyBtn = page.locator('.pm-msg-actions button[title="复制"]')
+  const downloadBtn = page.locator('.pm-msg-actions button[title="下载"]')
   check('第一轮正文的复制按钮在场且可见', (await copyBtn.count()) === 1 && (await copyBtn.isVisible()), `${await copyBtn.count()} copy button(s)`)
   check('下载按钮同样在场且可见', (await downloadBtn.count()) === 1 && (await downloadBtn.isVisible()), `${await downloadBtn.count()} download button(s)`)
   check('按钮没有被禁用', (await copyBtn.isEnabled()) && (await downloadBtn.isEnabled()))
@@ -448,8 +454,8 @@ const amberBoxes = () =>
   // rounds must now carry their own row.
   await page.evaluate(() => window.__scenario('guardConfirmed'))
   await page.waitForTimeout(300)
-  check('落地后的两轮各有复制按钮', (await page.locator('button[title="复制"]').count()) === 2)
-  check('两轮各有下载按钮', (await page.locator('button[title="下载"]').count()) === 2)
+  check('落地后的两轮各有复制按钮', (await page.locator('.pm-msg-actions button[title="复制"]').count()) === 2)
+  check('两轮各有下载按钮', (await page.locator('.pm-msg-actions button[title="下载"]').count()) === 2)
   check('确认轮的正文同样可见', await page.getByText('确认：任务已全部完成。').first().isVisible())
 }
 
@@ -473,10 +479,12 @@ const amberBoxes = () =>
   check('the click approves WITH alwaysAllow', approved.id === 't3' && approved.always === true, JSON.stringify(approved))
 }
 
-// ── 5. The composer's 授权 button: 全部允许 is the amber one ──
-// 这一档工具调用不再经过批准，是唯一「无人拦截」的一档，所以图标与文案一起转警示橙；
-// 其余档位是 #666。探针量的是真渲染出来的 computed color —— antd 的 Button 把
-// color 写在按钮上、图标靠继承，写错了源码看不出来，样式表里也没有这条规则。
+// ── 5. The composer's 授权 button: 自主模式 is amber, 完全访问 is red ──
+// 自主模式 = 工具调用不再经过批准，是「无人拦截」的一档，所以图标与文案一起转警示
+// 橙；完全访问再解掉 workspace 写监狱，单独用红（橙 = 不问，红 = 不关）；全部确认
+// 是 #666。探针量的是真渲染出来的 computed color —— antd 的 Button 把 color 写在
+// 按钮上、图标靠继承，写错了源码看不出来，样式表里也没有这条规则。菜单项同理，
+// 且现在每档带一行说明：层级关系要靠第二行才读得出来，所以连第二行一起量。
 {
   console.log('== 授权 button tint (composer) ==')
   await page.evaluate(() => window.__mountComposer())
@@ -504,16 +512,20 @@ const amberBoxes = () =>
     )
 
   const AMBER = 'rgb(212, 107, 8)'
+  const RED = 'rgb(207, 19, 34)'
   const GREY = 'rgb(102, 102, 102)'
 
   const auto = await approvalButton('auto')
-  check('全部允许 的图标与文案同为警示橙（#d46b08）', auto?.label === '全部允许' && auto.color === AMBER && auto.levelIcon === AMBER, `${auto?.label} ${auto?.color}/${auto?.levelIcon}`)
+  check('自主模式 的图标与文案同为警示橙（#d46b08）', auto?.label === '自主模式' && auto.color === AMBER && auto.levelIcon === AMBER, `${auto?.label} ${auto?.color}/${auto?.levelIcon}`)
   // The caret is the affordance, not the level: it stays the muted grey both
   // footer buttons use, exactly as the panel's does.
-  check('全部允许 的箭头仍是灰色（它标记的是档位，不是箭头）', auto?.caret === 'rgb(187, 187, 187)', String(auto?.caret))
+  check('自主模式 的箭头仍是灰色（它标记的是档位，不是箭头）', auto?.caret === 'rgb(187, 187, 187)', String(auto?.caret))
 
-  const ask = await approvalButton('outside-ask')
-  check('其余档位的图标与文案是灰的', ask?.label === '按需确认' && ask.color === GREY && ask.levelIcon === GREY, `${ask?.label} ${ask?.color}/${ask?.levelIcon}`)
+  const noSandbox = await approvalButton('no-sandbox')
+  check('完全访问 比 自主模式 更重一级：图标与文案为红（#cf1322）', noSandbox?.label === '完全访问' && noSandbox.color === RED && noSandbox.levelIcon === RED, `${noSandbox?.label} ${noSandbox?.color}/${noSandbox?.levelIcon}`)
+
+  const ask = await approvalButton('always-ask')
+  check('全部确认 的图标与文案是灰的', ask?.label === '全部确认' && ask.color === GREY && ask.levelIcon === GREY, `${ask?.label} ${ask?.color}/${ask?.levelIcon}`)
 
   // + the point of tinting by inline color: antd's text-button hover rule would
   // otherwise brighten the one surface that must keep reading as a warning.
@@ -521,34 +533,54 @@ const amberBoxes = () =>
   await autoBtn.hover()
   await page.waitForTimeout(200)
   const hovered = await approvalButton('auto')
-  check('悬停后 全部允许 仍是警示橙（inline 压过 antd 的 hover 色）', hovered?.color === AMBER && hovered?.levelIcon === AMBER, `${hovered?.color}/${hovered?.levelIcon}`)
+  check('悬停后 自主模式 仍是警示橙（inline 压过 antd 的 hover 色）', hovered?.color === AMBER && hovered?.levelIcon === AMBER, `${hovered?.color}/${hovered?.levelIcon}`)
 
   const unreported = await approvalButton('unreported')
-  check('没有档位上报时回落到共享默认（按需确认），读不出「没人拦」', unreported?.label === '按需确认' && unreported.color === GREY, `${unreported?.label} ${unreported?.color}`)
+  check('没有档位上报时回落到共享默认（全部确认），读不出「没人拦」', unreported?.label === '全部确认' && unreported.color === GREY, `${unreported?.label} ${unreported?.color}`)
 
-  // The menu tints the level before it is picked, so 全部允许 is recognisable in
-  // the list — the same rule the panel's dropdown follows.
+  // The menu tints the level before it is picked, so 自主模式 / 完全访问 are
+  // recognisable in the list — the same rule the panel's dropdown follows. Each
+  // item also owes a one-line explanation (three names alone read as unrelated
+  // switches): capture both rows.
   await autoBtn.click()
   await page.waitForTimeout(300)
   const items = await page.evaluate(() =>
     [...document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item')].map((li) => {
       const icon = li.querySelector('.anticon')
+      // The two-line label is a flex column of leaf spans; antd's own icon and
+      // title-content wrappers sit above them and carry concatenated text.
+      const rows = [...li.querySelectorAll('span')].filter((s) => s.children.length === 0 && s.textContent.trim())
       return {
-        label: li.textContent.trim(),
+        label: rows[0]?.textContent?.trim() ?? '',
+        desc: rows[1]?.textContent?.trim() ?? '',
+        text: li.textContent.trim(),
         color: getComputedStyle(li).color,
         icon: icon ? getComputedStyle(icon).color : null,
       }
     }),
   )
-  const autoItem = items.find((i) => i.label.includes('全部允许'))
-  const otherItems = items.filter((i) => !i.label.includes('全部允许'))
-  check('下拉里 全部允许 一项的图标与文案同样标橙', items.length === 3 && autoItem?.color === AMBER && autoItem?.icon === AMBER, items.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
-  // 橙色标记的是这一档，不是整张菜单：另外两项必须彼此同色、且都不是橙。
-  check('下拉里其余档位不变色（标记的是档位，不是菜单主题）', otherItems.length === 2 && otherItems.every((i) => i.color === otherItems[0].color && i.icon === otherItems[0].icon && i.color !== AMBER), items.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
+  const autoItem = items.find((i) => i.label === '自主模式')
+  const noSandboxItem = items.find((i) => i.label === '完全访问')
+  const otherItems = items.filter((i) => i.label !== '自主模式' && i.label !== '完全访问')
+  check(
+    '下拉恰为三档、按阶梯顺序排列（全部确认 → 自主模式 → 完全访问）',
+    items.length === 3 && items.map((i) => i.label).join('|') === '全部确认|自主模式|完全访问',
+    items.map((i) => i.label).join('|'),
+  )
+  check('下拉里 自主模式 一项的图标与文案同样标橙、完全访问 标红', autoItem?.color === AMBER && autoItem?.icon === AMBER && noSandboxItem?.color === RED && noSandboxItem?.icon === RED, items.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
+  // 橙色/红色标记的是这两档，不是整张菜单：全部确认必须与它们不同色、且不是橙/红。
+  check('下拉里 全部确认 不变色（标记的是档位，不是菜单主题）', otherItems.length === 1 && otherItems.every((i) => i.color !== AMBER && i.color !== RED), items.map((i) => `${i.label} ${i.icon}/${i.color}`).join(', '))
+  check(
+    '每档都带一行说明（第二行），三句话各不相同且非空',
+    items.length === 3 &&
+      items.every((i) => i.desc.length > 0) &&
+      new Set(items.map((i) => i.desc)).size === 3,
+    items.map((i) => `${i.label}：${i.desc || '(空)'}`).join(' / '),
+  )
 
   // ── Picking one has to *move* the button ──
-  // Everything above reads a value handed in; this case starts at 按需确认 and must
-  // end at 全部允许 through a real mouse, in the welcome composer's configuration.
+  // Everything above reads a value handed in; this case starts at 全部确认 and must
+  // end at 自主模式 through a real mouse, in the welcome composer's configuration.
   // 「权限选择无法切换」 had two causes and this is the component-level half of the
   // desktop one: the item's click has to reach the parent and the parent's value
   // has to come back to the label. (The other half — the parent had no
@@ -557,17 +589,17 @@ const amberBoxes = () =>
   await page.keyboard.press('Escape')
   await page.waitForTimeout(200)
   const welcomeBefore = await approvalButton('welcome')
-  check('新会话的授权按钮起始于共享默认（按需确认）', welcomeBefore?.label === '按需确认' && welcomeBefore.color === GREY, `${welcomeBefore?.label} ${welcomeBefore?.color}`)
+  check('新会话的授权按钮起始于共享默认（全部确认）', welcomeBefore?.label === '全部确认' && welcomeBefore.color === GREY, `${welcomeBefore?.label} ${welcomeBefore?.color}`)
 
   const welcomeBtn = page.locator(`#composer-cases [data-case="welcome"] ${APPROVAL_BTN}`)
   await welcomeBtn.hover()
   await welcomeBtn.click()
   await page.waitForTimeout(300)
-  await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item', { hasText: '全部允许' }).last().click()
+  await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item', { hasText: '自主模式' }).last().click()
   await page.waitForTimeout(300)
   const welcomeAfter = await approvalButton('welcome')
   const reported = await page.evaluate(() => window.__composerChoice)
-  check('点选 全部允许 后按钮改文案、转橙，并把 auto 交给上层', welcomeAfter?.label === '全部允许' && welcomeAfter.color === AMBER && reported === 'auto', `${welcomeAfter?.label} ${welcomeAfter?.color} / 上报 ${reported}`)
+  check('点选 自主模式 后按钮改文案、转橙，并把 auto 交给上层', welcomeAfter?.label === '自主模式' && welcomeAfter.color === AMBER && reported === 'auto', `${welcomeAfter?.label} ${welcomeAfter?.color} / 上报 ${reported}`)
   check('切换后箭头仍是灰色', welcomeAfter?.caret === 'rgb(187, 187, 187)', String(welcomeAfter?.caret))
 }
 

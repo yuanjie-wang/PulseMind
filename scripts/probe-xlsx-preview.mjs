@@ -232,10 +232,10 @@ check('a 40-column sheet is not column-truncated', (await page.locator('text=仅
 
 const zoomLabel = () => page.locator('[data-zoom-label]')
 check('zoom reads 100% at rest', (await zoomLabel().textContent()) === '100%')
-await page.locator('div[title="放大"]').click()
+await page.locator('[title="放大"]').click()
 const zoomedUp = await scrollBox().locator('.pm-xlsx-zoom').evaluate((el) => el.style.zoom)
 check('＋ moves the scale up', Number(zoomedUp) > 1, zoomedUp)
-await page.locator('div[title="适应宽度"]').click()
+await page.locator('[title="适应宽度"]').click()
 const fitScale = await scrollBox().locator('.pm-xlsx-zoom').evaluate((el) => Number(el.style.zoom))
 const boxW = await scrollBox().evaluate((el) => el.clientWidth)
 check('适应宽度 shrinks the 40-column grid to the pane (never past 100%)',

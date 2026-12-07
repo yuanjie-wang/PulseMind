@@ -9,7 +9,7 @@
 
 import { ipcMain, BrowserWindow, powerSaveBlocker, app } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
-import { disposeAsr, getAsrEngineStatus, transcribeSamples } from '../services/asr-recognizer'
+import { disposeAsr, getAsrEngineStatus, transcribeSamples, warmAsr } from '../services/asr-recognizer'
 import { ASR_SERVICE_NAME } from '../services/asr-host'
 import { cleanupTmpInstalls, importModelZip, listInstalledModels, pickInstalledModelDir, readCatalog, removeModel } from '../services/model-manager'
 import { logMain } from '../main-log'
@@ -97,6 +97,17 @@ export function registerAsrHandlers(): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.ASR_GET_STATE, (): AsrStatePayload => buildAsrState())
+
+  // 预热：快捷键按下时与录音并行。只把子进程/模型加载排进后台，invoke 立即
+  // resolve——采集不该被引擎加载拖住。失败只记日志：真正要转写时
+  // transcribeSamples 会再走一遍并给出可读错误（模型刚导入/正在删除的窗口期）。
+  ipcMain.handle(IPC_CHANNELS.ASR_WARMUP, (_event, opts?: { language?: string }): void => {
+    const model = pickInstalledModelDir(ASR_FAMILY)
+    if (!model) return
+    void warmAsr(model.dir, { language: opts?.language }).catch((e) => {
+      logMain('WARN', 'asr', `warmup failed: ${e instanceof Error ? e.message : String(e)}`)
+    })
+  })
 
   ipcMain.handle(
     IPC_CHANNELS.ASR_TRANSCRIBE,

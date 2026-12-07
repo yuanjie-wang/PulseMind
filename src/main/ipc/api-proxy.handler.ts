@@ -5,6 +5,7 @@ import { settingsStore } from '../storage/settings-store'
 import { isPrivateHost } from '../utils/ssrf'
 import { applyLlmRequestHook } from '../llm-hook'
 import { dumpLlmRequest, dumpLlmResponse } from '../llm/request-dump'
+import { createChunkCoalescer } from '../llm/stream-chunk-coalescer'
 import { ensureLaunchHooks } from '../hooks-runner'
 import { resolveEnvVarsInString, findUnresolvedEnvVar } from '../../shared/env'
 import { withProxyDispatcher, ProxyConfigError } from '../utils/proxy'
@@ -543,19 +544,31 @@ export function registerApiProxyHandlers(): void {
       }
     }
     const controller = new AbortController()
-    await performLlmStream(
-      requestId,
-      url,
-      options,
-      {
-        onError: (message) => guard(() => webContents.send(IPC_CHANNELS.API_STREAM_ERROR, { requestId, error: message })),
-        onRetry: (attempt, maxRetries, delay, message) =>
-          guard(() => webContents.send(IPC_CHANNELS.API_STREAM_RETRY, { requestId, attempt, maxRetries, delay, message })),
-        onChunk: (text) => guard(() => webContents.send(IPC_CHANNELS.API_STREAM_CHUNK, { requestId, data: text })),
-        onDone: () => guard(() => webContents.send(IPC_CHANNELS.API_STREAM_DONE, { requestId })),
-      },
-      controller,
-    )
+    // One send per short window instead of one per network read (see the
+    // module header): a token-per-chunk stream used to wake the renderer
+    // thousands of times per answer for updates its render throttle drops.
+    const chunks = createChunkCoalescer((text) => guard(() => webContents.send(IPC_CHANNELS.API_STREAM_CHUNK, { requestId, data: text })))
+    try {
+      await performLlmStream(
+        requestId,
+        url,
+        options,
+        {
+          // Terminal events flush the buffered bytes FIRST — the renderer must
+          // always see chunks-before-terminal, as the uncoalesced bridge did.
+          onError: (message) => { chunks.flush(); guard(() => webContents.send(IPC_CHANNELS.API_STREAM_ERROR, { requestId, error: message })) },
+          onRetry: (attempt, maxRetries, delay, message) => {
+            chunks.flush()
+            guard(() => webContents.send(IPC_CHANNELS.API_STREAM_RETRY, { requestId, attempt, maxRetries, delay, message }))
+          },
+          onChunk: (text) => chunks.push(text),
+          onDone: () => { chunks.flush(); guard(() => webContents.send(IPC_CHANNELS.API_STREAM_DONE, { requestId })) },
+        },
+        controller,
+      )
+    } finally {
+      chunks.dispose()
+    }
   })
 
   // Abort an ongoing streaming request

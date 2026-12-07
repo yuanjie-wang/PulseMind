@@ -149,7 +149,7 @@ function Harness() {
         composerShakeRef={shakeRef}
         onSendBlocked={() => {}}
         hasApiKey
-        approvalMode="outside-ask"
+        approvalMode="always-ask"
         onChangeApprovalMode={() => {}}
         onStopExecution={() => {}}
         onResumeExecution={() => {}}

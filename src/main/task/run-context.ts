@@ -33,8 +33,8 @@ export interface ResolvedRunContext {
 
 /** 授权档白名单门（与 routine.handler 的 APPROVAL_MODES 同语义）。 */
 export function assertApprovalMode(value: unknown): SandboxApprovalMode {
-  if (value !== 'auto' && value !== 'outside-ask' && value !== 'always-ask') {
-    throw new Error(`非法授权档位：${String(value)}（auto / outside-ask / always-ask）`)
+  if (value !== 'auto' && value !== 'always-ask' && value !== 'no-sandbox') {
+    throw new Error(`非法授权档位：${String(value)}（auto / always-ask / no-sandbox）`)
   }
   return value
 }
@@ -44,8 +44,10 @@ export function assertApprovalMode(value: unknown): SandboxApprovalMode {
  *
  * @param explicitWorkspaceDir 调用面显式传入的工作区（启动表单/批量行），
  *   优先于任务配置；两者皆缺时 mint 会话夹具（定时触发的 workflow 实例走这）。
- * @param defaultApproval 任务的缺省授权档（routine='outside-ask'、
- *   workflow='auto'）——写成调用方字面量，不随 UI 默认漂移。
+ * @param defaultApproval 任务的缺省授权档（routine / workflow 都是 'auto'）——
+ *   写成调用方字面量，不随 UI 默认漂移。任务的定义就是无人值守自动执行；
+ *   2026-12-04 起中间档（只拦命令）退役，'always-ask' 无人可批会拒掉全部写入、
+ *   让任务变成只读，所以任务侧缺省是 'auto'，与交互会话的缺省（'always-ask'）分家。
  */
 export async function resolveTaskRunContext(
   convId: string,

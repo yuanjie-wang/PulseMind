@@ -812,6 +812,7 @@ export class AgentSessionManagerImpl {
     // for: for a pinned session those differ, and the caller must not be told
     // its click took when the run kept its own level.
     const entry = this.sessions.get(sessionId)
+    if (entry) this.syncSandboxApprovalMode(sessionId, entry)
     return entry ? this.effectiveApprovalMode(sessionId, entry) : mode
   }
 
@@ -854,6 +855,9 @@ export class AgentSessionManagerImpl {
     entry.pinned.approvalOverride = undefined
     entry.pinned.profileId = undefined
     entry.engine.opts.approvalMode = this.effectiveApprovalMode(sessionId, entry)
+    // The window that was pinned is over — the jail must follow the released
+    // level immediately, not only once the next turn re-reads the column.
+    this.syncSandboxApprovalMode(sessionId, entry)
     // The approval re-resolution is a cheap synchronous column read; the model
     // rides the full refresh (engine opts carry credentials). In the common
     // case the column holds the very profile the pin did — the runner seeds it
@@ -942,7 +946,7 @@ export class AgentSessionManagerImpl {
     }
     // Approval precedence: an explicit per-session override (derived sessions
     // run unattended) > the conversation's own stored choice > the shared
-    // default for a conversation that never chose (按需确认).
+    // default for a conversation that never chose (全部确认).
     const approvalMode = pickApprovalMode(opts.approvalMode, getConversationApprovalMode(sessionId))
 
     // D16: compose the create-time internal pack ONCE. The whitelists go to
@@ -1049,7 +1053,7 @@ export class AgentSessionManagerImpl {
     // adjudicate against the right workspace (PLAN-0.4.0 M3.5). The exec
     // allowlist and background-pid registry are per-session mutable state that
     // dies with this object — a new session never inherits either.
-    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, execAllowlist: new Set(), backgroundPids: new Set() })
+    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, approvalMode, execAllowlist: new Set(), backgroundPids: new Set() })
     try { updateConversationOrigin(sessionId, opts.clientId ?? 'local', opts.tabKey) } catch { /* origin is best-effort */ }
     if (opts.projectId && opts.projectId !== DEFAULT_PROJECT_ID) {
       try { setConversationProject(sessionId, opts.projectId) } catch { /* best-effort */ }
@@ -1079,6 +1083,17 @@ export class AgentSessionManagerImpl {
 
   private sandboxContexts = new Map<string, SessionSandboxContext>()
 
+  /** Mirror the level in force into the live sandbox context. The guard runs
+   *  in the services layer and reads ctx.approvalMode per call, so a 授权
+   *  switch must land here too — engine opts alone would leave the file jail
+   *  at its old setting until the next session creation. Called at creation
+   *  (via the literal above), before every ask, on option refresh, and on the
+   *  two pin transitions (setApprovalMode / releaseRunPins). */
+  private syncSandboxApprovalMode(sessionId: string, entry: SessionEntry): void {
+    const ctx = this.sandboxContexts.get(sessionId)
+    if (ctx) ctx.approvalMode = this.effectiveApprovalMode(sessionId, entry)
+  }
+
   /** Re-read the conversation's approval level so the 授权 button's choice
    *  lands on the next message instead of being frozen at the session's first
    *  turn. A session pinned at creation (derived/unattended) keeps its pin. */
@@ -1086,6 +1101,7 @@ export class AgentSessionManagerImpl {
     if (entry.pinned.approvalOverride === undefined) {
       entry.engine.opts.approvalMode = this.effectiveApprovalMode(sessionId, entry)
     }
+    this.syncSandboxApprovalMode(sessionId, entry)
   }
 
   /** Re-resolve the session's conversation-bound expert config pack (the
@@ -1321,6 +1337,11 @@ export class AgentSessionManagerImpl {
       // mirror from events alone and never snapshots, so a tree mounted after
       // the writes happened (tab switch, window reload) reads the ledger here.
       case 'getFileChanges': return entry.engine.getFileChanges()
+      // The 改动 tree's per-file diff pull (0.5.3 阶段 C 另一半): the ledger's
+      // diff segments live in engine memory only — the `file_changes` event and
+      // the snapshot stay counts-only — so the strip reads one file's session
+      // diff here, on demand.
+      case 'getFileDiff': return entry.engine.getFileDiff(args[0] as string)
       case 'ensureConversationWorkspace': return this.ensureConversationWorkspace(sessionId)
       case 'markExtensionHandoff':
         // PLAN-extension-handoff M3：会话自扩展移交而来，state block 带告知行。
@@ -1448,6 +1469,10 @@ export class AgentSessionManagerImpl {
   async refreshOptions(sessionId: string): Promise<void> {
     const entry = await this.ensureEntry(sessionId).catch(() => null)
     if (!entry) return
+    // The sandbox context is read by the file-ops/terminal services, not by the
+    // engine — every option rebuild is also the moment the jail's view of the
+    // level is re-derived (a no-sandbox switch made elsewhere must land here).
+    this.syncSandboxApprovalMode(sessionId, entry)
     const managers = await this.ensureManagers()
     const settings = await settingsStore.get()
     // The session's OWN model re-resolves here — the create-time pin (a

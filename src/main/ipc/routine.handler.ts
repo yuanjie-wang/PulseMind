@@ -16,7 +16,7 @@ import type { Routine, RoutineParam } from '../../shared/types/routine'
 
 /** The three approval levels a routine may pin (same ladder as the composer's
  *  授权 button); undefined = the unattended default. */
-const APPROVAL_MODES: ReadonlySet<string> = new Set(['auto', 'outside-ask', 'always-ask'])
+const APPROVAL_MODES: ReadonlySet<string> = new Set(['auto', 'always-ask', 'no-sandbox'])
 
 export function registerRoutineHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.ROUTINE_LIST, () => routineStore.list())

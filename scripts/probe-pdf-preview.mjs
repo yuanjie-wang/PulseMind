@@ -293,7 +293,7 @@ check('opened fitted to the widest page (landscape 1400pt → < 100%)', fitNow !
 
 /* ── 3. Page bar: tracks scrolling, jumps by input and by button. ── */
 check('page bar reads 1 / 3', (await pageInput().inputValue()) === '1' && (await page.locator('[data-pdf-pagebar]').textContent()).includes('/ 3'))
-await page.locator('div[title="下一页"]').click()
+await page.locator('[title="下一页"]').click()
 await page.waitForFunction(() => document.querySelector('[data-pdf-page-input]')?.value === '2')
 check('下一页 moved to page 2 and scrolled', await scrollBox().evaluate((el) => el.scrollTop > 0))
 check('page 2 canvas appeared', (await page.locator('[data-pdf-page="2"] canvas').count()) === 1)
@@ -337,20 +337,20 @@ await pageInput().press('Enter')
 await page.waitForFunction(() => document.querySelector('[data-pdf-page-input]')?.value === '150')
 const jumpTop = await scrollBox().evaluate((el) => el.scrollTop)
 check('jumping to 150 landed on the page top', jumpTop > 0 && (await page.locator('[data-pdf-page="150"] canvas').count()) === 1, `scrollTop ${jumpTop}`)
-await page.locator('div[title="上一页"]').click()
+await page.locator('[title="上一页"]').click()
 await page.waitForFunction(() => document.querySelector('[data-pdf-page-input]')?.value === '149')
 check('上一页 stepped back to 149', true)
 
 /* ── 5. Zoom on the 3-page doc: scale moves, backing store follows, fit returns. ── */
 await openFile('/w/三页.pdf')
 await waitCanvas(1)
-await page.locator('div[title="放大"]').click()
+await page.locator('[title="放大"]').click()
 const upLabel = await zoomLabel().textContent()
 check('＋ moved the scale up past the fit', parseFloat(upLabel) > parseFloat(fitNow), `${fitNow} → ${upLabel}`)
 await page.waitForTimeout(350) // the 120ms render debounce + raster time
 const cvUp = await page.locator('[data-pdf-page="1"] canvas').evaluate((el) => el.width)
 check('the canvas re-rendered at the new scale (backing store grew)', cvUp > cv1.w, `${cv1.w} → ${cvUp}`)
-await page.locator('div[title="适应宽度"]').click()
+await page.locator('[title="适应宽度"]').click()
 check('适应宽度 returned to the fitted scale', (await zoomLabel().textContent()) === fitNow)
 
 /* ── 6. The gates: encrypted, corrupt, oversized — and reload idempotence. ── */

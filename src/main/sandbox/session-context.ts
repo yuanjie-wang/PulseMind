@@ -6,10 +6,19 @@
 // jail + cwd confinement against the session's workspace).
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
 
 export interface SessionSandboxContext {
   sessionId: string
   workspaceDir: string
+  /** The session's effective approval level, mirrored from the engine here
+   *  because the guard runs in the services layer (no access to engine opts).
+   *  Only 'no-sandbox' changes a judgment: guardFsTarget lifts the workspace
+   *  write jail for it. Kept in step by session-manager's
+   *  syncSandboxApprovalMode at creation, on every option refresh and on a
+   *  live 授权 switch — a stale value here would either strand the widening or
+   *  apply it after the user narrowed back. Absent = the ordinary jail. */
+  approvalMode?: SandboxApprovalMode
   /** Exec prefixes the user approved with 「本会话总是允许」 (PLAN-coding-contract
    *  #5/#6). Deliberately not in the DB: the exception is a promise about THIS
    *  conversation, and a new session starting clean IS the feature. Keys are
