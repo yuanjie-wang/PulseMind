@@ -24,6 +24,7 @@
     "src/shared/**/*.ts",
     "src/preview-picker/**/*.ts",
     "src/renderer/src/agent/**/*.ts",
+    "src/renderer/src/vite-env.d.ts",
     "src/renderer/src/components/chat/tool-descriptions.ts",
     "src/renderer/src/tools/**/*.ts",
     "src/renderer/src/skills/**/*.ts",

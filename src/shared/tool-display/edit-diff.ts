@@ -77,20 +77,24 @@ export interface EditChangesSummary {
  * badge (ExecutionSegment's activity narrative; user ruling 2026-09-29: the
  * header carries the magnitude, the real diffs stay in the expanded cards —
  * the default-open-card and header-mini-diff alternatives were declined).
- * Same admission rule the narrative counts by: completed only, a rejected
- * call touched nothing. `write` has no old side to diff against, so its
- * magnitude rides the file count only. Returns null when nothing counts —
- * the header stays bare rather than reading +0/−0. The param is structural
- * so the renderer can pass its ToolUseBlock directly.
+ * Same admission rule the narrative counts by: completed AND not an error
+ * result. 'completed' means the call SETTLED, not that it applied anything —
+ * a sandbox-refused or read-before-write-gated edit settles completed with an
+ * error result, and its input diff was never written, so callers must pass the
+ * paired result's `isError` (the pairing rule collectDeliverables lives by).
+ * A rejected call touched nothing either. `write` has no old side to diff
+ * against, so its magnitude rides the file count only. Returns null when
+ * nothing counts — the header stays bare rather than reading +0/−0. The param
+ * is structural so the renderer can pass its ToolUseBlock directly.
  */
 export function summarizeEditChanges(
-  blocks: ReadonlyArray<{ name?: unknown; status?: unknown; input?: unknown }>
+  blocks: ReadonlyArray<{ name?: unknown; status?: unknown; input?: unknown; isError?: unknown }>
 ): EditChangesSummary | null {
   let added = 0
   let removed = 0
   let counted = false
   for (const block of blocks) {
-    if (block?.name !== 'edit' || block.status !== 'completed') continue
+    if (block?.name !== 'edit' || block.status !== 'completed' || block.isError === true) continue
     const model = buildEditDiffModel((block.input ?? {}) as { file_path?: unknown; diff?: unknown; old_str?: unknown; new_str?: unknown })
     if (model.error) continue
     const counts = countChangedLines(model.lines)

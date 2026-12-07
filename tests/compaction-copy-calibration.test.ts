@@ -180,7 +180,7 @@ describe('wire anchor：priceFullCopy 锚定读数', () => {
     expect(comp.priceFullCopy(rebuilt, 999)).toBe(comp.copyTokens(rebuilt, 999))
   })
 
-  it('priceRequest 的增长样本以锚定价记账（wire 刻度）', () => {
+  it('priceRequest 与触发判据共用锚定读数（growth 样本已退役）', () => {
     const { comp, live } = anchorCompactor([
       { id: 'u0', role: 'user', createdAt: AT, contentBlocks: [{ type: 'text', text: '文'.repeat(240) }] },
     ])
@@ -190,8 +190,10 @@ describe('wire anchor：priceFullCopy 锚定读数', () => {
     live.push({ id: 'u1', role: 'user', createdAt: AT, contentBlocks: [{ type: 'text', text: '问'.repeat(40) }] })
     const p3 = comp.priceRequest(comp.assembleCopy(), 0)   // 锚定 = 5000 + 40
     expect(p2).toBe(5000)
-    const samples = (comp as unknown as { growthSamples: number[] }).growthSamples
-    expect(samples).toEqual([p2 - p1, p3 - p2])
+    expect(p3).toBe(5040)
+    expect(p2).toBeGreaterThan(p1)
+    // bands 之后没有增长曲线可记：落点是 y 的闭式函数，请求路径只负责读数。
+    expect((comp as unknown as { growthSamples?: number[] }).growthSamples).toBeUndefined()
   })
 })
 
@@ -199,15 +201,16 @@ describe('wire anchor 接线扫描', () => {
   const compactorSrc = readFileSync('src/renderer/src/agent/engine/context-compactor.ts', 'utf8')
   const engineSrc = readFileSync('src/renderer/src/agent/AgentEngine.ts', 'utf8')
 
-  it('priceCopy（触发判据 + 样本记账）走锚定读数', () => {
-    expect(compactorSrc).toContain('const price = this.priceFullCopy(copy, overhead)')
+  it('priceCopy（触发判据）走锚定读数', () => {
+    expect(compactorSrc).toContain('return this.priceFullCopy(copy, overhead)')
   })
 
-  it('prewarm 门 / compactForTool 预检 / 事件载荷走锚定读数', () => {
-    // 同一形态出现两处：schedulePostTurnCompaction 与 compactForTool 的预检
-    expect(engineSrc.match(/this\.compactor\.priceFullCopy\(this\.compactor\.assembleCopy\(\), this\.compactor\.lastRequestOverhead\)/g)?.length).toBe(2)
-    // 日志行 + 两处 tokensBefore + 两处 tokensAfter
-    expect(engineSrc.match(/priceFullCopy/g)?.length).toBeGreaterThanOrEqual(7)
+  it('prewarm 门 / 事件载荷走锚定读数', () => {
+    // schedulePostTurnCompaction 的 prewarm 门是该形态的唯一调用点（手动压缩
+    // 工具的预检已随工具退役）。
+    expect(engineSrc.match(/this\.compactor\.priceFullCopy\(this\.compactor\.assembleCopy\(\), this\.compactor\.lastRequestOverhead\)/g)?.length).toBe(1)
+    // 日志行 + 两处 tokensBefore + 两处 tokensAfter 等
+    expect(engineSrc.match(/priceFullCopy/g)?.length).toBeGreaterThanOrEqual(6)
   })
 
   it('步进执行器保持启发式 copyTokens——工作列表前缀已被改写，报告会高估推着过切', () => {

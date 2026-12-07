@@ -81,7 +81,11 @@ export function mirroredStatus(snapshot: StatusSnapshot): AgentStatus {
 }
 
 export function isActiveStatus(status: AgentStatus): boolean {
-  return status.status === 'streaming'
+  // `queued` counts as active: main accepted the ask and is holding it for a
+  // global loop slot — the turn WILL run, so a client that treats it as idle
+  // (duplicate send, hydrate, teardown) acts on a session that is about to move.
+  return status.status === 'queued'
+    || status.status === 'streaming'
     || status.status === 'awaiting_approval'
     || status.status === 'awaiting_user_input'
     || status.status === 'executing'

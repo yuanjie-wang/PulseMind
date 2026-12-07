@@ -129,10 +129,11 @@ describe('compaction P0 wiring: engine → protocol → mirror → UI', () => {
     // The compactor owns the two P0 mechanisms themselves.
     expectLines(compactor, /export function collectUserReplays/, 'context-compactor.ts')
     expectLines(compactor, /USER_REPLAY_BUDGET_TOKENS = 10_000/, 'context-compactor.ts')
-    // 2026-11-21 epoch 重写 / 2026-11-28 fit-line 重写：固定比例 0.75 与
-    // `epochLines` 的两条线都退役 —— post-turn prewarm 不再自己算线，而是吃
-    // 引擎给的 `fitLine`（T）并下潜一个 `depthFor(y)`，两档落点由 compactor
-    // 的升格门决定；手动压缩仍是唯一例外（0.60 常量，用户要求「压到位」）。
+    // 2026-11-21 epoch 重写 / 2026-11-28 fit-line 重写 / 2026-12-06 bands：
+    // 固定比例 0.75、`epochLines` 的两条线与 δ/Δ 两档落点全部退役 ——
+    // post-turn prewarm 不再自己算线，而是吃引擎给的 `fitLine`（T，触发）与
+    // `floorLine`（floor，落点）；每个入口（passive / manual / tool）都落在
+    // 同一个 floor。
     expect(compactor).not.toContain('POST_TURN_COMPACT_USED_RATIO')
     // 只说「代码里没有」：注释特意点名退役的机制（告诉后人别长回来），不该被
     // 当成回潮的证据。
@@ -140,12 +141,16 @@ describe('compaction P0 wiring: engine → protocol → mirror → UI', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^[ \t]*\/\/.*$/gm, '')
     expect(compactorCode).not.toContain('epochLines')
-    expectLines(compactor, /const target = line != null\s*\n?\s*\? Math\.max\(0, line - this\.depthFor\(contextLength\)\)/, 'context-compactor.ts')
-    // 数值等价两种写法都收：prettier 会把 `0.60` 归一成 `0.6`，钉死字面量会让
-    // 任何一次格式化把这条用例打红，而意图只是「手动压缩落 60%」。
-    expectLines(compactor, /EPOCH_MANUAL_TARGET_RATIO = 0\.6(?:0)?\b/, 'context-compactor.ts')
-    // prewarm 只在后台，两处纪律：tool 触发是恢复路径不给 hard；一律不记账
-    // （账本是请求路径的，prewarm 不写它 —— 见 compaction-wire-gate 的钉子）。
+    expect(compactorCode).not.toContain('depthFor')
+    expect(compactorCode).not.toContain('SHALLOW_MARGIN')
+    expectLines(compactor, /const target = Math\.min\(floor, line\)/, 'context-compactor.ts')
+    // 缺省落点从 contextLength 现推（引擎永远显式传 floorLine，这条是
+    // 「调用方说不出线」时的兜底——绝不能退化成按 0 切）。
+    expectLines(compactor, /floorLineOf\(contextLength\)/, 'context-compactor.ts')
+    expectLines(engine, /floorLine: floorLineOf\(/, 'AgentEngine.ts', 2)
+    // prewarm 只在后台，一律不记账（账本是请求路径的，prewarm 不写它 ——
+    // 见 compaction-wire-gate 的钉子）。`tool` 触发源保留在 compactor 的
+    // 类型里（历史能力），但手动压缩工具退役后已无生产调用方。
     expectLines(compactor, /allowHard: source !== 'tool'/, 'context-compactor.ts')
     expectLines(compactor, /async prewarm\(options: \{/, 'context-compactor.ts')
     expectLines(summaryAgent, /\[摘要额外要求\]/, 'HistorySummaryAgent.ts')

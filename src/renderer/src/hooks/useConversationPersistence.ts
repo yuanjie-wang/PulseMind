@@ -375,10 +375,15 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
         label: c.title,
         pinned: c.pinned,
         updatedAt: c.updatedAt,
+        // 首次活动（会话建立时间）——悬停面板的一行，口径同消息数：列表快照。
+        createdAt: c.createdAt,
         // Keep the project binding or the welcome page's project cards lose
         // their latest-conversation line on every reload ('default'
         // normalizes to absent per the list type).
         projectId: c.projectId && c.projectId !== 'default' ? c.projectId : undefined,
+        // 消息数（侧栏悬停信息面板）——listConversations 一直在查，只是过去
+        // 没进列表条目。持久化口径，新会话要等下一次列表刷新才有数字。
+        messageCount: c.messageCount,
         // The @-summoned expert binding (drives the input-area chip).
         expertId: c.expertId || undefined,
         // And the conversation's own approval level (composer's 授权 control).
@@ -464,13 +469,19 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
             engine.loadConversation(agentMsgs)
             engine.seedHistorySummary(fullConv.historySummary, fullConv.historySummaryFrontier)
             engine.loadPlan(key)
+            // 压缩事实的冷恢复（2026-12-05）：hydrateConversation 一并带回
+            // 持久化事件（含会话级累计次数/释放量），否则重启后环形浮窗的
+            // 「压缩策略」统计行归零。live 事件优先由 seedLastCompaction 守卫。
+            engine.seedLastCompaction(fullConv.lastCompaction ?? null)
           }
           if (activeEngineIdRef.current === key) {
             setMessages(agentMsgs)
             setAgentStatus({ status: 'idle' })
             setTurnMs(undefined)
             setEpochTarget(undefined)
-            setLastCompaction(null)
+            // 取镜像里的值而不是再读一次 fullConv：hydrate 期间若有 live 压缩
+            // 事件到达，镜像比库新。
+            setLastCompaction(engine ? engine.lastCompaction : (fullConv.lastCompaction ?? null))
             setIsLoadingConversation(false)
           }
           // Seed exactly the normalized hydrated data loaded into the engine,
@@ -590,9 +601,9 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
   const createNewConversation = useCallback(async (projectId?: string) => {
     pendingProjectIdRef.current = projectId ?? null
     // A level held for the conversation being composed does not carry into the
-    // next one: 新会话 defaults to the shared level (按需确认) whatever was picked
+    // next one: 新会话 defaults to the shared level (全部确认) whatever was picked
     // last time, and the composer asks again. Without this, abandoning a new
-    // chat after picking 全部允许 would silently widen the following one.
+    // chat after picking 自主模式 would silently widen the following one.
     usePendingApprovalStore.getState().clearMode()
     // Auto-cleanup evicts beyond MAX_SESSIONS. The eviction must go through the
     // same teardown as an explicit delete: the cached engine left in enginesRef
@@ -756,7 +767,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // block as addConversation — the stale map found nothing AND wrote the
     // pre-add list back over the item it was meant to update. The conversation
     // lost its approvalMode (and projectId), and the composer fell back to
-    // 按需确认 the moment the message was sent ("选了全部允许，发送后变成按需确认").
+    // 全部确认 the moment the message was sent ("选了自主模式，发送后变成全部确认").
     setConversation(id, partialOf(id, { approvalMode: mode }))
     // Refresh after the write lands: the session manager re-reads the column on
     // its own at the next ask, but this also applies a mid-loop change now.

@@ -11,7 +11,25 @@
 // and pushes the width to the main-process dock while the browser tab is
 // frontmost — that IPC contract stays where it is.
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+
+// 拖拽中的全局皮肤（手感批次 E，2026-12-05）：body 挂 pm-col-dragging 期间，
+// 光标锁列调整形、文本选区禁用——拖分隔条扫过正文时不再拖出一片蓝色选区。
+// 一处注入，五个消费方（sidebar / tree / wizard assist / run panel / popout
+// explorer）共享。注入一次（press.ts 同模式：typeof document guard，vitest
+// node 环境与逻辑级 import 都是 no-op）。
+const DRAG_FEEDBACK_CSS = `
+body.pm-col-dragging { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+body.pm-col-dragging * { cursor: col-resize !important; }
+`
+
+let dragCssInjected = false
+if (typeof document !== 'undefined' && !dragCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = DRAG_FEEDBACK_CSS
+  document.head.appendChild(el)
+  dragCssInjected = true
+}
 
 interface Options {
   /** Width at pointerdown, read live (getState) so a stale closure never seeds the drag. */
@@ -32,6 +50,14 @@ export function useColumnDrag({ getStartWidth, direction, clamp, apply }: Option
 } {
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
   const [dragging, setDragging] = useState(false)
+
+  // body 类随 dragging 同步（unmount 一并清掉）：五个消费方的 handle 结构
+  // 各异，全局类是它们共享的强调通道——handle 各自的高亮留待有共同类名再做。
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    document.body.classList.toggle('pm-col-dragging', dragging)
+    return () => { document.body.classList.remove('pm-col-dragging') }
+  }, [dragging])
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return

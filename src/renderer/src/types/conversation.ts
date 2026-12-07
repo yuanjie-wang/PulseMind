@@ -17,11 +17,17 @@ export type ConversationListItem = {
   label: string
   pinned?: boolean
   updatedAt?: string
+  /** 会话建立时间（首次活动），悬停面板的「首次活动」行读它。 */
+  createdAt?: string
   /** Owning project (welcome page picker); absent = default project. */
   projectId?: string
+  /** Persisted message count as of the last list load (`ConversationIndexEntry`
+   *  already carries it; the sidebar used to drop it). The hover info panel's
+   *  「消息 N 条」 reads this. */
+  messageCount?: number
   /** Summoned expert bound via @-mention; absent = unbound. */
   expertId?: string
   /** Tool-approval level for this conversation; absent = never chosen, i.e. the
-   *  shared DEFAULT_APPROVAL_MODE (按需确认). */
+   *  shared DEFAULT_APPROVAL_MODE (全部确认). */
   approvalMode?: SandboxApprovalMode
 }

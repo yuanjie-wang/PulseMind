@@ -1,24 +1,28 @@
 // 上下文压缩管线压力测试（2026-09-29 形状回放；2026-11-21 随 epoch 重写；
-// 2026-11-28 随 fit line 重写）。驱动真实 ContextCompactor 按 prepareLoopRequest
-// 现在的三步（assembleCopy → priceRequest → 越线才 directCut）连跑 60 轮请求，
-// 转写每轮增长两个工具循环（3-19K 中文工具结果 + 3K 思考 + 一段助手叙述）。
-// 旧形状的 applyPersistedDrops → nano → light → hard → injectHistorySummary
-// 五段式随账本/四门一起退役；2026-11-28 起触发线是 `fitLineOf(y, maxTokens)`
-// （y − ask − 5K），落点两档（占位族落 T，靠升级门再下潜 T − Δ）。钉住四个性质：
+// 2026-11-28 随 fit line 重写；2026-12-06 随 bands floor 落地重写）。驱动真实
+// ContextCompactor 按 prepareLoopRequest 现在的三步（assembleCopy → priceRequest
+// → 越线才 directCut）连跑 60 轮请求，转写每轮增长两个工具循环（3-19K 中文
+// 工具结果 + 3K 思考 + 一段助手叙述）。旧形状的 applyPersistedDrops → nano →
+// light → hard → injectHistorySummary 五段式随账本/四门一起退役；2026-12-06 起
+// 触发线是 `fitLineOf(y, maxTokens)`（y − ask − 5K），落点是 `floorLineOf(y)`
+// （20K + 0.40×(y−20K)），阶梯 thinking → nano → images → light → hard。钉住
+// 四个性质：
 //   1. 放行前拟合：每一轮发货副本（含摘要/重放/固定开销）≤ 窗口；
 //   2. 窗口利用率：转写越过窗口后副本 ≥ 40% 窗口——清仓时代是 11-18%；
-//   3. 摘要一次切割至多一次（epoch 契约），且丢弃区的覆盖跟随前沿推进；
+//   3. 摘要一次切割至多一次（epoch 契约 + 批量门），且丢弃区的覆盖跟随前沿推进；
 //   4. 冻结性：切割刚落盘的副本就是下一次组装的那份（同一数组对象），未切轮
 //      的基段逐条复用基对象；无增长时谓词不再开门、摘要零新增调用。
 import { describe, expect, it, vi } from 'vitest'
 import { ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
 import { estimateMessagesTokens, copyTokensOf } from '../src/renderer/src/agent/engine/context-estimate'
-import { fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
+import { fitLineOf, floorLineOf } from '../src/renderer/src/agent/engine/window-budget'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 const WINDOW = 200_000
 const MAX_TOKENS = 16_384
 const OVERHEAD = 15_000 // system prompt + tool schemas + state block（实测 ≈15K）
+const LINE = fitLineOf(WINDOW, MAX_TOKENS)
+const FLOOR = floorLineOf(WINDOW)
 const PASSES = 60
 // DeepSeek 实测密度（回归斜率 0.972，conv_20260927170026 的 39 个请求样本）。
 // 它模拟 provider 的 usage 报告（raw 启发式 × 密度落回 assistant 行）——M1 起
@@ -63,7 +67,7 @@ describe('compaction epoch stress: a marathon-shaped session stays fitted, utili
     const compactor = new ContextCompactor({ runHistorySummary, getMessages: () => messages })
 
     let cuts = 0
-    let rides = 0
+    let noops = 0
     let frozenPasses = 0
     let lastShipped: AgentMessage[] = []
     // 当前 epoch 的基（切割落盘的副本）与它的长度：未切轮要证明基段没被重建。
@@ -80,12 +84,8 @@ describe('compaction epoch stress: a marathon-shaped session stays fitted, utili
       messages.push(...makeRound(pass * 2))
       messages.push(...makeRound(pass * 2 + 1))
 
-      // prepareLoopRequest 的三步：组副本 → 定价（每个请求都记账，曲线是 Δ 的
-      // 依据）→ 越线才切。触发线与渲染端环刻度同源（fitLineOf），落点是两档：
-      // shallowTokens = T 让占位族先落 T，overshoot 超过 EPOCH_DEEP_BAR 才下潜
-      // 到 T − Δ（D2）。
-      const line = fitLineOf(WINDOW, MAX_TOKENS)
-      const depth = compactor.depthFor(WINDOW)
+      // prepareLoopRequest 的三步：组副本 → 定价 → 越线才切。触发线与渲染端
+      // 环刻度同源（fitLineOf），落点是 floor（bands D1/D3）。
       const copy = compactor.assembleCopy()
       const price = compactor.priceRequest(copy, OVERHEAD)
 
@@ -98,26 +98,25 @@ describe('compaction epoch stress: a marathon-shaped session stays fitted, utili
           }
         }
       }
-      if (price > line) {
-        const target = line - depth
-        const cut = await compactor.directCut(target, {
-          overhead: OVERHEAD, copy, shallowTokens: line, source: 'passive',
+      if (price > LINE) {
+        const cut = await compactor.directCut(FLOOR, {
+          overhead: OVERHEAD, copy, triggerTokens: LINE, source: 'passive',
         })
         if (cut.cut) {
           // 落点承诺：摘要/提醒块骑在承诺线之上，但不得回头越过触发线。
-          expect(cut.priceAfter, `pass ${pass}: landed at ${cut.priceAfter}, target ${target}`)
-            .toBeLessThanOrEqual(target + 5_000)
+          expect(cut.priceAfter, `pass ${pass}: landed at ${cut.priceAfter}, floor ${FLOOR}`)
+            .toBeLessThanOrEqual(FLOOR + 5_000)
           shipped = cut.messages
           cuts++
           // 冻结：切割刚落盘，下一次组装必须逐字节就是这份（同一数组对象）。
           expect(compactor.assembleCopy()).toBe(shipped)
           epochBase = shipped
         } else {
-          // D3 ride 区间 [T, T + bar]：占位族改写已经把它压回 bar 以内 ⇒ 请求
-          // 照发、头不动、字节不变（这里必须仍是 walk 出来的同一副本）。
+          // 一刀也动不了（理论上不该出现：这条形状总有 thinking 可剥）——
+          // 真出现时断言字节未动，避免把「重建副本」当成 ride 放行。
           expect(cut.messages, `pass ${pass}: a no-op cut returned a rebuilt copy`).toBe(copy)
           expect(cut.priceAfter).toBe(cut.priceBefore)
-          rides++
+          noops++
           frozenPasses++
           frozen()
         }
@@ -148,31 +147,32 @@ describe('compaction epoch stress: a marathon-shaped session stays fitted, utili
     expect(keptH, `kept copy collapsed to ${keptH} (the old wipe lands ~30-50K)`).toBeGreaterThanOrEqual(WINDOW * 0.4)
     // epoch 真的摊薄了头移动：大多数请求原样发货，且确实切过。
     expect(cuts).toBeGreaterThanOrEqual(2)
-    // D3：占位族把轻微超线整个吞掉的请求真的出现过（ride 区间不是纸面条款）。
-    expect(rides, 'no request ever rode inside [T, T + bar] — the shallow tier absorbed nothing').toBeGreaterThanOrEqual(1)
+    // 这条形状每一刀都有东西可拿（thinking/工具周期），no-op 不该出现；
+    // 真出现就是阶梯空转，先在这里看见。
+    expect(noops, 'a cut found nothing to take on a tool+thinking transcript').toBe(0)
     expect(frozenPasses, 'every request cut its head — the epoch amortization is gone').toBeGreaterThan(5)
 
-    // 3. 摘要一次切割至多一次，且覆盖跟随前沿推进
+    // 3. 摘要一次切割至多一次，且覆盖跟随前沿推进。下界不是 2：骨架带
+    //    （M3）保留全部 assistant 散文，丢掉的多是工具半边，叙事门槛因此
+    //    能开的窗口更少——「至少发生过一次」才是这条回归的承重断言
+    //    （旧代码是 0：light 丢掉的区域从不进摘要）。
     const calls = runHistorySummary.mock.calls.map((c) => c[0] as string)
-    expect(calls.length, 'summary LLM calls must happen (old code: 0 — the light-dropped region was never summarized)').toBeGreaterThanOrEqual(2)
+    expect(calls.length, 'summary LLM calls must happen (old code: 0 — the light-dropped region was never summarized)').toBeGreaterThanOrEqual(1)
     expect(calls.length, `summary calls (${calls.length}) must not exceed the ${cuts} cuts — one per epoch`).toBeLessThanOrEqual(cuts)
     const allInput = calls.join('\n')
     expect(allInput).toContain('result-0-') // 最早丢弃区被覆盖
     expect(allInput).toMatch(/result-[3-9]\d-/) // 覆盖跟随前沿推进到后期丢弃区
 
-    // 4. 无增长轮次：头不再移动。末轮可能落在 ride 区间或线内（副本还带着活尾，
-    // 组装会重铸边界），所以先喂到线上、再补一刀**单档**深切把活尾吃进基里——
-    // 双档的浅档可能又把超线部分整个吞掉（D3 ride ⇒ cut:false），单档从小
-    // 于触发线的目标起步必然要真的丢东西。
-    const line = fitLineOf(WINDOW, MAX_TOKENS)
+    // 4. 无增长轮次：头不再移动。末轮可能落在线内（副本还带着活尾，组装会重铸
+    // 边界），所以先喂到线上、再补一刀 floor 落点把活尾吃进基里。
     let guard = 0
-    while (compactor.copyTokens(compactor.assembleCopy(), OVERHEAD) <= line && guard < 8) {
+    while (compactor.copyTokens(compactor.assembleCopy(), OVERHEAD) <= LINE && guard < 8) {
       messages.push(...makeRound(PASSES * 2 + guard++))
     }
-    const forced = await compactor.directCut(line - compactor.depthFor(WINDOW), {
-      overhead: OVERHEAD, source: 'passive',
+    const forced = await compactor.directCut(FLOOR, {
+      overhead: OVERHEAD, source: 'passive', triggerTokens: LINE,
     })
-    expect(forced.cut, 'a single-tier cut below the line must land').toBe(true)
+    expect(forced.cut, 'a cut above the trigger must land at the floor').toBe(true)
     const frozen = compactor.assembleCopy()
     expect(compactor.assembleCopy()).toBe(frozen) // 两次组装是同一数组
     const frozenPrice = compactor.copyTokens(frozen, OVERHEAD)

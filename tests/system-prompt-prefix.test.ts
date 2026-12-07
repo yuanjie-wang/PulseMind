@@ -53,7 +53,7 @@ afterEach(() => vi.useRealTimers())
 // ── The invariant core ────────────────────────────────────────────────
 
 describe('invariant core', () => {
-  it('is byte-identical when the clock, plan, page and workspace all move (one shared memory snapshot)', async () => {
+  it('is byte-identical when the clock, plan and page all move (one shared memory snapshot)', async () => {
     // The memory context now rides the core — byte-stable via the manager's
     // double 3h TTL — so the invariance claim is: one SHARED snapshot does not
     // move when per-turn / per-conversation state does.
@@ -69,7 +69,7 @@ describe('invariant core', () => {
     vi.setSystemTime(new Date('2026-09-15T09:31:00.000Z'))
     const second = await buildSystemPrompt({
       opts: opts({
-        workspaceDir: '/tmp/ws-b',
+        workspaceDir: '/tmp/ws-a',
         memoryManager: sharedMemory,
         pageContext: { url: 'https://example.test/a', title: 'Example' },
       }),
@@ -82,7 +82,7 @@ describe('invariant core', () => {
     expect(second.systemPrompt).toBe(first.systemPrompt)
   })
 
-  it('carries no clock and no workspace; the memory context rides the snapshot', async () => {
+  it('carries no clock; standing context (workspace) stays byte-stable across turns', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-15T06:00:00.000Z'))
     const { systemPrompt } = await buildSystemPrompt({
@@ -92,26 +92,38 @@ describe('invariant core', () => {
     })
 
     expect(systemPrompt).not.toMatch(/\d{4}-\d{2}-\d{2}/) // no date anywhere
-    expect(systemPrompt).not.toContain('/tmp/ws-a')
+    // 2026-12-06: the workspace rides the CACHED prefix with the standing block.
+    // It used to ride the per-turn tail, whose bytes are re-billed every request
+    // (the next turn replaces that position) — measured 44% of all missed tokens.
+    expect(systemPrompt).toContain('/tmp/ws-a')
     // 2026-09-26 contract flip: the memory context IS in the core now (3h
     // snapshot) — this assertion pins the new shape against a silent revert.
     expect(systemPrompt).toContain('SECRET_FACT')
   })
 
-  it('stays identical across conversations that differ only in per-conversation state', async () => {
-    // Different projects/dirs must share one warm prefix — this is what makes
-    // the cache reusable across conversations and restarts.
+  it('stays identical across conversations in the same workspace; another workspace moves the prefix by design', async () => {
+    // Same workspace → one warm prefix across conversations. A DIFFERENT
+    // workspace can no longer share it: its standing block (workspace path,
+    // project instructions) is part of the prefix now. That is the deliberate
+    // 2026-12-06 trade — the per-conversation tail cost every request, the
+    // cross-workspace share almost never pays (histories diverge immediately).
     const a = await buildSystemPrompt({
       opts: opts({ workspaceDir: '/Users/x/project-one' }),
       messages: [userMsg('do A')],
       plan: null,
     })
-    const b = await buildSystemPrompt({
-      opts: opts({ workspaceDir: '/Users/x/project-two' }),
+    const same = await buildSystemPrompt({
+      opts: opts({ workspaceDir: '/Users/x/project-one' }),
       messages: [userMsg('do B')],
+      plan: plan('auto', true),
+    })
+    const other = await buildSystemPrompt({
+      opts: opts({ workspaceDir: '/Users/x/project-two' }),
+      messages: [userMsg('do C')],
       plan: null,
     })
-    expect(b.systemPrompt).toBe(a.systemPrompt)
+    expect(same.systemPrompt).toBe(a.systemPrompt)
+    expect(other.systemPrompt).not.toBe(a.systemPrompt)
   })
 
   it('keeps the tool-call contract and explains where session state lives', () => {
@@ -142,10 +154,11 @@ describe('session state block', () => {
 
     expect(stateBlock).toBeTruthy()
     expect(stateBlock).toContain('<session-state>')
-    // Memory left the block for the frozen core (2026-09-26) — the volatile
-    // tail carries only the genuinely per-turn / per-conversation values.
+    // Memory left the block for the frozen core (2026-09-26); the workspace and
+    // the standing project block followed it (2026-12-06). The volatile tail
+    // carries only genuinely per-turn values.
     expect(stateBlock).not.toContain('SECRET_FACT')
-    expect(stateBlock).toContain('/tmp/ws-a')
+    expect(stateBlock).not.toContain('/tmp/ws-a')
     expect(stateBlock).toContain('https://example.test/a')
     expect(stateBlock).toContain('Objective: "ship the cache work"')
     expect(stateBlock).toContain('2026-09-15')
@@ -168,10 +181,12 @@ describe('session state block', () => {
     const block = stateBlock as string
     const clockAt = block.indexOf('## Current Date')
     expect(clockAt).toBeGreaterThan(-1)
-    for (const section of ['## Workspace', '## Current Plan', '## Current Page', 'https://example.test/a']) {
+    for (const section of ['## Current Plan', '## Current Page', 'https://example.test/a']) {
       expect(block.indexOf(section)).toBeGreaterThan(-1)
       expect(block.indexOf(section)).toBeLessThan(clockAt)
     }
+    // The workspace is standing context now — it must NOT re-bill in the tail.
+    expect(block).not.toContain('## Workspace')
     // Nothing but the closing tag may follow the clock.
     expect(block.slice(clockAt)).toMatch(/^## Current Date[\s\S]*<\/session-state>$/)
   })

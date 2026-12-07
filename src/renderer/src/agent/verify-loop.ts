@@ -6,7 +6,7 @@
  *
  *  1. Verify-command detection — manifests at the workspace root name the
  *     commands the project ALREADY defines for building/testing/linting. The
- *     state block renders them as a `## Verify` line and the soft gate cites
+ *     system prompt renders them as a `## Verify` line and the soft gate cites
  *     them, so the model never has to invent one (ENGINEERING_WORKFLOW #2's
  *     「never invent one」 made concrete). Detection probes at most five small
  *     manifest files and is TTL-cached per workspace: buildStateBlock runs on

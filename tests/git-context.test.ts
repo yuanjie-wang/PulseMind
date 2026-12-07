@@ -1,7 +1,12 @@
-import { describe, expect, it, afterEach } from 'vitest'
+import { describe, expect, it, afterEach, vi } from 'vitest'
 import { setHost } from '../src/renderer/src/agent/host'
 import type { PulseHost } from '../src/renderer/src/agent/host/types'
-import { buildSystemPrompt } from '../src/renderer/src/agent/system-prompt-builder'
+import {
+  buildSystemPrompt,
+  GIT_CONTEXT_CACHE_TTL_MS,
+  resetGitContextCache,
+  resetProjectInstructionsRootCache,
+} from '../src/renderer/src/agent/system-prompt-builder'
 import type { GitStatusInfo } from '../src/shared/types/git'
 
 // ── Why this suite exists ──────────────────────────────────────────────────
@@ -55,7 +60,42 @@ function installHost(result: GitResult | (() => never), settings: unknown = { gi
 const prompt = (workspaceDir: string = WS) =>
   buildSystemPrompt({ opts: { workspaceDir } as never, messages: [], plan: null })
 
-afterEach(() => setHost(null as unknown as PulseHost))
+afterEach(() => {
+  setHost(null as unknown as PulseHost)
+  // The module-level caches are host/workspace keyed with wall-clock TTLs; a
+  // fixture leaking into the next test would silently turn "must probe" cases
+  // green. Reset both families here, not per test.
+  resetGitContextCache()
+  resetProjectInstructionsRootCache()
+  vi.restoreAllMocks()
+})
+
+/** Same host shape as installHost, plus read counters so the per-iteration
+ *  caches can be pinned by CALL COUNT (the whole point of the change). */
+function installCountingHost(result: GitResult, settings: unknown = { git: { contextInjection: true } }) {
+  const calls: Array<{ action: string; cwd: string }> = []
+  const counts = { settingsReads: 0, fileReads: 0, stats: 0 }
+  const files = new Map<string, string>()
+  setHost({
+    getSettings: async () => {
+      counts.settingsReads++
+      return settings
+    },
+    gitInvoke: async (action: { action: string; cwd: string }) => {
+      calls.push(action)
+      return result
+    },
+    readFile: async (path: string) => {
+      counts.fileReads++
+      return files.get(path) ?? ''
+    },
+    getFileStat: async () => {
+      counts.stats++
+      return null
+    },
+  } as unknown as PulseHost)
+  return { calls, counts, files }
+}
 
 describe('buildGitContext — one git call per loop iteration, not two', () => {
   it('issues exactly ONE gitInvoke, and it is the status call', async () => {
@@ -137,5 +177,93 @@ describe('buildGitContext — one git call per loop iteration, not two', () => {
     })
     expect(result.stateBlock).toBeNull()
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('per-iteration caches — the state block rebuilds every loop iteration', () => {
+  it('a second build inside the git TTL window spawns no second git call', async () => {
+    const calls = installHost({ ok: true, data: REPO })
+    const first = await prompt()
+    const again = await prompt()
+    // One spawn for two iterations instead of two: this is the per-iteration
+    // win. If it fires, the section cache stopped engaging.
+    expect(calls).toHaveLength(1)
+    expect(again.stateBlock).toBe(first.stateBlock)
+    expect(again.stateBlock).toContain('--- Git Context ---')
+  })
+
+  it('past the TTL boundary the status call is re-probed', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const calls = installHost({ ok: true, data: REPO })
+    await prompt()
+    now.mockReturnValue(1_000_000 + GIT_CONTEXT_CACHE_TTL_MS - 1)
+    await prompt()
+    expect(calls).toHaveLength(1) // still inside the window
+    now.mockReturnValue(1_000_000 + GIT_CONTEXT_CACHE_TTL_MS)
+    await prompt()
+    expect(calls).toHaveLength(2) // expired at exactly the boundary
+  })
+
+  it('a non-repo result is cached as null too — no second spawn for an empty section', async () => {
+    const calls = installHost({ ok: true, data: { ...REPO, isRepo: false, branch: null } })
+    const first = await prompt()
+    const again = await prompt()
+    expect(calls).toHaveLength(1)
+    expect(first.stateBlock).not.toContain('--- Git Context ---')
+    expect(again.stateBlock).not.toContain('--- Git Context ---')
+  })
+
+  it('a swapped host never gets the previous host\'s cached repo state', async () => {
+    installHost({ ok: true, data: REPO })
+    await prompt()
+    const calls = installHost({ ok: true, data: { ...REPO, branch: 'dev' } })
+    const { stateBlock } = await prompt()
+    expect(calls).toHaveLength(1)
+    expect(stateBlock).toContain('(branch: dev)')
+  })
+
+  it('both state-block flags share ONE settings snapshot per window', async () => {
+    const { counts } = installCountingHost(
+      { ok: true, data: REPO },
+      { git: { contextInjection: true }, commands: { projectInjection: true } },
+    )
+    await prompt()
+    // git + commands used to be two independent getSettings round-trips.
+    expect(counts.settingsReads).toBe(1)
+    await prompt()
+    expect(counts.settingsReads).toBe(1) // second iteration rides the snapshot
+  })
+
+  it('the settings snapshot expires on its own TTL', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(5_000_000)
+    const { counts } = installCountingHost({ ok: true, data: REPO })
+    await prompt()
+    expect(counts.settingsReads).toBe(1)
+    await prompt()
+    expect(counts.settingsReads).toBe(1)
+    now.mockReturnValue(5_000_000 + 2_000)
+    await prompt()
+    expect(counts.settingsReads).toBe(2) // one read refills both consumers
+  })
+
+  it('a second build re-reads no instruction file while the section cache is warm', async () => {
+    const { counts, files } = installCountingHost({ ok: true, data: REPO })
+    files.set(`${WS}/.pulsemind/AGENTS.md`, 'PROJECT RULE: keep tests honest')
+    const first = await prompt()
+    expect(first.systemPrompt).toContain('PROJECT RULE: keep tests honest')
+    const readsAfterFirst = counts.fileReads
+    const again = await prompt()
+    expect(again.systemPrompt).toContain('PROJECT RULE: keep tests honest')
+    expect(counts.fileReads).toBe(readsAfterFirst) // zero disk reads on iteration 2
+  })
+
+  it('resetting the caches forces the next build to read disk again', async () => {
+    const { counts, files } = installCountingHost({ ok: true, data: REPO })
+    files.set(`${WS}/.pulsemind/AGENTS.md`, 'RULE A')
+    await prompt()
+    const readsAfterFirst = counts.fileReads
+    resetProjectInstructionsRootCache()
+    await prompt()
+    expect(counts.fileReads).toBeGreaterThan(readsAfterFirst)
   })
 })

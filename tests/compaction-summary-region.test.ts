@@ -28,10 +28,10 @@ const text = (t: string): ContentBlock => ({ type: 'text', text: t })
  *  用 tier-2 的 read（nano 每 20 个才压一档）：马拉松里 light 之所以是主力
  *  丢弃层，靠的正是 tier-2 工具 + 思考块只增不减，nano 压不完。
  *  `proseChars > 0` 时挂一段 assistant 散文——D12 叙事门槛只认它。 */
-function cycle(i: number, resultChars: number, proseChars = 0): AgentMessage[] {
+function cycle(i: number, resultChars: number, proseChars = 0, thinkingChars = 3_000): AgentMessage[] {
   const blocks: ContentBlock[] = []
   if (proseChars > 0) blocks.push(text(`第${i}轮小结：` + '述'.repeat(proseChars)))
-  blocks.push({ type: 'thinking', thinking: `第${i}轮推理。`.padEnd(3000, '思') })
+  blocks.push({ type: 'thinking', thinking: `第${i}轮推理。`.padEnd(thinkingChars, '思') })
   blocks.push({ type: 'tool_use', id: `tu${i}`, name: 'read', input: { file_path: `f-${i}.txt` } })
   return [
     {
@@ -68,28 +68,41 @@ function makeCycles(n: number, resultChars: number, proseEvery = 10, proseChars 
 // ── A：light-only 丢弃必须有摘要 + 用户重放 ───────────────────────────
 
 describe('injectHistorySummaryInto: the dropped region spans light AND hard', () => {
-  it('summarizes the light-dropped cycles when hard dropped nothing (the marathon shape)', async () => {
+  it('summarizes the region light skeletonized AND hard truncated (the marathon shape)', async () => {
     const msgs = makeCycles(80, 5000) // 400K tokens vs a 200K window
     const { compactor, runHistorySummary } = makeCompactor(msgs)
 
     const nano = compactor.nanoCompact(msgs)
     const light = compactor.lightCompact(nano, 200_000, 0)
-    const truncated = compactor.hardTruncate(light, 200_000, 0)
-    expect(nano.length - light.length).toBeGreaterThan(0) // light is the dropper
-    expect(light.length - truncated.length).toBe(0) // hard dropped NOTHING
+    // Skeleton light preserves every assistant prose paragraph (text-only
+    // shells), so the narrative loss — and therefore the summary material —
+    // comes from hard's prefix truncation. Force it with a lower target.
+    const truncated = compactor.hardTruncate(light, 150_000, 0)
+    expect(nano.length - light.length).toBeGreaterThan(0) // light dropped tool halves
+    expect(light.length - truncated.length).toBeGreaterThan(0) // hard dropped the old prose shells
 
     const final = await compactor.injectHistorySummary(msgs, truncated)
 
     expect(runHistorySummary).toHaveBeenCalledTimes(1)
-    // The summarizer saw the region's REAL tool results — the oldest, a middle
-    // light-dropped cycle — not just hard's (empty) share.
+    // The summarizer saw the region's REAL tool results — the oldest cycles and
+    // a middle light-dropped cycle — not just hard's (empty) share. The middle
+    // marker is derived from the ACTUAL dropped prefix (nano's retention table
+    // decides how many cycles light has to drop, so a hard-coded cycle number
+    // would pin yesterday's archive economics).
     const region = runHistorySummary.mock.calls[0][0] as string
-    expect(region).toContain('result-0-')
-    expect(region).toContain('result-45-')
+    const keptIds = new Set(truncated.map((m) => m.id))
+    const droppedMarkers = msgs
+      .filter((m) => !keptIds.has(m.id))
+      .flatMap((m) => m.contentBlocks)
+      .filter((b): b is ContentBlock & { type: 'tool_result'; content: string } => b.type === 'tool_result')
+      .map((b) => b.content.match(/^result-\d+-/)?.[0])
+      .filter((m): m is string => !!m)
+    expect(droppedMarkers.length).toBeGreaterThan(2)
+    expect(region).toContain(droppedMarkers[0])
+    expect(region).toContain(droppedMarkers[Math.floor(droppedMarkers.length / 2)])
     expect(region).not.toContain('result-79-') // the kept tail is not "dropped"
     // Frontier = the newest DROPPED message (hole-shape key), never the kept
     // tail's start — that pinning is what froze the old cache.
-    const keptIds = new Set(truncated.map((m) => m.id))
     const frontier = msgs.filter((m) => !keptIds.has(m.id)).at(-1)!.id
     expect(compactor.getHistorySummary()?.firstKeptId).toBe(frontier)
     expect(frontier).not.toBe(truncated[0].id)
@@ -187,45 +200,49 @@ describe('lightCompact: a step that lands just under the named target', () => {
   })
 
   it('lands even a tiny cut — no floor, no revert, no ledger', () => {
-    // 形态：一个 ~3K token 的微小工具循环 + 141K 的纯文本巨块（文本消息不是
-    // 任何 (tool_use, tool_result) 循环的一半，永远不会成为候选）——walk 把
-    // 唯一的候选丢完就停，回收 ~3K 也照落（旧形态的 0.02 地板会整体回退）。
+    // 形态：两个 20K token 的工具循环 + 141K 的纯文本巨块。热区（target 140K
+    // → 32K）保护最新那个循环，最老的成为唯一候选——walk 把它丢完就停，
+    // 即使远未达到 target 也照落（旧形态的 0.02 地板会整体回退）。文本消息
+    // 不是任何 (tool_use, tool_result) 循环的一半，永远不会成为候选。
     const giant = (chars: number) => '巨'.repeat(chars)
     const msgs: AgentMessage[] = [
-      ...cycle(0, 50),
+      ...cycle(0, 20_000),
       { id: 'g-u1', role: 'user', createdAt: AT, contentBlocks: [text(giant(70_000))] },
       { id: 'g-a1', role: 'assistant', createdAt: AT, contentBlocks: [text(giant(70_000))] },
       { id: 'g-u2', role: 'user', createdAt: AT, contentBlocks: [text(giant(1_000))] },
+      ...cycle(1, 20_000),
     ]
-    // 前置自证：目标确实够不到（可丢区只有那一个循环）。
+    // 前置自证：目标确实够不到（可丢区只有最老的那个循环，热区保护最新）。
     expect(estimateMessagesTokens(msgs)).toBeGreaterThan(140_000)
-    expect(estimateMessagesTokens(msgs.slice(0, 2))).toBeLessThan(5_000)
 
     const { compactor } = makeCompactor(msgs)
     const compacted = compactor.lightCompact(msgs, 140_000, 0)
     expect(compacted).not.toBe(msgs)
-    expect(compacted.length).toBe(msgs.length - 2) // 唯一候选循环被丢
-    expect(compacted.some((m) => m.contentBlocks.some((b) => b.type === 'tool_result'))).toBe(false)
+    expect(compacted.length).toBe(msgs.length - 2) // 最老循环的两条消息被丢
+    // 巨块文本（非工具文本）原样保留，最新循环被热区保护。
+    expect(compacted.filter((m) => m.contentBlocks.some((b) => b.type === 'text' && b.text.length >= 70_000))).toHaveLength(2)
+    expect(compacted.some((m) => m.contentBlocks.some((b) => b.type === 'tool_result' && b.content.includes('result-1-')))).toBe(true)
   })
 })
 
 // ── C：prewarm 在 light-only 丢弃时也要预热摘要 ──────────────────────
 
-describe('prewarm: light-only drops seed the summary too', () => {
-  it('returns an event (and seeds the cache) when light dropped and hard hit its MIN_KEEP floor', async () => {
-    // 8 cycles × 25K = 200K transcript; light drops 3 cycles (kept 10 messages
-    // = MIN_KEEP) and forced hardTruncate can drop nothing further.
-    // 每轮 1.5K 散文：被丢的 4 个 assistant 轮 = 6K 散文，过 D12 的 4K 门槛
-    // （实测这是「light-only + summary 落地」的最小可证形态）。
+describe('prewarm: a skeleton-only cut keeps the narrative in place', () => {
+  it('returns an event, but buys no summary when every prose paragraph survives', async () => {
+    // 8 cycles × (25K 结果 + 10K thinking + 1.5K 散文) ≈ 292K transcript.
+    // nano 只能归档结果（target 92K → hot 25.8K 保 1 条、read 的 16K cap 一条
+    // 都保不住）；加 post-nano 占位符不计热区后，light 能丢掉 6 个循环的工具
+    // 半边。但骨架带保留全部 assistant 散文 —— 叙事一条没丢，D12 + 批量门
+    // 因此不买 LLM 调用（工具动作由指针/回放兜底，4.7）。
     const msgs: AgentMessage[] = []
-    for (let i = 0; i < 8; i++) msgs.push(...cycle(i, 25_000, 1_500))
+    for (let i = 0; i < 8; i++) msgs.push(...cycle(i, 25_000, 1_500, 10_000))
     const { compactor, runHistorySummary } = makeCompactor(msgs)
 
     const event = await compactor.prewarm({ contextLength: 200_000, source: 'post-turn' })
-    expect(event).not.toBeNull() // the old droppedCount (light − truncated) read 0 → null
+    expect(event).not.toBeNull() // the cut landed even though no summary was due
     expect(event!.strategies).toContain('light')
-    expect(runHistorySummary).toHaveBeenCalledTimes(1)
-    expect(compactor.getHistorySummary()?.text).toBe('摘要内容')
+    expect(runHistorySummary).not.toHaveBeenCalled()
+    expect(compactor.getHistorySummary()).toBeNull()
   })
 })
 
@@ -348,7 +365,8 @@ describe('lightCompact: honors the caller target at any size, never wipes to the
     const { compactor } = makeCompactor(msgs)
     const compacted = compactor.lightCompact(msgs, 26_000, 0)
     const keptH = estimateMessagesTokens(compacted)
-    // 落在目标下、一轮之内；旧形态在此会删到保护线（~8K，31%）。
+    // 落在目标下、一轮之内；旧形态在此会删到当时的老保护线（M3 前是
+    // 「最后文本 + 3 条 + 8K」，现在是共享热区预算）。
     expect(keptH).toBeLessThanOrEqual(26_000)
     expect(keptH).toBeGreaterThan(20_000)
     // The walk still drops the oldest cycles — the mechanism, just proportional.
@@ -418,11 +436,17 @@ describe('history-summary cache: the accumulated text is capped and rolled (低3
     expect(compactor.getHistorySummary()!.text).toBe('滚'.repeat(12_500))
     expect(compactor.getHistorySummary()!.firstKeptId).toBe(msgs[39].id)
 
-    // The tail's ids were never covered — a third pass retries the extension
-    // (call 4) instead of declaring everything absorbed.
+    // The tail's ids were never covered — a third pass retries the extension.
+    // D9 failure arm: a failed region call is retried up to 3 times, each
+    // attempt dropping the oldest rounds by token gap (the ledger follows the
+    // smaller build), so the exhausted mock yields calls 4..6.
     await compactor.injectHistorySummary(msgs, [])
-    expect(runHistorySummary).toHaveBeenCalledTimes(4)
-    expect(runHistorySummary.mock.calls[3][0]).toContain('MARKER-10')
+    const extCalls = runHistorySummary.mock.calls.slice(3)
+    expect(extCalls).toHaveLength(3)
+    expect(extCalls[0][0]).toContain('MARKER-10')
+    // The retries shrink the input instead of re-sending the same oversized one.
+    expect(extCalls[1][0].length).toBeLessThan(extCalls[0][0].length)
+    expect(extCalls[2][0].length).toBeLessThan(extCalls[1][0].length)
   })
 
   it('an oversized FIRST summary is rolled before landing too', async () => {

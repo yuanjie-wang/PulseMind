@@ -84,14 +84,16 @@ describe('contract placement', () => {
     expect(stateBlock).not.toContain('## Engineering Workflow')
   })
 
-  it('is byte-stable when workspace, plan and clock all move', async () => {
+  it('is byte-stable when plan, messages and clock all move (same workspace)', async () => {
+    // 2026-12-06: the workspace rides the prefix now (standing context), so the
+    // invariance claim is per-workspace. Per-turn values must still not move it.
     const a = await buildSystemPrompt({
       opts: opts({ workspaceDir: '/tmp/ws-a' }),
       messages: [userMsg('do A')],
       plan: plan('objective one', false),
     })
     const b = await buildSystemPrompt({
-      opts: opts({ workspaceDir: '/tmp/ws-b' }),
+      opts: opts({ workspaceDir: '/tmp/ws-a' }),
       messages: [userMsg('do B')],
       plan: plan('objective two', true),
     })
@@ -242,14 +244,14 @@ describe('CONTEXT_MANAGEMENT_NOTICE (P2)', () => {
     expect(stateBlock).not.toContain('## Context Management')
   })
 
-  it('is byte-stable when workspace, plan and messages all move', async () => {
+  it('is byte-stable when plan and messages move (same workspace)', async () => {
     const a = await buildSystemPrompt({
       opts: opts({ workspaceDir: '/tmp/ws-a' }),
       messages: [userMsg('do A')],
       plan: plan('objective one', false),
     })
     const b = await buildSystemPrompt({
-      opts: opts({ workspaceDir: '/tmp/ws-b' }),
+      opts: opts({ workspaceDir: '/tmp/ws-a' }),
       messages: [userMsg('do B')],
       plan: plan('objective two', true),
     })

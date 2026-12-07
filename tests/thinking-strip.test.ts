@@ -189,9 +189,9 @@ describe('wiring: the strip rides inside directCut and nowhere else', () => {
   const engine = readFileSync(resolve(__dirname, '../src/renderer/src/agent/AgentEngine.ts'), 'utf8')
   const compactor = readFileSync(resolve(__dirname, '../src/renderer/src/agent/engine/context-compactor.ts'), 'utf8')
 
-  it('directCut runs it between nano and light, and only when still over the step target', () => {
+  it('directCut runs it FIRST on the ladder, and only when still over the step target', () => {
     expect(compactor).toMatch(/if \(this\.copyTokens\(working, overhead\) > stepTarget\) \{\n\s+const stripped = this\.stripStaleThinking\(working\)/)
-    expect(compactor).toMatch(/if \(stripped !== working\) strategies\.push\('thinking'\)/)
+    expect(compactor).toMatch(/if \(stripped !== working\) \{\n\s+strategies\.push\('thinking'\)/)
   })
 
   it('the engine never strips on its own — one cut, one head move', () => {
@@ -200,7 +200,10 @@ describe('wiring: the strip rides inside directCut and nowhere else', () => {
 
   it('apiMessages is the assembled copy, whose wedge elides stale thinking-only turns', () => {
     expect(engine).toContain('const apiMessages = this.compactor.assembleCopy()')
-    expect(compactor).toMatch(/elideTodoWritePairs\(dropStaleThinkingOnlyTurns\(/)
+    expect(compactor).toMatch(/const normalized = dropStaleThinkingOnlyTurns\(messages\.map\(stripToolResultImages\)\)/)
+    // Todo elision rides the same wedge but is gated (2026-12-06): only the
+    // base bake / cut may rewrite history bytes, never the per-request seam.
+    expect(compactor).toMatch(/elideTodos \? elideTodoWritePairs\(normalized\) : normalized/)
   })
 
   it('the retired usage gate and the stripped-id ledger are gone', () => {

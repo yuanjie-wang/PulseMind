@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { elideTodoWritePairs } from '../src/renderer/src/llm/elide-todo-pairs'
+import { ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 // ── todo_write pair elision（出站管线，2026-10-25 用户提议）─────────────────
@@ -11,6 +12,10 @@ import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent
 // MOST RECENT call — its result carries the delta/cautions exactly once, and
 // the model keeps one format anchor of its own last call. Wire-only: store,
 // mirrors and DB transcripts keep everything.
+//
+// 2026-12-06: the transform itself is unchanged, but WHEN it runs is now
+// epoch-scoped — see structuralWedge in context-compactor. Running it on every
+// request retires the pair that was kept last request, rewriting cached bytes.
 
 let seq = 0
 const assistant = (blocks: ContentBlock[]): AgentMessage =>
@@ -126,11 +131,83 @@ describe('elideTodoWritePairs', () => {
     expect(useIds(out).filter(id => id.startsWith('r'))).toEqual(['r1', 'r2', 'r3', 'r4', 'r5'])
   })
 
-  it('wired into the structural wedge, before regroup', () => {
-    // 2026-11-21 epoch：整条 transform 链从 prepareLoopRequest 搬进
-    // ContextCompactor.structuralWedge（每铸新 base 与每次装配尾部各走一次），
-    // 顺序纪律不变：elision 先于 regroup。
+  it('wired into the structural wedge: base bakes elide once, the live seam never does', () => {
+    // 2026-12-06 缓存刀：elision 只在「头本来就在动」的时刻跑——首次铸 base 与
+    // 每次 directCut 收尾。装配尾部（epoch 内追加）跑 elision 会把上一请求刚
+    // 缓存的前缀改掉（实测一次 86.5K token 重付）。顺序纪律不变：elision 先于
+    // regroup。
     const src = readFileSync(join(__dirname, '../src/renderer/src/agent/engine/context-compactor.ts'), 'utf8')
-    expect(src).toMatch(/regroupToolResults\(\s*elideTodoWritePairs\(/)
+    expect(src).toMatch(/structuralWedge\(messages: AgentMessage\[\], elideTodos: boolean\)/)
+    expect(src).toMatch(/elideTodos \? elideTodoWritePairs\(normalized\) : normalized/)
+    // Initial bake elides; the per-request seam passes false.
+    expect(src).toMatch(/this\.structuralWedge\(live, true\)/)
+    expect(src).toContain('boundary, ...tail], false)')
+    // A cut applies it to the frozen base it is about to bake.
+    expect(src).toMatch(/const final = elideTodoWritePairs\(injected\)/)
+  })
+})
+
+// ── 缓存纪律：elision 只发生在铸 base 的时刻（2026-12-06）───────────────
+// 每个请求都 elide 会把「上一请求刚被当作格式锚点保留的那一对」删掉——
+// 它之前的所有字节都已被 provider 缓存，于是从该位置起全部重付。实测一次
+// 86.5K token。这里钉两个方向：epoch 内追加不动前缀；切刀时一次清干净。
+describe('epoch-scoped elision: the wire only loses pairs when the head moves', () => {
+  const pair = (n: number, filler: string) => [
+    assistant([use(`t${n}`), use(`r${n}`, 'read')]),
+    user([result(`t${n}`), result(`r${n}`, filler)]),
+  ]
+
+  it('appending new pairs never retires the previous ones mid-epoch', () => {
+    const live: AgentMessage[] = [user([text('go')])]
+    const compactor = new ContextCompactor({
+      runHistorySummary: async () => '摘要',
+      getMessages: () => live,
+    })
+    const p1 = pair(1, '列'.repeat(500))
+    live.push(...p1)
+    const first = compactor.assembleCopy()
+    expect(useIds(first).filter(id => id.startsWith('t'))).toEqual(['t1'])
+
+    live.push(...pair(2, '列'.repeat(500)))
+    const second = compactor.assembleCopy()
+    // Both pairs ride: the second request's bytes match the first up to the
+    // append point, so the cached prefix survives.
+    expect(useIds(second).filter(id => id.startsWith('t'))).toEqual(['t1', 't2'])
+    // The p1 assistant was inside the frozen head — same object, not a rebuild.
+    expect(second).toContain(p1[0])
+
+    live.push(...pair(3, '列'.repeat(500)))
+    const third = compactor.assembleCopy()
+    expect(useIds(third).filter(id => id.startsWith('t'))).toEqual(['t1', 't2', 't3'])
+    // The wire contract is BYTES, not object identity: the third copy starts
+    // with the second copy's exact bytes (tool_result carriers are rebuilt by
+    // stripToolResultImages every request, but their serialization is stable).
+    expect(JSON.stringify(third.slice(0, second.length))).toBe(JSON.stringify(second))
+  })
+
+  it('a cut bakes only the newest pair into the new base', async () => {
+    const bulk: AgentMessage[] = []
+    for (let i = 0; i < 30; i++) {
+      bulk.push(assistant([use(`r${i}`, 'read')]), user([result(`r${i}`, '果'.repeat(1_000))]))
+    }
+    const live: AgentMessage[] = [user([text('go')]), ...bulk]
+    const compactor = new ContextCompactor({
+      runHistorySummary: async () => '摘要',
+      getMessages: () => live,
+    })
+    compactor.assembleCopy() // first bake: the base is the opening transcript
+    live.push(...pair(1, '列'.repeat(100)), ...pair(2, '列'.repeat(100)), ...pair(3, '列'.repeat(100)))
+
+    // The pre-cut wire keeps all three (the seam must not elide) …
+    const before = compactor.assembleCopy()
+    expect(useIds(before).filter(id => id.startsWith('t'))).toEqual(['t1', 't2', 't3'])
+
+    // … the cut freezes the new base with all but the newest retired.
+    const cut = await compactor.directCut(20_000, { source: 'passive' })
+    expect(cut.cut).toBe(true)
+    expect(useIds(cut.messages).filter(id => id.startsWith('t'))).toEqual(['t3'])
+    expect(resultIds(cut.messages).filter(id => id.startsWith('t'))).toEqual(['t3'])
+    // The baked base is the product: the next assembly is the same array.
+    expect(compactor.assembleCopy()).toBe(cut.messages)
   })
 })

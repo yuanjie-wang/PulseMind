@@ -1,17 +1,17 @@
-// fit line 的四个未覆盖面（PLAN-compaction-fit-line M6，2026-11-28）。
+// 触发线与落点的未覆盖面（PLAN-compaction-fit-line M6，2026-11-28；
+// 2026-12-06 随 PLAN-compaction-bands 改为「触发看 T、落点看 floor」）。
 //
-// 这里刻意**不重复**已有的钉子：纯函数与线值在 window-budget.test.ts，分层落点与
+// 这里刻意**不重复**已有的钉子：纯函数与线值在 window-budget.test.ts，落点与
 // 三强制源在 compaction-epoch.test.ts，nano 候选判据在 compaction-fit-gate.test.ts，
-// ride 区间扫在 compaction-fit-units.test.ts，wire 锚覆盖在
+// 阶梯扫描在 compaction-fit-units.test.ts，wire 锚覆盖在
 // compaction-copy-calibration.test.ts，D12 的 passive 两臂在
 // compaction-summary-region.test.ts，环刻度在 context-ring-input-budget.test.ts。
 // 本文件补的是它们之间的缝：
-//   1. 升格门的**严格不等号**：overshoot 恰等于 EPOCH_DEEP_BAR 时仍是 ride，
-//      多 1 才深潜 —— D2/D3 的边界，此前没有任何用例坐在这一点上；
-//   2. 浅档真的会落盘（占位族改写后 cut:true、物化成下一 epoch 的基）；
+//   1. 触发的**严格不等号**：price 恰等于 T 时不切，多 1 才切；切则落到 floor；
+//   2. 占位族与 light 真的会落盘（改写后 cut:true、物化成下一 epoch 的基）；
 //   3. D12 的五档 source 矩阵（manual / tool±instruction / passive / overflow）；
 //   4. 日志行的字段集合（`[AgentEngine] fit …`，D10）；
-//   5. D4 红线：bar 只许在切割时刻被读，逐请求路径与 prewarm 都不许碰它。
+//   5. bands 的退役面：δ/Δ/升格门不再有任何读取点。
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,7 @@ import {
   narrativeCharsOf,
   SUMMARY_NARRATIVE_MIN_CHARS,
 } from '../src/renderer/src/agent/engine/context-compactor'
-import { EPOCH_DEEP_BAR, fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
+import { fitLineOf, floorLineOf } from '../src/renderer/src/agent/engine/window-budget'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 const root = join(__dirname, '..')
@@ -33,7 +33,7 @@ const AT = '2026-11-28T00:00:00.000Z'
 const WINDOW = 200_000
 const MAX_TOKENS = 16_000
 const LINE = fitLineOf(WINDOW, MAX_TOKENS) // 200_000 − 24_000 − 5_000
-const DEPTH = Math.round(WINDOW * 0.12) // 冷启动 Δ 地板（epochDepth 无样本臂）
+const FLOOR = floorLineOf(WINDOW) // 20_000 + 0.40 × 180_000 = 92_000
 
 const text = (t: string): ContentBlock => ({ type: 'text', text: t })
 
@@ -56,18 +56,20 @@ function proseTranscript(rounds: number, chars: number): AgentMessage[] {
   return out
 }
 
-/** 工具转写：每轮一个 5K 字的 tool_result —— 占位族有真候选可归档。 */
-function toolTranscript(rounds: number, chars: number): AgentMessage[] {
+/** 工具转写：每轮一个 5K 字的 tool_result —— 占位族有真候选可归档。
+ *  `toolName` 决定保留表行为（`write` 属 NANO_NEVER_ARCHIVE，只有 light
+ *  的整周期删除能动它）。 */
+function toolTranscript(rounds: number, chars: number, toolName = 'read'): AgentMessage[] {
   const out: AgentMessage[] = []
   for (let i = 0; i < rounds; i++) {
     out.push({
-      id: `ta${i}`, role: 'assistant', createdAt: AT,
-      contentBlocks: [{ type: 'tool_use', id: `tu${i}`, name: 'read', input: { file_path: `f-${i}.txt` } }],
+      id: `${toolName}-ta${i}`, role: 'assistant', createdAt: AT,
+      contentBlocks: [{ type: 'tool_use', id: `${toolName}-tu${i}`, name: toolName, input: { file_path: `f-${i}.txt` } }],
     })
     out.push({
-      id: `tr${i}`, role: 'user', createdAt: AT,
+      id: `${toolName}-tr${i}`, role: 'user', createdAt: AT,
       contentBlocks: [{
-        type: 'tool_result', tool_use_id: `tu${i}`, tool_result_id: `rid-${i}`,
+        type: 'tool_result', tool_use_id: `${toolName}-tu${i}`, tool_result_id: `${toolName}-rid-${i}`,
         content: `结果${i}：` + '果'.repeat(chars),
       }],
     })
@@ -81,69 +83,65 @@ function makeCompactor(messages: AgentMessage[]) {
   return { compactor, runHistorySummary }
 }
 
-// ── 1. 升格门的严格不等号 + 浅档物化 ───────────────────────────────────────
+// ── 1. 触发严格不等号 + floor 落点 ─────────────────────────────────────────
 //
 // 价格算式是精确可调的：copyCalibration 缺省 1（无 usage 报告时没有锚），
 // copyTokens = estimateMessagesTokens + overhead 严格可加 —— 所以
 // `overhead = 目标价 − copyTokens(copy, 0)` 能把 priceBefore 钉到任意整数。
-describe('the upgrade gate is strict: overshoot === EPOCH_DEEP_BAR still rides', () => {
-  it('price at exactly T + bar ships the copy untouched; one token more dives to T − Δ', async () => {
-    const messages = proseTranscript(10, 5_000)
-    const { compactor, runHistorySummary } = makeCompactor(messages)
+describe('the trigger is strict: price AT T rides, one token more cuts to the floor', () => {
+  it('price exactly T ships the copy untouched; one token more descends the ladder', async () => {
+    // 17 轮 × 2 条 × 5K ≈ 170K：转写本身就该把 T 顶住，加性开销缝只是把
+    // price 精确钉在 T / T+1 上。轮数必须让 MIN_KEEP（10 条）之外的余量足够
+    // 走完「租满 92K」那一步——10 轮只有 21 条消息，hard 最多丢 11 条，
+    // 落点会停在 121K（这条夹具曾在旧 δ 设计下工作，因为落点不在 floor）。
+    const messages = proseTranscript(17, 5_000)
+    const { compactor } = makeCompactor(messages)
     const copy = compactor.assembleCopy()
-    const seam = LINE + EPOCH_DEEP_BAR
-    const overhead = seam - compactor.copyTokens(copy, 0)
+    const overhead = LINE - compactor.copyTokens(copy, 0)
     expect(overhead, 'fixture too large for the additive seam trick').toBeGreaterThan(0)
-    // 前提自证：调好的开销让 priceBefore 恰好落在门上（不是「大概在附近」）。
-    expect(compactor.copyTokens(copy, overhead)).toBe(seam)
+    // 前提自证：调好的开销让 priceBefore 恰好落在 T 上（不是「大概在附近」）。
+    expect(compactor.copyTokens(copy, overhead)).toBe(LINE)
 
-    const ride = await compactor.directCut(LINE, { overhead, shallowTokens: LINE, copy, record: false })
-    // 占位族在纯文本上是恒等 ⇒ 没有任何策略跑过 ⇒ 不是切割、字节不动、头不动。
+    const ride = await compactor.directCut(FLOOR, { overhead, triggerTokens: LINE, copy })
     expect(ride.cut).toBe(false)
     expect(ride.deep).toBe(false)
     expect(ride.strategies).toEqual([])
     expect(ride.messages).toBe(copy)
     expect(ride.priceAfter).toBe(ride.priceBefore)
-    expect(runHistorySummary).not.toHaveBeenCalled()
 
-    // 同一份转写、多 1 token：overshoot 4001 > 4000 ⇒ 升格门放行 head 改写族。
+    // 同一份转写、多 1 token：触发（price > T）⇒ 阶梯一路压到 floor。
     const { compactor: diver, runHistorySummary: diveSummary } = makeCompactor(messages)
-    const dive = await diver.directCut(LINE - DEPTH, {
-      overhead: overhead + 1, shallowTokens: LINE, record: false,
-    })
+    const dive = await diver.directCut(FLOOR, { overhead: overhead + 1, triggerTokens: LINE })
     expect(dive.cut).toBe(true)
     expect(dive.deep).toBe(true)
-    // 落点约定：深度切把价格带回触发线以下；精确位置由 hardTruncate 的
-    // MIN_KEEP 地板决定，所以是带而不是点。
-    expect(dive.priceAfter).toBeLessThanOrEqual(LINE)
+    expect(dive.priceAfter).toBeLessThanOrEqual(FLOOR)
     expect(dive.priceAfter).toBeLessThan(dive.priceBefore)
     expect(dive.strategies).toContain('hard')
     expect(dive.strategies.at(-1)).toBe('epoch')
-    // 丢弃区带 50K 字助手正文 ⇒ 过 D12 叙事门，这次深潜该买一次摘要。
+    // 丢弃区带 45K 字助手正文 ⇒ 过 D12 叙事门与 8K 批量门，这次切割买一次摘要。
     expect(diveSummary).toHaveBeenCalledTimes(1)
   })
 
-  it('a shallow landing is a REAL cut: nano archives, price returns under T, and the copy freezes', async () => {
-    const messages = toolTranscript(25, 5_000)
+  it('a tool-heavy copy descends through nano + light and freezes the base', async () => {
+    // 12 轮 read（可归档，但保留表只放 4 个候选≈20K）+ 24 轮 write
+    // （NANO_NEVER_ARCHIVE：nano 一条不动）≈ 180K，越过 T=171K。nano 之后
+    // 仍剩 ~160K，缺口 ~69K 只能由 light 的整周期删除补齐 —— 这正是「一次
+    // 切割里所有刀按损失排序参与」的形状。纯 read 转写在保留表下 nano 独自
+    // 就能落到 floor（light 是 depth 0，合法但不是本用例要钉的形状）。
+    const messages = [...toolTranscript(12, 5_000), ...toolTranscript(24, 5_000, 'write')]
     const { compactor } = makeCompactor(messages)
     const copy = compactor.assembleCopy()
-    // 浅档只把价格压回 T，所以开销按 T + 1000 调：越线 1K ≪ 门。
-    const overhead = LINE + 1_000 - compactor.copyTokens(copy, 0)
-    expect(overhead).toBeGreaterThan(0)
-    expect(compactor.copyTokens(copy, overhead)).toBe(LINE + 1_000)
+    expect(compactor.copyTokens(copy, 0)).toBeGreaterThan(LINE + 1_000)
 
-    const result = await compactor.directCut(LINE - DEPTH, {
-      overhead, shallowTokens: LINE, record: false,
-    })
+    const result = await compactor.directCut(FLOOR, { triggerTokens: LINE, allowHard: false })
     expect(result.cut).toBe(true)
-    expect(result.deep).toBe(false)                  // 占位族已经够到线内
+    expect(result.deep).toBe(true)                    // light 动过消息
     expect(result.strategies).toContain('nano')
-    expect(result.strategies).not.toContain('hard')  // 头一个字节都没动
+    expect(result.strategies).toContain('light')
+    expect(result.strategies).not.toContain('hard')   // hard 关着，阶梯就停在这里
     expect(result.strategies.at(-1)).toBe('epoch')
-    // 落点：walk 逐个候选归档、没有单候选预算帽，所以下探量以「一个候选的重量」
-    // 为粒度（5K），带上下沿都留足；上限才是契约。
-    expect(result.priceAfter).toBeLessThanOrEqual(LINE)
-    expect(result.priceAfter).toBeGreaterThan(LINE - 10_000)
+    // 落点：上限是 floor（逐候选归档以「一个候选的重量」为粒度）。
+    expect(result.priceAfter).toBeLessThanOrEqual(FLOOR)
     // 物化：切割刚落盘的副本就是下一次组装的那份（同一数组对象）。
     expect(compactor.assembleCopy()).toBe(result.messages)
   })
@@ -167,7 +165,7 @@ describe('D12 source tiering: who may skip the narrative gate', () => {
   async function callsFor(source: 'passive' | 'manual' | 'tool' | 'overflow', instruction?: string) {
     const messages = thinRegion()
     const { compactor, runHistorySummary } = makeCompactor(messages)
-    const result = await compactor.directCut(20_000, { record: false, source, instruction })
+    const result = await compactor.directCut(20_000, { source, instruction })
     expect(result.cut, `${source}: the single-tier cut must land`).toBe(true)
     return { calls: runHistorySummary.mock.calls.length, narrative: narrativeCharsOf(messages) }
   }
@@ -202,21 +200,21 @@ describe('D12 source tiering: who may skip the narrative gate', () => {
   })
 })
 
-// ── 3. 日志行的字段集合（D10） ─────────────────────────────────────────────
+// ── 3. 日志行的字段集合（D10 / D14） ───────────────────────────────────────
 //
 // 日志是线上复盘唯一的证据面（本仓没有 typecheck/调试器）；字段缺一个，事后
 // 就只能猜这一刀为什么没切。此前只有 `[AgentEngine] fit price=` 这个前缀被钉。
 describe('the [AgentEngine] fit log line carries the whole predicate', () => {
   const engine = stripComments(src('src/renderer/src/agent/AgentEngine.ts'))
 
-  it('prints price/line/y/ask, the overshoot and Δ, the deep verdict, the force tag, the target and the strategies', () => {
+  it('prints price/line/floor/y/ask, the overshoot, the deep verdict, the force tag, the target and the strategies', () => {
     const markers = [
-      '[AgentEngine] fit price=${Math.round(price)} line=${Math.round(line)}',
+      '[AgentEngine] fit price=${Math.round(price)} line=${Math.round(line)} floor=${Math.round(floor)}',
       'y=${totalWindow} ask=${outputAsk(opts.maxTokens)}',
-      'overshoot=${overshoot} Δ=${Math.round(this.compactor.depthFor(totalWindow))}',
+      'overshoot=${overshoot}',
       "deep=${cut?.cut ? (cut.deep ? 'yes' : 'no') : '-'}",
-      "cut=${cut?.cut ? 'yes' : 'no'}${manualForce ? '(manual)' : toolForce ? '(tool)' : overflowLimit != null ? '(overflow)' : ''}",
-      'target=${Math.round(cutTarget ?? line)} → ${Math.round(this.compactor.priceFullCopy(pipelineMessages, fixedOverhead))}',
+      "cut=${cut?.cut ? 'yes' : 'no'}${manualForce ? '(manual)' : overflowLimit != null ? '(overflow)' : ''}",
+      'target=${Math.round(cutTarget ?? floor)} → ${Math.round(this.compactor.priceFullCopy(pipelineMessages, fixedOverhead))}',
       "${cut.strategies.join('+')}",
     ]
     let cursor = -1
@@ -231,23 +229,23 @@ describe('the [AgentEngine] fit log line carries the whole predicate', () => {
   })
 })
 
-// ── 4. D4 红线：bar 只在切割时刻被读 ───────────────────────────────────────
-//
-// 「bar 绝不进逐请求路径」是这份设计最容易被后人破坏的性质：把 overshoot 判定
-// 挪到 prepareLoopRequest 里读起来「更省一次 directCut」，但那会让 ride 区间
-// 的字节每请求抖动（前缀缓存全灭）。所以钉的是位置，不是措辞。
-describe('EPOCH_DEEP_BAR is a cut-time decision only', () => {
-  it('never appears in the engine (the per-request path)', () => {
-    expect(stripComments(src('src/renderer/src/agent/AgentEngine.ts'))).not.toContain('EPOCH_DEEP_BAR')
+// ── 4. bands 的退役面：δ/Δ/升格门没有读取点 ────────────────────────────────
+describe('the retired δ/Δ/upgrade-gate machinery has no reader left', () => {
+  it('neither the engine nor the compactor names the retired symbols in code', () => {
+    const retired = ['EPOCH_DEEP_BAR', 'EPOCH_DEPTH_', 'epochDepth', 'depthFor', 'SHALLOW_MARGIN', 'shallowMarginOf', 'shallowTokens']
+    for (const file of ['src/renderer/src/agent/AgentEngine.ts', 'src/renderer/src/agent/engine/context-compactor.ts']) {
+      const code = stripComments(src(file))
+      for (const symbol of retired) expect(code, `${file} still reads ${symbol}`).not.toContain(symbol)
+    }
   })
 
-  it('the compactor reads it exactly once, inside directCut — never in prewarm', () => {
+  it('the engine passes the trigger and the floor, and the compactor early-outs on the trigger', () => {
+    const engine = stripComments(src('src/renderer/src/agent/AgentEngine.ts'))
     const compactor = stripComments(src('src/renderer/src/agent/engine/context-compactor.ts'))
-    const hits = [...compactor.matchAll(/EPOCH_DEEP_BAR/g)].map((m) => m.index!)
-    expect(hits).toHaveLength(2) // import + 唯一判断点
-    const code = hits[1]
-    expect(code).toBeGreaterThan(compactor.indexOf('async directCut('))
-    expect(code).toBeLessThan(compactor.indexOf('async prewarm('))
+    expect(engine).toContain('floorLineOf(totalWindow)')
+    expect(engine).toContain('triggerTokens: line')
+    expect(compactor).toContain('const trigger = opts.triggerTokens == null ? target')
+    expect(compactor).toContain('if (priceBefore <= trigger)')
   })
 
   it('the accrued region is capped so a prose-free session cannot grow it without bound', () => {

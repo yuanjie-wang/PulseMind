@@ -49,20 +49,26 @@ export const OUTPUT_HEADROOM = 1.5
 //   · EPOCH_TRIGGER_PAD —— 估算误差垫，固定 5K：wire 锚（priceFullCopy）把已
 //     覆盖前缀钉到实测，误差只剩尾部一条消息（几百 token 量级），不再随窗口/
 //     副本规模缩放——固定值成立。
-//   · 深切 Δ 的钳（EPOCH_DEPTH_*_RATIO，0.12y–0.25y）——比例：Δ 买跑道，切一次
-//     作废的绝对字节随副本规模涨，1M 窗口上固定 12K 跑道会让切割频繁到不可
-//     接受。误差垫固定、跑道比例——两类常量职责不同，分界线就在这里。
 // 环刻度线与这条线是同一条：环分子（实测锚）已把 system/tools/state 计进
 // used（报告的 input_tokens 就是整条请求的输入）——「触发带输入预估、刻度
 // 不带」两式在 price 坐标里统一。
 export const EPOCH_TRIGGER_PAD = 5_000
-/** ride 区间的升格门（占位族跑完仍 > T 且 overshoot 超过它才放行 head 改写族）。
- *  固定 4K：ride 发货安全条件 `overshoot ≤ 垫 − 残差`，比例版（0.02y）在
- *  y = 500K 时 = 10K > 5K 垫会直接溢出窗口。 */
-export const EPOCH_DEEP_BAR = 4_000
-/** 深落点 T − Δ 的 Δ 钳（y 分母；1.5·p75 的乘子住 context-compactor）。 */
-export const EPOCH_DEPTH_MIN_RATIO = 0.12
-export const EPOCH_DEPTH_MAX_RATIO = 0.25
+
+// ── Floor：触发后一次切到的保留底线（PLAN-compaction-bands D3）────────────
+// 触发看 T，落点看 floor。floor 不能写成 0.45y 的平铺比例：system+tools 是固定
+// 成本（实测 ≈20K），窗口越小它占比越大，平铺会算出不可达的落点。正确的形状是
+// 「固定底 + 可压缩部分的比例」：floor = L0 + r × (y − L0)。
+// 200K → 20K + 0.4×180K = 92K；120K → 20K + 0.4×100K = 60K；64K → ~38K。
+export const FLOOR_BASE_TOKENS = 20_000
+export const FLOOR_RATIO = 0.40
+
+/** 保留底线的绝对位置。调用方负责再钳到 `< fitLine`（极小窗口上 ask + pad
+ *  可能让 T 落到 floor 以下，此时以触发线为准）。 */
+export function floorLineOf(contextLength: number): number {
+  if (!(contextLength > 0) || !Number.isFinite(contextLength)) return 0
+  const base = Math.min(FLOOR_BASE_TOKENS, contextLength)
+  return Math.round(base + FLOOR_RATIO * Math.max(0, contextLength - base))
+}
 
 /** 输出申请的 wire 值：配置 × 思考余量，缺省/非法回落 DEFAULT_OUTPUT_RESERVE。
  *  wireMaxTokens 与 fitLineOf 共用——「按多大窗口发出去」与「线画在哪」必须

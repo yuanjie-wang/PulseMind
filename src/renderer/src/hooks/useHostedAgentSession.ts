@@ -191,7 +191,12 @@ export function useHostedAgentSession({ convId, title, createOptions, resetKey }
       } else {
         try {
           const stored = await window.electronAPI.hydrateConversation(convId)
-          if (alive && stored?.messages?.length) state.messages = storedMessagesToAgentMessages(stored.messages)
+          if (alive && stored) {
+            if (stored.messages?.length) state.messages = storedMessagesToAgentMessages(stored.messages)
+            // 压缩统计的冷恢复（2026-12-05）：idle 会话没有 live 快照可种，
+            // 持久化事件只能经 hydrate 带回；hydrate 期间已到达的 live 事件更新。
+            if (stored.lastCompaction && state.lastCompaction == null) state.lastCompaction = stored.lastCompaction
+          }
         } catch { /* neither live nor stored — show the empty hint */ }
       }
       if (!alive) return
@@ -240,6 +245,8 @@ export function useHostedAgentSession({ convId, title, createOptions, resetKey }
           if (stored?.messages?.length) {
             const msgs = storedMessagesToAgentMessages(stored.messages)
             stateRef.current.messages = msgs
+            // 重启后的首次发送也走冷恢复：统计行与转写一起种进镜像（live 优先）。
+            if (stored.lastCompaction && stateRef.current.lastCompaction == null) stateRef.current.lastCompaction = stored.lastCompaction
             sync(stateRef.current)
             await window.electronAPI.agentSessionHydrate(convId, msgs, stored.historySummary
               ? { text: stored.historySummary, firstKeptId: stored.historySummaryFrontier ?? '' }

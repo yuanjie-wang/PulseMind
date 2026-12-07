@@ -34,8 +34,8 @@ export const READ_TIER_TOOLS = new Set([
 export const WRITE_TIER_TOOLS = new Set(['write', 'edit', 'git_commit', 'git_restore', 'office_edit', 'office_export', 'export_document']) // export_document: retired name (→ office_export) kept for hydrated transcripts' card display
 
 /** Tier of a page tool, or null when the name is not one. `page_execute_js`
- *  runs arbitrary code in the page, so it sits on the exec rung (held from
- *  'outside-ask' up); the rest are ordinary page writes. */
+ *  runs arbitrary code in the page, so it sits on the exec rung (held at
+ *  'always-ask'); the rest are ordinary page writes. */
 export function pageToolTier(name: string): SandboxToolTier | null {
   if (!isPageTool(name)) return null
   if (PAGE_READ_TOOL_NAMES.has(name)) return 'read'

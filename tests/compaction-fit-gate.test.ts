@@ -6,7 +6,7 @@
 //   1. 定向咬合：target 是唯一预算，最老优先，落点 ≤ target；
 //   2. 同一源 + 同一 target ⇒ 逐字节同一物化（占位符 id 来自源块，不重铸）；
 //   3. 占位符副本回喂 ⇒ 引用恒等（已归档的字节不再回填）；
-//   4. tier 配额降为**上限**：一次 pass 永不吃掉每 tier 最新一批；
+//   4. 热区与按工具保留表降为**硬上限**：一次 pass 永不吃掉最新的整段可读结果；
 //   5. tier3（ask_user/create_plan/advance_plan）与既有占位符一条不碰；
 //   6. 纯文本副本无候选（那种深度归 light/hard）；
 //   7. 环投影按占位符常数 45 定价：必须 over-read 出征副本，绝不 under-read；
@@ -115,16 +115,18 @@ describe('定向咬合：target 是唯一预算，最老优先', () => {
   })
 })
 
-describe('tier 配额只剩上限语义', () => {
-  it('one pass never eats the newest batch, however far over the target', () => {
-    // 预算远超副本（target 0 + 巨大 overhead）：只有配额拦着它归档一切。
+describe('热区与保留表是每 pass 的硬上限', () => {
+  it('one pass never eats the hot zone or the retention batch, however far over the target', () => {
+    // 预算远超副本（target 0 + 巨大 overhead）：热区（target 0 → 12K = 最新 8
+    // 条）与 read 保留表（8 条）拦着它，一次至多归档 count − 16 = 24 条。
     const messages = rounds(40, 'read', 1_500)
     const compactor = newCompactor()
     const ids = archivedIds(compactor.nanoCompact(messages, 0, WINDOW * 2))
-    // tier2 size 20, count 40 ⇒ 一次至多 count − size = 20。
-    expect(ids.length).toBe(20)
-    const candidates = candidateOrder(messages).slice(0, -4)
-    expect(ids).toEqual(candidates.slice(0, 20))
+    expect(ids.length).toBe(24)
+    const candidates = candidateOrder(messages)
+    expect(ids).toEqual(candidates.slice(0, 24))
+    // 最新的 16 条（hot 8 + retention 8）一条不碰。
+    for (const id of candidates.slice(-16)) expect(ids).not.toContain(id)
   })
 
   it('tier3 results and existing placeholders are never touched', () => {

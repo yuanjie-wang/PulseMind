@@ -26,6 +26,48 @@ export function basenameOfPath(dir: string): string {
   return parts.length ? parts[parts.length - 1] : ''
 }
 
+/** Display-only short form for long workspace paths: keep the tail (the folders
+ *  that identify it) and elide the head, so a hover card is never widened by a
+ *  deep absolute path (2026-12-04: 「工作区太长，会把浮窗撑开」). Display only —
+ *  the stored path stays untouched.
+ *  - `keep`: trailing segments to keep before eliding (`…/a/b/c`).
+ *  - `maxChars`: hard cap after eliding, measured in 12px-font cells (CJK chars
+ *    count 2) so Chinese folder names cannot overflow the card either. */
+export function shortenPathForDisplay(dir: string, keep = 3, maxChars = 34): string {
+  const value = dir.trim()
+  if (!value) return ''
+  const sep = value.includes('\\') && !value.includes('/') ? '\\' : '/'
+  const parts = value.split(/[/\\]+/).filter(Boolean)
+  const drive = /^[a-zA-Z]:$/.test(parts[0] ?? '') ? parts[0] : ''
+  const segments = drive ? parts.slice(1) : parts
+  let out = value
+  if (segments.length > keep) {
+    const tail = segments.slice(-keep).join(sep)
+    out = drive ? `${drive}${sep}…${sep}${tail}` : `…${sep}${tail}`
+  }
+  if (cellsOf(out) > maxChars) {
+    // Keep the tail: the head is the boilerplate, the last folders identify it.
+    const chars = [...out]
+    const taken: string[] = []
+    let cells = 1 // the leading ellipsis
+    for (let i = chars.length - 1; i >= 0; i--) {
+      const w = cellsOf(chars[i])
+      if (cells + w > maxChars) break
+      cells += w
+      taken.unshift(chars[i])
+    }
+    out = `…${taken.join('')}`
+  }
+  return out
+}
+
+/** Rough width in 12px-font cells; CJK/kana are full-width. */
+function cellsOf(text: string): number {
+  let cells = 0
+  for (const ch of text) cells += ch.codePointAt(0)! >= 0x2e80 ? 2 : 1
+  return cells
+}
+
 /** Windows reserved device names — a folder so named can never be created on
  *  Windows (with or without an extension: CON.txt is reserved too). Applied
  *  by the main process only when it actually runs on win32, so a legal

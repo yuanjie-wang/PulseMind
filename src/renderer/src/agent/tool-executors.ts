@@ -28,6 +28,7 @@ import { formatOfficeSearchResult } from './office-search-format'
 import { formatOcrResult } from './ocr-result-format'
 import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpotCheckHint, summarizeTestOutput, verifyStreakHint, VERIFY_STREAK_THRESHOLD } from './verify-loop'
 import { parseMultiFileDiff, type MultiFileSection } from '../../../shared/diff/patch-utils'
+import { buildUnifiedDiff } from '../../../shared/diff/unified'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
 import { buildEditDiffModel, countChangedLines } from '../../../shared/tool-display/edit-diff'
 
@@ -50,8 +51,34 @@ function diffDelta(diff: string): { added: number; removed: number } {
   return countChangedLines(buildEditDiffModel({ diff }).lines)
 }
 
+// ── 会话 diff 段（0.5.3 阶段 C 另一半）─────────────────────────────────
+// 台账在计数的同一批位上留下 unified 文本段（引擎内存；事件/快照只带计数的
+// 在案裁定不破），「只看改动」面板按需拉单文件的段，拼出「本次改动」的会话
+// 视角 diff。段与卡片同源：patch 两形态存模型亲手给的 diff；edit old/new 走
+// buildUnifiedDiff——卡片模型同一入口；write 新建/追加是全加行（行数与
+// countTextLines 同一套「尾换行不算一行」口径）。office/导出/脚本写入既无
+// 计数也无段——按钮不出、面板不撒谎。
 
-import { execRecallTool, execMemoryTool, execContextCompactTool, execToolResultSearchTool, execSkillCommand } from './executors/domain-tools'
+/** write 新建/追加的展示段：全加行。追加形态不伪造基底行号（executor 只有
+ *  stat、没有旧行数），新建形态给真实的 -0,0 基底。空内容无段。 */
+function writeSegment(content: string, append: boolean): string {
+  const lines = content === '' ? [] : content.split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  if (lines.length === 0) return ''
+  const body = lines.map((line) => `+${line}`).join('\n')
+  return append ? body : `@@ -0,0 +1,${lines.length} @@\n${body}`
+}
+
+/** edit old/new 的展示段：与卡片同一 buildUnifiedDiff。multi 替换 N 处只示
+ *  一处的 hunk（N 份重复只会灌水），N>1 时加一行朴素说明。两侧相同无段。 */
+function replaceSegment(oldStr: string, newStr: string, times: number): string {
+  const diff = buildUnifiedDiff(oldStr, newStr)
+  if (diff === '') return ''
+  return times > 1 ? `（共 ${times} 处替换，示一处）\n${diff}` : diff
+}
+
+
+import { execRecallTool, execMemoryTool, execToolResultSearchTool, execSkillCommand } from './executors/domain-tools'
 import { execStageFinishTool } from './executors/stage-finish-tool'
 import { MAX_READ_RESULT_TOKENS, READ_DEFAULT_LINE_LIMIT, READ_MAX_LINE_LIMIT } from './engine/engine-constants'
 import { execInstallTool } from './executors/install-tool'
@@ -278,10 +305,6 @@ export class ToolExecutor implements ToolExecContext {
     mergeSplitProposal?: ToolExecContext['mergeSplitProposal'],
     /** @internal PLAN-plan-exchange E3: stamp the node's delivered report */
     recordNodeReport?: ToolExecContext['recordNodeReport'],
-    /** @internal PLAN-context-compact-tool: context_compact's engine channel
-     *  (guards + prewarm + mandate) — absent on test stubs, where the tool
-     *  refuses rather than half-works */
-    compactContext?: ToolExecContext['compactContext'],
   ) {
     this.opts = opts
     this.addToolResult = addToolResult
@@ -298,7 +321,6 @@ export class ToolExecutor implements ToolExecContext {
     this.isSpawnedSubAgent = isSpawnedSubAgent
     this.mergeSplitProposal = mergeSplitProposal
     this.recordNodeReport = recordNodeReport
-    this.compactContext = compactContext
   }
 
   opts: AgentEngineOptions
@@ -316,7 +338,6 @@ export class ToolExecutor implements ToolExecContext {
   isSpawnedSubAgent?: () => boolean
   mergeSplitProposal?: ToolExecContext['mergeSplitProposal']
   recordNodeReport?: ToolExecContext['recordNodeReport']
-  compactContext?: ToolExecContext['compactContext']
   /** create_sub_plan's bridge to the PARENT plan (v2 R6), assigned by
    *  spawn-manager AFTER construction — the executor is built before the
    *  sub-engine knows its parent. Present only when opts.spawnPlanSplit is
@@ -519,7 +540,7 @@ export class ToolExecutor implements ToolExecContext {
       // Ledger refresh also fans out; fileChanges.note stays in diff order so
       // the change list reads the same as the patch.
       await Promise.all(targets.map(({ fp }) => this.refreshReadSignature(fp)))
-      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified', diffDelta(section.diff))
+      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified', diffDelta(section.diff), section.diff)
     }
     const plainText = result.success
       ? `Applied ${result.replacements} hunk(s) across ${targets.length} file(s):\n${targets.map(({ fp, section }) => `- ${fp}${section.isNew ? ' (new)' : ''}`).join('\n')}`
@@ -1085,7 +1106,7 @@ export class ToolExecutor implements ToolExecContext {
           // bytes were never read is not — that lands in the ledger's
           // uncountable set rather than being guessed from `existing.size`.
           const lineDelta = existing && !append ? undefined : { added: countTextLines(content), removed: 0 }
-          this.fileChanges.note(fp, existing ? 'modified' : 'created', lineDelta)
+          this.fileChanges.note(fp, existing ? 'modified' : 'created', lineDelta, lineDelta ? writeSegment(content, append) : undefined)
         }
         // Soft gate (2026-10-27): the manual's ≤5KB-per-call advice, echoed in
         // the result when a call blows past it. Deliberately NOT a rejection —
@@ -1342,7 +1363,7 @@ export class ToolExecutor implements ToolExecContext {
             const result = await getHost().patchFile({ filePath: fp, diff })
             if (result.success) {
               await this.refreshReadSignature(fp)
-              this.fileChanges.note(fp, 'modified', diffDelta(diff))
+              this.fileChanges.note(fp, 'modified', diffDelta(diff), diff)
             }
             let resultText = result.success ? `Applied ${result.replacements} hunk(s) to ${fp}` : `Error: ${result.error || 'Patch failed'}`
             if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
@@ -1359,7 +1380,12 @@ export class ToolExecutor implements ToolExecContext {
               // replacements the host actually applied (a missing count = the
               // one replacement a successful call must have made).
               const times = result.replacements ?? 1
-              this.fileChanges.note(fp, 'modified', { added: countTextLines(newStr) * times, removed: countTextLines(oldStr) * times })
+              this.fileChanges.note(
+                fp,
+                'modified',
+                { added: countTextLines(newStr) * times, removed: countTextLines(oldStr) * times },
+                replaceSegment(oldStr, newStr, times),
+              )
             }
             // 落点回执（2026-11-29）：成功侧不再盲——首个替换点的落点行 + 5 行
             // 新正文随回执走，模型不重读就确认「改在了对的位置」。
@@ -1652,7 +1678,6 @@ export class ToolExecutor implements ToolExecContext {
       if (await execStageFinishTool(this, t)) return
       if (await execRecallTool(this, t)) return
       if (await execMemoryTool(this, t)) return
-      if (await execContextCompactTool(this, t)) return
       if (await execToolResultSearchTool(this, t)) return
       if (await execSkillCommand(this, t)) return
       this.addToolResult(t.id, `Unknown tool: ${t.name}`, true)

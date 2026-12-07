@@ -1,5 +1,6 @@
 import type { ContentBlock } from './agent'
 import type { SandboxApprovalMode } from '../sandbox/policy'
+import type { CompactionEvent } from '../agent-protocol/payloads'
 
 export interface ConversationIndexEntry {
   id: string
@@ -59,13 +60,17 @@ export interface Conversation {
   /** id of the first kept message at the time the summary was generated. */
   historySummaryFrontier?: string
   /** How this conversation gates tool calls; absent = never chosen (the
-   *  shared default 按需确认). Read-only here — writes go through
+   *  shared default 全部确认). Read-only here — writes go through
    *  setConversationApprovalMode, and upserts never touch the column. */
   approvalMode?: SandboxApprovalMode
   /** The LLM profile this conversation pinned itself to; absent = follows the
    *  global default. Read-only here — writes go through
    *  setConversationProfile, and upserts never touch the column. */
   profileId?: string
+  /** 压缩事实（最近一次 pass + 会话级累计次数/释放量）。hydrateConversation
+   *  带回，冷打开的环形浮窗据此恢复「压缩策略」行；写入只走
+   *  setLastCompaction，保存路径不碰这一列。 */
+  lastCompaction?: CompactionEvent
 }
 
 export interface ToolResultBatchEntry {

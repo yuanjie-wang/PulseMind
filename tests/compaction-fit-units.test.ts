@@ -1,44 +1,41 @@
 // 单位一致性（2026-09-30 sub_1790690362913 模块11 回放钉死；2026-11-21 随 epoch
-// 重写；2026-11-28 随 fit-line 重写）：触发读的是**副本价**（`copyTokens`，块价
-// 直计），执行器落点也用同一单位度量 —— 一个 completion_tokens 不含 reasoning 的
-// 网关不能把副本偷过目标线。
+// 重写；2026-11-28 随 fit-line 重写；2026-12-06 随 bands floor 落地重写）：
+// 触发读的是**副本价**（`copyTokens`，块价直计），执行器落点也用同一单位度量
+// —— 一个 completion_tokens 不含 reasoning 的网关不能把副本偷过目标线。
 //
 // 历史形状（四门时代）是「light 的触发用锚点单位、fits() 用启发式单位」，于是连续
 // 多个触发轮零丢弃、真实 wire 一路爬到 161K。epoch 下触发与执行是同一个读数器，
 // 本文件钉的就是这件事在真实管线上成立：
 //   1. 块价不被 outputTokens 顶替（126 vs ~2.3K/轮）——副本价必须等于真块价；
-//   2. 落点有承诺：切完的副本不得超过「本档上限」——浅档 ≤ T + Δbar（骑乘量由
-//      5K 垫兜住，仍是可发货的），深档 ≤ T；且真实块价 + 固定开销同样落在承诺内
-//      （摘要落在承诺线之上，留 7K 宽容）；
-//   3. 越线不空转：`cut:false` 只允许出现在「骑乘」区间（越线量 ≤ Δbar）——占位
-//      族没有可归档对象时不许假报切割，也不许把整个窗口骑过界；
-//   4. 利用率：浅档拿够就停 —— 停点从 T 移到 T − δ（δ = 落点余量，2026-12-01；
-//      δ=0 时与旧版逐字节一致），常规粒度仍是一个候选的重量；深切可以远低于 T
-//      （剥思考是整批动作）但不许清仓；整轮里冻结 / 浅切 / 深切三条路径都真跑过。
-//
-// 为什么不再钉「越线必切」：fit-line 把落点分成两档，浅档只动占位族（tool_result
-// 归档 / 过期图片），**没有可归档对象时它什么也拿不回来**；此时若越线量仍在升格
-// 门（Δbar = 4K）以下，产品承诺就是「骑着走」（5K 垫保证还能发货），`cut:false`
-// 是承诺而不是死区。旧断言在 pass 20 撞上的正是这一条：20 个 tool_result 恰好等于
-// tier-2 配额（NANO_TIER_SIZES[2] = 20），capLeft = count − size = 0，一个批都放不
-// 进缺口 —— 裁剪在数（cap 守着「最新一批保持完整」），断言却把它当死区。
+//   2. 落点有承诺：触发看 T，切完的副本不得超过 floor（+ 一个候选/回放的粒度）；
+//      真实块价 + 固定开销同样落在承诺内（摘要落在承诺线之上，留 7K 宽容）；
+//   3. 不空转：`cut:false` 只允许出现在「一刀也动不了」的形状（无 thinking、无
+//      可归档对象、allowHard=false）——不许假报切割；
+//   4. 阶梯顺序：thinking 先跑（整批剥过期推理，可能一越过 floor 就停），
+//      nano/light/hard 只在仍高于 floor 时参与；整轮里冻结 / 切割 / 阶梯头段
+//      三条路径都真跑过。
 import { describe, expect, it, vi } from 'vitest'
 import { ContextCompactor } from '../src/renderer/src/agent/engine/context-compactor'
 import { estimateTextTokens } from '../src/renderer/src/agent/engine/context-estimate'
-import { EPOCH_DEEP_BAR, fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
+import { fitLineOf, floorLineOf } from '../src/renderer/src/agent/engine/window-budget'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
 
 const WINDOW = 200_000
 // 引擎的单一铸点（PLAN-compaction-fit-line，D11）：T = y − ask − 5K。
-// 16K 配置 → ask 24K → T = 171,000（85.5%）。
+// 16K 配置 → ask 24K → T = 171,000（85.5%）。落点 floor = 20K + 0.4×180K = 92K。
 const MAX_TOKENS = 16_000
 const LINE = fitLineOf(WINDOW, MAX_TOKENS) // 171,000
+const FLOOR = floorLineOf(WINDOW) // 92,000
 const OVERHEAD = 26_000 // 子代理真实固定开销（spawn 提示词 + 精简工具集 + state block）
 // 25 个工具回合（≈120K）之后切到 35 个纯推理回合：归档前沿先被子撑满、再耗尽，
-// 后面那段只有 thinking + 正文在长 —— 这条形状才能把「浅档够不到 → 升格门下潜」
-// 这一段真跑出来（纯工具回合的形状永远停在浅档：每轮都送新的可归档对象）。
+// 后面那段只有 thinking + 正文在长 —— 这条形状才能把「thinking 先跑、nano 不够
+// 再往下走」这一段真跑出来（纯工具回合的形状永远停在 nano：每轮都送新的可归档
+// 对象）。
 const TOOL_ROUNDS = 25
-const PASSES = 60
+// floor 落点把两次切割之间的距离拉长到 ~79K（floor 92K → T 171K）；每轮
+// ≈4.8K 的增长要 ~17 轮才能重新越线，60 轮只够跨一次。120 轮给出 4 次左右
+// 的完整周期 —— 冻结 / 切割 / 阶梯头段三条路径都真跑过。
+const PASSES = 120
 // 网关排除 reasoning 时的汇报形状（模块11 实测：output=126）
 const REPORTED_OUTPUT_TOKENS = 126
 
@@ -69,8 +66,7 @@ function makeRound(pass: number): AgentMessage[] {
     contentBlocks: [
       { type: 'thinking', thinking: `第${id}轮推理。`.padEnd(2000, '思') },
       // 正文不是装饰：D12 的叙事门槛只数 assistant 散文（thinking 与工具回执都
-      // 有指针兜底），薄叙事的深切永远换不到一次 summary —— 300 字 × 25 个工
-      // 具回合刚好能过 4K 线，深切的 dropped region 才真的值得一次电话。
+      // 有指针兜底），300 字 × 25 个工具回合刚好能过 4K 线。
       { type: 'text', text: `第${id}轮结论：` + '文'.repeat(300) },
       ...(withTool ? [{ type: 'tool_use', id: `tu${id}`, name: 'probe_tool', input: { path: `f-${id}.txt` } }] : []),
     ] as ContentBlock[],
@@ -85,7 +81,7 @@ function makeRound(pass: number): AgentMessage[] {
 }
 
 describe('单位一致性：触发与执行共用一个读数器', () => {
-  it('a reasoning-excluded gateway cannot smuggle the copy past the fit target', async () => {
+  it('a reasoning-excluded gateway cannot smuggle the copy past the floor', async () => {
     const runHistorySummary = vi.fn(async (region: string) => `摘要(${region.length}字)`)
     const messages: AgentMessage[] = [
       { id: 'u-intent', role: 'user', createdAt: AT, contentBlocks: [{ type: 'text', text: '初始任务：全量审查 shared 目录。' }] },
@@ -94,7 +90,7 @@ describe('单位一致性：触发与执行共用一个读数器', () => {
 
     let crossed = 0
     let cutPasses = 0
-    let deepPasses = 0
+    let headPasses = 0
     let frozen = 0
 
     for (let pass = 0; pass < PASSES; pass++) {
@@ -111,40 +107,29 @@ describe('单位一致性：触发与执行共用一个读数器', () => {
       }
       crossed++
 
-      // 生产的两档形态：浅档目标 T，升格门自己决定是否下潜到 T − Δ。
-      const result = await compactor.directCut(LINE, { overhead: OVERHEAD, shallowTokens: LINE })
+      // 生产的形态：触发看 T，落点看 floor。
+      const result = await compactor.directCut(FLOOR, { overhead: OVERHEAD, triggerTokens: LINE })
       const after = compactor.copyTokens(result.messages, OVERHEAD)
       expect(result.priceAfter).toBe(after)
 
       if (!result.cut) {
-        // 骑乘：占位族没有可归档对象（前沿耗尽 / 保护窗 / 配额批），而此时越线量
-        // 仍在升格门以下 —— 5K 垫保证这一版请求还能发货，不许假报切割。
-        expect(price - LINE, `pass ${pass}: rode ${price - LINE} over T, past the deep bar`).toBeLessThanOrEqual(EPOCH_DEEP_BAR)
+        // 一刀也动不了：这条形状在触发后总有 thinking 可剥，所以 only a shape
+        // with nothing to take may no-op — 断言它确实一字未动。
         expect(after, `pass ${pass}: a no-op cut must ship the same bytes`).toBe(price)
         continue
       }
       cutPasses++
-      if (result.deep) deepPasses++
+      if (result.deep) headPasses++
 
-      // 承诺上限：浅档 = T + Δbar（骑乘量由垫兜住），深档 = T。
-      const ceiling = result.deep ? LINE : LINE + EPOCH_DEEP_BAR
-      expect(after, `pass ${pass}: copy ${after} past the ${result.deep ? 'deep' : 'shallow'} ceiling ${ceiling}`).toBeLessThanOrEqual(ceiling + 1_000)
+      // 承诺上限：切完不得超过 floor（逐候选归档会越过目标一个候选的重量，
+      // 摘要/回放落在承诺线之上，统一留 1K 粒度）。
+      expect(after, `pass ${pass}: copy ${after} past the floor ${FLOOR}`).toBeLessThanOrEqual(FLOOR + 1_000)
 
       // 真块价（不理 outputTokens 顶替）+ 固定开销同样在目标内。
       const realWire = trueTokens(result.messages) + OVERHEAD
-      expect(realWire, `pass ${pass}: real wire ${realWire} leaked past ${ceiling}`).toBeLessThanOrEqual(ceiling + 7_000)
-      // 利用率分两档看：
-      //  - 浅档的停点是 T − δ（δ = 落点余量，SHALLOW_MARGIN_*：把「每回合微切」
-      //    摊薄成「每几个请求一刀」），走的是逐候选归档，最多再低一个候选的重量
-      //    （本 fixture 一个候选 ~2.5K，4K 宽容足够）；δ=0 时这条退化成原来的
-      //    「不许下潜到骑乘带以下」。
-      //  - 深切可以远低于 T：它第一步是**剥过期思考**，整批动作、没有目标瞄准
-      //    （实测这条形状 177K → 61K，纯思考被整批剥掉）。这一档只守「不许清仓」，
-      //    旧的 `≥ 0.5y` 兜的是目标瞄准式的执行器（light/hard），不适用于这一档。
-      if (!result.deep) {
-        expect(after, `pass ${pass}: shallow cut dove to ${after}, below T − δ − grain`)
-          .toBeGreaterThanOrEqual(LINE - result.shallowMargin - EPOCH_DEEP_BAR)
-      }
+      expect(realWire, `pass ${pass}: real wire ${realWire} leaked past ${FLOOR}`).toBeLessThanOrEqual(FLOOR + 7_000)
+      // thinking 整批剥离可以一越过 floor 就停（实测这条形状 177K → ~90K），
+      // 只守「不许清仓」。
       expect(realWire, `pass ${pass}: copy collapsed to ${realWire}`).toBeGreaterThanOrEqual(WINDOW * 0.25)
 
       // 下一轮锚点 = 本轮请求的真实报告（网关形态不变）。
@@ -152,21 +137,23 @@ describe('单位一致性：触发与执行共用一个读数器', () => {
       ;(tail as AgentMessage & { inputTokens?: number }).inputTokens = Math.round(trueTokens(result.messages) + OVERHEAD)
     }
 
-    // 压力是真的：转写远超窗口，冻结 / 浅切 / 深切三条路径都真跑过。
-    // 摘要不在这一格里：本轮深切落在「剥过期思考」那一步（dropped 0 messages），
-    // 没有任何 region 被丢下 —— D12 的准入与自愈由 compaction-epoch / fit-gate
-    // 那两组直驱（那里才有真的丢弃）。
-    expect(runHistorySummary.mock.calls.length, 'nothing was dropped, so no summary is due').toBe(0)
+    // 压力是真的：转写远超窗口，冻结 / 切割 / 阶梯真跑过。
+    // 120 轮里 floor 落点会把阶梯推过「只剥 thinking」那一刀：工具回合耗尽
+    // 后，light/hard 真的会丢消息、真会买摘要。这一格只守「一次切割至多一次」
+    // 的上限；D12 的准入门与 region 归属由 compaction-epoch /
+    // compaction-summary-region 直驱。
+    expect(runHistorySummary.mock.calls.length, 'one summary per cut at most')
+      .toBeLessThanOrEqual(cutPasses)
     expect(trueTokens(messages)).toBeGreaterThan(WINDOW)
     expect(frozen, 'cuts must not fire every round').toBeGreaterThan(0)
     expect(crossed, 'the run must actually cross the trigger line').toBeGreaterThan(1)
     expect(cutPasses, 'real cuts must happen').toBeGreaterThanOrEqual(2)
-    expect(deepPasses, 'the archive frontier must run dry and admit a deep cut').toBeGreaterThanOrEqual(1)
+    expect(headPasses, 'the ladder must run its head steps').toBeGreaterThanOrEqual(1)
   })
 
-  it('the ride regime ships the same bytes instead of faking a cut', async () => {
-    // 纯文本副本（没有 tool_result 可归档）越线 2K：占位族一步也拿不回来，越线量
-    // 又在升格门以下 —— 5K 垫保证这一版请求还能发货，报告 `cut:true` 才是谎话。
+  it('a shape with nothing to take ships the same bytes instead of faking a cut', async () => {
+    // 纯文本副本 + allowHard=false：没有 thinking、没有可归档对象、没有工具周期，
+    // 硬截又是模型不持有的权限 —— 一刀也动不了，报告 `cut:true` 才是谎话。
     const runHistorySummary = vi.fn(async () => '摘要')
     const messages: AgentMessage[] = [
       { id: 'u-intent', role: 'user', createdAt: AT, contentBlocks: [{ type: 'text', text: '初始任务。' }] },
@@ -180,16 +167,15 @@ describe('单位一致性：触发与执行共用一个读数器', () => {
     const compactor = new ContextCompactor({ runHistorySummary, getMessages: () => messages })
     const copy = compactor.assembleCopy()
     const price = compactor.copyTokens(copy, OVERHEAD)
-    const ride = LINE + EPOCH_DEEP_BAR - 1
-    // 把开销调到「越线量恰好落在骑乘区间」：price = LINE + Δbar − 1。
-    const overhead = OVERHEAD + (ride - price)
-    expect(compactor.copyTokens(copy, overhead)).toBe(ride)
+    const near = LINE + 2_000
+    const overhead = OVERHEAD + (near - price)
+    expect(compactor.copyTokens(copy, overhead)).toBe(near)
 
-    const result = await compactor.directCut(LINE, { overhead, shallowTokens: LINE })
+    const result = await compactor.directCut(FLOOR, { overhead, triggerTokens: LINE, allowHard: false })
     expect(result.cut).toBe(false)
     expect(result.deep).toBe(false)
     expect(result.strategies).toEqual([])
-    expect(result.priceAfter).toBe(ride)
+    expect(result.priceAfter).toBe(near)
     expect(result.messages).toBe(copy)
     expect(runHistorySummary).not.toHaveBeenCalled()
   })

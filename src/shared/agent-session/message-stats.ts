@@ -93,11 +93,14 @@ export function sessionCacheHitRate(messages: readonly AgentMessage[]): CacheHit
 
 /** One turn's aggregate, as the toolbar renders it. `undefined` tokens mean
  *  "no request in the turn reported usage" — distinct from zero, which is a
- *  real report. `completedAt` is the FINAL assistant message's createdAt: the
- *  engine mints it when that request's stream completes, so it is the moment
- *  the turn's last output character landed (the counterpart of the opening
- *  user message's send time). */
+ *  real report. `startedAt` is the opening plain user message's createdAt (the
+ *  moment the question was asked); `completedAt` is the FINAL assistant
+ *  message's createdAt: the engine mints it when that request's stream
+ *  completes, so the pair prices the turn's wall-clock span (2026-12-04, the
+ *  toolbar's hover panel). Hosts that slice a transcript without its user
+ *  message get no `startedAt`, exactly as they get no timestamp today. */
 export interface TurnMessageStats {
+  startedAt?: string
   completedAt?: string
   inputTokens?: number
   outputTokens?: number
@@ -118,6 +121,7 @@ export interface TurnMessageStats {
  */
 export function collectTurnMessageStats(messages: readonly AgentMessage[]): Map<string, TurnMessageStats> {
   const byFinalId = new Map<string, TurnMessageStats>()
+  let startedAt: string | undefined
   let inputTokens: number | undefined
   let outputTokens: number | undefined
   let promptCacheHitTokens: number | undefined
@@ -127,8 +131,9 @@ export function collectTurnMessageStats(messages: readonly AgentMessage[]): Map<
 
   const flush = (): void => {
     if (hasAssistant && finalId) {
-      byFinalId.set(finalId, { completedAt: finalCreatedAt, inputTokens, outputTokens, promptCacheHitTokens })
+      byFinalId.set(finalId, { startedAt, completedAt: finalCreatedAt, inputTokens, outputTokens, promptCacheHitTokens })
     }
+    startedAt = undefined
     inputTokens = undefined
     outputTokens = undefined
     promptCacheHitTokens = undefined
@@ -140,6 +145,10 @@ export function collectTurnMessageStats(messages: readonly AgentMessage[]): Map<
   for (const msg of messages) {
     if (msg.role === 'user' && !(msg.contentBlocks ?? []).some((b) => b.type === 'tool_result')) {
       flush()
+      // The question's own timestamp — the near end of the turn's wall clock
+      // (completedAt is the far end, already carried on the final assistant
+      // message).
+      startedAt = msg.createdAt
       continue
     }
     if (msg.role !== 'assistant' || msg.autoSummary === true) continue

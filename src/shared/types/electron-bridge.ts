@@ -684,6 +684,10 @@ export interface ElectronAPI {
   /** 转写一段 16k 单声道 Float32 PCM（下混/重采样在渲染端 audio-decode 完成）。
    *  空结果（没听清）text 为空串；无模型/引擎失败 reject 可读文案。 */
   asrTranscribe: (samples: Float32Array, sampleRate: number, opts?: { language?: string }) => Promise<{ text: string; ms: number }>
+  /** 预热：起推理子进程并加载引擎/模型，但**不转写**。快捷键按下时与录音
+   *  并行调用，把 1s+ 的冷启动藏进用户说话的时间里；失败静默（下次转写自己
+   *  会给出可读错误），resolve 只代表「已排入预热」，不等待模型就绪。 */
+  asrWarmup: (opts?: { language?: string }) => Promise<void>
   /** 导入模型 zip。失败带可读文案（hash/版本/家族三道门），hash-mismatch 含期望 vs 实际前缀对照。 */
   asrImportModel: (zipPath: string) => Promise<
     | { ok: true; status: 'imported'; modelId: string; warning?: string }

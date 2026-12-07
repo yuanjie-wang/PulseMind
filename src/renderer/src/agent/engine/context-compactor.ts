@@ -9,13 +9,12 @@
  * token estimation).
  */
 import type { AgentMessage, ContentBlock, ToolResultBlock, TextBlock, ToolUseBlock } from '../../types/agent'
-import type { CompactionEvent } from '../../../../shared/agent-protocol/payloads'
+import type { CompactionBands, CompactionEvent } from '../../../../shared/agent-protocol/payloads'
 import { contextTokensOf, copyTokensOf, estimateMessagesTokens, estimateTextTokens, IMAGE_BLOCK_TOKEN_ESTIMATE } from './context-estimate'
 import { regroupToolResults } from '../../llm/regroup-tool-results'
 import { elideTodoWritePairs } from '../../llm/elide-todo-pairs'
 import { stripToolResultImages } from '../strip-tool-results'
-import { EPOCH_DEEP_BAR, EPOCH_DEPTH_MAX_RATIO, EPOCH_DEPTH_MIN_RATIO } from './window-budget'
-
+import { floorLineOf } from './window-budget'
 // ── Epoch: ONE trigger + a frozen base (PLAN-compaction-fit-line) ──────
 // The four old gates (nano fit / thinking strip / light / hard) each decided
 // on their OWN ratio line, so any request crossing ANY of them rewrote a slice
@@ -27,56 +26,27 @@ import { EPOCH_DEEP_BAR, EPOCH_DEPTH_MAX_RATIO, EPOCH_DEPTH_MIN_RATIO } from './
 //
 // ONE trigger line, computed by the ENGINE (`fitLineOf`: `price > y − ask −
 // EPOCH_TRIGGER_PAD`). The compactor never derives the ask itself — one
-// casting point (D11) — it only receives `shallowTokens` with a cut request.
-// Two landing tiers inside one cut:
+// casting point (D11) — it only receives `triggerTokens` with a cut request.
 //
-//   · placeholder tier (nano + images), bar 0 — runs on every cut and stops
-//     as soon as the copy is back under the line — more precisely, under
-//     `T − δ` (δ = `shallowMarginOf`, 0 on a cold curve, ≤ 0.1·T): the few
-//     extra archived results buy a few requests of runway, so the steady state
-//     is a cut every few requests instead of a per-turn micro-cut. It rewrites
-//     BLOCKS at the archival frontier (old tool_results → placeholders, stale
-//     images → pointers), never drops messages, so the cached prefix in front
-//     of the frontier survives. The δ costs no cache either: the break point is
-//     still the OLDEST newly archived block, before that nothing moves.
-//   · head tier (thinking strip / light / hard / summary), ONE upgrade gate —
-//     admitted only when the placeholder tier still prices more than
-//     EPOCH_DEEP_BAR (fixed 4K) above the line. Admitted, it dives to the DEEP
-//     landing `T − Δ`, so the whole-head move is amortised over Δ of growth:
+// ONE landing: the demotion ladder runs on EVERY cut —
 //
-//       Δ = clamp(1.5·p75(copy growth), 0.12·y, 0.25·y)   // cold: 0.12·y
+//   thinking strip → nano → images → light → hard (→ summary)
 //
-// The gate is evaluated ONLY at cut time, on the frozen copy — never per
-// request. Per-mechanism thresholds re-checked on every request are exactly
-// the oscillation this design retired (D4's red line).
+// and each step runs only while the copy still prices above `targetTokens`
+// (the floor, `floorLineOf(y)`); the ladder stops as soon as the floor is
+// reached or a step runs dry (PLAN-compaction-bands D1/D2/D3). There is no
+// shallow/deep split and no upgrade gate: the trigger decides WHEN to cut, the
+// floor decides HOW FAR. Depth is free per cut (one cache wave regardless of
+// how many blocks the wave rewrites — measured 2026-12-05: the re-bill starts
+// at the oldest changed block and covers the whole tail), frequency is what
+// costs; one floor-landing cut per trigger is the mechanism. The retired δ/Δ
+// constants tuned the wave period against the trigger line and left the
+// dominant material (tool_use arguments) untouched — see the plan for the
+// measured composition.
 //
 // `y` is the provider's TOTAL window. `contextTokensOf` survives only as a
 // backstop reader (provider-400 recast, emergencyTruncate, the final hard
 // insurance).
-const EPOCH_SAMPLE_CAP = 8
-const EPOCH_MIN_SAMPLES = 4
-/** `1.5·g` reads "one cut must still buy a turn and a half". */
-const EPOCH_GROWTH_MULTIPLE = 1.5
-/** `/compact` materializes immediately and goes deeper than a passive cut
- *  (`T − Δ`): the user asked for a cut, so land at 60% of the TOTAL window
- *  (PLAN-compaction-fit-line D7 — the denominator is `y`, not the input
- *  budget the retired design used). */
-export const EPOCH_MANUAL_TARGET_RATIO = 0.6
-
-/** 浅档落点余量 δ（2026-12-01）：占位族的落点从 `T` 再往下压 δ，把「每回合
- *  微切」摊薄成「每几个请求一刀」。
- *
- *  来由是现网日志（2,524 条 `[ContextCalibration]`，line = 121K）的三份长会话：
- *  浅切落点中位只在线下 629–703 token，而每请求增长中位 1.0–1.4K——浅切基本每
- *  1–2 个请求就要补一刀。多归档几条旧结果（占位仍可 `tool_result_search` 取回）
- *  不移动缓存断点（永远是最老未归档那条），所以代价只有保真度、不花缓存。
- *
- *  δ = clamp(2 × 中位增长, 0, min(SHALLOW_MARGIN_MAX, 0.1 × T))；无增长样本
- *  （冷启动）时 δ = 0，行为与旧版逐字节一致。上钳 0.1×T 保证小窗口上浅档不会
- *  被压成深档。 */
-export const SHALLOW_MARGIN_GROWTH_MULTIPLE = 2
-export const SHALLOW_MARGIN_MAX = 8_000
-export const SHALLOW_MARGIN_LINE_RATIO = 0.1
 
 /** What one directed cut did — the request path turns this into the epoch log
  *  line and the compaction event. */
@@ -86,61 +56,54 @@ export interface DirectCutResult {
   /** Steps that actually fired, plus `epoch` when a new base materialized. */
   strategies: string[]
   cut: boolean
-  /** The head tier fired: the copy was rewritten past the placeholder frontier
-   *  and landed at `targetTokens` (T − Δ). False for a shallow cut (placeholder
-   *  rewrites in place, cached prefix survives) — and for a no-op. */
+  /** The cut moved past the placeholder frontier (thinking / light / hard
+   *  fired). Placeholder-only cuts leave the message list intact — kept for the
+   *  diagnostics line and the compaction event. */
   deep: boolean
   priceBefore: number
   priceAfter: number
   targetTokens: number
   droppedMessages: number
-  /** 本次浅档多压的余量 δ（单档切割 / 冷启动为 0）。诊断用：fit 日志据此
-   *  区分「浅切按设计落在 T−δ」与「料见底被迫落在线上方」。 */
-  shallowMargin: number
-}
-
-/** Nearest-rank percentile over a small sample set (the caller sorts). */
-function upperQuantile(samples: readonly number[], q: number): number {
-  const sorted = [...samples].sort((a, b) => a - b)
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1))
-  return sorted[idx]
-}
-
-/**
- * 深切步长 Δ（PLAN-compaction-fit-line D2）：clamp(1.5·p75(增量), 0.12y, 0.25y)，
- * 样本不足 EPOCH_MIN_SAMPLES 时直接取下钳（冷启动）。职责是「一刀买回 1.5 个
- * 回合」——跑道必须随副本规模缩放（比例），与固定的误差垫（EPOCH_TRIGGER_PAD，
- * 住 window-budget）职责不同。触发线不在这里：T = fitLineOf(y, maxTokens)
- * （window-budget），由引擎单一铸点算出后传下来。
- * Pure: the request log prints its inputs so a depth that "feels wrong" is
- * traceable to samples.
- */
-export function epochDepth(budget: number, samples: readonly number[]): number {
-  const y = Math.max(0, budget)
-  if (samples.length < EPOCH_MIN_SAMPLES) return Math.round(y * EPOCH_DEPTH_MIN_RATIO)
-  const growth = upperQuantile(samples, 0.75)
-  return Math.round(Math.min(y * EPOCH_DEPTH_MAX_RATIO, Math.max(y * EPOCH_DEPTH_MIN_RATIO, EPOCH_GROWTH_MULTIPLE * growth)))
-}
-
-/** 浅档落点余量 δ 的纯函数版（来历见 SHALLOW_MARGIN_*）。`samples` 是
- *  priceRequest 记账的正增长序列（与 Δ 同源）；空样本 = 没有观测，返回 0
- *  （冷启动保持旧行为）。下钳把 δ 钉在 0：没有增长就没有要摊薄的微切。 */
-export function shallowMarginOf(shallowTokens: number, samples: readonly number[]): number {
-  if (samples.length === 0) return 0
-  const sorted = [...samples].sort((a, b) => a - b)
-  // 下中位：偶数样本取靠前那个，宁可少压一点。
-  const median = sorted[Math.floor((sorted.length - 1) / 2)]
-  const upper = Math.max(0, Math.min(SHALLOW_MARGIN_MAX, Math.round(shallowTokens * SHALLOW_MARGIN_LINE_RATIO)))
-  return Math.max(0, Math.min(Math.round(median * SHALLOW_MARGIN_GROWTH_MULTIPLE), upper))
+  /** D14 observation: the ladder-only price BEFORE the compensation block was
+   *  prepended (how much the steps alone removed). */
+  tokensPostCut: number
+  /** D14: the landing is still above the trigger line — the next request will
+   *  cut again (a floor-unreachable copy, e.g. hard off with a huge text). */
+  willRetriggerNextTurn: boolean
+  /** D14: transcript messages kept after the ladder / removed by it. */
+  keptMessages: number
+  summarizedMessages: number
+  /** D14: heuristic four-band split of the landed copy. */
+  bands: CompactionBands
 }
 const SUMMARY_TEXT_CAP = 2000
 const SUMMARY_INPUT_CAP = 40000
 const SUMMARY_RESULT_CAP = 400
-// The dropped-read reminder (PLAN-context-zcode-benchmarks P0): at most this
-// many archived reads ride one reminder line-list — a pointer message costs
-// ~1.5K chars, where re-reading the files from disk costs a full tool round
-// each and ZCode's inline re-injection (5 files / 50K tokens) spends window.
-const DROPPED_READ_REMINDER_CAP = 10
+// The summary rides EVERY compensation block, and an extension may append a
+// fresh region body on top of the cached text. That growth is bounded by
+// SUMMARY_TEXT_CAP (the same 2K budget the plan's floor table allocates); the
+// ladder must reserve it or the floor landing promise overshoots by the
+// summary's whole weight (replay 20261206: 97.8K at a 92K floor). The D9
+// consumer cap (3K chars) is a ceiling, not the expected body — reserving the
+// full 3K over-cut every non-summary cut by a further 1K.
+const SUMMARY_GROWTH_RESERVE_TOKENS = SUMMARY_TEXT_CAP
+// The compensation block's own furniture (summary envelope + coverage line +
+// the last-message seam) is not attributed to any single component above; the
+// replay measured it at ~360 tokens. Keep a fixed half-K slack so the floor
+// promise stays a promise instead of landing 0.6% over on a 60K window.
+const COMPENSATION_SLACK_TOKENS = 512
+// The dropped-tool reminder (PLAN-context-zcode-benchmarks P0; widened to ALL
+// tools by PLAN-compaction-bands 4.8): at most this many archived calls ride
+// one reminder line-list — a pointer message costs ~2-3K chars, where
+// re-reading the files from disk costs a full tool round each and ZCode's
+// inline re-injection (5 files / 50K tokens) spends window. Every line carries
+// `tool_result_id` + a path/command summary; ≤50 tokens each by construction
+// (see reminderPointerOf).
+const DROPPED_READ_REMINDER_CAP = 20
+// Per-line argument summary cap for the all-tool pointer list: long paths /
+// commands / queries are shortened so 20 lines stay a few hundred tokens
+// instead of re-importing the dropped region.
+const REMINDER_ARG_MAX_CHARS = 80
 // nano's placeholder prefixes — a result already carrying one IS its own
 // retrieval pointer, so reminding about it would be pure duplication. The
 // ⟨archived: …⟩ glyph (2026-10-26) is deliberately OUTSIDE the [tool_result_…]
@@ -153,8 +116,8 @@ const TOOL_RESULT_PLACEHOLDER_PREFIXES = ['⟨archived:', '[tool_result_id:', '[
 // Frontier-advance accrual line for the history-summary cache: a frontier that
 // moved forward re-summarizes only once the pending slice behind the cached
 // frontier is worth an LLM call. A cut drops a whole region at once, but the
-// protected tail (the last text turn and the 8K hot zone) can hand the SAME
-// slice back on consecutive cuts, and a cut landing on top of a cached summary
+// protected tail (the current ask and the shared hot-zone budget) can hand the
+// SAME slice back on consecutive cuts, and a cut landing on top of a cached summary
 // often uncovers only a few messages — below the line the cached text rides and
 // the slice keeps accruing. This is the "not worth rewriting the prefix" bar
 // (D6), not a rate limiter: at most one summary lands per epoch by construction.
@@ -167,6 +130,14 @@ const TOOL_RESULT_PLACEHOLDER_PREFIXES = ['⟨archived:', '[tool_result_id:', '[
 // SUMMARY_ACCRUED_MESSAGES_CAP 是安全阀）。诚实代价：薄叙事深切的少量
 // assistant 文本永久丢失（非归档），4K 以下是可接受的丢失量。
 export const SUMMARY_NARRATIVE_MIN_CHARS = 4_000
+
+// D9 批量门（PLAN-compaction-bands）：summary 住在头部，每刀重写 = 每刀全链重
+// 计费。只在新丢区域攒到约 8K token（且通过叙事门槛）时才打 LLM；更小的切片
+// 继续累积（回放与指针行仍逐刀补偿），下一次电话一次吸收。8K 是 200K 窗口的
+// 刻度，小窗口按落点的 10% 缩放（下钳 2K），否则整个副本都不到 8K、摘要永远
+// 不落地。manual 无条件打，tool + instruction 是模型付费的显式决定，同样无条件；
+// overflow 跳过。
+export const SUMMARY_BATCH_TOKENS = 8_000
 
 /**
  * D12 的度量：region 里 assistant 的**正文**字符数。thinking 是推导细节、
@@ -215,6 +186,20 @@ const OVERFLOW_STRIP_PREFIX = 1500
 // and once such a block sits in the protection window nothing below can touch
 // it. Below the line the param is not the culprit and stays verbatim.
 const OVERFLOW_TOOL_PARAM_CHARS = 20_000
+
+// ── tool_use argument archival (PLAN-compaction-bands 4.4 / M4) ────────────
+// write.content / edit.new_str / edit.diff over this many chars are replaced
+// by a path + size + pointer in the API copy. The executed call's RESULT is
+// untouched — only the argument echo goes; the written file is on disk (read
+// recovers it), and the tool_result keeps the outcome. Deliberately narrow:
+// exec scripts and search queries are NOT archived here (they have no disk
+// counterpart worth a pointer; their results are the record).
+export const TOOL_USE_ARG_ARCHIVE_CHARS = 3_000
+// edit.old_str has no on-disk counterpart (the file already holds the NEW
+// text), so its archive keeps a head segment for orientation — the plan's
+// explicit loss note.
+export const TOOL_USE_ARG_HEAD_CHARS = 200
+
 // Token budget for replaying the dropped region's USER messages verbatim into
 // the compacted copy (P0 of the 2026-09-23 gap analysis). The summary is a
 // ~900-token structured paraphrase; the user's own words are the intent record
@@ -230,10 +215,162 @@ const USER_REPLAY_BUDGET_TOKENS = 10_000
 // request time blocks the turn.
 // Stale-thinking strip used to be latched behind a 0.5 usage line (a
 // non-latched gate oscillated: strip shrank the wire below the line, thinking
-// re-entered, reopen). Inside the head tier it is unconditional — the tier's
-// upgrade gate (EPOCH_DEEP_BAR) is the only line that decides whether the head
-// moves at all, and the strip's cost is paid by a head move that was happening
-// anyway.
+// re-entered, reopen). Inside the floor-landing cut it runs unconditionally and
+// first: reasoning blocks are pure re-derivation material, and stripping them
+// is the cheapest way to close the gap to the floor.
+
+// The task contract (PLAN-compaction-bands 4.9 / M5): the FIRST user message's
+// head is pinned at the compensation block's front, deterministically, and the
+// summary never rewrites it. 2K chars is the plan's cap — enough for a task
+// statement / acceptance criteria, small enough to ride every request without
+// meaningfully moving the floor. Derived from the LIVE transcript rather than
+// from the copy, so it survives both light's user-text shells and hard's
+// prefix cuts (and is still the same bytes after a restart).
+export const TASK_CONTRACT_MAX_CHARS = 2_000
+
+// ── Bounded file backfill (PLAN-compaction-bands D15 / M5) ────────────────
+// After a cut drops old tool cycles, the model often re-reads a file it just
+// WROTE/EDITED to recover text it itself produced. The backfill re-injects the
+// newest write/edit targets' CURRENT on-disk contents (bounded) as
+// compensation, so the next turns need no discovery round. Budget-scaled like
+// the other bands: 12K is the 200K-window ceiling; small windows keep a
+// proportional slice (floor 2K) instead of eating the whole floor. Files whose
+// content is still verbatim in the kept tail are skipped.
+export const FILE_BACKFILL_MAX_TOKENS = 12_000
+const FILE_BACKFILL_MIN_TOKENS = 2_000
+const FILE_BACKFILL_MAX_FILES = 10
+const FILE_BACKFILL_MARKER = '【最近改动文件回填】'
+
+export function fileBackfillTokens(targetTokens?: number): number {
+  if (typeof targetTokens !== 'number' || !Number.isFinite(targetTokens) || targetTokens <= 0) return 0
+  return Math.min(
+    FILE_BACKFILL_MAX_TOKENS,
+    Math.max(FILE_BACKFILL_MIN_TOKENS, Math.round(targetTokens * 0.12)),
+  )
+}
+
+/** A cut runs on the request path: one unreachable file must not hold the turn
+ *  hostage. Per-file read deadline (the OCR arm's precedent). */
+const FILE_BACKFILL_READ_TIMEOUT_MS = 1_500
+/** Verbatim-coverage probe: how many leading chars of a file must appear in
+ *  the kept tail before the file counts as already visible. */
+const FILE_BACKFILL_COVER_PROBE_CHARS = 200
+/** Header + per-message wrapper allowance: the budget covers what ships, not
+ *  just the file bodies, so the marker line and message envelopes are reserved
+ *  up front instead of overshooting the landing by a few dozen tokens. */
+const FILE_BACKFILL_HEADER_RESERVE_TOKENS = 200
+
+/** One file prepared for backfill: the path, the fitted (possibly truncated)
+ *  body, and its priced weight. */
+export interface FileBackfillEntry {
+  path: string
+  text: string
+  tokens: number
+}
+
+/** The newest write/edit calls whose argument names a file that can be read
+ *  back. Failed calls are skipped: a write that errored did not change disk,
+ *  so re-injecting the path would advertise content the model never produced.
+ *  Deduped by path keeping the newest call; capped at FILE_BACKFILL_MAX_FILES. */
+export function backfillCandidates(messages: readonly AgentMessage[]): string[] {
+  const failed = new Set<string>()
+  for (const msg of messages) {
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result' && (block as ToolResultBlock).is_error) {
+        failed.add((block as ToolResultBlock).tool_use_id)
+      }
+    }
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (let i = messages.length - 1; i >= 0 && out.length < FILE_BACKFILL_MAX_FILES; i--) {
+    const blocks = messages[i].contentBlocks
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j]
+      if (block.type !== 'tool_use') continue
+      const tu = block as ToolUseBlock
+      if (tu.name !== 'write' && tu.name !== 'edit') continue
+      if (failed.has(tu.id)) continue
+      const path = (tu.input as Record<string, unknown> | undefined)?.file_path
+      if (typeof path !== 'string' || !path.trim()) continue
+      if (seen.has(path)) continue
+      seen.add(path)
+      out.push(path)
+      if (out.length >= FILE_BACKFILL_MAX_FILES) break
+    }
+  }
+  return out
+}
+
+/** All string payloads of a message, newline-joined — the surface the
+ *  verbatim-coverage probe searches. JSON.stringify keeps tool_use arguments
+ *  (the write/edit echo) searchable. */
+function coverageTextOf(message: AgentMessage): string {
+  const parts: string[] = []
+  for (const block of message.contentBlocks) {
+    if (block.type === 'text') parts.push((block as TextBlock).text ?? '')
+    else if (block.type === 'tool_use') parts.push(JSON.stringify((block as ToolUseBlock).input ?? {}))
+    else if (block.type === 'tool_result') parts.push((block as ToolResultBlock).content ?? '')
+  }
+  return parts.join('\n')
+}
+
+/** Is the file's body already visible verbatim in the kept tail? True when the
+ *  leading probe (or the whole body, for short files) appears — the write echo
+ *  or a still-full read result covers it, and a second copy would be pure
+ *  duplication. */
+export function fileCoveredInMessages(messages: readonly AgentMessage[], content: string): boolean {
+  const body = content.trim()
+  if (!body) return false
+  const probe = body.length <= FILE_BACKFILL_COVER_PROBE_CHARS
+    ? body
+    : body.slice(0, FILE_BACKFILL_COVER_PROBE_CHARS)
+  const blob = messages.map(coverageTextOf).join('\n')
+  return blob.includes(probe)
+}
+
+/** Fit a file body into the remaining token budget. Whole files ride verbatim
+ *  when they fit; a larger body keeps the longest fitting head plus an honest
+ *  truncation marker. Null when even a minimal head would not fit (the budget
+ *  is exhausted — the caller moves on). */
+export function fitBackfillText(content: string, maxTokens: number): { text: string; tokens: number } | null {
+  if (maxTokens <= 0) return null
+  const whole = estimateTextTokens(content)
+  if (whole <= maxTokens) return { text: content, tokens: whole }
+  // The marker is part of what ships: reserve its weight BEFORE sizing the
+  // head, or a head that fills the budget exactly comes back over it and gets
+  // rejected even though a useful prefix would have fit.
+  const marker = `\n…[文件回填截断，共 ${content.length} 字符，完整内容请 read]`
+  const headBudget = maxTokens - estimateTextTokens(marker)
+  if (headBudget <= 0) return null
+  let lo = 0
+  let hi = content.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (estimateTextTokens(content.slice(0, mid)) <= headBudget) lo = mid
+    else hi = mid - 1
+  }
+  if (lo < 200) return null
+  const text = content.slice(0, lo) + marker
+  const tokens = estimateTextTokens(text)
+  return tokens <= maxTokens ? { text, tokens } : null
+}
+
+/** Render prepared entries as synth messages. One message per file (the
+ *  post-ladder filter drops entries individually); the section header rides the
+ *  first. Ids are `file_backfill_<i>` — synthetic, never summarized. */
+function makeFileBackfillMessages(entries: readonly FileBackfillEntry[]): AgentMessage[] {
+  return entries.map((entry, i) => ({
+    id: `file_backfill_${i}`,
+    role: 'user',
+    createdAt: new Date(0).toISOString(),
+    contentBlocks: [{
+      type: 'text',
+      text: `${i === 0 ? `${FILE_BACKFILL_MARKER}\n以下是本会话最近写入/编辑过的文件，回填其当前磁盘内容（最新优先；超出预算已截断）：\n\n` : ''}### ${entry.path}\n${entry.text}`,
+    }],
+  }))
+}
+
 
 // ── Refill breaker (PLAN-context-zcode-benchmarks P1) ───────────────────
 // The fit-based layers (light/hard) drop on the pass that crosses the line;
@@ -363,10 +500,80 @@ function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   })
 }
 
-/** nano tier quotas, shared by nanoCompact and the ring-side projection
- *  (estimateAfterNanoTokens) — ONE constant: a drifted copy in the projection
- *  would silently misprice every ring reading. */
-const NANO_TIER_SIZES: Record<number, number> = { 1: 10, 2: 20 }
+/** Hot tool-result zone (PLAN-compaction-bands D5): the newest tool_results,
+ *  walked newest → oldest, whose summed price stays inside this budget are
+ *  never archived. A TOKEN budget, not a message count — one user message can
+ *  carry many results, and the retired 4-message window measured 22–41K wire.
+ *  Scaled off the cut target (floor ≈ 0.46y at the 200K setting): 200K → ~26K
+ *  (floor 92K), 120K → ~17K (floor 60K), 64K → 12K (floor 38K). Callers with
+ *  no target (the quota walk) use the full-size constant. */
+export const HOT_TOOL_RESULT_TOKENS = 28_000
+export const HOT_TOOL_RESULT_MIN_TOKENS = 12_000
+export const HOT_TOOL_RESULT_MAX_TOKENS = 32_000
+export function hotToolResultTokens(targetTokens?: number): number {
+  // 0 is a LEGITIMATE target (cut to empty) — scale it to the floor of the
+  // budget instead of falling back to the no-pressure default. Only an absent
+  // or nonsensical target means "no pressure known".
+  if (typeof targetTokens !== 'number' || !Number.isFinite(targetTokens) || targetTokens < 0) {
+    return HOT_TOOL_RESULT_TOKENS
+  }
+  return Math.min(HOT_TOOL_RESULT_MAX_TOKENS, Math.max(HOT_TOOL_RESULT_MIN_TOKENS, Math.round(targetTokens * 0.28)))
+}
+
+/** Never compressed — not by the quota walk, not even by an explicit
+ *  mandate (`mandateToolResultIds`). Their results ARE the interaction. */
+export const NANO_TIER3_NAMES = new Set(['ask_user', 'create_plan', 'advance_plan'])
+/** Results nano never archives: the interaction itself (tier 3) and the small
+ *  edit/write acknowledgements — their payload is the ARGUMENT side (plan 4.4),
+ *  the result body carries nothing worth trading for a pointer. */
+const NANO_NEVER_ARCHIVE = new Set([...NANO_TIER3_NAMES, 'edit', 'write'])
+
+/** Per-tool retention outside the hot zone (plan 4.2). The table is about
+ *  REPLAY COST, not tool prestige: a failed exec is reasoning material while a
+ *  successful log is mostly noise, and a read snapshot may already be stale.
+ *  The walk keeps the newest results first, so an older success cannot evict a
+ *  newer one. `tokenCap` bounds the summed price of one tool's kept full
+ *  results (a read that keeps 8× could otherwise eat the floor); the global
+ *  cap does the same across tools. */
+interface NanoRetentionRule {
+  keep: number
+  /** exec only: failed results are the reasoning trail — keep more of them. */
+  keepFailed?: number
+  tokenCap?: number
+}
+const NANO_RETENTION: Record<string, NanoRetentionRule> = {
+  exec: { keep: 3, keepFailed: 8, tokenCap: 16_000 },
+  read: { keep: 8, tokenCap: 16_000 },
+  search: { keep: 3 },
+  find: { keep: 2 },
+  list_dir: { keep: 2 },
+  webfetch: { keep: 3 },
+  spawn_agent: { keep: 3 },
+  pick_skill: { keep: 2 },
+  pick_tool: { keep: 2 },
+  tool_result_search: { keep: 2 },
+  recall: { keep: 4 },
+  experience_read: { keep: 4 },
+  memory_save: { keep: 4 },
+  install: { keep: 2 },
+}
+const NANO_DEFAULT_RETENTION: NanoRetentionRule = { keep: 3, tokenCap: 16_000 }
+/** Global cap on the kept full results of every tool together (plan 4.2). */
+export const NANO_RETAINED_TOKENS_CAP = 32_000
+/** `read` keeps only its newest N results per path — an old snapshot may have
+ *  been rewritten by an edit since. */
+export const NANO_READ_SAME_PATH_KEEP = 2
+
+/** The path a tool_use names, for the read same-path rule. The built-in read
+ *  tool uses `file_path`; the other spellings cover hosted/legacy tools. */
+function nanoToolPathOf(use: ToolUseBlock | undefined): string | null {
+  if (!use || !use.input || typeof use.input !== 'object') return null
+  for (const key of ['file_path', 'path', 'target_file', 'notebook_path']) {
+    const value = (use.input as Record<string, unknown>)[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
 
 // ── Nano's role inside a cut ───────────────────────────────────────────
 // nano used to run on its own fit gate (open at 0.60·window, archive down to
@@ -379,26 +586,48 @@ const NANO_TIER_SIZES: Record<number, number> = { 1: 10, 2: 20 }
 // pass may take: the newest full batch of a tier stays whole.
 /** One tool_result's reclaimable weight: its priced text minus the placeholder
  *  that replaces it, floored at 0 (a result shorter than the placeholder has
- *  nothing to give). */
-function nanoReclaimableTokens(content: string): number {
-  return Math.max(0, estimateTextTokens(content) - NANO_PLACEHOLDER_COST)
+ *  nothing to give). Memoized per block OBJECT: the ring re-prices the whole
+ *  transcript on every mirror patch (see nanoBlockPrice), and a tool_result's
+ *  bytes never change while its identity holds — applySessionEvent replaces
+ *  the blocks it touches rather than mutating them (mirror.ts tool_status). */
+const reclaimableCache = new WeakMap<ToolResultBlock, number>()
+function nanoReclaimableTokens(block: ToolResultBlock): number {
+  const hit = reclaimableCache.get(block)
+  if (hit !== undefined) return hit
+  const saving = Math.max(0, estimateTextTokens(block.content || '') - NANO_PLACEHOLDER_COST)
+  reclaimableCache.set(block, saving)
+  return saving
 }
 
 /** A block's raw wire price — shared so the projection's "what would ship
  *  unarchived" pass and its planned-prefix pass cannot price one block two
- *  different ways. */
+ *  different ways.
+ *
+ *  Memoized per block OBJECT (WeakMap): ContextRing re-runs this over the
+ *  entire transcript on every render, and scenario ② of
+ *  scripts/probe-chat-stream-perf.mjs measured the uncached walk at ~49% of
+ *  renderer self-samples (600 tool_status patches → ~15ms of pure
+ *  re-tokenization per patch). The mirror's identity contract is what makes
+ *  the memo sound: a patch REPLACES the touched message/block object and
+ *  leaves every untouched block identical (mirror.ts tool_status), so only
+ *  the one block that changed misses. Never write into a block after it has
+ *  been priced, or the entry goes stale. */
+const blockPriceCache = new WeakMap<ContentBlock, number>()
 function nanoBlockPrice(block: ContentBlock): number {
+  const hit = blockPriceCache.get(block)
+  if (hit !== undefined) return hit
+  let price = 0
   // 与 estimateBlocksTokens 同价：tool_result 带截图（imageData）时那笔图片
   // 价也要算——这里少算，planNanoArchival 的计划节省与 reclaim 账就会偏大
   // 而实际几乎没减负。
   if (block.type === 'tool_result') {
     const tr = block as ToolResultBlock
-    return estimateTextTokens(tr.content || '') + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)
-  }
-  if (block.type === 'text') return estimateTextTokens((block as TextBlock).text)
-  if (block.type === 'tool_use') return estimateTextTokens(JSON.stringify((block as ToolUseBlock).input) + (block as ToolUseBlock).name)
-  if (block.type === 'thinking') return estimateTextTokens((block as { thinking: string }).thinking)
-  return 0
+    price = estimateTextTokens(tr.content || '') + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)
+  } else if (block.type === 'text') price = estimateTextTokens((block as TextBlock).text)
+  else if (block.type === 'tool_use') price = estimateTextTokens(JSON.stringify((block as ToolUseBlock).input) + (block as ToolUseBlock).name)
+  else if (block.type === 'thinking') price = estimateTextTokens((block as { thinking: string }).thinking)
+  blockPriceCache.set(block, price)
+  return price
 }
 
 interface NanoArchivalPlan {
@@ -422,32 +651,134 @@ export interface NanoArchiveStats {
 }
 
 /**
- * THE archival decision, for both consumers: nanoCompact (live, with the
+ * THE archival classification, for both consumers: nanoCompact (live, with the
  * model's mandates) and estimateAfterNanoTokens (ring projection, without them
  * — it may over-read, never under). ONE implementation; a drifted copy in the
  * projection would silently misprice every ring reading.
  *
- * Two modes, picked by `targetTokens`:
- *  - ABSENT → the pre-merge quota walk (byte-for-byte the old behavior):
- *    callers with no target keep taking whole tier batches. Kept because the
- *    walk is also the only rule that means anything without a budget.
+ * Protection is two-layered (plan D5 / 4.2): the HOT zone is a token budget
+ * over the newest tool_results, and outside it the per-tool retention table
+ * keeps the newest N results of each tool (with per-tool and global token
+ * caps). Everything else that is archivable becomes a candidate, in document
+ * order (oldest first). `protectedIds` is also the answer `free_results` needs:
+ * a mandate cannot take what an automatic pass must keep.
+ */
+interface NanoClassification {
+  /** Hot zone ∪ retention table: never archived by a pass. */
+  protectedIds: Set<string>
+  /** Archivable results, document order (oldest first). */
+  candidates: Array<{ id: string; saving: number }>
+  /** Every tool_use by id — the name/path a decision needs. */
+  useById: Map<string, ToolUseBlock>
+}
+
+function classifyNanoArchival(messages: AgentMessage[], hotBudget: number): NanoClassification {
+  const protectedIds = new Set<string>()
+  const useById = new Map<string, ToolUseBlock>()
+  for (const msg of messages) {
+    if (msg.role !== 'assistant') continue
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_use') useById.set(block.id, block)
+    }
+  }
+
+  // ── Hot zone: newest tool_results until the token budget fills ────────
+  // At least the newest block is always protected, even when it alone costs
+  // more than the budget — archiving the result the model is reading right now
+  // is never the cheap move.
+  let hotSpent = 0
+  let sawAny = false
+  outer: for (let i = messages.length - 1; i >= 0; i--) {
+    const blocks = messages[i].contentBlocks
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j]
+      if (block.type !== 'tool_result') continue
+      const price = nanoBlockPrice(block)
+      if (sawAny && hotSpent + price > hotBudget) break outer
+      protectedIds.add(block.tool_use_id)
+      hotSpent += price
+      sawAny = true
+    }
+  }
+
+  // ── Retention table outside the hot zone ─────────────────────────────
+  // Walk newest → oldest: a result that fits its tool's remaining quota
+  // (count, per-tool tokens, global tokens, same-path) is kept; every other
+  // eligible result becomes a candidate. Placeholders are already archived —
+  // they neither consume quota nor need another pass.
+  const kept = new Map<string, { keep: number; failed: number; tokens: number }>()
+  const pathKept = new Map<string, number>()
+  let keptTotal = 0
+  const newestFirst: Array<{ id: string; saving: number }> = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role !== 'user') continue
+    const blocks = msg.contentBlocks
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j]
+      if (block.type !== 'tool_result') continue
+      const id = block.tool_use_id
+      if (protectedIds.has(id)) continue
+      const content = block.content || ''
+      if (TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => content.startsWith(p))) continue
+      const use = useById.get(id)
+      const name = use?.name
+      if (!name || NANO_NEVER_ARCHIVE.has(name)) continue
+      const rule = NANO_RETENTION[name] ?? NANO_DEFAULT_RETENTION
+      const state = kept.get(name) ?? { keep: 0, failed: 0, tokens: 0 }
+      kept.set(name, state)
+      const price = nanoBlockPrice(block)
+      const failed = block.is_error === true
+      const countLeft = failed && rule.keepFailed != null ? state.failed < rule.keepFailed : state.keep < rule.keep
+      const toolTokenLeft = state.tokens + price <= (rule.tokenCap ?? Number.POSITIVE_INFINITY)
+      const globalTokenLeft = keptTotal + price <= NANO_RETAINED_TOKENS_CAP
+      const path = name === 'read' ? nanoToolPathOf(use) : null
+      const samePathLeft = path ? (pathKept.get(path) ?? 0) < NANO_READ_SAME_PATH_KEEP : true
+      if (countLeft && toolTokenLeft && globalTokenLeft && samePathLeft) {
+        if (failed && rule.keepFailed != null) state.failed++
+        else state.keep++
+        state.tokens += price
+        keptTotal += price
+        if (path) pathKept.set(path, (pathKept.get(path) ?? 0) + 1)
+        protectedIds.add(id)
+        continue
+      }
+      newestFirst.push({ id, saving: nanoReclaimableTokens(block) })
+    }
+  }
+  return { protectedIds, useById, candidates: newestFirst.reverse() }
+}
+
+/** The ids a `free_results` mandate cannot take (shared with nanoCompact). */
+export function nanoProtectedIds(messages: AgentMessage[], targetTokens?: number): Set<string> {
+  return classifyNanoArchival(messages, hotToolResultTokens(targetTokens)).protectedIds
+}
+
+/**
+ * THE archival decision. `targetTokens` picks the mode:
+ *  - ABSENT → the quota walk: no pressure known (hosted/routine projection),
+ *    so take every candidate. The retention table already kept the newest
+ *    per-tool batches; there is no deeper rule to apply without a budget.
  *  - PRESENT → directed: take oldest-first until `usedTokens − reclaimed`
- *    reaches the target, stopping at the tier caps. No ratio gate and no
- *    min-reclaim floor — the caller only calls this when it has decided to
- *    cut, and the cut's own target is the floor.
+ *    reaches the target. No ratio gate and no min-reclaim floor — the caller
+ *    only calls this when it has decided to cut, and the cut's own target is
+ *    the floor.
  *
- * The walk stays OLDEST-FIRST in both modes, so the cut lands as deep as the
- * archival frontier allows and the newest batch stays readable (the cap).
+ * The walk stays OLDEST-FIRST in directed mode, so the cut lands as deep as
+ * the archival frontier allows; the hot zone and retention table are what keep
+ * the newest material readable.
  */
 function planNanoArchival(
   messages: AgentMessage[],
   opts: {
-    /** Explicit model picks: count toward the bite regardless of caps. */
+    /** Explicit model picks: count toward the bite regardless of quotas. */
     mandatedIds?: ReadonlySet<string>
     /** Directed mode: current copy usage in heuristic units. */
     usedTokens?: number
     /** Directed mode: the usage to reach. */
     targetTokens?: number
+    /** Hot-zone size in heuristic tokens; defaults to the cut target's scale. */
+    hotBudgetTokens?: number
   } = {},
 ): NanoArchivalPlan {
   const plan: NanoArchivalPlan = { ids: new Set<string>(), reclaimedTokens: 0 }
@@ -456,37 +787,13 @@ function planNanoArchival(
     plan.reclaimedTokens += saving
   }
 
-  // Protect the newest N user messages carrying tool_results — the live tail
-  // the model is still reasoning over.
-  const protectedMsgIds = new Set<string>()
-  {
-    let found = 0
-    for (let i = messages.length - 1; i >= 0 && found < NANO_PROTECTION_WINDOW; i--) {
-      const msg = messages[i]
-      if (msg.role !== 'user') continue
-      if (msg.contentBlocks.some((b) => b.type === 'tool_result')) {
-        protectedMsgIds.add(msg.id)
-        found++
-      }
-    }
-  }
+  const hotBudget = opts.hotBudgetTokens ?? hotToolResultTokens(opts.targetTokens)
+  const { protectedIds, candidates, useById } = classifyNanoArchival(messages, hotBudget)
 
-  // Name table + per-tier counts over every tool_use (tier3 excluded).
-  const toolUseToName = new Map<string, string>()
-  const counts: Record<number, number> = {}
-  for (const msg of messages) {
-    if (msg.role !== 'assistant') continue
-    for (const block of msg.contentBlocks) {
-      if (block.type !== 'tool_use') continue
-      if (NANO_TIER3_NAMES.has(block.name)) continue
-      const tier = NANO_TIER_MAP[block.name] ?? 2
-      counts[tier] = (counts[tier] || 0) + 1
-      toolUseToName.set(block.id, block.name)
-    }
-  }
-
-  // Mandates first: an explicit model pick bypasses every size guard below —
-  // this is exactly what the model asked for.
+  // Mandates first: an explicit model pick bypasses the retention table and
+  // the count/token caps — but NOT the hot zone (plan D5: 热区内块永不归档;
+  // the engine's free_results resolution refuses those ids for the same
+  // reason, so the two layers agree).
   const mandated = opts.mandatedIds
   if (mandated?.size) {
     for (const msg of messages) {
@@ -494,51 +801,19 @@ function planNanoArchival(
       for (const block of msg.contentBlocks) {
         if (block.type !== 'tool_result') continue
         const id = block.tool_use_id
-        if (!mandated.has(id) || plan.ids.has(id)) continue
-        const name = toolUseToName.get(id)
-        if (!name || NANO_TIER3_NAMES.has(name)) continue
-        const content = (block as ToolResultBlock).content || ''
+        if (!mandated.has(id) || plan.ids.has(id) || protectedIds.has(id)) continue
+        const name = useById.get(id)?.name
+        if (!name || NANO_NEVER_ARCHIVE.has(name)) continue
+        const content = block.content || ''
         if (TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => content.startsWith(p))) continue
-        take(id, nanoReclaimableTokens(content))
+        take(id, nanoReclaimableTokens(block))
       }
-    }
-  }
-
-  // Eligible candidates in document order (oldest first).
-  const candidates: Array<{ id: string; tier: number; saving: number }> = []
-  for (const msg of messages) {
-    if (msg.role !== 'user' || protectedMsgIds.has(msg.id)) continue
-    for (const block of msg.contentBlocks) {
-      if (block.type !== 'tool_result') continue
-      const id = block.tool_use_id
-      if (plan.ids.has(id)) continue
-      const name = toolUseToName.get(id)
-      if (!name || NANO_TIER3_NAMES.has(name)) continue
-      const content = (block as ToolResultBlock).content || ''
-      if (TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => content.startsWith(p))) continue
-      candidates.push({ id, tier: NANO_TIER_MAP[name] ?? 2, saving: nanoReclaimableTokens(content) })
     }
   }
 
   const target = opts.targetTokens
   if (typeof target !== 'number') {
-    // ── Quota walk (no target known) ────────────────────────────────────
-    const targets: Record<number, number> = {}
-    for (const [tierStr, count] of Object.entries(counts)) {
-      const tier = Number(tierStr)
-      const size = NANO_TIER_SIZES[tier]
-      if (!size) continue
-      const fullTiers = Math.floor(count / size)
-      if (fullTiers >= 2) targets[tier] = (fullTiers - 1) * size
-    }
-    const taken: Record<number, number> = {}
-    for (const c of candidates) {
-      const target = targets[c.tier]
-      if (!target || target <= 0) continue
-      if ((taken[c.tier] || 0) >= target) continue
-      taken[c.tier] = (taken[c.tier] || 0) + 1
-      take(c.id, c.saving)
-    }
+    for (const c of candidates) if (c.saving > 0) take(c.id, c.saving)
     return plan
   }
 
@@ -548,21 +823,9 @@ function planNanoArchival(
   // candidates.
   let budget = Math.max(0, (opts.usedTokens ?? 0) - Math.max(0, target) - plan.reclaimedTokens)
   if (budget <= 0) return plan
-  // The quota's "keep the newest batch" promise, in cap form: a pass may take
-  // at most count − size results per tier, so the newest full batch of every
-  // tracked tier stays whole however far over the target the copy is.
-  const capLeft: Record<number, number> = {}
-  for (const [tierStr, count] of Object.entries(counts)) {
-    const tier = Number(tierStr)
-    const size = NANO_TIER_SIZES[tier]
-    if (!size) continue
-    capLeft[tier] = Math.max(0, count - size)
-  }
   for (const c of candidates) {
     if (budget <= 0) break
     if (c.saving <= 0) continue
-    if (!((capLeft[c.tier] || 0) > 0)) continue
-    capLeft[c.tier] = (capLeft[c.tier] || 0) - 1
     take(c.id, c.saving)
     budget -= c.saving
   }
@@ -574,16 +837,11 @@ function planNanoArchival(
  * become placeholders at `NANO_PLACEHOLDER_COST`, everything else prices raw.
  * This is the ring's projection — it must over-read the shipped copy, never
  * under. `inputWindow` just arms the walk (the quota path is the fallback);
- * the DEPTH comes from `targetTokens`, the engine's live SHALLOW line
- * (AgentEngine.epochTarget), because that is where nano stops under the
- * fit-line design: the placeholder tier runs whenever the copy crosses T and
- * lands as soon as it is back under T (− δ), so T — not `T − Δ` — is the
- * number the projection must divide by. Projecting to the deep landing would
- * under-read (the shipped copy sits above it whenever the upgrade gate does
- * not admit), and under-reading is the one direction this function must not
- * take. The δ runway margin is deliberately NOT subtracted here: projecting to
- * T when the real landing is T − δ over-reads occupancy by δ, which is the
- * safe direction; the reverse would under-read whenever nano's caps bind.
+ * the DEPTH comes from `targetTokens`, the engine's live FLOOR
+ * (AgentEngine.epochTarget), because that is where the ladder stops under the
+ * one-landing design: a cut runs nano until the copy is back under the floor
+ * or nano's caps bind. The gate/trigger line T lives above it and only decides
+ * WHEN a cut happens, so it is not the projection's denominator.
  *
  * Absent `targetTokens` (hosted/RoutineWorkspace callers without the engine's
  * live line) ⇒ no deep projection: the quota walk prices what nano would do
@@ -601,6 +859,7 @@ export function estimateAfterNanoTokens(messages: AgentMessage[], inputWindow?: 
   const plan = planNanoArchival(messages, {
     usedTokens: inputWindow ? baselineTokens + raw : undefined,
     targetTokens: inputWindow ? target : undefined,
+    hotBudgetTokens: hotToolResultTokens(target),
   })
   if (plan.ids.size === 0) return raw
   // Planned blocks price at the constant (the deliberate over-read documented
@@ -620,36 +879,13 @@ export function estimateAfterNanoTokens(messages: AgentMessage[], inputWindow?: 
   return total
 }
 
-// ── nanoCompact's shared classification (PLAN-context-compact-tool D3b) ──
-// Exported so the engine's free_results resolution applies the SAME rules at
-// mandate time that nanoCompact applies at compress time — a pick the model
-// makes must not be accepted here and silently skipped there (or vice versa).
-const NANO_TIER_MAP: Record<string, number> = {
-  exec: 1,
-  search: 1,
-  find: 1,
-  list_dir: 1,
-  read: 2,
-  experience_read: 2,
-  experience_save: 2,
-  recall: 2,
-  memory_save: 2,
-  tool_result_search: 2,
-  spawn_agent: 2,
-  edit: 2,
-  write: 2,
-  install: 2,
-  pick_skill: 2,
-  pick_tool: 2,
-  webfetch: 2,
-}
-/** Never compressed — not by the quota walk, not even by an explicit
- *  `context_compact` free_results pick. Their results ARE the interaction. */
-export const NANO_TIER3_NAMES = new Set(['ask_user', 'create_plan', 'advance_plan'])
-/** The newest N user messages carrying tool_results keep those results whole —
- *  the current turn's batch may still need to read them verbatim. Beats even a
- *  mandated pick. */
-export const NANO_PROTECTION_WINDOW = 4
+// ── nano's shared classification (PLAN-context-compact-tool D3b) ───────
+// The decision table itself lives beside the planner (NANO_RETENTION /
+// NANO_NEVER_ARCHIVE above); the engine's free_results resolution calls the
+// exported `nanoProtectedIds` so a mandate cannot take what the automatic pass
+// must keep. NANO_TIER_MAP / NANO_TIER_SIZES / NANO_PROTECTION_WINDOW retired
+// with PLAN-compaction-bands M2 (token hot zone + per-tool retention replaced
+// the count-based batches).
 
 /** Pure transition of the refill breaker, run once per request build after
  *  the compaction strategies are known. `droppedFit` is now the EPOCH signal:
@@ -766,6 +1002,22 @@ function buildDroppedRegionText(region: AgentMessage[]): { text: string; covered
   return { text: parts.join('\n\n'), coveredIds }
 }
 
+/** D9 failure arm's shrink: the NEWEST suffix of the region whose built text
+ *  fits `maxTokens`. The oldest whole messages are dropped first (the region is
+ *  chronological), and the returned `coveredIds` describes exactly what the
+ *  smaller build carries — the retry's ledger follows the text it really sent. */
+export function buildRegionSuffix(
+  region: AgentMessage[],
+  maxTokens: number,
+): { text: string; coveredIds: string[] } {
+  for (let start = 0; start < region.length; start++) {
+    const built = buildDroppedRegionText(region.slice(start))
+    if (!built.text.trim()) continue
+    if (estimateTextTokens(built.text) <= maxTokens) return built
+  }
+  return { text: '', coveredIds: [] }
+}
+
 function makeHistorySummaryMessage(text: string, coverageLine?: string | null): AgentMessage {
   const body = coverageLine ? `${coverageLine}\n${text}` : text
   return {
@@ -815,20 +1067,61 @@ export function collectUserReplays(dropped: AgentMessage[], budgetTokens = USER_
   return picked.reverse()
 }
 
-/** The dropped region's successful `read` calls whose results are no longer
+/** One pointer line's argument summary (PLAN-compaction-bands 4.8): the call's
+ *  most identifying string argument, one-lined and shortened so 20 lines stay
+ *  a few hundred tokens. `read` keeps the bare path — that is both the
+ *  historical line format and the merge dedupe key; every other tool prefixes
+ *  its name so two tools touching the same path stay distinct. */
+function reminderPointerOf(tu: ToolUseBlock): string {
+  const input = (tu.input ?? {}) as Record<string, unknown>
+  const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim()
+  const clipped = (s: string): string =>
+    s.length <= REMINDER_ARG_MAX_CHARS ? s : s.slice(0, REMINDER_ARG_MAX_CHARS) + '…'
+  const keys = ['file_path', 'command', 'query', 'pattern', 'url', 'path', 'name', 'task', 'id']
+  let arg: string | null = null
+  for (const key of keys) {
+    const v = input[key]
+    if (typeof v === 'string' && v.trim()) {
+      arg = v
+      break
+    }
+  }
+  if (arg === null) {
+    for (const v of Object.values(input)) {
+      if (typeof v === 'string' && v.trim()) {
+        arg = v
+        break
+      }
+    }
+  }
+  if (tu.name === 'read' && arg !== null) return clipped(oneLine(arg))
+  return arg === null ? tu.name : `${tu.name} ${clipped(oneLine(arg))}`
+}
+
+/** The pre-cut copy's successful tool calls whose results are no longer
  *  visible in the kept tail, as ONE synthetic reminder text (null = nothing
- *  to remind). The summary prices tool results at SUMMARY_RESULT_CAP and the
- *  replays carry only user words, so without this the model loses track of
- *  which files it already read and re-probes them from disk (the
- *  conv_20260927170026 re-probe). PulseMind's shape is pointer-only, NOT
- *  ZCode's inline content replay: every production tool_result carries a
- *  `tool_result_id` minted at creation (addToolResult) and the full text is
- *  persisted to the tool_results table (persistUnsavedToolResults runs before
- *  this pipeline), so `tool_result_search` resolves any id advertised here.
- *  Newest first (the freshest reads are the ones the live work still needs);
- *  deduped by file path with the newest read winning; results in the kept
+ *  to remind). Pass the WHOLE pre-cut copy as `dropped` when driving a real
+ *  cut — light's skeleton shells keep their message ids, so the id-difference
+ *  region does not contain the dropped cycles' tool_use blocks; the
+ *  visibility filter below is the actual predicate. The summary prices tool
+ *  results at SUMMARY_RESULT_CAP and the replays carry only user words, so
+ *  without this the model loses track of which files it already read and
+ *  re-probes them from disk (the conv_20260927170026 re-probe). PulseMind's
+ *  shape is pointer-only, NOT ZCode's inline content replay: every production
+ *  tool_result carries a `tool_result_id` minted at creation (addToolResult)
+ *  and the full text is persisted to the tool_results table
+ *  (persistUnsavedToolResults runs before this pipeline), so
+ *  `tool_result_search` resolves any id advertised here.
+ *  Newest first (the freshest calls are the ones the live work still needs);
+ *  deduped by call identity with the newest winning; results in the kept
  *  tail — full or nano-placeholder form — are skipped, the placeholder being
- *  its own pointer. */
+ *  its own pointer.
+ *
+ *  ALL tools (PLAN-compaction-bands 4.8, M4): light's skeleton band deletes
+ *  whole tool cycles, so a read-only list left dropped exec/search calls with
+ *  no retrievable trace. Error results stay out — the failure trail is
+ *  promotion-protected at light and summarized at cut time, and a pointer to
+ *  a failed call is rarely the thing the live work needs. */
 export function buildDroppedReadReminder(dropped: AgentMessage[], truncated: AgentMessage[], cap = DROPPED_READ_REMINDER_CAP): string | null {
   const visibleInTail = new Set<string>()
   for (const msg of truncated) {
@@ -846,8 +1139,7 @@ export function buildDroppedReadReminder(dropped: AgentMessage[], truncated: Age
       }
     }
   }
-  const picked = new Map<string, { path: string; resultId: string }>()
-  const seenPaths = new Set<string>()
+  const picked = new Map<string, { pointer: string; resultId: string }>()
   let overflow = 0
   for (let i = dropped.length - 1; i >= 0; i--) {
     const msg = dropped[i]
@@ -855,30 +1147,27 @@ export function buildDroppedReadReminder(dropped: AgentMessage[], truncated: Age
     for (const block of msg.contentBlocks) {
       if (block.type !== 'tool_use') continue
       const tu = block as ToolUseBlock
-      if (tu.name !== 'read') continue
       const tr = resultsById.get(tu.id)
       if (!tr || tr.is_error) continue
       if (TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => tr.content.startsWith(p))) continue
       if (!tr.tool_result_id) continue // no persisted key → the id would not resolve
       if (visibleInTail.has(tu.id)) continue
-      const path = String(tu.input?.file_path || '').trim()
-      if (!path) continue
-      // Distinct reads only: a re-read of the same path is covered by the
-      // newest one's id and must not inflate the overflow note.
-      if (seenPaths.has(path)) continue
-      seenPaths.add(path)
+      const pointer = reminderPointerOf(tu)
+      // Distinct calls only: a re-read/re-run of the same target is covered by
+      // the newest one's id and must not inflate the overflow note.
+      if (picked.has(pointer)) continue
       if (picked.size >= cap) {
         overflow++
         continue
       }
-      picked.set(path, { path, resultId: tr.tool_result_id })
+      picked.set(pointer, { pointer, resultId: tr.tool_result_id })
     }
   }
   if (picked.size === 0) return null
-  const lines = [...picked.values()].map((e) => `- ${e.path}（tool_result_id: ${e.resultId}）`)
-  if (overflow > 0) lines.push(`（另有 ${overflow} 个更早的已归档读取未列出）`)
+  const lines = [...picked.values()].map((e) => `- ${e.pointer}（tool_result_id: ${e.resultId}）`)
+  if (overflow > 0) lines.push(`（另有 ${overflow} 个更早的已归档工具调用未列出）`)
   return [
-    '【已归档读取提醒】以下文件此前读取成功，原文已随旧上下文归档。需要内容时用 tool_result_search 按 tool_result_id 取回，不要重新 read 整个文件：',
+    '【已归档工具提醒】以下工具调用此前成功执行，输出原文已随旧上下文归档。需要内容时用 tool_result_search 按 tool_result_id 取回，不要重新执行或重复 read：',
     ...lines,
   ].join('\n')
 }
@@ -897,7 +1186,7 @@ export function mergeReminderText(carried: string | null, fresh: string | null, 
     const entries: string[] = []
     let overflow = 0
     for (const line of lines.slice(1)) {
-      const m = /^（另有 (\d+) 个更早的已归档读取未列出）$/.exec(line)
+      const m = /^（另有 (\d+) 个更早的已归档(?:读取|工具调用)未列出）$/.exec(line)
       if (m) {
         overflow += Number(m[1])
         continue
@@ -939,10 +1228,27 @@ export function reminderTextOf(messages: AgentMessage[]): string | null {
 }
 
 /** Synthetic messages a cut synthesizes itself. They carry no transcript
- *  identity: their text is re-derived (summary) or carried (reminder), so a
- *  new base must never treat them as droppable source material. */
+ *  identity: their text is re-derived (summary, task contract) or carried
+ *  (reminder), so a new base must never treat them as droppable source
+ *  material. */
 export function isSyntheticMessage(msg: AgentMessage): boolean {
-  return msg.id.startsWith('summary_') || msg.id.startsWith('read_reminder_')
+  return msg.id.startsWith('summary_') || msg.id.startsWith('read_reminder_') ||
+    msg.id.startsWith('task_contract_') || msg.id.startsWith('file_backfill_')
+}
+
+/** The pinned task contract message (PLAN-compaction-bands 4.9): the first
+ *  user message's head, verbatim and deterministic. A fixed id keeps it a
+ *  singleton across cuts (and makes the carry arm trivial). */
+function makeTaskContractMessage(text: string): AgentMessage {
+  return {
+    id: 'task_contract_pinned',
+    role: 'user',
+    createdAt: new Date(0).toISOString(),
+    contentBlocks: [{
+      type: 'text',
+      text: `【任务契约·钉住】以下是本次任务的第一条用户指令（原文开头，不随摘要改写）：\n${text}`,
+    }],
+  }
 }
 
 function makeDroppedReadReminderMessage(text: string): AgentMessage {
@@ -1127,6 +1433,57 @@ export function dropStaleThinkingOnlyTurns(messages: AgentMessage[]): AgentMessa
   return changed ? kept : messages
 }
 
+/** Archived form of ONE tool_use input, or null when nothing qualifies
+ *  (PLAN-compaction-bands 4.4 / M4). Only the argument ECHO is replaced — the
+ *  block keeps its id and the message keeps its role structure, so the request
+ *  stays wire-valid and result pairing is untouched.
+ *
+ *  `write.content` / `edit.new_str` / `edit.diff` are recoverable from the
+ *  workspace (the file holds the post-call text), so their archive is a
+ *  path + size + read pointer. `edit.old_str` is the one irreversible loss:
+ *  the disk already holds the NEW text, so the archive keeps a head segment
+ *  and says the original is gone. */
+export function archivedToolUseInput(tu: ToolUseBlock): Record<string, unknown> | null {
+  const input = tu.input as Record<string, unknown> | undefined
+  if (!input) return null
+  const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
+  const head = (s: string): string =>
+    s.length <= TOOL_USE_ARG_HEAD_CHARS ? s : s.slice(0, TOOL_USE_ARG_HEAD_CHARS) + '…'
+  const path = str(input.file_path)
+
+  if (tu.name === 'write') {
+    const content = str(input.content)
+    if (!content || content.length <= TOOL_USE_ARG_ARCHIVE_CHARS) return null
+    return {
+      ...input,
+      content: `⟨archived: 原始写入内容 ${content.length} 字符 — 文件 ${path ?? '（未提供路径）'}，需要时用 read 取回当前内容⟩`,
+    }
+  }
+
+  if (tu.name === 'edit') {
+    const next: Record<string, unknown> = { ...input }
+    let touched = false
+    const oldStr = str(input.old_str)
+    if (oldStr && oldStr.length > TOOL_USE_ARG_ARCHIVE_CHARS) {
+      next.old_str = `⟨archived: 被替换的原文 ${oldStr.length} 字符，仅保留开头：${head(oldStr)}（原文已不在上下文中）⟩`
+      touched = true
+    }
+    const newStr = str(input.new_str)
+    if (newStr && newStr.length > TOOL_USE_ARG_ARCHIVE_CHARS) {
+      next.new_str = `⟨archived: 替换文本 ${newStr.length} 字符${path ? ` — 文件 ${path}` : ''}，需要时用 read 取回当前内容⟩`
+      touched = true
+    }
+    const diff = str(input.diff)
+    if (diff && diff.length > TOOL_USE_ARG_ARCHIVE_CHARS) {
+      next.diff = `⟨archived: diff ${diff.length} 字符${path ? ` — 文件 ${path}` : ' — 涉及文件在工作区'}，需要时用 read 取回改动后的内容⟩`
+      touched = true
+    }
+    return touched ? next : null
+  }
+
+  return null
+}
+
 export interface ContextCompactorDeps {
   /** mode: 'region' = first build / extension (the input is a raw conversation
    *  region); 'roll' = the accumulated text past the 20K cap is being
@@ -1142,13 +1499,18 @@ export interface ContextCompactorDeps {
    *  取不到就 null。宿主由引擎注入（host.ocrImage + 缓存 + 时限）；缺席
    *  （单测/无宿主）时归档只落路径指针。处理失败/抛错一律当 null。 */
   imageOcrText?(path: string): Promise<string | null>
+  /** D15 有界文件回填：读取工作区文件当前正文（宿主注入 host.readFile）。
+   *  缺席（单测/无宿主）时回填整臂不参与，旧行为不变。处理失败/抛错一律当
+   *  null（文件被删、越界、二进制）。 */
+  readWorkspaceFile?(path: string): Promise<string | null>
 }
 
 export class ContextCompactor {
   static readonly HARD_TRUNCATE_MIN_REMAINING = 10_000
 
-  /** The model's own nano picks (context_compact's `free_results`,
-   *  PLAN-context-compact-tool D3b). A mandated id compresses EVERY request
+  /** Explicit nano picks (`mandateToolResultIds`; the retired
+   *  `context_compact` tool's `free_results` was its only production caller),
+   *  PLAN-context-compact-tool D3b. A mandated id compresses EVERY request
    *  regardless of the fit gate and tier caps, so the placeholder the model
    *  asked for is stable. Cleared with the conversation (engine reset).
    *
@@ -1160,8 +1522,7 @@ export class ContextCompactor {
    *  request — the next build re-shipped the full text and broke the provider
    *  prefix cache again. */
   private mandatedCompressIds = new Set<string>()
-  /** Record the model's picks (already validated by the engine against TIER3 /
-   *  protection window / existence — see AgentEngine.compactForTool). */
+  /** Record ids already validated against TIER3 / protection window / existence. */
   mandateToolResultIds(ids: string[]): void {
     for (const id of ids) this.mandatedCompressIds.add(id)
   }
@@ -1188,31 +1549,35 @@ export class ContextCompactor {
   /** Request ordinal of the last cut — observation only (the log line). */
   private epochCutAt = -1
   private epochCounter = 0
-  /** Per-request copy growth samples (capped at EPOCH_SAMPLE_CAP). Feeds the
-   *  p75 that positions T and sizes Δ. */
-  private growthSamples: number[] = []
-  /** The last priced copy, so the next request's growth is a subtraction. */
-  private lastCopyPrice = 0
 
-  /** Conversation reset — the base was another history's bytes, and the growth
-   *  samples described a curve this history never lived. */
+  /** Conversation reset — the base was another history's bytes. */
   clearEpoch(): void {
     this.epochBase = null
     this.epochStart = 0
     this.epochAnchorId = null
     this.epochCutAt = -1
-    this.growthSamples = []
-    this.lastCopyPrice = 0
   }
 
-  /** The structural wedge: zero-information-loss normalizations that every
-   *  request applies at assembly time (images, thinking-only turns, todo
-   *  pairs, tool_result adjacency). Cheap enough to run unconditionally, and
-   *  it is what makes the seam between a frozen base and the live tail legal
-   *  on the wire. */
-  private structuralWedge(messages: AgentMessage[]): AgentMessage[] {
+  /** The structural wedge: normalizations that every request applies at
+   *  assembly time (images, thinking-only turns, tool_result adjacency, and —
+   *  only when a frozen base is being baked — settled todo pairs). Cheap
+   *  enough to run unconditionally, and it is what makes the seam between a
+   *  frozen base and the live tail legal on the wire.
+   *
+   *  `elideTodos` is the one arm that is NOT byte-neutral across requests:
+   *  keeping only the newest todo_write pair retires the pair that WAS the
+   *  newest on the previous request, rewriting bytes the provider already
+   *  cached. Measured 2026-12-06: one such elision at msg#51 re-billed 86.5K
+   *  tokens (cached 152,064 → 65,536); three events were 7.8% of all missed
+   *  prompt tokens. So it runs ONLY when the head moves anyway (initial bake /
+   *  a cut): the frozen base is elided once, and between cuts the live tail
+   *  keeps every pair it accumulates. The next bake retires them all at once,
+   *  at a moment whose prefix is new regardless. */
+  private structuralWedge(messages: AgentMessage[], elideTodos: boolean): AgentMessage[] {
     if (messages.length === 0) return messages
-    return regroupToolResults(elideTodoWritePairs(dropStaleThinkingOnlyTurns(messages.map(stripToolResultImages))))
+    const normalized = dropStaleThinkingOnlyTurns(messages.map(stripToolResultImages))
+    const elided = elideTodos ? elideTodoWritePairs(normalized) : normalized
+    return regroupToolResults(elided)
   }
 
   /** The copy this request will ship: the frozen base plus the live tail.
@@ -1222,10 +1587,12 @@ export class ContextCompactor {
    *  The base's last element is always a real live message (synthetics ride at
    *  the FRONT of the compensation block), so the seam is re-wedged as
    *  `[base.last, ...tail]` and the result spliced back — that keeps regroup's
-   *  adjacency rule and the thinking anchor spanning the boundary. Accepted
-   *  slack: the base may keep one todo_write pair that the tail's newer pair
-   *  supersedes; that is a one-time byte change when a new pair lands, not
-   *  per-request churn. */
+   *  adjacency rule and the thinking anchor spanning the boundary. The seam
+   *  wedge deliberately does NOT elide todo pairs: an elision here would
+   *  rewrite the frozen prefix the provider is about to match (see
+   *  structuralWedge). The base may therefore keep one todo_write pair that a
+   *  tail pair supersedes; both stay until the next cut, which is paid for at
+   *  a prefix that is new anyway. */
   assembleCopy(): AgentMessage[] {
     const live = this.deps.getMessages()
     if (this.epochBase !== null) {
@@ -1233,7 +1600,7 @@ export class ContextCompactor {
       if (shifted) this.clearEpoch()
     }
     if (this.epochBase === null) {
-      const base = this.structuralWedge(live)
+      const base = this.structuralWedge(live, true)
       this.epochBase = base
       this.epochStart = live.length
       this.epochAnchorId = live.length > 0 ? live[live.length - 1].id : null
@@ -1243,43 +1610,22 @@ export class ContextCompactor {
     const head = this.epochBase.slice(0, -1)
     const boundary = this.epochBase[this.epochBase.length - 1]
     const tail = live.slice(this.epochStart)
-    const wedged = this.structuralWedge(boundary === undefined ? tail : [boundary, ...tail])
+    const wedged = this.structuralWedge(boundary === undefined ? tail : [boundary, ...tail], false)
     return boundary === undefined ? wedged : [...head, ...wedged]
   }
 
-  /** Price the copy and (optionally) book the growth sample. Growth is a
-   *  POSITIVE difference against the last priced copy — a cut resets the
-   *  baseline to the new base's price, so the samples measure "what one turn
-   *  costs", never "how much the cut freed". Full copies price through the
-   *  wire anchor when one is available (priceFullCopy), so the trigger and
-   *  the booked growth samples speak the provider's own units. */
-  private priceCopy(copy: AgentMessage[], overhead: number, record: boolean): number {
-    const price = this.priceFullCopy(copy, overhead)
-    if (record) {
-      if (this.lastCopyPrice > 0) {
-        const growth = price - this.lastCopyPrice
-        if (growth > 0) {
-          this.growthSamples.push(growth)
-          if (this.growthSamples.length > EPOCH_SAMPLE_CAP) this.growthSamples.shift()
-        }
-      }
-      this.lastCopyPrice = price
-    }
-    return price
+  /** Price the copy. Full copies price through the wire anchor when one is
+   *  available (priceFullCopy), so the trigger and the cut targets speak the
+   *  provider's own units. */
+  private priceCopy(copy: AgentMessage[], overhead: number): number {
+    return this.priceFullCopy(copy, overhead)
   }
 
-  /** THE request-path reader: price the copy and book this request's growth
-   *  sample. Called on EVERY request, cut or not — the curve is what positions
-   *  T and sizes Δ, so booking only the cut requests would pin the lines at
-   *  the cold-start defaults forever. */
+  /** THE request-path reader: price the copy the next request would ship.
+   *  (The retired growth-sample bookkeeping lived here; the floor ladder
+   *  needs no observed curve — its landing is a closed form on `y`.) */
   priceRequest(copy: AgentMessage[], overhead: number): number {
-    return this.priceCopy(copy, overhead, true)
-  }
-
-  /** 深切步长 Δ for the current window, from the observed growth (D6: the
-   *  samples' ONLY job now — the trigger line is the engine's `fitLineOf`). */
-  depthFor(window: number): number {
-    return epochDepth(window, this.growthSamples)
+    return this.priceCopy(copy, overhead)
   }
   /** History-summary cache. `firstKeptId` is the persisted COVERAGE FRONTIER
    *  (the newest message the text covers — historical field name, opaque to
@@ -1310,14 +1656,20 @@ export class ContextCompactor {
   lastInjectReplayCount = 0
   /** 1 when the last pass produced a dropped-read reminder message, 0
    *  otherwise — the request path reads it to tag the compaction event's
-   *  strategies without re-derving the composition from array lengths. */
+   *  strategies without re-deriving the composition from array lengths. */
   lastReminderCount = 0
+  /** D14 observation: ids of user messages the last inject replayed verbatim.
+   *  Replays keep the original id, so this set is what separates the
+   *  compensation band from ordinary user text. */
+  private lastReplayIds = new Set<string>()
+  /** D14 observation: ids light replaced with text-only skeletons this cut. */
+  private lastSkeletonIds = new Set<string>()
   /** The last nanoCompact decision (W3 observability). Written on every pass —
    *  prewarm's simulation included — and read by the engine IMMEDIATELY after
    *  its own synchronous call, so the two can never interleave. */
   lastNanoArchive: NanoArchiveStats | null = null
-  /** Whether the last inject pass landed the model's handover note
-   *  (context_compact's `notes`) — read by the engine for the tool envelope's
+  /** Whether the last inject pass landed an explicit handover note (`notes`,
+   *  formerly the `context_compact` tool's) — read by the caller for its
    *  notesKept. Reset at every inject; a `notes`-less pass always reads false. */
   lastNotesLanded = false
   /** Guards overlapping prewarm runs (post-turn / manual): two concurrent LLM
@@ -1416,7 +1768,7 @@ export class ContextCompactor {
   // inside the report; the learned ratio scales the suffix only.
   //
   // Scope: FULL copies only (priceRequest / directCut's priceBefore / the
-  // prewarm gate / compactForTool's precheck / display payloads). The step
+  // prewarm gate / display payloads). The step
   // executors keep the plain heuristic `copyTokens` — their working lists are
   // prefix-rewritten (nano archives tail-region results ahead of the anchor),
   // where the report would over-price and push the pass to over-cut.
@@ -1743,8 +2095,9 @@ export class ContextCompactor {
     return rolled || null
   }
 
-  /** Compose the model's handover note (context_compact's `notes`,
-   *  PLAN-context-compact-tool D5) onto a summary text BEFORE the cap: the
+  /** Compose an explicit handover note (`notes`; formerly the retired
+   *  `context_compact` tool's, PLAN-context-compact-tool D5) onto a summary
+   *  text BEFORE the cap: the
    *  merged text is what gets rolled, so a roll re-writes note and summary
    *  together. `notes` lands VERBATIM (【交接笔记】 section) — never through
    *  the summarizer. The cap applies with or without a note (an oversized
@@ -1754,6 +2107,46 @@ export class ContextCompactor {
     if (base === null && notesSection === null) return null
     const merged = notesSection ? (base ? `${base}\n\n${notesSection}` : notesSection) : base
     return this.cappedSummaryText(merged as string, instruction)
+  }
+
+  /** D9 failure arm: summarize a dropped region with up to 3 attempts.
+   *  Attempt 0 sees the full region. A failed/empty/thrown response drops the
+   *  OLDEST messages by token gap (the retry sees the newest ~60%, then ~60%
+   *  of that) and tries again — an input-too-long failure is recovered by
+   *  summarizing less, not by giving up. The ledger follows the SMALLER build
+   *  (`buildRegionSuffix`), so nothing is stamped covered that the summarizer
+   *  never saw; the dropped-but-unbuilt older rounds stay uncovered and accrue
+   *  for the next cut. Three consecutive failures fuse this cut: the caller
+   *  keeps its previous summary state, and the next cut retries from scratch
+   *  (the existing roll-failure semantics). */
+  private async summarizeRegion(
+    region: AgentMessage[],
+    instruction?: string,
+  ): Promise<{ text: string; coveredIds: string[] } | null> {
+    let built = buildDroppedRegionText(region)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!built.text.trim()) return null
+      let text = ''
+      try {
+        text = await this.deps.runHistorySummary(built.text, instruction, 'region')
+      } catch (err) {
+        console.warn('[AgentEngine] history summary attempt threw:', err)
+        text = ''
+      }
+      if (text) return { text, coveredIds: built.coveredIds }
+      if (attempt === 2) break
+      const cap = Math.floor(estimateTextTokens(built.text) * 0.6)
+      let smaller = buildRegionSuffix(region, Math.max(500, cap))
+      if (!smaller.text.trim() && region.length > 1) {
+        // A single newest message can outweigh the cap on its own. Progress
+        // still means dropping the oldest round, so take the next-shorter
+        // suffix even when it exceeds the nominal cap.
+        smaller = buildDroppedRegionText(region.slice(1))
+      }
+      if (!smaller.text.trim() || smaller.text === built.text) break
+      built = smaller
+    }
+    return null
   }
 
   private async injectHistorySummaryInto(
@@ -1776,11 +2169,14 @@ export class ContextCompactor {
        *  round-trip — the region accrues and the next cut absorbs it), and
        *  `passive` must clear the bar. */
       source?: 'passive' | 'manual' | 'tool' | 'overflow'
+      /** D15: prepared file-backfill entries, already fitted to the budget and
+       *  filtered against the kept tail. They ride the compensation region
+       *  after the reminder, immediately before the kept tail. */
+      fileBackfill?: FileBackfillEntry[]
     },
   ): Promise<AgentMessage[]> {
     const notesSection = notes?.trim() ? `【交接笔记】\n${notes.trim()}` : null
-    // Read by the engine's compactForTool envelope (notesKept): did the note
-    // actually ride the landed text?
+    // Did the note actually ride the landed text?
     this.lastNotesLanded = false
     // The dropped region is the EXACT set difference: everything the pre-pipeline
     // copy holds that the kept tail does not. The old arithmetic
@@ -1796,6 +2192,12 @@ export class ContextCompactor {
     // carried explicitly (opts.carryReminder) — letting either fall into
     // `dropped` would summarize a summary and re-count pointer lines as reads.
     const dropped = original.filter((m) => !keptIds.has(m.id) && !isSyntheticMessage(m))
+    // The task contract is re-derived from the LIVE transcript, not from the
+    // copy: light's user-text shells still carry the words, but a hard prefix
+    // cut (or an old epoch) can have scrolled the FIRST user message out of
+    // the copy entirely — the live list always holds it, and the bytes are
+    // deterministic across cuts (the cache prefix stays put).
+    const taskContract = this.taskContractText()
     // Cross-cut accrual (D6): the summary REGION is this cut's drops PLUS the
     // drops earlier cuts could not absorb. `dropped` alone is always just one
     // cut's slice under the epoch (the next base is derived from the previous
@@ -1814,7 +2216,9 @@ export class ContextCompactor {
       // silently delete the record of every region an earlier cut removed.
       // Re-prepending the SAME objects also keeps the bytes stable.
       const carried = original.filter((m) => isSyntheticMessage(m) && !keptIds.has(m.id))
-      return carried.length > 0 ? [...carried, ...truncated] : truncated
+      const backfill = makeFileBackfillMessages(opts?.fileBackfill ?? [])
+      if (carried.length === 0 && backfill.length === 0) return truncated
+      return [...carried, ...backfill, ...truncated]
     }
 
     // The coverage frontier is the NEWEST dropped message: the cached text
@@ -1845,16 +2249,25 @@ export class ContextCompactor {
         ? USER_REPLAY_BUDGET_TOKENS
         : Math.max(0, Math.min(USER_REPLAY_BUDGET_TOKENS, Math.round(opts.targetTokens) - this.copyTokens(truncated, opts.overhead ?? 0)))
     const replays = collectUserReplays(dropped, replayBudget)
-    // The dropped region's successful reads ride back as pointer lines — the
-    // discovery half of the compensation (the retrieval half is the persisted
-    // tool_results table + tool_result_search).
-    const reminderText = mergeReminderText(opts?.carryReminder ?? null, buildDroppedReadReminder(dropped, truncated))
+    // The dropped region's calls ride back as pointer lines — the discovery
+    // half of the compensation (the retrieval half is the persisted
+    // tool_results table + tool_result_search). The candidate pool is the
+    // PRE-CUT copy, not the id-difference `dropped`: light replaces an
+    // assistant message with a text-only shell that KEEPS its id, so the
+    // dropped cycle's tool_use lives in a message the tail still holds. The
+    // visibility filter (result still in the tail?) is the real predicate —
+    // whole-cycle drops and hard-truncated prefixes both surface, kept calls
+    // and nano placeholders both stay out.
+    const reminderText = mergeReminderText(opts?.carryReminder ?? null, buildDroppedReadReminder(original, truncated))
     this.lastInjectReplayCount = replays.length
+    this.lastReplayIds = new Set(replays.map((m) => m.id))
     this.lastReminderCount = reminderText !== null ? 1 : 0
     const withCompensation = (summaryText: string | null, covered?: Set<string>): AgentMessage[] => [
+      ...(taskContract !== null ? [makeTaskContractMessage(taskContract)] : []),
       ...replays,
       ...(summaryText !== null ? [makeHistorySummaryMessage(summaryText, covered ? buildSummaryCoverageHeader(region, covered) : null)] : []),
       ...(reminderText !== null ? [makeDroppedReadReminderMessage(reminderText)] : []),
+      ...makeFileBackfillMessages(opts?.fileBackfill ?? []),
       ...truncated,
     ]
     const cache = this.historySummary
@@ -1902,9 +2315,10 @@ export class ContextCompactor {
     // absorbing the uncovered slice (the ledger must not claim what no LLM
     // saw — same discipline as a failed extension) and without firing a call.
     // No cache yet → plain truncation until the rhythm normalizes; the first
-    // post-lift pass builds the full summary in one call. The model's own
-    // context_compact bypasses this (D6): the call is an explicit paid
-    // decision, and the once-per-turn cap already bounds its churn.
+    // post-lift pass builds the full summary in one call. A caller that passes
+    // `bypassBreaker` (the retired `context_compact` tool did, D6) skips this:
+    // the call is an explicit paid decision, and the once-per-turn cap already
+    // bounds its churn.
     if (this.deps.isSummarySuspended?.() && !opts?.bypassBreaker) {
       return withCompensation(cache ? cache.text : null, cacheCovered())
     }
@@ -1921,7 +2335,19 @@ export class ContextCompactor {
     // asked with a focus of its own. Both are paid decisions, so a thin
     // narrative does not argue with them. Passive cuts must clear the bar.
     const bypassNarrativeGate = summarySource === 'manual' || (summarySource === 'tool' && Boolean(instruction?.trim()))
-    const worthSummarizing = (slice: AgentMessage[]): boolean => bypassNarrativeGate || narrativeCharsOf(slice) >= SUMMARY_NARRATIVE_MIN_CHARS
+    // 批量门按落点缩放：8K 是 200K 窗口的刻度，小窗口上整个副本都不到 8K，
+    // 固定常数会让摘要永远不落地（最需要补偿的小窗口最先失去它）。取落点的
+    // 10%，钳在 [2K, SUMMARY_BATCH_TOKENS]；无落点的旧调用（legacy inject 入口）
+    // 不做体积门，保持旧行为。
+    const batchBar = ((): number => {
+      const target = opts?.targetTokens
+      if (typeof target !== 'number' || !(target > 0)) return 0
+      return Math.min(SUMMARY_BATCH_TOKENS, Math.max(2_000, Math.round(target * 0.1)))
+    })()
+    const worthSummarizing = (slice: AgentMessage[]): boolean =>
+      bypassNarrativeGate ||
+      (narrativeCharsOf(slice) >= SUMMARY_NARRATIVE_MIN_CHARS &&
+        estimateMessagesTokens(slice) >= batchBar)
 
     // No cache → summarize the full dropped region. A failed/empty summarizer
     // no longer voids the whole landing when the model handed over notes (D5):
@@ -1944,14 +2370,17 @@ export class ContextCompactor {
         this.historySummary = { firstKeptId: '', text, covered: new Set<string>() }
         return withCompensation(text, new Set<string>())
       }
-      const summary = built.text.trim() ? await this.deps.runHistorySummary(built.text, instruction, 'region') : null
+      const summarized = built.text.trim()
+        ? await this.summarizeRegion(region, instruction)
+        : null
+      const summary = summarized?.text ?? null
       const text = await this.composeWithNotes(summary, notesSection, instruction)
       if (!text) {
         console.warn('[AgentEngine] history summary empty, using plain truncation')
         return withCompensation(null)
       }
       if (notesSection) this.lastNotesLanded = true
-      const covered = new Set(summary ? built.coveredIds : [])
+      const covered = new Set(summarized?.coveredIds ?? [])
       this.historySummary = {
         firstKeptId: summary ? frontierId : '',
         text,
@@ -1995,7 +2424,8 @@ export class ContextCompactor {
     const built = buildDroppedRegionText(uncovered)
     const wantsExtension = built.text.trim().length > 0 && worthSummarizing(uncovered)
     if (!wantsExtension && !notesSection) return withCompensation(cache.text, covered)
-    const extra = wantsExtension ? await this.deps.runHistorySummary(built.text, instruction, 'region') : null
+    const extraResult = wantsExtension ? await this.summarizeRegion(uncovered, instruction) : null
+    const extra = extraResult?.text ?? null
     if (!extra && !notesSection) return withCompensation(cache.text, covered)
     const parts = [cache.text]
     if (extra) parts.push(extra)
@@ -2008,7 +2438,7 @@ export class ContextCompactor {
       return withCompensation(cache.text, covered)
     }
     if (notesSection) this.lastNotesLanded = true
-    const landed = new Set([...covered, ...(extra ? built.coveredIds : [])])
+    const landed = new Set([...covered, ...(extraResult?.coveredIds ?? [])])
     this.historySummary = {
       // The frontier only advances when an extension REALLY ran: a notes-only
       // landing must not pin the frontier onto slices no summary text covers.
@@ -2059,6 +2489,10 @@ export class ContextCompactor {
       mandatedIds: this.mandatedCompressIds,
       usedTokens: totalH,
       targetTokens: targetH,
+      // The hot zone scales off the WIRE target the caller gave (floor), not
+      // the heuristic remainder targetH — targetH already had the fixed
+      // overhead subtracted and would shrink the hot zone by that ratio.
+      hotBudgetTokens: hotToolResultTokens(targetTokens),
     })
     // Written on EVERY path (the early return below included): a stale record
     // would report the previous cut's depth as this one's.
@@ -2234,16 +2668,153 @@ export class ContextCompactor {
     return total
   }
 
-  /** Step 4 of a cut: drop the OLDEST tool cycles until the copy fits
-   *  `targetTokens` (calibrated copy units). No trigger and no reclaim floor of
-   *  its own — the epoch predicate already decided a cut is happening and Δ
-   *  already decided how deep; a pass that reclaims little simply stops at the
-   *  first cycle that lands the copy under the line.
+  /** The skeleton band's heat budget (PLAN-compaction-bands M2/M3): newest
+   *  non-placeholder tool_result blocks until `hotToolResultTokens(target)`.
+   *  Tool_use argument archival reads the SAME budget but walks the ARGUMENTS
+   *  (see archiveToolUseArgs — a result-side budget is blind to the
+   *  small-result/big-argument shape, where every `ok` result looks hot while
+   *  the payloads carry the weight).
    *
-   *  The walk speaks heuristic units (per-message contributions) while the
-   *  target speaks wire units, so the same conversion the other steps use
-   *  applies: `overhead = price − totalH` and `scale = price/totalH` when the
-   *  heuristic over-reads. `scale = 1` reduces to the plain additive form. */
+   *  Placeholders are skipped: their body is already gone (45 tokens), so they
+   *  neither consume the heat budget nor deserve protection — otherwise a run
+   *  of cheap placeholders would extend the hot zone over the whole band and
+   *  freeze the steps behind nano. The newest FULL result is always protected
+   *  (the first block enters regardless of size). */
+  private protectedToolResultIds(messages: AgentMessage[], targetTokens: number): Set<string> {
+    const hotBudget = hotToolResultTokens(targetTokens)
+    const hotIds = new Set<string>()
+    let hotSpent = 0
+    let sawAny = false
+    outer: for (let i = messages.length - 1; i >= 0; i--) {
+      const blocks = messages[i].contentBlocks
+      for (let j = blocks.length - 1; j >= 0; j--) {
+        const block = blocks[j]
+        if (block.type !== 'tool_result') continue
+        const content = block.content || ''
+        if (TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => content.startsWith(p))) continue
+        const blockPrice = nanoBlockPrice(block)
+        if (sawAny && hotSpent + blockPrice > hotBudget) break outer
+        hotIds.add(block.tool_use_id)
+        hotSpent += blockPrice
+        sawAny = true
+      }
+    }
+    return hotIds
+  }
+
+  /** Step 4 of a cut: TOOL_USE ARGUMENT ARCHIVAL (PLAN-compaction-bands 4.4 /
+   *  M4). Oversized write/edit payloads — the argument ECHO of a call that
+   *  already executed — become a path + size + read pointer. The result block
+   *  is untouched, the tool_use id is untouched, and the message shape is
+   *  untouched: the request stays wire-valid and pairing stays intact.
+   *
+   *  Protection is the argument-side hot zone: newest tool_use blocks until the
+   *  same token budget the result hot zone uses, measured on the ARGUMENTS
+   *  (`protectedToolResultIds` budgets result bodies, which is blind to a
+   *  small-result/big-argument session — `ok` costs ~2 tokens, so every call
+   *  would look hot while the weight sits in the payloads). Budgeting the
+   *  arguments gives the right shape in both directions: big payloads protect
+   *  only the newest few, cheap payloads are not worth archiving anyway. Also
+   *  protected: calls whose result FAILED (the file may not exist on disk, so
+   *  the argument is the retry material) and calls with no result at all (not
+   *  yet executed). Everything else, oldest-first, while the calibrated price
+   *  stays above the step target. */
+  archiveToolUseArgs(messages: AgentMessage[], targetTokens: number, fixedOverhead = 0): AgentMessage[] {
+    const price = this.copyTokens(messages, fixedOverhead)
+    if (price <= targetTokens) return messages
+
+    const blockPrice = (tu: ToolUseBlock): number =>
+      estimateTextTokens(JSON.stringify(tu.input ?? {}) + tu.name)
+    const hotBudget = hotToolResultTokens(targetTokens)
+    const hotIds = new Set<string>()
+    let hotSpent = 0
+    let sawAny = false
+    outer: for (let i = messages.length - 1; i >= 0; i--) {
+      const blocks = messages[i].contentBlocks
+      for (let j = blocks.length - 1; j >= 0; j--) {
+        const block = blocks[j]
+        if (block.type !== 'tool_use') continue
+        const tu = block as ToolUseBlock
+        const p = blockPrice(tu)
+        if (sawAny && hotSpent + p > hotBudget) break outer
+        hotIds.add(tu.id)
+        hotSpent += p
+        sawAny = true
+      }
+    }
+
+    const resultIds = new Set<string>()
+    const failedIds = new Set<string>()
+    for (const msg of messages) {
+      if (msg.role !== 'user') continue
+      for (const block of msg.contentBlocks) {
+        if (block.type !== 'tool_result') continue
+        const tr = block as ToolResultBlock
+        resultIds.add(tr.tool_use_id)
+        if (tr.is_error === true) failedIds.add(tr.tool_use_id)
+      }
+    }
+
+    let running = price
+    const replacements = new Map<number, AgentMessage>()
+    for (let i = 0; i < messages.length && running > targetTokens; i++) {
+      const msg = messages[i]
+      if (msg.role !== 'assistant') continue
+      let blocks: ContentBlock[] | null = null
+      for (let j = 0; j < msg.contentBlocks.length; j++) {
+        if (running <= targetTokens) break
+        const block = msg.contentBlocks[j]
+        if (block.type !== 'tool_use') continue
+        const tu = block as ToolUseBlock
+        if (hotIds.has(tu.id)) continue
+        if (!resultIds.has(tu.id) || failedIds.has(tu.id)) continue
+        const archived = archivedToolUseInput(tu)
+        if (!archived) continue
+        const nextBlock: ToolUseBlock = { ...tu, input: archived }
+        const delta = blockPrice(tu) - blockPrice(nextBlock)
+        if (delta <= 0) continue
+        blocks = blocks ?? msg.contentBlocks.slice()
+        blocks[j] = nextBlock
+        running -= delta
+      }
+      if (blocks) replacements.set(i, { ...msg, contentBlocks: blocks })
+    }
+
+    if (replacements.size === 0) return messages
+    const out = messages.map((m, i) => replacements.get(i) ?? m)
+    console.log(
+      `[AgentEngine] archiveToolUseArgs: archived ${replacements.size} message(s) ` +
+        `(copy ${price} → ~${Math.round(running)}, target ${Math.round(targetTokens)})`,
+    )
+    return out
+  }
+
+  /** Step 4 of a cut: the SKELETON BAND (PLAN-compaction-bands D7 / 4.5).
+   *
+   *  A continuous old-age band: every tool cycle in it loses its tool half, but
+   *  ALL non-tool text survives — an assistant message's prose becomes a
+   *  text-only shell, a user message's typed words stay while its tool_results
+   *  go. Nothing is truncated, so the skeleton reads as the narrative of the
+   *  work; the dropped actions are recoverable through the dropped-tool pointer
+   *  lines + summary.
+   *
+   *  Protection is two shared facts, not local constants:
+   *   · the SAME token hot zone nano uses (`hotToolResultTokens(target)`, walked
+   *     over the newest tool_result blocks) — one heat budget for the whole
+   *     ladder;
+   *   · the current ask: the last text-bearing user message and everything from
+   *     it onward.
+   *  The retired 3-round / 8K protections were count-based proxies for exactly
+   *  these two.
+   *
+   *  `exec` failure promotion: a cycle whose exec result is `is_error` is
+   *  reasoning material, not a dead log — it stays whole in the placeholder
+   *  band (nano may already have pointered its body). This is what makes "the
+   *  failure trail survives longer than successes" true at the light layer too.
+   *
+   *  The walk is oldest-first and stops the moment the calibrated price reaches
+   *  the target, or when the band has no eligible cycle left — whichever comes
+   *  first. No reclaim floor, no revert. */
   lightCompact(messages: AgentMessage[], targetTokens: number, fixedOverhead = 0): AgentMessage[] {
     const price = this.copyTokens(messages, fixedOverhead)
     if (price <= targetTokens) return messages
@@ -2256,87 +2827,100 @@ export class ContextCompactor {
     let droppedH = 0
     const fits = (): boolean => (totalH - droppedH) * scale + overhead <= targetTokens
 
-    // Find the last text-containing user message (protected)
-    let lastTextUserMsgId: string | null = null
+    // Shared hot zone: the same token budget nano uses (one reading for the
+    // whole ladder, see protectedToolResultIds). The retention TABLE is
+    // deliberately not applied here — light's band is allowed to eat retained
+    // results; pointers are the recovery path. Placeholders are skipped so
+    // cheap pointers cannot freeze the band; the newest full result always
+    // survives.
+    const hotIds = this.protectedToolResultIds(messages, targetTokens)
+
+    // The current ask: the last user message that carries typed text. It and
+    // everything after it are protected — the skeleton band only reaches older.
+    let lastTextUser = -1
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]
       if (m.role === 'user' && m.contentBlocks.some((b) => b.type === 'text')) {
-        lastTextUserMsgId = m.id
+        lastTextUser = i
         break
       }
     }
 
-    // Walk forward from oldest to find complete tool cycles.
-    // A "tool cycle" = assistant message with tool_uses → subsequent user
-    // message(s) with the matching tool_results.
-    const toDelete = new Set<number>()
-    const toStrip: Map<number, ContentBlock[]> = new Map()
-
-    let roundsDeleted = 0
-    for (let i = 0; i < messages.length - 1; i++) {
-      const current = messages[i]
-      const next = messages[i + 1]
-
-      if (toDelete.has(i)) continue
-      if (fits()) break // the kept copy is back under the line — keep the rest
-
-      if (current.role !== 'assistant' || next.role !== 'user') continue
-      const hasToolUses = current.contentBlocks.some((b) => b.type === 'tool_use')
-      const hasToolResults = next.contentBlocks.some((b) => b.type === 'tool_result')
-      if (!hasToolUses || !hasToolResults) continue
-
-      // Protection 1: is this the last text user message?
-      if (next.id === lastTextUserMsgId) continue
-
-      // Protection 2: keep at least 3 most recent rounds
-      const remainingAfter = messages.length - i - 2
-      if (remainingAfter < 3) continue
-
-      // Protection 3: keep 8K token hot zone
-      let remainingChars = 0
-      for (let j = i + 2; j < messages.length; j++) {
-        if (toDelete.has(j)) continue
-        for (const b of messages[j].contentBlocks) {
-          if (b.type === 'text') remainingChars += b.text.length
-          else if (b.type === 'tool_result') remainingChars += b.content.length
-          else if (b.type === 'thinking') remainingChars += (b as { thinking: string }).thinking.length
-        }
-      }
-      if (remainingChars < 8000 * 3.5) continue
-
-      const userHasText = next.contentBlocks.some((b) => b.type === 'text')
-
-      if (!userHasText) {
-        toDelete.add(i)
-        toDelete.add(i + 1)
-        droppedH += contributions[i] + contributions[i + 1]
-        roundsDeleted++
-      } else {
-        toDelete.add(i)
-        toStrip.set(
-          i + 1,
-          next.contentBlocks.filter((b) => b.type === 'text'),
-        )
-        droppedH += contributions[i] + contributions[i + 1] - this.textContributionOf(next)
-        roundsDeleted++
+    const toolNameOf = new Map<string, string>()
+    for (const msg of messages) {
+      for (const block of msg.contentBlocks) {
+        if (block.type === 'tool_use') toolNameOf.set(block.id, block.name)
       }
     }
 
-    if (roundsDeleted === 0) return messages
+    // The skeleton keeps non-tool TEXT only. An assistant shell must not leave
+    // an orphan tool_use; a user shell must not leave an orphan tool_result.
+    const textOnly = (msg: AgentMessage): ContentBlock[] => msg.contentBlocks.filter((b) => b.type === 'text')
+
+    const toDelete = new Set<number>()
+    const replacements = new Map<number, AgentMessage>()
+    let roundsDropped = 0
+
+    for (let i = 0; i < messages.length - 1; i++) {
+      if (fits()) break // floor reached — the rest of the band stays
+      if (toDelete.has(i) || replacements.has(i)) continue
+      const current = messages[i]
+      const next = messages[i + 1]
+      if (current.role !== 'assistant' || next.role !== 'user') continue
+      // The pair that CONTAINS the current ask is never skeleton material.
+      // (Later cycles are protected by the hot zone, not by age.)
+      if (lastTextUser >= 0 && (i === lastTextUser || i + 1 === lastTextUser)) continue
+
+      const uses = current.contentBlocks.filter((b): b is ToolUseBlock => b.type === 'tool_use')
+      const results = next.contentBlocks.filter((b): b is ToolResultBlock => b.type === 'tool_result')
+      if (!uses.length || !results.length) continue
+      const useIds = new Set(uses.map((b) => b.id))
+      const matching = results.filter((r) => useIds.has(r.tool_use_id))
+      if (!matching.length) continue
+
+      // Shared hot zone: a cycle touching it stays whole.
+      if (matching.some((r) => hotIds.has(r.tool_use_id))) continue
+
+      // Failure promotion: failed exec output is the reasoning trail.
+      const failedExec = matching.some(
+        (r) => r.is_error === true && toolNameOf.get(r.tool_use_id) === 'exec',
+      )
+      if (failedExec) continue
+
+      const keptAssistantText = textOnly(current)
+      if (keptAssistantText.length) {
+        replacements.set(i, { ...current, contentBlocks: keptAssistantText })
+        this.lastSkeletonIds.add(current.id)
+      } else {
+        toDelete.add(i)
+      }
+
+      const keptUserText = textOnly(next)
+      if (keptUserText.length) {
+        replacements.set(i + 1, { ...next, contentBlocks: keptUserText })
+        this.lastSkeletonIds.add(next.id)
+      } else {
+        toDelete.add(i + 1)
+      }
+
+      const beforeH = contributions[i] + contributions[i + 1]
+      const afterH =
+        (keptAssistantText.length ? this.textContributionOf(current) : 0) +
+        (keptUserText.length ? this.textContributionOf(next) : 0)
+      droppedH += Math.max(0, beforeH - afterH)
+      roundsDropped++
+    }
+
+    if (roundsDropped === 0) return messages
 
     const newMessages: AgentMessage[] = []
     for (let i = 0; i < messages.length; i++) {
       if (toDelete.has(i)) continue
-      const msg = messages[i]
-      if (toStrip.has(i)) {
-        newMessages.push({ ...msg, contentBlocks: toStrip.get(i)! })
-      } else {
-        newMessages.push(msg)
-      }
+      newMessages.push(replacements.get(i) ?? messages[i])
     }
 
     console.log(
-      `[AgentEngine] lightCompact: dropped ${roundsDeleted} tool cycles ` +
+      `[AgentEngine] lightCompact: dropped ${roundsDropped} tool cycles ` +
         `(copy ${price} → ${Math.round((totalH - droppedH) * scale + overhead)}, target ${Math.round(targetTokens)})`,
     )
     return newMessages
@@ -2358,39 +2942,136 @@ export class ContextCompactor {
     return Math.min(USER_REPLAY_BUDGET_TOKENS, total)
   }
 
-  /** Materialize one directed cut on the current COPY (PLAN-compaction-fit-line
-   *  M3, built on PLAN-compaction-epoch D5). The steps run cheapest-first in
-   *  TWO TIERS:
+  /** The pinned task contract text (PLAN-compaction-bands 4.9): the first
+   *  text-bearing user message in the LIVE transcript, capped at
+   *  TASK_CONTRACT_MAX_CHARS. Synthetic messages are skipped — the live list
+   *  never carries them, but a hosted client could hand one over. */
+  private taskContractText(): string | null {
+    const live = this.deps.getMessages()
+    for (const m of live) {
+      if (m.role !== 'user' || isSyntheticMessage(m)) continue
+      for (const block of m.contentBlocks) {
+        if (block.type !== 'text') continue
+        const text = block.text.trim()
+        if (!text) continue
+        return text.length <= TASK_CONTRACT_MAX_CHARS
+          ? text
+          : text.slice(0, TASK_CONTRACT_MAX_CHARS) + '…'
+      }
+    }
+    return null
+  }
+
+  /** D15: prepare the bounded file backfill for one cut. Candidates are the
+   *  copy's newest successful write/edit paths; each file is read from disk
+   *  (host-injected reader) and fitted into the shared budget, newest first.
+   *  Returns [] when the host cannot read files or the landing has no budget.
+   *  Coverage against the kept tail is NOT checked here — the ladder has not
+   *  run yet, and the whole point is to restore files the ladder is about to
+   *  archive; directCut filters the prepared entries after the steps settle. */
+  private async prepareFileBackfill(
+    copy: AgentMessage[],
+    targetTokens: number,
+  ): Promise<FileBackfillEntry[]> {
+    const reader = this.deps.readWorkspaceFile
+    const budget = fileBackfillTokens(targetTokens)
+    if (!reader || budget <= 0) return []
+    const entries: FileBackfillEntry[] = []
+    let remaining = Math.max(0, budget - FILE_BACKFILL_HEADER_RESERVE_TOKENS)
+    for (const path of backfillCandidates(copy)) {
+      if (remaining <= 0) break
+      let content: string | null = null
+      try {
+        content = await raceTimeout(reader(path), FILE_BACKFILL_READ_TIMEOUT_MS)
+      } catch {
+        // Deleted / unreadable / outside the workspace: skip the file, the
+        // cut itself is unaffected.
+        content = null
+      }
+      if (typeof content !== 'string' || !content.trim()) continue
+      const fitted = fitBackfillText(content, remaining)
+      if (!fitted) continue
+      entries.push({ path, text: fitted.text, tokens: fitted.tokens })
+      remaining -= fitted.tokens
+    }
+    return entries
+  }
+
+  /** Post-ladder half of D15: keep only entries the surviving tail does not
+   *  already show verbatim. A write whose argument echo stayed readable needs
+   *  no second copy; one archived by tool_args (or dropped with its cycle)
+   *  does. */
+  private filterFileBackfill(entries: FileBackfillEntry[], kept: AgentMessage[]): FileBackfillEntry[] {
+    if (entries.length === 0) return entries
+    return entries.filter((entry) => !fileCoveredInMessages(kept, entry.text))
+  }
+
+  /** D14 observation: the landed copy split into the four bands (plus the
+   *  compensation block). Heuristic units — the log line's job is to show WHERE
+   *  the window went, not to re-price the request. */
+  private bandStats(messages: AgentMessage[]): CompactionBands {
+    const bands: CompactionBands = { summary: 0, compensation: 0, skeleton: 0, placeholder: 0, verbatim: 0 }
+    for (const msg of messages) {
+      const price = this.contributionOf(msg)
+      if (msg.id.startsWith('summary_')) {
+        bands.summary += price
+        continue
+      }
+      if (isSyntheticMessage(msg) || this.lastReplayIds.has(msg.id)) {
+        bands.compensation += price
+        continue
+      }
+      const archived = msg.contentBlocks.some((block) => {
+        if (block.type === 'tool_result') {
+          return TOOL_RESULT_PLACEHOLDER_PREFIXES.some((p) => (block.content || '').startsWith(p))
+        }
+        if (block.type === 'tool_use') return JSON.stringify(block.input ?? {}).includes('⟨archived:')
+        return false
+      })
+      if (archived) {
+        bands.placeholder += price
+        continue
+      }
+      if (this.lastSkeletonIds.has(msg.id)) {
+        bands.skeleton += price
+        continue
+      }
+      bands.verbatim += price
+    }
+    return bands
+  }
+
+  /** Materialize one directed cut on the current COPY (PLAN-compaction-bands
+   *  M1, replacing the two-tier fit-line cut).
    *
-   *    placeholder tier — bar 0, lands at the SHALLOW line (`shallowTokens`, T):
-   *      1. nano archive        — old tool_results toward T
-   *      2. stale images        — user/tool images past the keep window
+   *  The caller hands TWO lines:
+   *    · `triggerTokens` — T, the predicate's line. The early-out answers it:
+   *      a copy at or below T has no work to do.
+   *    · `targetTokens` — the floor, the ONE landing promise.
    *
-   *    head tier — ONE upgrade gate, lands at the DEEP line (`targetTokens`,
-   *    T − Δ); admitted only when the placeholder tier still prices more than
-   *    EPOCH_DEEP_BAR above T (D2/D3/D4):
-   *      3. synthetic messages dropped (summary re-derived, reminder carried)
-   *      4. nano re-archives toward T − Δ (cheap before paying for head bytes)
-   *      5. stale reasoning     — unconditional inside the tier
-   *      6. light drop          — whole tool cycles, oldest first
-   *      7. hard truncate       — oldest prefix (skipped when allowHard is false)
-   *      8. one summary + compensation block, baked into the new base
+   *  The demotion ladder runs on EVERY cut, in this order (D2: cheapest head
+   *  bytes first), each step only while the copy still prices above the step
+   *  target:
+   *      1. stale reasoning     — thinking blocks before the turn anchor
+   *      2. nano archive        — old tool_results → placeholders
+   *      3. stale images        — outside the keep window → OCR text/pointers
+   *      4. tool_use args       — big write/edit payloads → path+size pointers
+   *      5. light drop          — whole tool cycles, oldest first
+   *      6. hard truncate       — oldest prefix (skipped when allowHard is false)
+   *      7. one summary + compensation block, baked into the new base
    *
-   *  Without `shallowTokens` the cut is single-tier: `targetTokens` is the one
-   *  landing promise (manual /compact at 0.60y, the overflow recast). Its steps
-   *  aim at `targetTokens` MINUS the replay reserve (the block is prepended
-   *  afterwards — see replayReserveTokens); the shallow tier prepends nothing
-   *  (it drops no messages, only blocks), so its aim is the line itself — minus
-   *  the δ runway margin (SHALLOW_MARGIN_*), which only ever moves the
-   *  placeholder tier's stopping point, never the trigger (`price > T`) nor the
-   *  upgrade gate (`overshoot vs T > EPOCH_DEEP_BAR`).
+   *  Thinking runs FIRST: it is the cheapest head-tier byte, and running it on
+   *  every cut keeps the ladder from opening with an expensive step.
+   *
+   *  The summary's replay block is prepended AFTER the steps, so its weight is
+   *  reserved out of the step target (`replayReserveTokens`) — otherwise a 10K
+   *  verbatim replay would undo the floor landing. The summary text itself
+   *  rides ON TOP of the promise: it is the record of the dropped region, not a
+   *  discretionary luxury, and it is bounded by HISTORY_SUMMARY_MAX_CHARS.
    *
    *  The epoch ALWAYS materializes: a cut that did not become the base would
    *  have to be re-derived next request, which is exactly the churn this design
-   *  retires. `record` is a separate concern — it books the growth sample, and
-   *  only the request path does that (prewarm passes false: it runs between
-   *  requests, so its "growth" would read the cut's own shrink, and the curve
-   *  belongs to the request path).
+   *  retires.
    *
    *  Cutting from the copy (never the transcript) is load-bearing: the new base
    *  is derived from the old one, so a region dropped two epochs ago cannot
@@ -2398,38 +3079,33 @@ export class ContextCompactor {
   async directCut(
     targetTokens: number,
     opts: {
-      /** Book the growth sample (request path). See priceRequest. */
-      record?: boolean
       instruction?: string
       notes?: string
-      /** context_compact asks for light-depth only (D8's two-power split). */
+      /** Light-depth only, no hard truncation (D8's two-power split; the
+       *  retired `context_compact` tool set this false). */
       allowHard?: boolean
       bypassBreaker?: boolean
       overhead?: number
       /** Priced instead of assembling a fresh copy (prewarm prices its own). */
       copy?: AgentMessage[]
-      /** The SHALLOW landing line T (the engine's `fitLineOf`). Set ⇒ two-tier;
-       *  absent ⇒ single-tier with `targetTokens` as the only promise. */
-      shallowTokens?: number
+      /** T, the trigger line (`fitLineOf`). Early-out answers it; absent ⇒ the
+       *  target doubles as the trigger (manual / overflow cuts). */
+      triggerTokens?: number
       /** Fed to the summary's D12 source tiering (see injectHistorySummaryInto). */
       source?: 'passive' | 'manual' | 'tool' | 'overflow'
     } = {},
   ): Promise<DirectCutResult> {
-    const record = opts.record ?? true
     const overhead = opts.overhead ?? this.lastRequestOverhead
     const copy = opts.copy ?? this.assembleCopy()
-    const priceBefore = this.priceCopy(copy, overhead, record)
+    const priceBefore = this.priceCopy(copy, overhead)
     const target = Math.max(0, Math.round(targetTokens))
-    const shallow = opts.shallowTokens == null ? null : Math.max(0, Math.round(opts.shallowTokens))
-    // 浅档落点余量 δ：只作用于两级切割的占位族（单档的 `target` 不受影响）。
-    // 多压的这几条不移动缓存断点（最老未归档那条不变），所以代价只有保真度：
-    // 少几次「刚回线内就再越线」的微切。见 SHALLOW_MARGIN_* 的来历。
-    const shallowMargin = shallow == null ? 0 : shallowMarginOf(shallow, this.growthSamples)
+    const trigger = opts.triggerTokens == null ? target : Math.max(0, Math.round(opts.triggerTokens))
     const strategies: string[] = []
-    // The early-out answers to the line the FIRST tier promises: a two-tier
-    // cut below T has nothing to do (T > T − Δ by construction, so this is
-    // also implied by `target` — but stating it keeps the tier honest).
-    if (priceBefore <= (shallow ?? target)) {
+    // D14 observation: per-cut identity ledgers (light shells / replay ids).
+    this.lastSkeletonIds = new Set()
+    this.lastReplayIds = new Set()
+    // The early-out answers the TRIGGER: a copy at/below T has no work to do.
+    if (priceBefore <= trigger) {
       return {
         messages: copy,
         strategies,
@@ -2439,102 +3115,154 @@ export class ContextCompactor {
         priceAfter: priceBefore,
         targetTokens: target,
         droppedMessages: 0,
-        shallowMargin,
+        tokensPostCut: priceBefore,
+        willRetriggerNextTurn: false,
+        keptMessages: copy.length,
+        summarizedMessages: 0,
+        bands: this.bandStats(copy),
       }
     }
 
-    // The compensation block is prepended AFTER the head steps, so its weight
-    // has to come out of those steps' aim or the deep landing promise
-    // (price ≤ T − Δ) is fiction: a 10K verbatim replay block on a 15K Δ
-    // leaves the next cut one turn away — exactly the small-step churn this
-    // design retires. Reserve what the dropped region can actually replay (user
-    // TEXT in the copy, capped by the budget); the summary rides ON TOP of the
-    // promise instead, because it is the record of what was dropped rather than
-    // a discretionary luxury, and it is bounded by HISTORY_SUMMARY_MAX_CHARS.
-    const deepStepTarget = Math.max(0, target - this.replayReserveTokens(copy))
+    // The compensation block is prepended after the ladder, so its weight has
+    // to come out of the steps' aim or the floor landing promise is fiction: a
+    // 10K verbatim replay block on a 92K floor leaves the next cut one turn
+    // away. Reserve what the dropped region can actually replay (user TEXT in
+    // the copy, capped by the budget) PLUS the pinned task contract, which is
+    // derived from the live transcript and rides every compensation block.
+    const contractText = this.taskContractText()
+    const contractReserve = contractText === null
+      ? 0
+      : this.contributionOf(makeTaskContractMessage(contractText))
+    // D15 file backfill: prepared BEFORE the ladder so its weight is reserved
+    // out of the step target (the landing promise must include every block the
+    // compensation region prepends), then filtered after the ladder against the
+    // tail that survived. `overflow` skips the arm: a provider-400 retry is no
+    // moment to add disk reads.
+    const preparedBackfill = opts.source === 'overflow'
+      ? []
+      : await this.prepareFileBackfill(copy, target)
+    const backfillReserve = preparedBackfill.length === 0
+      ? 0
+      : preparedBackfill.reduce((sum, entry) => sum + entry.tokens, 0) + FILE_BACKFILL_HEADER_RESERVE_TOKENS
+    // The summary and the dropped-tool reminder are compensation too: they
+    // ride the block this pass prepends, and the summary may grow by a fresh
+    // region body (see SUMMARY_GROWTH_RESERVE_TOKENS). Reserving only replays
+    // and the contract left the landing 5-6K above the floor on real replay.
+    const summaryReserve = this.historySummary?.text
+      ? this.contributionOf(makeHistorySummaryMessage(this.historySummary.text)) + SUMMARY_GROWTH_RESERVE_TOKENS
+      : 0
     const carryReminder = reminderTextOf(copy)
-    // The shallow tier keeps the base's own synthetics: it must not re-derive
-    // the compensation block (nothing was dropped to compensate for), and
-    // re-prepending identical objects keeps the bytes stable. The head tier
-    // re-derives the block from the pre-cut copy like any other cut, so its
-    // working copy starts synthetic-free.
-    let working = shallow != null ? copy : copy.filter((m) => !isSyntheticMessage(m))
-    // 浅档的目标是 `T − δ`（δ 只在有增长样本时为正）；升格门仍相对 `T`
-    // 评估，所以 δ 只是「多买几个请求的跑道」，不是更深的档位。
-    let stepTarget = shallow != null ? Math.max(0, shallow - shallowMargin) : deepStepTarget
+    const reminderReserve = carryReminder === null
+      ? 0
+      : this.contributionOf(makeDroppedReadReminderMessage(carryReminder))
+    const stepTarget = Math.max(
+      0,
+      target - this.replayReserveTokens(copy) - contractReserve - backfillReserve - summaryReserve - reminderReserve - COMPENSATION_SLACK_TOKENS,
+    )
+    // The ladder re-derives the compensation block from the pre-cut copy, so
+    // its working copy starts synthetic-free. A placeholder-only cut re-prepends
+    // the SAME synthetic objects — byte-identical.
+    let working = copy.filter((m) => !isSyntheticMessage(m))
+    let deep = false
 
-    working = this.nanoCompact(working, stepTarget, overhead)
-    if ((this.lastNanoArchive?.archived ?? 0) > 0) strategies.push('nano')
-
-    // PLAN-0.5.3 二：过期图片 → 文本（保鲜窗外的用户图与 tool_result
-    // 截图）。排在 nano 之后：同为占位替换，且 nano 已动过同一区域时两者
-    // 合并进同一次 head move。async 只为 OCR（一次切割至多几张图）；无宿主
-    // 时退化成纯占位，与旧行为逐字节相同。
-    const archivedImages = await this.archiveStaleImages(working)
-    if (archivedImages !== working) {
-      strategies.push('images')
-      working = archivedImages
+    // 1. Stale reasoning — unconditionally first: pure re-derivation material,
+    //    cheapest bytes the ladder can take.
+    if (this.copyTokens(working, overhead) > stepTarget) {
+      const stripped = this.stripStaleThinking(working)
+      if (stripped !== working) {
+        strategies.push('thinking')
+        deep = true
+      }
+      working = stripped
     }
 
-    // ── The upgrade gate (D2/D3/D4) ────────────────────────────────────────
-    // Evaluated ONCE, at cut time, on the frozen copy. A proportional bar here
-    // would be a bug, not a tuning knob: an overshoot of 0.02y is 10K on a 500K
-    // window and would break the 5K pad's "ride is always shippable" promise.
-    let deep = shallow == null
-    if (shallow != null) {
-      const overshoot = this.copyTokens(working, overhead) - shallow
-      deep = overshoot > EPOCH_DEEP_BAR
-      if (deep) {
-        working = working.filter((m) => !isSyntheticMessage(m))
-        stepTarget = deepStepTarget
-        // The remaining gap is cheapest closed by archiving more tool_results
-        // before any head byte is touched.
-        working = this.nanoCompact(working, stepTarget, overhead)
-        if ((this.lastNanoArchive?.archived ?? 0) > 0 && !strategies.includes('nano')) strategies.push('nano')
-      }
+    // 2. nano archive — old tool_results → retrieval pointers.
+    if (this.copyTokens(working, overhead) > stepTarget) {
+      const compacted = this.nanoCompact(working, stepTarget, overhead)
+      if (compacted !== working) strategies.push('nano')
+      working = compacted
     }
 
-    if (deep) {
-      if (this.copyTokens(working, overhead) > stepTarget) {
-        const stripped = this.stripStaleThinking(working)
-        if (stripped !== working) strategies.push('thinking')
-        working = stripped
-      }
-
-      if (this.copyTokens(working, overhead) > stepTarget) {
-        const light = this.lightCompact(working, stepTarget, overhead)
-        if (light !== working) strategies.push('light')
-        working = light
-      }
-
-      if (this.copyTokens(working, overhead) > stepTarget && opts.allowHard !== false) {
-        const hard = this.hardTruncate(working, stepTarget, overhead)
-        if (hard !== working) strategies.push('hard')
-        working = hard
+    // 3. Stale images — outside the keep window → OCR text/pointers. Sits after
+    //    nano because both replace blocks in place and merge into the same head
+    //    move; async only for OCR (a cut runs at most a few images).
+    if (this.copyTokens(working, overhead) > stepTarget) {
+      const archivedImages = await this.archiveStaleImages(working)
+      if (archivedImages !== working) {
+        strategies.push('images')
+        working = archivedImages
       }
     }
 
-    // One summary per epoch, covering everything this cut dropped. `copy` is
+    // 4. Tool_use argument archival — oversized write/edit payload echoes →
+    //    path + size + read pointer (PLAN-compaction-bands 4.4). Sits before
+    //    light: it is strictly cheaper per byte (the call stays legible and
+    //    the file is recoverable) than dropping the whole cycle.
+    if (this.copyTokens(working, overhead) > stepTarget) {
+      const archivedArgs = this.archiveToolUseArgs(working, stepTarget, overhead)
+      if (archivedArgs !== working) {
+        strategies.push('tool_args')
+        working = archivedArgs
+      }
+    }
+
+    // 5. Light drop — whole tool cycles, oldest first.
+    if (this.copyTokens(working, overhead) > stepTarget) {
+      const light = this.lightCompact(working, stepTarget, overhead)
+      if (light !== working) {
+        strategies.push('light')
+        deep = true
+      }
+      working = light
+    }
+
+    // 6. Hard truncate — the oldest prefix, only when the caller allows it.
+    if (this.copyTokens(working, overhead) > stepTarget && opts.allowHard !== false) {
+      const hard = this.hardTruncate(working, stepTarget, overhead)
+      if (hard !== working) {
+        strategies.push('hard')
+        deep = true
+      }
+      working = hard
+    }
+
+    // 7. One summary per cut, covering everything this cut dropped (`copy` is
     // the pre-wedge input so the dropped set is exactly "what the base held and
-    // the kept tail does not". A shallow cut drops nothing, so the pass takes
-    // its own `dropped.length === 0` early return and re-prepends the SAME
-    // synthetics it was handed — byte-identical, one code path.
+    // the kept tail does not"). A cut that dropped no messages re-prepends the
+    // SAME synthetics — byte-identical, one code path.
+    const fileBackfill = this.filterFileBackfill(preparedBackfill, working)
+    // D14 observation: the ladder-only price (before compensation is prepended)
+    // and the transcript counts. Taken here — `working` is the exact ladder
+    // output that the summary/compensation pass receives.
+    const postCutTokens = this.copyTokens(working, overhead)
+    const preLadderMessages = copy.filter((m) => !isSyntheticMessage(m)).length
     const summaryBefore = this.historySummary
-    const final = await this.injectHistorySummaryInto(copy, working, opts.instruction, opts.notes, {
+    const injected = await this.injectHistorySummaryInto(copy, working, opts.instruction, opts.notes, {
       bypassBreaker: opts.bypassBreaker,
       carryReminder,
       targetTokens: target,
       overhead,
       source: opts.source,
+      fileBackfill,
     })
+    // The base about to be frozen is the ONLY moment todo elision is free: the
+    // head is moving anyway, so retiring all but the newest pair re-bills
+    // nothing (between cuts it would rewrite a cached prefix — see
+    // structuralWedge). Applied before pricing/accrual/bake so the ledger,
+    // the bands and the event all describe the bytes that actually ship.
+    const final = elideTodoWritePairs(injected)
     // `summary` means the landed TEXT moved in this pass — a cache carried over
-    // from an earlier epoch is not a strategy this cut exercised (its presence
+    // from an earlier cut is not a strategy this cut exercised (its presence
     // must not be read as "something happened", see the no-op gate below).
     if (this.historySummary !== summaryBefore) strategies.push('summary')
     if (this.lastReminderCount > 0) strategies.push('reminder')
+    // Backfill is compensation, not a head move: it only counts as a strategy
+    // once some step actually fired (otherwise the no-op gate below must win,
+    // and a "cut" that only ADDS bytes would trip the refill breaker).
+    if (fileBackfill.length > 0 && strategies.length > 0) strategies.push('backfill')
 
     // A cut that freed nothing is NOT a cut. Every step can no-op while the
-    // price still sits above the line (a text-only copy with hard off, or
+    // price still sits above the trigger (a text-only copy with hard off, or
     // steps whose floors are all hit), and the compensation block re-prepends
     // the base's own synthetics — bytes and price unchanged. Reporting
     // `cut: true` there would trip the refill breaker on a head that never
@@ -2550,7 +3278,11 @@ export class ContextCompactor {
         priceAfter: priceBefore,
         targetTokens: target,
         droppedMessages: 0,
-        shallowMargin,
+        tokensPostCut: priceBefore,
+        willRetriggerNextTurn: false,
+        keptMessages: copy.length,
+        summarizedMessages: 0,
+        bands: this.bandStats(copy),
       }
     }
     strategies.push('epoch')
@@ -2563,25 +3295,24 @@ export class ContextCompactor {
     this.epochStart = live.length
     this.epochAnchorId = live.length > 0 ? live[live.length - 1].id : null
     this.epochCutAt = ++this.epochCounter
-    // A DEEP cut is a regime change (the head moved, the copy's shape changed
-    // a lot), so the growth curve restarts. A shallow cut only rewrites the
-    // archival frontier — one more turn's growth is still measured against a
-    // copy of the same shape, so the samples stay valid and clearing them
-    // would pin Δ at its cold floor forever.
-    if (deep) this.growthSamples = []
     const priceAfter = this.copyTokens(final, overhead)
-    // Baseline reset rides the cut even when the sample is not booked: the next
-    // request's growth must measure "one turn", not "the bytes the cut freed".
-    this.lastCopyPrice = priceAfter
     // The drops are real now, so the unrepresented region accrues — the next
     // cut's summary region is this slice plus whatever the cached text does not
     // cover yet (D6). Committed only here: a cut that no-opped ships the
     // untruncated copy and must not accrue anything.
     this.commitDroppedAccrual(copy, final)
+    const keptMessages = working.length
+    const summarizedMessages = Math.max(0, preLadderMessages - keptMessages)
+    const willRetriggerNextTurn = priceAfter > trigger
+    const bands = this.bandStats(final)
     console.log(
       `[AgentEngine] directCut: ${strategies.join('+')} — copy ${priceBefore} → ${priceAfter} ` +
-        `(${shallow != null ? `line ${shallow}, margin ${shallowMargin}, deep=${deep ? 'yes' : 'no'}${deep ? `, deep target ${target}` : ''}` : `target ${target}`}, ` +
-        `dropped ${copy.length - final.length} messages)`,
+        `(trigger ${trigger}, floor ${target}, step ${Math.round(stepTarget)}, deep=${deep ? 'yes' : 'no'}, ` +
+        `dropped ${copy.length - final.length} messages, kept ${keptMessages}, summarized ${summarizedMessages}, ` +
+        `post ${Math.round(postCutTokens)}, retrigger=${willRetriggerNextTurn ? 'yes' : 'no'}, ` +
+        `summaryUpdated=${strategies.includes('summary') ? 'yes' : 'no'}, ` +
+        `bands={summary:${bands.summary},compensation:${bands.compensation},skeleton:${bands.skeleton},` +
+        `placeholder:${bands.placeholder},verbatim:${bands.verbatim}})`,
     )
     return {
       messages: final,
@@ -2592,46 +3323,51 @@ export class ContextCompactor {
       priceAfter,
       targetTokens: target,
       droppedMessages: copy.length - final.length,
-      shallowMargin,
+      tokensPostCut: postCutTokens,
+      willRetriggerNextTurn,
+      keptMessages,
+      summarizedMessages,
+      bands,
     }
   }
 
   /**
-   * Predictive base materialization (PLAN-compaction-fit-line M3): run the SAME
-   * directed cut the next request would run, at idle, so the request path ships
-   * an already-frozen copy instead of paying for a summary mid-turn.
+   * Predictive base materialization (PLAN-compaction-fit-line M3; the floor
+   * landing per PLAN-compaction-bands M1): run the SAME directed cut the next
+   * request would run, at idle, so the request path ships an already-frozen
+   * copy instead of paying for a summary mid-turn.
    *
-   *   · post-turn — the two-tier passive cut at the SHALLOW line `fitLine`; the
-   *     upgrade gate decides whether it also dives. Fires only when the copy
-   *     has already crossed the line, i.e. the next request WOULD cut.
-   *   · manual (/compact) — single-tier target 0.60y (`y` = `contextLength`,
-   *     the TOTAL window), hard allowed: the user asked for it, so it must be
-   *     deeper than any passive landing.
-   *   · tool (context_compact) — same shallow line, same upgrade gate, hard OFF.
+   *   · post-turn — the passive cut: trigger T, land at the floor.
+   *   · manual (/compact) — same floor landing, hard allowed: the user asked.
+   *   · tool — same floor, hard OFF (no production caller since the
+   *     `context_compact` tool was retired, 2026-12-06).
    *
-   * The line is the ENGINE's (D11: the compactor does not compute `ask` or the
-   * trigger line — the caller passes `fitLineOf(y, maxTokens)`). Growth samples
-   * are not booked here (directCut record=false): the curve belongs to the
-   * request path. Returns the event for the caller to emit, or null when the
-   * copy already fits (nothing to cut).
+   * The lines are the ENGINE's (D11: the compactor does not compute `ask` or
+   * the trigger line — the caller passes `fitLineOf(y, maxTokens)` and may pass
+   * `floorLineOf(y)`). Returns the event for the caller to emit, or null when
+   * the copy already fits (nothing to cut).
    */
   async prewarm(options: {
     /** The TOTAL window `y` (the fit line's denominator). */
     contextLength: number
     source: 'post-turn' | 'manual' | 'tool'
     instruction?: string
-    /** The model's handover note (context_compact), composed verbatim onto the
-     *  summary text and into the base — see injectHistorySummaryInto. */
+    /** An explicit handover note (formerly the `context_compact` tool's),
+     *  composed verbatim onto the summary text and into the base — see
+     *  injectHistorySummaryInto. */
     notes?: string
     /** The trigger line T (`fitLineOf(y, maxTokens)`), computed by the engine.
-     *  Only consumed by the passive/tool arms — manual has its own target. */
+     *  DirectCut's early-out answers it. */
     fitLine?: number
+    /** The floor (`floorLineOf(y)`), the cut's landing promise. Absent ⇒ the
+     *  compactor derives it from `contextLength` (pure y-only formula). */
+    floorLine?: number
   }): Promise<CompactionEvent | null> {
     const { contextLength, source, instruction, notes, fitLine } = options
     if (!contextLength || this.prewarmInFlight) return null
     if (this.deps.getMessages().length <= MIN_KEEP) return null
     this.prewarmInFlight = true
-    const run = this.prewarmBody(contextLength, source, instruction, notes, fitLine).finally(() => {
+    const run = this.prewarmBody(contextLength, source, instruction, notes, fitLine, options.floorLine).finally(() => {
       this.prewarmInFlight = false
       this.prewarmPromise = null
     })
@@ -2660,15 +3396,18 @@ export class ContextCompactor {
     instruction?: string,
     notes?: string,
     fitLine?: number,
+    floorLine?: number,
   ): Promise<CompactionEvent | null> {
-    // manual is its own single-tier promise (0.60y, deeper than any passive
-    // landing); the two passive arms land at the engine's shallow line and let
-    // the upgrade gate decide the depth. A missing line degrades to the manual
-    // target rather than cutting at 0 — "cut something sane" beats "cut to
-    // nothing" when the caller cannot say where the line is.
-    const manual = source === 'manual'
-    const line = !manual && fitLine != null && Number.isFinite(fitLine) ? Math.max(0, Math.round(fitLine)) : null
-    const target = line != null ? Math.max(0, line - this.depthFor(contextLength)) : contextLength * EPOCH_MANUAL_TARGET_RATIO
+    // One landing for every arm — the floor. A missing line degrades to the
+    // pure y-only formula rather than cutting at 0 ("cut something sane" beats
+    // "cut to nothing" when the caller cannot say where the lines are).
+    const line = fitLine != null && Number.isFinite(fitLine) ? Math.max(0, Math.round(fitLine)) : floorLineOf(contextLength)
+    const floor = floorLine != null && Number.isFinite(floorLine)
+      ? Math.max(0, Math.round(floorLine))
+      : floorLineOf(contextLength)
+    // The floor can never sit above the trigger: on a tiny window T may fall
+    // below floor, and cutting to a number above the trigger would loop.
+    const target = Math.min(floor, line)
     // tokensBefore/tokensAfter are the COPY's own units (copyTokens), not the
     // wire anchor: after a cut the anchor prices the PRE-cut request, and the
     // ring's re-base on tokensAfter could never drop below the cut it is
@@ -2677,7 +3416,6 @@ export class ContextCompactor {
     const copy = this.assembleCopy()
     const tokensBefore = this.priceFullCopy(copy, overhead)
     const result = await this.directCut(target, {
-      record: false,
       instruction,
       notes,
       allowHard: source !== 'tool',
@@ -2687,7 +3425,7 @@ export class ContextCompactor {
       // `post-turn` is the passive rhythm's name on this API; directCut speaks
       // the summary tiering's vocabulary (D12).
       source: source === 'post-turn' ? 'passive' : source,
-      ...(line != null ? { shallowTokens: line } : {}),
+      triggerTokens: line,
     })
     if (!result.cut) return null
     const summary = this.historySummary
@@ -2704,6 +3442,11 @@ export class ContextCompactor {
       replayedUserMessages: this.lastInjectReplayCount,
       tokensBefore,
       tokensAfter: result.priceAfter,
+      tokensPostCut: result.tokensPostCut,
+      willRetriggerNextTurn: result.willRetriggerNextTurn,
+      keptMessages: result.keptMessages,
+      summarizedMessages: result.summarizedMessages,
+      bands: result.bands,
       // Pick the wire fields explicitly — the cache carries the internal
       // covered-id Set, which must not ride the IPC event.
       summary: summary ? { firstKeptId: summary.firstKeptId, text: summary.text } : undefined,

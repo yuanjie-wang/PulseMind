@@ -18,6 +18,26 @@ const read = (rel: string): string => readFileSync(resolve(process.cwd(), rel), 
 const DATABASE = read('src/main/storage/database.ts')
 const CONV_DB = read('src/main/storage/conversation.db.ts')
 const SESSIONS = read('src/main/agent/session-manager.ts')
+const PAYLOADS = read('src/shared/agent-protocol/payloads.ts')
+const CONV_TYPE = read('src/shared/types/conversation.ts')
+const ENGINE = read('src/renderer/src/agent/AgentEngine.ts')
+const PERSISTENCE = read('src/renderer/src/hooks/useConversationPersistence.ts')
+const ENGINE_HOOK = read('src/renderer/src/hooks/useConversationEngine.ts')
+
+// 按花括号配对切出 handler 体：字符窗口（曾经的 at + 500）会随注释行数漂移——
+// 2026-11-17 给 onCompaction 加 try/catch 和说明，就把这条断言自己撑破了。配对提取
+// 对注释、缩进、try/catch 都免疫，钉的仍是「同一个 handler 内」。这一段里字符串中的
+// ${…} 与 { type: … } 都成对出现，净深度不变。
+function handlerBody(source: string, from: number): string {
+  const open = source.indexOf('{', from)
+  expect(open, 'handler must have a body').toBeGreaterThan(-1)
+  let depth = 0
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') depth++
+    else if (source[i] === '}' && --depth === 0) return source.slice(open, i + 1)
+  }
+  throw new Error('unbalanced handler body')
+}
 
 describe('P1-B lastCompaction 冷恢复接线', () => {
   it('conversations 表有 last_compaction 列（走 ALTER 补列）', () => {
@@ -63,17 +83,6 @@ describe('P1-B lastCompaction 冷恢复接线', () => {
   // 2026-11-17 给 onCompaction 加 try/catch 和说明，就把这条断言自己撑破了。配对提取
   // 对注释、缩进、try/catch 都免疫，钉的仍是「同一个 handler 内」。这一段里字符串中的
   // ${…} 与 { type: … } 都成对出现，净深度不变。
-  function handlerBody(source: string, from: number): string {
-    const open = source.indexOf('{', from)
-    expect(open, 'handler must have a body').toBeGreaterThan(-1)
-    let depth = 0
-    for (let i = open; i < source.length; i++) {
-      if (source[i] === '{') depth++
-      else if (source[i] === '}' && --depth === 0) return source.slice(open, i + 1)
-    }
-    throw new Error('unbalanced handler body')
-  }
-
   it('onCompaction 先写库再 emit，且不得退回单行 emit 形式', () => {
     const at = SESSIONS.indexOf('onCompaction:')
     expect(at).toBeGreaterThan(-1)
@@ -87,5 +96,45 @@ describe('P1-B lastCompaction 冷恢复接线', () => {
     const catchAt = body.indexOf('} catch')
     expect(catchAt, 'persist must be guarded by try/catch').toBeGreaterThan(-1)
     expect(body.indexOf('this.emit('), 'emit must sit outside the guarded block').toBeGreaterThan(catchAt)
+  })
+})
+
+/** 会话级累计统计（2026-12-05）：次数与累计释放量随 CompactionEvent 落库，
+ *  冷打开时 hydrateConversation 带回。这条链路跨 5 个文件，任一环断掉都
+ *  只会让重启后的统计静默归零——运行期类型约束抓不到，所以按源码扫。 */
+describe('压缩累计统计的落库与冷恢复接线', () => {
+  it('CompactionEvent 带可选的累计字段（旧版落库事件缺席时仍能读）', () => {
+    expect(PAYLOADS).toMatch(/passCount\?: number/)
+    expect(PAYLOADS).toMatch(/totalFreedTokens\?: number/)
+  })
+
+  it('发射漏斗写累计值：事件与 lastCompaction 是同一个对象', () => {
+    const at = ENGINE.indexOf('private emitCompaction(event: CompactionEvent): void')
+    expect(at).toBeGreaterThan(-1)
+    const body = handlerBody(ENGINE, at)
+    expect(body).toMatch(/cumulativeCompactionStats\(this\.lastCompaction, event\)/)
+    expect(body).toMatch(/event\.passCount = stats\.passCount/)
+    expect(body).toMatch(/event\.totalFreedTokens = stats\.totalFreedTokens/)
+    expect(body).toMatch(/this\.lastCompaction = event/)
+  })
+
+  it('hydrateConversation 把持久化事件挂回 Conversation（冷打开载体）', () => {
+    expect(CONV_TYPE).toMatch(/lastCompaction\?: CompactionEvent/)
+    const at = CONV_DB.indexOf('export function hydrateConversation')
+    expect(at).toBeGreaterThan(-1)
+    const body = CONV_DB.slice(at, CONV_DB.indexOf('return conv', at))
+    expect(body).toMatch(/getLastCompaction\(id\)/)
+    expect(body).toMatch(/conv\.lastCompaction = lastCompaction/)
+  })
+
+  it('渲染端冷打开路径种入镜像与 React 状态（live 事件优先）', () => {
+    expect(PERSISTENCE).toMatch(/engine\.seedLastCompaction\(fullConv\.lastCompaction \?\? null\)/)
+    // hydrate 期间若 live 压缩事件先到，镜像比库新：取镜像值，不再读 fullConv。
+    expect(PERSISTENCE).toMatch(/setLastCompaction\(engine \? engine\.lastCompaction : \(fullConv\.lastCompaction \?\? null\)\)/)
+    const at = ENGINE_HOOK.indexOf('seedLastCompaction(event: CompactionEvent | null) {')
+    expect(at).toBeGreaterThan(-1)
+    const body = handlerBody(ENGINE_HOOK, at)
+    expect(body).toMatch(/if \(event == null \|\| st\.lastCompaction != null\) return/)
+    expect(body).toMatch(/st\.lastCompaction = event/)
   })
 })

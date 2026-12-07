@@ -66,6 +66,11 @@ export interface GuardPathInput {
    *  that leads out does not count. */
   extraWritableRoots?: WritableRoot[]
   extraReadableRoots?: WritableRoot[]
+  /** Lift the workspace write jail ('no-sandbox' approval level). Writes may
+   *  land anywhere EXCEPT the deny roots — relative paths still resolve
+   *  against the workspace, so a bare name keeps its old meaning. Reads are
+   *  unaffected either way. */
+  allowWritesOutsideWorkspace?: boolean
 }
 
 /** A writable root outside the session workspace. `dir` is the lexical
@@ -190,6 +195,11 @@ export function guardPath(input: GuardPathInput): PathDecision {
   }
 
   if (input.operation === 'read') return { ok: true, resolved }
+
+  // The deny-root check above already ran, so lifting the jail here means
+  // "write anywhere a secret/config root is not". No extra membership math:
+  // the workspace and the sanctioned roots are simply no longer required.
+  if (input.allowWritesOutsideWorkspace) return { ok: true, resolved }
 
   // Writes are jailed to the workspace plus any extra writable roots. Both
   // spellings of every root are writable: `realTarget` judges against the

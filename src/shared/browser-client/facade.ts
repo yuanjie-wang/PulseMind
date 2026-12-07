@@ -148,11 +148,143 @@ export interface BrowserApi {
     add: (url: string, title?: string) => Promise<{ url: string; title?: string; added: true | 'already' }>
     remove: (url: string) => Promise<boolean>
   }
+  /** Network FACTS for this conversation (read-only): the last ~200 requests
+   *  with method/url/status/duration — no headers, no bodies. Use it to see
+   *  WHY a page did nothing (4xx/5xx/failed XHR), and waitForResponse instead
+   *  of polling after an AJAX-triggering action. */
+  network: {
+    requests: (options?: NetworkRequestsOptions) => Promise<NetworkNote[]>
+    waitForResponse: (options: WaitForResponseOptions) => Promise<WaitForResponseResult>
+    /** Managed only: block or mock requests whose URL contains `urlContains`. */
+    route: (options: NetworkRouteOptions) => Promise<NetworkRouteResult>
+    /** Remove one route by id, or `'all'` for the whole conversation. */
+    unroute: (id: string) => Promise<{ removed: number; note?: string }>
+  }
+  /** Cookie METADATA only — values are credentials and never leave the host. */
+  cookies: {
+    list: (options?: { urls?: string[] }) => Promise<CookieListResult>
+  }
+  /** The explicit login-state export/import pair (contains credentials). */
+  storage: {
+    state: () => Promise<StorageStateResult>
+    restore: (state: string | { cookies?: unknown[]; origins?: unknown[] }) => Promise<StorageRestoreResult>
+  }
+  /** Playwright trace recording — stop() writes a zip under the workspace. */
+  trace: {
+    start: () => Promise<TraceStartResult>
+    stop: () => Promise<TraceStopResult>
+  }
   /** Callable readout (docs §…) that also carries `.list()` / `.get(name)` —
    *  one object, so `agent.documentation.get(...)` (the path the workflow doc
    *  promises) and the legacy `documentation()/documentationList/Get` shapes
    *  cannot drift apart. Also reachable as `agent.documentation`. */
   documentation: DocumentationApi
+}
+
+export interface NetworkNote {
+  seq: number
+  ts: number
+  tabId: string
+  method: string
+  url: string
+  resourceType: string
+  status?: number
+  ok?: boolean
+  failure?: string
+  durationMs?: number
+  contentType?: string
+}
+
+export interface NetworkRequestsOptions {
+  since?: number
+  limit?: number
+  urlContains?: string
+  tabId?: string
+}
+
+export interface WaitForResponseOptions {
+  /** URL SUBSTRING the awaited response must contain (not a glob). */
+  urlContains: string
+  timeoutMs?: number
+  includeBody?: boolean
+  tabId?: string
+}
+
+export interface WaitForResponseResult {
+  met: boolean
+  status?: number
+  ok?: boolean
+  url?: string
+  method?: string
+  contentType?: string
+  /** Only with `includeBody: true`; capped at 4KB. */
+  body?: string
+  elapsedMs: number
+  note?: string
+}
+
+export interface CookieSummary {
+  name: string
+  domain: string
+  path: string
+  expires: number
+  httpOnly: boolean
+  secure: boolean
+  sameSite: string
+  hasValue: boolean
+}
+
+export interface CookieListResult {
+  cookies: CookieSummary[]
+  truncated: boolean
+}
+
+export interface StorageStateResult {
+  state: string
+  bytes: number
+  truncated: boolean
+  cookieCount: number
+  originCount: number
+}
+
+export interface NetworkRouteOptions {
+  /** URL SUBSTRING every intercepted request must contain (non-empty). */
+  urlContains: string
+  action: 'block' | 'mock'
+  /** mock only: response status (default 200). */
+  status?: number
+  headers?: Record<string, string>
+  /** mock only: response body (default empty). */
+  body?: string
+  contentType?: string
+}
+
+export interface NetworkRouteResult {
+  id: string
+  urlContains: string
+  action: 'block' | 'mock'
+  note: string
+}
+
+export interface StorageRestoreResult {
+  cookies: number
+  origins: number
+  note: string
+}
+
+export interface TraceStartResult {
+  tracing: boolean
+  path?: string
+  startedAt?: number
+  note?: string
+}
+
+export interface TraceStopResult {
+  stopped: boolean
+  path?: string
+  bytes?: number
+  elapsedMs?: number
+  note?: string
 }
 
 export interface DocumentationApi {
@@ -165,6 +297,37 @@ export interface DocumentationApi {
 function unwrap(value: BrowserCommandResult): unknown {
   if (!value.ok) throw new Error(`[${value.error.code}] ${value.error.message}`)
   return value.value
+}
+
+/** Sandbox values are untyped — validate at the entry so a wrong shape names
+ *  the accepted signature instead of failing deep in the host (the same rule
+ *  every other member follows). */
+function optionalObject(raw: unknown, api: string): Record<string, unknown> {
+  if (raw === undefined) return {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(
+      `${api} 只接受一个对象参数，收到 ${raw === null ? 'null' : Array.isArray(raw) ? '数组' : typeof raw}——例如 { urlContains: '/api' }`,
+    )
+  }
+  return raw as Record<string, unknown>
+}
+
+function optionalString(obj: Record<string, unknown>, key: string, api: string): string | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') {
+    throw new Error(`${api} 的 ${key} 只接受字符串，收到 ${value === null ? 'null' : typeof value}`)
+  }
+  return value
+}
+
+function optionalNumber(obj: Record<string, unknown>, key: string, api: string): number | undefined {
+  const value = obj[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`${api} 的 ${key} 只接受数字，收到 ${value === null ? 'null' : typeof value}`)
+  }
+  return value
 }
 
 export interface BrowserFacade {
@@ -397,7 +560,125 @@ export function createBrowserFacade(deps: BrowserFacadeDeps): BrowserFacade {
             },
             'agent.browsers.favorites',
             `（收藏是用户策展的站点：按需 list() 现查，绝不进 prompt。）`,
-          ),          documentation: documentationGuarded,
+          ),
+          network: guardMembers(
+            {
+              requests: async (raw?: unknown) => {
+                const options = optionalObject(raw, 'network.requests')
+                return (await invoke({
+                  method: 'networkRequests',
+                  tabId: optionalString(options, 'tabId', 'network.requests'),
+                  since: optionalNumber(options, 'since', 'network.requests'),
+                  limit: optionalNumber(options, 'limit', 'network.requests'),
+                  urlContains: optionalString(options, 'urlContains', 'network.requests'),
+                })) as NetworkNote[]
+              },
+              waitForResponse: async (raw?: unknown) => {
+                const options = optionalObject(raw, 'network.waitForResponse')
+                const urlContains = optionalString(options, 'urlContains', 'network.waitForResponse')
+                if (!urlContains) {
+                  throw new Error(
+                    `network.waitForResponse 需要 urlContains（要等的响应 URL 片段，子串匹配）——例如 waitForResponse({ urlContains: '/api/search' })`,
+                  )
+                }
+                const includeBody = options.includeBody
+                if (includeBody !== undefined && typeof includeBody !== 'boolean') {
+                  throw new Error(`network.waitForResponse 的 includeBody 只接受布尔值，收到 ${includeBody === null ? 'null' : typeof includeBody}`)
+                }
+                return (await invoke({
+                  method: 'networkWaitForResponse',
+                  urlContains,
+                  tabId: optionalString(options, 'tabId', 'network.waitForResponse'),
+                  timeoutMs: optionalNumber(options, 'timeoutMs', 'network.waitForResponse'),
+                  includeBody: includeBody as boolean | undefined,
+                })) as WaitForResponseResult
+              },
+              route: async (raw?: unknown) => {
+                const options = optionalObject(raw, 'network.route')
+                const urlContains = optionalString(options, 'urlContains', 'network.route')
+                if (!urlContains) {
+                  throw new Error(
+                    `network.route 需要非空 urlContains（命中请求 URL 的子串）——例如 route({ urlContains: '/api/track', action: 'block' })`,
+                  )
+                }
+                const action = options.action
+                if (action !== 'block' && action !== 'mock') {
+                  throw new Error(`network.route 的 action 只接受 'block' 或 'mock'，收到 ${action === undefined ? 'undefined' : JSON.stringify(action)}`)
+                }
+                const headers = options.headers
+                if (
+                  headers !== undefined &&
+                  (headers === null || typeof headers !== 'object' || Array.isArray(headers) ||
+                    Object.values(headers as Record<string, unknown>).some((v) => typeof v !== 'string'))
+                ) {
+                  throw new Error(`network.route 的 headers 只接受 { '名称': '值' } 的字符串字典`)
+                }
+                return (await invoke({
+                  method: 'networkRoute',
+                  urlContains,
+                  action,
+                  status: optionalNumber(options, 'status', 'network.route'),
+                  headers: headers as Record<string, string> | undefined,
+                  body: optionalString(options, 'body', 'network.route'),
+                  contentType: optionalString(options, 'contentType', 'network.route'),
+                })) as NetworkRouteResult
+              },
+              unroute: async (rawId?: unknown) => {
+                if (typeof rawId !== 'string' || rawId.length === 0) {
+                  throw new Error(`network.unroute 需要 route id（route() 的返回值）或字符串 'all'，收到 ${rawId === undefined ? 'undefined' : typeof rawId}`)
+                }
+                return (await invoke({ method: 'networkUnroute', id: rawId })) as { removed: number; note?: string }
+              },
+            },
+            'agent.browsers.network',
+            `（网络观测：requests() 读最近 200 条；waitForResponse 等响应；route/unroute 拦截或 mock（仅托管后端）。）`,
+          ),
+          cookies: guardMembers(
+            {
+              list: async (raw?: unknown) => {
+                const options = optionalObject(raw, 'cookies.list')
+                const urls = options.urls
+                if (urls !== undefined && (!Array.isArray(urls) || urls.some((u) => typeof u !== 'string'))) {
+                  throw new Error(
+                    `cookies.list 的 urls 只接受字符串数组，例如 list({ urls: ['https://example.com'] })`,
+                  )
+                }
+                return (await invoke({
+                  method: 'cookiesList',
+                  urls: urls as string[] | undefined,
+                })) as CookieListResult
+              },
+            },
+            'agent.browsers.cookies',
+            `（Cookie 元数据：只回 name/domain/路径/标志，值永不出站。）`,
+          ),
+          storage: guardMembers(
+            {
+              state: () => invoke({ method: 'storageState' }) as Promise<StorageStateResult>,
+              restore: async (raw?: unknown) => {
+                if (typeof raw !== 'string' && (raw === null || typeof raw !== 'object' || Array.isArray(raw))) {
+                  throw new Error(
+                    `storage.restore 只接受 storage.state() 返回的 JSON 字符串或 { cookies, origins } 对象，收到 ${raw === null ? 'null' : typeof raw}`,
+                  )
+                }
+                return (await invoke({
+                  method: 'storageRestore',
+                  state: raw as string | { cookies?: unknown[]; origins?: unknown[] },
+                })) as StorageRestoreResult
+              },
+            },
+            'agent.browsers.storage',
+            `（登录态导出/导入：state() 取 JSON，restore(state) 写回本会话的 cookie jar。）`,
+          ),
+          trace: guardMembers(
+            {
+              start: () => invoke({ method: 'traceStart' }) as Promise<TraceStartResult>,
+              stop: () => invoke({ method: 'traceStop' }) as Promise<TraceStopResult>,
+            },
+            'agent.browsers.trace',
+            `（Playwright trace 录制：start() → 操作 → stop()，zip 落在会话工作区。）`,
+          ),
+          documentation: documentationGuarded,
           open: async (url: string) => {
             const normalized = assertAllowedUrl(url)
             const tabs = (await invoke({ method: 'listTabs' })) as BrowserTabInfo[]

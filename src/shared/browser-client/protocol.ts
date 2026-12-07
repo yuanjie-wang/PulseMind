@@ -101,6 +101,38 @@ export type BrowserCommand =
   // audited: the clipboard may hold the USER's own copied secrets.
   | { method: 'clipboardRead' }
   | { method: 'clipboardWrite'; text: string }
+  // ── Network observation (read-only, 2026-12-05) ──
+  // Facts only (method/url/status/duration) from the conversation-scope ring;
+  // no headers or bodies. `since` is the last seq the caller saw.
+  | { method: 'networkRequests'; tabId?: string; since?: number; limit?: number; urlContains?: string }
+  | {
+      method: 'networkWaitForResponse'
+      tabId?: string
+      /** URL SUBSTRING (not glob) the awaited response must contain. */
+      urlContains: string
+      timeoutMs?: number
+      /** Opt-in response text, capped at 4KB by the service. */
+      includeBody?: boolean
+    }
+  // ── Cookie / storage read-back (read-only, 2026-12-05) ──
+  | { method: 'cookiesList'; urls?: string[] }
+  | { method: 'storageState' }
+  // ── Network WRITE + login-state import + tracing (managed only, second cut) ──
+  // Route/mock traffic on the conversation's context. Playwright's unroute
+  // matches the exact matcher object, so the service keeps the predicate.
+  | {
+      method: 'networkRoute'
+      urlContains: string
+      action: 'block' | 'mock'
+      status?: number
+      headers?: Record<string, string>
+      body?: string
+      contentType?: string
+    }
+  | { method: 'networkUnroute'; id: string }
+  | { method: 'storageRestore'; state: string | { cookies?: unknown[]; origins?: unknown[] } }
+  | { method: 'traceStart' }
+  | { method: 'traceStop' }
 
 export type BrowserCommandResult =
   | { ok: true; value?: unknown }

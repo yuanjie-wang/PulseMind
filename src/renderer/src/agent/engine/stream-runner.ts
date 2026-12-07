@@ -114,12 +114,13 @@ export class StreamRunner {
           // fires onDone() synchronously but resolves its promise only after
           // the response dump's DISK WRITE, so runner.run's cleanupListeners
           // lands a macrotask behind the whole microtask tool cascade. The
-          // stale id in exactly that window refused every real-world
-          // context_compact call ever made (7/7, DB 全量核对 2026-10-21:
-          // the model tried to hand over at 79–96% and was told to 「等当前
-          // 回合的这一轮结束后再调用」— a moment that cannot exist, tools only
-          // run between requests). cleanupListeners' guarded write below still
-          // yields to any newer id armed since (thinking-only retry etc.).
+          // stale id in exactly that window broke the in-flight markers that
+          // an earlier model-triggered compaction read (7/7, DB 全量核对
+          // 2026-10-21: the model tried to hand over at 79–96% and was told to
+          // 「等当前回合的这一轮结束后再调用」— a moment that cannot exist,
+          // tools only run between requests). cleanupListeners' guarded write
+          // below still yields to any newer id armed since (thinking-only
+          // retry etc.).
           if (this.engine.currentRequestId === requestId) this.engine.currentRequestId = null
 
           const elapsedMs = this.engine.requestStartTime > 0 ? Math.round(performance.now() - this.engine.requestStartTime) : 0

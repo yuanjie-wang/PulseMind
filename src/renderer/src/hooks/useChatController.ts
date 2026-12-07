@@ -820,12 +820,18 @@ export function useChatController(options: UseChatControllerOptions) {
     /** Live epoch cut target for the ring's nano projection (warm p75 line). */
     epochTarget: engine.epochTarget,
     isRequesting:
-      engine.agentStatus.status !== 'idle' &&
-      engine.agentStatus.status !== 'completed' &&
-      engine.agentStatus.status !== 'awaiting_user_input' &&
-      engine.agentStatus.status !== 'error' &&
-      engine.agentStatus.status !== 'awaiting_extension' &&
-      engine.agentStatus.status !== 'awaiting_continue',
+      // 已发出、主进程还没回声的那一拍也算「在跑」（2026-12-04）：镜像的
+      // status/messages 要等主进程第一个事件才动，而发送那一刻草稿已经清空、
+      // 会话已经物化——不认这一拍，卡顿机器上「首条消息发出去了，界面还停在
+      // welcome」就有了一个稳定复现窗（排队等槽位时更久）。clear 点在
+      // useConversationEngine：该会话的第一个镜像事件到达即摘掉。
+      !!engine.pendingAsks[persistence.activeConversationKey ? String(persistence.activeConversationKey) : ''] ||
+      (engine.agentStatus.status !== 'idle' &&
+        engine.agentStatus.status !== 'completed' &&
+        engine.agentStatus.status !== 'awaiting_user_input' &&
+        engine.agentStatus.status !== 'error' &&
+        engine.agentStatus.status !== 'awaiting_extension' &&
+        engine.agentStatus.status !== 'awaiting_continue'),
     createNewConversation: persistence.createNewConversation,
     reloadConversations: persistence.reloadConversations,
     /** Resolved working directory for a conversation (M8), for UI display. */

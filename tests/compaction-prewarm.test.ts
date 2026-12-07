@@ -25,21 +25,20 @@ const turn = (t: string, i: number): AgentMessage[] => [
   },
 ]
 
-/** A conversation long enough that the prewarm target drops a real region at
- *  either window these contracts use, AND whose dropped assistant prose clears
- *  the 4_000-char narrative gate:
- *   · 25 turns ⇒ 50 messages, ~295 tokens per pair ⇒ copy ≈ 7_375 tokens;
- *   · `contextLength: 5_000` ⇒ target `0.60b` = 3_000 ⇒ `hardTruncate` keeps 10
- *     (drops 32 messages = 16 assistant turns = 4_560 prose chars ≥ 4_000)
+/** A conversation long enough that the prewarm target drops a region whose
+ *  assistant prose clears the 4_000-char narrative gate:
+ *   · 40 turns ⇒ 80 messages, ~295 tokens per pair ⇒ copy ≈ 11,800 tokens;
+ *   · `contextLength: 5_000` ⇒ floor target 5_000 ⇒ `hardTruncate` keeps ~10
+ *     (drops ~68 messages = 34 assistant turns = ~9,700 prose chars ≥ 4_000)
  *     — the summary LLM call fires once, replays follow, the cache is warm;
- *   · `contextLength: 500` (the concurrency/in-flight cases) ⇒ target 300 ⇒ the
- *     same walk drops 40 messages = 5_700 prose chars, well clear of the bar.
+ *   · `contextLength: 500` (the concurrency/in-flight cases) ⇒ target 500 ⇒ the
+ *     same walk hits the MIN_KEEP floor, dropping 70 messages = 35 assistant
+ *     turns, well clear of the bar.
  *  A pure-text copy has no tool cycles, so `lightCompact` is a structural no-op
  *  here and `hardTruncate` is the landing tier — that is what makes the walk a
- *  faithful model of the real cut point. The 0.85b/0.70b "cold-start lines" and
- *  the 0.6×/0.9× fit gates belong to the pre-fit-line pipelines. */
+ *  faithful model of the real cut point. */
 function makeConversation(): AgentMessage[] {
-  return Array.from({ length: 25 }, (_, i) => turn(`第${i + 1}轮的完整需求描述`, i + 1).flat()).flat() as AgentMessage[]
+  return Array.from({ length: 40 }, (_, i) => turn(`第${i + 1}轮的完整需求描述`, i + 1).flat()).flat() as AgentMessage[]
 }
 
 function makeCompactor(messages: AgentMessage[], summary = '摘要内容') {
@@ -169,7 +168,7 @@ const { setHost } = await import('../src/renderer/src/agent/host')
 const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 import type { AgentEngineOptions } from '../src/renderer/src/agent/AgentEngine'
-import { fitLineOf } from '../src/renderer/src/agent/engine/window-budget'
+import { fitLineOf, floorLineOf } from '../src/renderer/src/agent/engine/window-budget'
 
 setHost(new Proxy({}, { get: () => () => Promise.resolve([] as unknown[]) }) as never)
 
@@ -197,13 +196,11 @@ function stubCompactor(engine: InstanceType<typeof AgentEngine>, price: number, 
   // The post-turn gate is `priceFullCopy(assembleCopy(), lastRequestOverhead) >
   // T` — the engine's OWN line (fitLineOf in window-budget.ts), not anything on
   // the compactor. The stub therefore only has to supply the price and the
-  // prewarm entry point; `depthFor` rides along because prewarm's landing depth
-  // is the compactor's (D2: T − Δ).
+  // prewarm entry point.
   ;(engine as unknown as { compactor: unknown }).compactor = {
     assembleCopy: () => [],
     copyTokens: (_copy: unknown[], _overhead: number) => price,
     priceFullCopy: (_copy: unknown[], _overhead: number) => price,
-    depthFor: () => 100,
     lastRequestOverhead: 0,
     prewarm,
   }
@@ -227,7 +224,9 @@ describe('engine: post-turn prewarm trigger', () => {
     const prewarm = stubCompactor(engine, LINE + 500, compactionEvent()) // 9_500 > 9_000
     engine.schedulePostTurnCompaction()
     await vi.waitFor(() => expect(seen).toHaveLength(1))
-    expect(prewarm).toHaveBeenCalledWith({ contextLength: WINDOW, source: 'post-turn', fitLine: LINE })
+    expect(prewarm).toHaveBeenCalledWith({
+      contextLength: WINDOW, source: 'post-turn', fitLine: LINE, floorLine: floorLineOf(WINDOW),
+    })
     expect(seen[0].droppedMessages).toBe(12)
   })
 
@@ -270,10 +269,12 @@ describe('engine: post-turn prewarm trigger', () => {
     const prewarm = stubCompactor(engine, 500, manualEvent)
     const event = await engine.compactNow('保留所有决策')
     expect(event?.source).toBe('manual')
-    // The manual force is the user's explicit ask: it aims at the deeper
-    // `0.60b` target and carries no fit line — it must not be gated by the
+    // The manual force is the user's explicit ask: it aims at the same floor as
+    // every other cut and carries no fit line — it must not be gated by the
     // passive trigger it is meant to pre-empt.
-    expect(prewarm).toHaveBeenCalledWith({ contextLength: WINDOW, source: 'manual', instruction: '保留所有决策' })
+    expect(prewarm).toHaveBeenCalledWith({
+      contextLength: WINDOW, source: 'manual', instruction: '保留所有决策', floorLine: floorLineOf(WINDOW),
+    })
     // The force must survive across requests — the triggers are stateless and
     // re-read the full live history each time, so a one-shot force would
     // re-inflate the very next copy.
@@ -283,5 +284,48 @@ describe('engine: post-turn prewarm trigger', () => {
     const busyPrewarm = stubCompactor(engine, 500, null)
     await expect(engine.compactNow()).resolves.toBeNull()
     expect(busyPrewarm).not.toHaveBeenCalled()
+  })
+
+  it('emits cumulative passCount/totalFreedTokens and carries them across passes', async () => {
+    // 环形浮窗要的是会话级累计（2026-12-05）：漏斗把累计值写在事件上，
+    // 随 last_compaction 落库；下一次发射从这里继续加。
+    const seen: CompactionEvent[] = []
+    const engine = makeEngine(WINDOW, (e) => seen.push(e))
+    stubCompactor(engine, 500, {
+      ...compactionEvent(), source: 'manual', tokensBefore: 80_000, tokensAfter: 30_000,
+    })
+    await engine.compactNow()
+    stubCompactor(engine, 500, {
+      ...compactionEvent(), source: 'manual', tokensBefore: 45_000, tokensAfter: 35_000,
+    })
+    await engine.compactNow()
+    expect(seen).toHaveLength(2)
+    expect(seen[0].passCount).toBe(1)
+    expect(seen[0].totalFreedTokens).toBe(50_000)
+    expect(seen[1].passCount).toBe(2)
+    expect(seen[1].totalFreedTokens).toBe(60_000)
+    expect(engine.lastCompaction?.passCount).toBe(2)
+  })
+
+  it('a legacy persisted lastCompaction (no cumulative fields) counts as one prior pass', async () => {
+    // 冷启动时 session-manager 把旧版落库事件灌回 lastCompaction：它确实
+    // 是一次压缩事实的载体，升级后的第一次发射从「已有 1 次」继续数。
+    const engine = makeEngine(WINDOW)
+    engine.lastCompaction = { ...compactionEvent(), tokensBefore: 60_000, tokensAfter: 20_000 }
+    stubCompactor(engine, 500, { ...compactionEvent(), source: 'manual', tokensBefore: 80_000, tokensAfter: 30_000 })
+    const event = await engine.compactNow()
+    expect(event?.passCount).toBe(2)
+    expect(event?.totalFreedTokens).toBe(90_000)
+  })
+
+  it('a refill_breaker notification does not advance the count', () => {
+    const seen: CompactionEvent[] = []
+    const engine = makeEngine(WINDOW, (e) => seen.push(e))
+    const emit = (engine as unknown as { emitCompaction: (e: CompactionEvent) => void }).emitCompaction.bind(engine)
+    emit({ ...compactionEvent(), strategies: ['nano'], tokensBefore: 80_000, tokensAfter: 30_000 })
+    emit({ ...compactionEvent(), strategies: ['refill_breaker'], droppedMessages: 0, tokensBefore: 9_000, tokensAfter: 9_000 })
+    expect(seen).toHaveLength(2)
+    expect(seen[1].passCount).toBe(1)
+    expect(seen[1].totalFreedTokens).toBe(50_000)
   })
 })

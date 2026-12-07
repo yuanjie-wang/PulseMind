@@ -241,22 +241,13 @@ Not for small talk. Any other turn that could touch the user's standing preferen
 - Don't save transient chat
 `,
 
-  context_compact: `## context_compact
+  tool_result_search: `## tool_result_search
 
-Compact context now, at a moment YOU judge right — automatic compaction still runs on its own thresholds and needs nothing from you.
+The read half of compaction: when the context pipeline archives an old tool result, its content is replaced by an \`⟨archived: <uuid>⟩\` placeholder (or a \`tool_result_id=<uuid>\` pointer) while the full text is persisted. Pass those ids here, copied VERBATIM, to read the originals back.
 
-### When to call
-- A long exploration just finished and its dead ends no longer matter (before writing/reporting)
-- A topic switch: the previous thread is closed
-- Before a large new stage that will need the whole window
-- Do NOT call speculatively: calls with plenty of window left are refused (the refusal reports the actual headroom), and at most once per turn. Never instead of finishing the task — compacting does not end anything.
-- If a request happens to be in flight, the call is REGISTERED, not refused: the drop lands automatically on the next request build. Do not call again to "retry" — one registration is enough.
-
-### How
-- \`notes\` — write it like a note to your successor: current progress, the next step, pitfalls discovered. It is injected VERBATIM into later requests and is the highest-value thing you can attach. Plain timing-only calls (no arguments) are legal but weaker.
-- \`instruction\` — steer the summarizer: what must survive for the work ahead (decisions, file paths, open items).
-- \`free_results\` — tool_use ids of your own earlier calls whose results are now dead weight; they compress to placeholders immediately (one by one retrievable via \`tool_result_search\`). Recent results are protected and skipped. This light action works alone and ignores the once-per-turn cap of the main compaction.
-`,
+- NEVER guess, shorten or reconstruct an id — a fabricated id matches nothing and the call fails; only ids that literally appeared in the conversation resolve.
+- This tool only reads: it cannot archive, extend or re-run anything. It is not a second recall — for memory pages, past conversations or knowledge, use \`recall\`.
+- Unmatched ids are reported per-id alongside the ones that resolved; relay that honestly instead of claiming the content never existed. Needing an archived result again is normal — retrieve it rather than re-running the same tool call.`,
 
   pick_skill: `## pick_skill
 

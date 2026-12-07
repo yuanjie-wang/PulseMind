@@ -30,6 +30,10 @@ import { computeCacheHitRate } from '../agent-session/cache-hit-rate'
 export interface SentAt {
   /** Zero-padded local wall clock, "18:02" — the clock the bubble settled at. */
   clock: string
+  /** Same clock with seconds, "18:02:07" — the turn hover panel's start/end
+   *  rows (2026-12-04): the inline stamp stays minute-precision, but a duration
+   *  is only checkable against the stamps when they carry the seconds. */
+  clockSeconds: string
   /** Local calendar date; month is 1-based, as in RelativeTime. */
   year: number
   month: number
@@ -51,6 +55,7 @@ export function describeSentAt(timestamp: string | number | Date | null | undefi
   const at = new Date(time)
   return {
     clock: `${pad2(at.getHours())}:${pad2(at.getMinutes())}`,
+    clockSeconds: `${pad2(at.getHours())}:${pad2(at.getMinutes())}:${pad2(at.getSeconds())}`,
     year: at.getFullYear(),
     month: at.getMonth() + 1,
     day: at.getDate()

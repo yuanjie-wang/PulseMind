@@ -5,7 +5,7 @@ import { getHost } from '../host'
 import { buildCommandFromSkillInput, detectShellFileWrite, shellFileWriteRejection } from '../command-builder'
 import { beginTerminalSpan } from '../terminal-span'
 import type { ToolUseBlock } from '../../types/agent'
-import { UI_PREVIEW_MAX, type ToolExecContext, type CompactToolOutcome } from './context'
+import { UI_PREVIEW_MAX, type ToolExecContext } from './context'
 import { MAX_LIVE_OUTPUT_CHARS } from '../engine/engine-constants'
 import { MEMORY_ENTRY_MAX_CHARS } from '../../../../shared/memory/limits'
 import { MEMORY_PAGE_INLINE_MAX, isLivePage, resolvePageByRef } from '../../../../shared/memory-pages'
@@ -15,112 +15,6 @@ import { registerForegroundExec, unregisterForegroundExec } from './foreground-e
 
 /** memory_search: tool block .output preview. */
 const MEMORY_PREVIEW_MAX = 2000
-
-/** freed/skipped 点名回执段——成功与拒绝信封共用。free_results 豁免主动作的
- *  全部守卫，mandate 在拒绝返回前已写入（下一次压缩即落占位符）：拒绝信封若丢回执，
- *  模型点名的压缩就「生效了却没有凭据」（review 2026-10-04 中1）。 */
-function formatFreeResultsReceipt(o: CompactToolOutcome): string[] {
-  const lines: string[] = []
-  if (o.freedResults?.length) {
-    // 「将在下一次压缩时生效」而不是「下一请求生效」：epoch 重写后归档计划不再
-    // 每请求重推导，mandate 只在真正发生切割时落盘——低于切割目标的请求原样发货。
-    lines.push(`已压缩 ${o.freedResults.length} 条点名结果为占位符（将在下一次压缩时生效），原文经 tool_result_search 取回。`)
-  }
-  if (o.skippedIds?.length) {
-    const label: Record<string, string> = {
-      tier3_protected: '受保护类别，永不压缩',
-      recent_protected: '最近 4 轮保护内',
-      unknown_id: '查无此 id',
-    }
-    const rows = o.skippedIds.map((s) => `- ${s.id}（${label[s.reason] ?? s.reason}）`)
-    lines.push(`跳过 ${o.skippedIds.length} 条点名：\n${rows.join('\n')}`)
-  }
-  return lines
-}
-
-/** context_compact 结果信封（PLAN-context-compact-tool §3）：最后字节点名
- *  下一步——模型靠工具结果的最后字节决定下一个动作，压缩成功的收尾必须
- *  明确「继续任务，不要收尾」。拒绝路径同样回执已生效的 free_results 点名。 */
-function formatCompactOutcome(o: CompactToolOutcome, hadNotes: boolean, hadFreeResults: boolean): string {
-  // Deferred registration (PLAN-tool-issues #6): an in-flight request no longer
-  // refuses — the call is armed for the next build. The envelope must say so
-  // AND close the two gaps the deferred path cannot cover (fresh notes, named
-  // free_results), or the model would assume both landed.
-  if (o.deferred) {
-    const lines = ['当前有请求在飞，压缩已登记：将在下一次请求构建时自动执行（轻量裁剪，摘要由构建期生成），无需再次调用。']
-    if (hadNotes) lines.push('交接笔记在延后模式下不会落地；若重要，请在任务收尾时改用 todo 或 memory 保存。')
-    if (hadFreeResults) lines.push('free_results 点名在延后模式下未处理；若那些结果确实碍事，请在正常调用时重发一次。')
-    lines.push('继续当前任务——不要因压缩收尾。')
-    return lines.join('\n')
-  }
-  if (!o.ok) {
-    let refusal: string
-    switch (o.reason) {
-      case 'request_in_flight':
-        refusal = '当前有请求在飞，无法压缩。等当前回合的这一轮结束后再调用。'
-        break
-      case 'already_this_turn':
-        refusal = '本回合已压缩过（每回合至多一次主动压缩）。继续当前任务。'
-        break
-      case 'not_worthwhile': {
-        const pct = o.window ? Math.round(((o.tokens ?? 0) / o.window) * 100) : 0
-        // Token counts read in decimal K — the window these figures are
-        // divided into is a round-decimal provider quote (150K = 150_000), so
-        // /1024 broke the line's own X/Y ratio against the pct beside it.
-        const k = (n?: number) => `${Math.round((n ?? 0) / 1000)}K`
-        refusal = `当前上下文约占窗口的 ${pct}%（~${k(o.tokens)} / ${k(o.window)} tokens），无需压缩。请在真正的阶段边界（探索完成/话题切换）再调用。`
-        break
-      }
-      case 'nothing_to_drop':
-        refusal = '没有可归档的工具循环——剩余重量是文本消息，只有自动层在窗口紧张时才会裁剪，你无法强制。'
-        break
-      default:
-        refusal = '压缩未执行。'
-    }
-    return [refusal, ...formatFreeResultsReceipt(o)].join('\n')
-  }
-  const lines: string[] = []
-  if (o.droppedMessages != null) {
-    const pct = o.window && o.tokensAfter != null ? Math.round((o.tokensAfter / o.window) * 100) : null
-    const pctNote = pct != null ? `，现为窗口的 ${pct}%` : ''
-    lines.push(`已压缩：归档 ${o.droppedMessages} 条旧消息（估算 ~${Math.round((o.tokensBefore ?? 0) / 1000)}K → ~${Math.round((o.tokensAfter ?? 0) / 1000)}K tokens${pctNote}）。`)
-    const notesNote = hadNotes ? (o.notesKept ? '摘要+交接笔记' : '摘要（注意：交接笔记未能落地）') : '摘要'
-    lines.push(
-      o.summaryLanded
-        ? `${notesNote}已注入后续请求；被归档原文仍可用 tool_result_search 按 tool_result_id 取回。`
-        : `历史摘要未生成（${hadNotes && o.notesKept ? '交接笔记已保留' : '纯截断'}）；被归档原文仍可用 tool_result_search 按 tool_result_id 取回。`
-    )
-  }
-  lines.push(...formatFreeResultsReceipt(o))
-  lines.push('继续当前任务——不要因压缩收尾，不要重新探索提醒中已列出的文件。')
-  return lines.join('\n')
-}
-
-/** context_compact — the model's own compaction handle. All mechanics live
- *  engine-side (ex.compactContext); this branch only formats the structured
- *  outcome into the envelope. */
-export async function execContextCompactTool(ex: ToolExecContext, t: ToolUseBlock): Promise<boolean> {
-  if (t.name !== 'context_compact') return false
-  const fail = (msg: string): void => { t.output = msg; t.exitCode = 1; ex.addToolResult(t.id, msg, true) }
-  if (!ex.compactContext) { fail('Context compaction is not available in this session.'); return true }
-  const input = (t.input || {}) as Record<string, unknown>
-  const hadNotes = typeof input.notes === 'string' && input.notes.trim().length > 0
-  try {
-    const outcome = await ex.compactContext({
-      instruction: typeof input.instruction === 'string' ? input.instruction : undefined,
-      notes: hadNotes ? input.notes as string : undefined,
-      freeResults: Array.isArray(input.free_results) ? input.free_results.map((v) => String(v)) : undefined,
-    })
-    const text = formatCompactOutcome(outcome, hadNotes, Array.isArray(input.free_results) && input.free_results.length > 0)
-    t.exitCode = outcome.ok ? 0 : 1
-    t.output = text.slice(0, UI_PREVIEW_MAX)
-    ex.addToolResult(t.id, text, !outcome.ok)
-  } catch (err) {
-    fail(`压缩执行失败：${err instanceof Error ? err.message : String(err)}`)
-  }
-  return true
-}
-
 
 
 /** tool_result_search — resolve the archived-result placeholders back to the

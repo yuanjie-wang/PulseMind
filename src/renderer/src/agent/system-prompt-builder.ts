@@ -4,6 +4,7 @@ import type { AgentMessage, TextBlock, Plan } from '../types/agent'
 import type { AgentEngineOptions } from './AgentEngine'
 import { getCachedSkillPrefs } from './mcp-cache'
 import type { GitStatusInfo } from '../../../shared/types/git'
+import type { KnowledgeStats } from '../../../shared/types/knowledge'
 import { formatPlanForPrompt } from '../../../shared/plan/graph'
 import { formatForcedSkillsForPrompt, formatSummonForPrompt, type SummonState } from '../../../shared/expert-context'
 import { isLivePage } from '../../../shared/memory-pages'
@@ -32,19 +33,6 @@ export interface BuildSystemPromptParams {
    *  clock still last. Consumed by prepareLoopRequest — one request build
    *  only, never persisted, never rendered. */
   continuationNudge?: boolean | 'todoClose'
-  /** Context window gauge (user 2026-10-10): the POST-PIPELINE size of THIS
-   *  request — what the model is actually reading after the automatic
-   *  directed cut (2026-10-24 口径修正). The pre-pipeline reading
-   *  (last wire anchor + raw tail, requestTokensOf) over-reads by exactly the
-   *  share the pipeline compresses before it ships: a tool-heavy turn pinned
-   *  the gauge at 79–96% while the wire carried ~60%, and the model read the
-   *  gap as exhaustion and began rationing its work (conv_20261021155951).
-   *  `tokens: null` = sentinel mode: the pipeline has not run yet, so the
-   *  block carries CONTEXT_GAUGE_SENTINEL and prepareLoopRequest swaps in the
-   *  real section afterwards (one replace, one occurrence). Absent → no
-   *  section (tests, spawned sessions). Per-turn volatile — state block only,
-   *  clock still last. */
-  contextUsage?: { tokens: number | null; window: number }
   /** Background-exit wake-ups (2026-10-28 后台任务唤醒): background: true
    *  processes that finished since the last request, as pre-formatted lines.
    *  Rendered as a `## Background Tasks` section and drained by the engine at
@@ -63,33 +51,22 @@ export interface BuildSystemPromptParams {
   forcedSkills?: ReadonlyArray<string> | null
 }
 
-/** Sentinel standing in for the Context Window gauge while the compaction
- *  pipeline runs: the gauge must report the POST-COMPACTION size, but the
- *  pipeline needs the state block's byte length for its overhead estimate
- *  first (chicken-and-egg). prepareLoopRequest builds the block with the
- *  sentinel, runs the pipeline, then single-replaces the sentinel with
- *  buildContextWindowSection's real section — same position (before the
- *  continuation nudge, clock last). Building the block twice instead would
- *  double the per-request host reads (git status, AGENTS.md, knowledge
- *  stats) for one number. */
-export const CONTEXT_GAUGE_SENTINEL = '@@PULSEMIND_CONTEXT_GAUGE@@'
-
 export interface BuildSystemPromptResult {
   /**
-   * The invariant prefix. Byte-identical across every turn of every conversation
-   * and across restarts: it carries only contracts (identity, environment shape,
-   * tool-call format, output conventions) plus the memory context, which rides
-   * a two-clock TTL (3h global snapshot + 1h per-conversation pin, 2026-09-26
-   * user ruling) so its bytes stay stable within a conversation and across the
-   * conversations pinning the same window. Everything else follows the old
-   * shape: no clock, no git status, no workspace — those are per-turn or
-   * per-conversation values and cannot ride a shared prefix.
+   * The cached prefix. Byte-identical across every turn of a conversation and
+   * across conversations in the same workspace: it carries only contracts
+   * (identity, environment shape, tool-call format, output conventions), the
+   * memory context (two-clock TTL — 3h global snapshot + 1h per-conversation
+   * pin, 2026-09-26 user ruling) and the workspace's STANDING project context
+   * (project identity/instructions/workspace/verify commands, 2026-12-06).
+   * The standing block's bytes move only when the user (or agent) edits the
+   * instructions file — the one request that re-bills the prefix — not per
+   * turn. No clock, no git status: those ride the per-turn tail.
    *
-   * That invariance is the whole point. DeepSeek's cache matches a prompt prefix
-   * from token 0 and renders `system → tools → messages`, so the system prompt
-   * sits in front of EVERYTHING: one changed byte here (a timestamp, a memory)
-   * re-bills the tools and the entire conversation. Keeping it frozen is what
-   * makes the cache warm across turns, conversations and restarts.
+   * That stability is the whole point. The provider's cache matches a prompt
+   * prefix from token 0 and renders `system → tools → messages`, so the system
+   * prompt sits in front of EVERYTHING: one changed byte here (a timestamp, a
+   * live git snapshot) re-bills the tools and the entire conversation.
    */
   systemPrompt: string
   /**
@@ -101,7 +78,7 @@ export interface BuildSystemPromptResult {
 }
 
 export async function buildSystemPrompt(params: BuildSystemPromptParams): Promise<BuildSystemPromptResult> {
-  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, summon, toolProtocols, continuationNudge, contextUsage, backgroundNotices, runningBackgroundTasks, handoffNotice } = params
+  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, summon, toolProtocols, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice } = params
 
   if (spawnSystemPrompt) {
     const base = spawnSystemPromptAppendix
@@ -132,10 +109,6 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
     plan,
     summon,
     continuationNudge,
-    // 上下文刻度的转发（review_20261011 高4）：生产端（AgentEngine）与消费端
-    // （buildStateBlock 的 ## Context Window 节）都在，唯独这一跳漏写——
-    // 功能自落库即死，模型对窗口占用全盲。
-    contextUsage,
     // backgroundNotices / handoffNotice 的转发（PLAN-extension-handoff 落地时
     // 顺手修正）：params 里有、engine 也传了，但这里从未解构转发——后台任务
     // 的 ## Background Tasks 节在 buildSystemPrompt 这条生产路径上自落库即死，
@@ -148,14 +121,21 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
 }
 
 /**
- * The frozen part of the prompt: identity + the contracts that hold for every
- * request this app makes. Nothing here may read a clock, git or the settings
- * file — a value that can change mid-session belongs in buildStateBlock
- * instead (or the cached prefix dies with it). The one sanctioned database
- * read is the memory context, whose bytes are held stable by the manager's
- * two-clock TTL (3h global snapshot + 1h per-conversation pin): re-pinning identical
- * bytes is free, so within a conversation and across conversations in the
- * same window this section never moves.
+ * The cached prefix: identity, environment, and the conversation's STANDING
+ * project context (project identity, standing instructions, workspace, verify
+ * commands), plus the contracts that hold for every request this app makes.
+ * Nothing here may read a clock or the live git snapshot — a value that moves
+ * per turn belongs in buildStateBlock instead. The two sanctioned non-constant
+ * reads are the memory context (manager TTL: identical bytes are re-pinned for
+ * free) and the project-instruction file (2s TTL, disk-read so an edit lands on
+ * the next request): their bytes only move when the user actually changes
+ * them, which is exactly the moment ONE request may re-bill the prefix.
+ *
+ * 2026-12-06: the project/workspace/verify sections moved here from the
+ * `<session-state>` tail. The next turn replaces that tail block, so its bytes
+ * can never be a cache hit — project instructions alone are ~7K tokens on a
+ * real project, re-billed every request (44% of all missed prompt tokens on the
+ * measured sessions, weighted hit 82%). In the system prefix they are cached.
  */
 async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string): Promise<string> {
   const parts: string[] = []
@@ -183,6 +163,18 @@ async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string)
   parts.push(buildEnvironmentSection(opts, { locale, platformInfo }))
 
   if (platformInfo?.platform === 'win32') parts.push(WINDOWS_SHELL_NOTES)
+
+  // ── Standing project context (2026-12-06) ──────────────────────────────
+  // Project identity + standing instructions + workspace + verify commands
+  // are conversation-lifetime constants: their bytes only move when the user
+  // (or the agent) edits the instructions file. They used to ride the
+  // per-turn `<session-state>` tail, which the NEXT request replaces wholesale
+  // (the position becomes the assistant reply) — so unchanged standing text was
+  // re-billed on every request. Measured 2026-12-06: the state tail was 44% of
+  // all missed prompt tokens. Here they sit inside the cached system prefix;
+  // per-turn values (clock, plan, git status, page) stay in the tail.
+  const standing = await buildStandingSections(opts)
+  if (standing.length > 0) parts.push(standing.join('\n\n'))
 
   // ── Local knowledge & memory: JIT 检索协议节（PLAN-memory-wiki M4，2026-10-25）──
   // 零数据、零时钟、零 per-conversation 值——取代 v1 的 Knowledge Base 提示节 +
@@ -244,22 +236,82 @@ function buildEnvironmentSection(
 }
 
 /**
+ * The conversation's standing project context, in the cache-friendly order
+ * (project → instructions → commands → workspace → verify). Reads ride the
+ * existing TTLs (instructions 2s/workspace, verify per-workspace, settings
+ * snapshot 2s), so this costs one disk pass per request, not one per section.
+ * Git status is deliberately NOT here: it moves with every edit and stays in
+ * the per-turn tail where a change costs only itself.
+ */
+async function buildStandingSections(opts: AgentEngineOptions): Promise<string[]> {
+  const sections: string[] = []
+  const projectSection = buildProjectSection(opts.projectName, opts.projectOverview)
+  if (projectSection) sections.push(projectSection)
+
+  const instructions = await buildProjectInstructionsSection(opts)
+  if (instructions) sections.push(instructions)
+
+  if (opts.workspaceDir) {
+    const commandsEnabled = await readProjectCommandsEnabled()
+    if (commandsEnabled) {
+      const commands = await buildProjectCommandsSection(opts.workspaceDir)
+      if (commands) sections.push(commands)
+    }
+  }
+
+  const workspace = buildWorkspaceSection(opts.workspaceDir)
+  if (workspace) sections.push(workspace)
+
+  if (opts.workspaceDir) {
+    const verify = await buildVerifySection(opts.workspaceDir)
+    if (verify) sections.push(verify)
+  }
+  return sections
+}
+
+/**
  * The per-turn tail. Sections are ordered by how often they change: git first,
  * the clock LAST. That order is load-bearing, not cosmetic — within a
  * tool loop the same block is re-sent on every iteration, and the cache can only
  * reuse it up to the first byte that differs, so the one field that always
- * changes (the time) must not sit in front of the ones that didn't. The memory
- * context used to lead this block; it moved into the frozen core (3h snapshot,
- * 2026-09-26) where the prefix cache can actually reuse it — the block is
- * re-sent and re-billed whole on every request.
+ * changes (the time) must not sit in front of the ones that didn't. Anything
+ * that does NOT move per turn belongs in the cached prefix instead: the memory
+ * context moved there on 2026-09-26 and the project/workspace/verify standing
+ * block on 2026-12-06 — like the block itself, their bytes would be re-billed
+ * whole on every request here.
  */
+/** Knowledge stats (raw/compiled counts + a wiki count) are read on EVERY
+ *  tool-loop iteration just to render one summary line. 5s TTL: the line is an
+ *  inventory hint, not a live counter — an import that lands mid-loop shows up
+ *  on the next request past the window. Keyed by the manager instance
+ *  (WeakMap), so tests that swap managers never share entries. */
+const KNOWLEDGE_STATS_TTL_MS = 5_000
+const knowledgeStatsCache = new WeakMap<object, Map<string, { at: number; stats: KnowledgeStats }>>()
+
+async function readKnowledgeStatsCached(
+  manager: NonNullable<AgentEngineOptions['knowledgeManager']>,
+  baseId: string | undefined,
+): Promise<KnowledgeStats> {
+  const key = baseId ?? ''
+  const now = Date.now()
+  let perManager = knowledgeStatsCache.get(manager as object)
+  const hit = perManager?.get(key)
+  if (hit && now - hit.at < KNOWLEDGE_STATS_TTL_MS) return hit.stats
+  const stats = await manager.getStats(baseId)
+  if (!perManager) {
+    perManager = new Map()
+    knowledgeStatsCache.set(manager as object, perManager)
+  }
+  perManager.set(key, { at: now, stats })
+  return stats
+}
+
 async function buildStateBlock(params: {
   opts: AgentEngineOptions
   messages: AgentMessage[]
   plan: Plan | null
   summon?: SummonState | null
   continuationNudge?: boolean | 'todoClose'
-  contextUsage?: { tokens: number | null; window: number }
   backgroundNotices?: Array<{ pid: number; code: number | null; command?: string }>
   /** Still-running background tasks (PLAN-background-tasks E #3) — pid+name,
    *  liveness-checked against backgroundByPid at build time. Per-turn volatile
@@ -273,7 +325,7 @@ async function buildStateBlock(params: {
    *  Per-turn volatile — state block only, like summon. Null/empty elsewhere. */
   forcedSkills?: ReadonlyArray<string> | null
 }): Promise<string> {
-  const { opts, plan, summon, continuationNudge, contextUsage, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills } = params
+  const { opts, plan, summon, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills } = params
   const sections: string[] = []
 
   // Git status — OFF unless the user turned the injection on in settings, and
@@ -289,53 +341,12 @@ async function buildStateBlock(params: {
     }
   }
 
-  // 项目概述 (2026-09-18): the bound project's name + ≤50 字 overview, ABOVE
-  // its workspace (project → workspace hierarchy). Stable across turns — it
-  // only moves when the user edits the project — so the low-volatility bytes
-  // sit as early in the block as the contract allows; an unbound or
-  // default-project conversation ships no section at all (若无则忽略).
-  const projectSection = buildProjectSection(opts.projectName, opts.projectOverview)
-  if (projectSection) sections.push(projectSection)
-
-  // Project Instructions (2026-10-07): the workspace's .pulsemind/AGENTS.md —
-  // per-project standing instructions, user-authored, read from DISK every
-  // iteration like git, so an edit lands on the very next request with no
-  // restart. Bytes only move when the user edits the file, so the section sits
-  // with the other low-volatility blocks (after ## Project, before the
-  // commands). Absent file + a bound project → a one-line pointer that teaches
-  // the model the write path; absent + a plain minted workspace → nothing (a
-  // scratch dir has no conventions worth recording).
-  const instructions = await buildProjectInstructionsSection(opts)
-  if (instructions) sections.push(instructions)
-
-  // Project Commands (PLAN-coding-contract P1 #21): OPT-IN, the same shape as
-  // the git injection above. Read-only name strings — never executed — so the
-  // model verifies with the commands the project ALREADY defines (contract #2).
-  // A plain conversation's workspace is a deliberately minted empty dir, so the
-  // whole section stays out there; it exists for project conversations and
-  // pinned-workspace routines. Rarely-moving bytes sit early, per the ordering
-  // contract.
-  if (opts.workspaceDir) {
-    const commandsEnabled = await readProjectCommandsEnabled()
-    if (commandsEnabled) {
-      const commands = await buildProjectCommandsSection(opts.workspaceDir)
-      if (commands) sections.push(commands)
-    }
-  }
-
-  const workspace = buildWorkspaceSection(opts.workspaceDir)
-  if (workspace) sections.push(workspace)
-
-  // Verify commands (2026-10-27 验证闭环): the workspace's own verification
-  // commands, detected from its root manifests. Silent outside a project — a
-  // scratch workspace has no manifests, so office sessions ship zero new
-  // bytes. Sits with the low-volatility sections (detectVerifyCommands is
-  // TTL-cached per workspace — load-bearing, this block rebuilds on EVERY
-  // tool-loop iteration), and its own bytes are stable across turns.
-  if (opts.workspaceDir) {
-    const verify = await buildVerifySection(opts.workspaceDir)
-    if (verify) sections.push(verify)
-  }
+  // 项目概述 / Project Instructions / Project Commands / Workspace / Verify
+  // moved to the cached system prefix (buildStandingSections, 2026-12-06):
+  // they are conversation-lifetime constants, and this tail block is replaced
+  // by the next turn's reply — its bytes can never be a cache hit. Git status
+  // deliberately stays here: it moves with every edit, so a change must cost
+  // only itself, not the prefix.
 
   const planSection = formatPlanForPrompt(plan)
   if (planSection) sections.push(planSection)
@@ -367,7 +378,7 @@ async function buildStateBlock(params: {
       // G6: an @知识库 turn counts (and says) only its scope — the model must
       // know its retrieval is narrowed, not assume the whole base is empty.
       const scope = opts.knowledgeBaseScope
-      const stats = await opts.knowledgeManager.getStats(scope ? scope.id : undefined)
+      const stats = await readKnowledgeStatsCached(opts.knowledgeManager, scope ? scope.id : undefined)
       if (stats.total > 0) {
         const prefix = scope ? `@${scope.name} · ` : ''
         sections.push(`## Knowledge Base\n- 知识库：${prefix}${stats.total} 个源（${stats.compiled} 已编译），wiki ${stats.wikiFileCount ?? 0} 页`)
@@ -377,8 +388,7 @@ async function buildStateBlock(params: {
 
   // Background-exit wake-ups (2026-10-28 后台任务唤醒): one-shot news from
   // main's process registry, drained by prepareLoopRequest at build time.
-  // Sits just before the gauge — freshest news reads next to the freshest
-  // numbers; the clock keeps its last position either way.
+  // The clock keeps its last position either way.
   if (backgroundNotices && backgroundNotices.length > 0) {
     sections.push(buildBackgroundTasksSection(backgroundNotices))
   }
@@ -394,23 +404,6 @@ async function buildStateBlock(params: {
     sections.push(
       '## Handoff\n- 本会话已从浏览器扩展转入桌面端：page_* 系列工具（page_get_content/page_click 等）不再可用。如需页面信息，请让用户粘贴内容或截图。'
     )
-  }
-
-  // Context Window gauge (user 2026-10-10): the model owns the context_compact
-  // decision, so it needs an occupancy number it can trust — the POST-PIPELINE
-  // size of this request (sentinel here; prepareLoopRequest swaps the real
-  // section in after the compaction pipeline runs). Sits BEFORE the nudge so
-  // the continuation directive keeps its "last-but-clock" contract; both are
-  // per-turn volatile and the clock re-bills the tail on every request
-  // regardless, so the line rides free.
-  if (contextUsage) {
-    // Narrow through a local: passing contextUsage whole would lose the
-    // null-check's property narrowing (TS narrows the access path, not the
-    // containing object).
-    const gaugeSection = contextUsage.tokens === null
-      ? CONTEXT_GAUGE_SENTINEL
-      : buildContextWindowSection({ tokens: contextUsage.tokens, window: contextUsage.window })
-    sections.push(gaugeSection)
   }
 
   // Continuation directive (2026-10-08 early-stop guard; 2026-11-12 todo
@@ -437,14 +430,15 @@ async function buildStateBlock(params: {
 
 function buildWorkspaceSection(workspaceDir?: string): string | null {
   if (!workspaceDir) return null
-  // The Scratch line is per-conversation (it names this workspace), so it lives
-  // here and NOT in the frozen core; the spawn env block carries the same rule
-  // for sub-agents (they get no state block). Throwaway files under one
-  // dot-dir keep a project workspace — the user's own files — unpolluted.
+  // The Scratch line names this workspace, so it rides the cached system
+  // prefix with the rest of the standing block (2026-12-06); the spawn env
+  // block carries the same rule for sub-agents (they get no state block).
+  // Throwaway files under one dot-dir keep a project workspace — the user's
+  // own files — unpolluted.
   return `## Workspace\n- Workspace: ${workspaceDir}\n- Scratch: ${workspaceDir}/.pulsemind/tmp — put throwaway/intermediate files here, never loose in the workspace root`
 }
 
-/** The `## Verify` state-block section: the detected commands, one line, plus
+/** The `## Verify` standing-context section: the detected commands, one line, plus
  *  the one sentence ENGINEERING_WORKFLOW #2 assumes the model can look up.
  *  Returns null when detection finds nothing — the whole section stays out
  *  (an office session must not learn that verify machinery exists). */
@@ -467,10 +461,11 @@ function buildProjectSection(name?: string, overview?: string): string | null {
 }
 
 /**
- * Cap on the injected Project Instructions body. The state block is re-sent
- * whole on every request, so a pathological file must not ride it verbatim;
- * the tail beyond the cap is replaced by a pointer at the file, which the
- * model can `read` back. Exported so the sub-agent pass-through
+ * Cap on the injected Project Instructions body. It now rides the cached
+ * system prefix (2026-12-06), but a pathological file would still bloat every
+ * request once and push smaller real prompts toward the window; the tail
+ * beyond the cap is replaced by a pointer at the file, which the model can
+ * `read` back. Exported so the sub-agent pass-through
  * (executors/spawn-tool.ts) caps identically.
  */
 export const MAX_PROJECT_AGENTS_CHARS = 8_000
@@ -539,10 +534,33 @@ export const PROJECT_ROOT_CACHE_TTL_MS = 10 * 60_000
 
 const repoRootCache = new Map<string, { at: number; root: string | null }>()
 
-/** Test reset hook — the module cache must not leak a fixture workspace into
- *  the next test (resetVerifyCommandsCache precedent). */
+/** The instructions body itself (candidate reads + cap) is cached per
+ *  workspace for the same reason as the walk: this section rebuilds on EVERY
+ *  tool-loop iteration, and without the cache each iteration pays two host
+ *  reads (the .pulsemind candidate and the shared root one). 2s keeps a
+ *  mid-loop edit landing on the next request in practice while collapsing a
+ *  burst of iterations into one read. Absent (the minted-scratch case) is
+ *  cached too; the entry stores the host identity so a swapped host (tests,
+ *  re-mount) never serves another host's bytes. */
+const PROJECT_INSTRUCTIONS_CACHE_TTL_MS = 2_000
+const instructionsCache = new Map<string, { at: number; host: unknown; read: ProjectInstructionsRead }>()
+
+/** `getSettings()` snapshot for the two state-block flags (git injection /
+ *  project commands). Fixing this to ONE read per window also keeps the two
+ *  consumers consistent within a build (they used to be two independent IPC
+ *  round-trips carrying the whole settings object). 2s: a toggle lands on the
+ *  next request in practice. */
+const SETTINGS_SNAPSHOT_TTL_MS = 2_000
+let settingsSnapshotCache: { at: number; host: unknown; settings: { git?: { contextInjection?: boolean }; commands?: { projectInjection?: boolean } } | null } | null = null
+
+/** Test reset hook — the module caches must not leak a fixture workspace into
+ *  the next test (resetVerifyCommandsCache precedent). Clears the git-root
+ *  walk, the per-workspace instructions body cache and the settings snapshot;
+ *  one build reads all three. */
 export function resetProjectInstructionsRootCache(): void {
   repoRootCache.clear()
+  instructionsCache.clear()
+  settingsSnapshotCache = null
 }
 
 /**
@@ -600,31 +618,48 @@ function capInstructionsBody(body: string, path: string): string {
  * only the git-root WALK is cached, since it costs stats per ancestor.
  */
 export async function readProjectInstructions(workspaceDir: string): Promise<ProjectInstructionsRead> {
+  // Host identity guards the cache across host swaps; with no host installed
+  // the candidate reads fail anyway, so nothing is cached in that state.
+  let host: ReturnType<typeof getHost> | null = null
+  try { host = getHost() } catch { host = null }
+  const now = Date.now()
+  const hit = host ? instructionsCache.get(workspaceDir) : undefined
+  if (host && hit && hit.host === host && now - hit.at < PROJECT_INSTRUCTIONS_CACHE_TTL_MS) return hit.read
+
+  let read: ProjectInstructionsRead = { body: '', path: null, source: null }
   const projectPath = projectAgentsPath(workspaceDir)
   const projectBody = await readInstructionsFile(projectPath)
-  if (projectBody) return { body: capInstructionsBody(projectBody, projectPath), path: projectPath, source: 'project' }
-  const rootPath = rootAgentsPath(workspaceDir)
-  const rootBody = await readInstructionsFile(rootPath)
-  if (rootBody) return { body: capInstructionsBody(rootBody, rootPath), path: rootPath, source: 'root' }
-  const gitRoot = await discoverGitRoot(workspaceDir)
-  if (gitRoot && gitRoot !== workspaceDir) {
-    const repoPath = `${gitRoot}/AGENTS.md`
-    const repoBody = await readInstructionsFile(repoPath)
-    if (repoBody) return { body: capInstructionsBody(repoBody, repoPath), path: repoPath, source: 'root' }
+  if (projectBody) {
+    read = { body: capInstructionsBody(projectBody, projectPath), path: projectPath, source: 'project' }
+  } else {
+    const rootPath = rootAgentsPath(workspaceDir)
+    const rootBody = await readInstructionsFile(rootPath)
+    if (rootBody) {
+      read = { body: capInstructionsBody(rootBody, rootPath), path: rootPath, source: 'root' }
+    } else {
+      const gitRoot = await discoverGitRoot(workspaceDir)
+      if (gitRoot && gitRoot !== workspaceDir) {
+        const repoPath = `${gitRoot}/AGENTS.md`
+        const repoBody = await readInstructionsFile(repoPath)
+        if (repoBody) read = { body: capInstructionsBody(repoBody, repoPath), path: repoPath, source: 'root' }
+      }
+    }
   }
-  return { body: '', path: null, source: null }
+  if (host) instructionsCache.set(workspaceDir, { at: Date.now(), host, read })
+  return read
 }
 
 /**
  * Body-only wrapper (spawn pass-through shape): the content is what a
- * sub-agent needs; provenance lives in the state block's section header.
+ * sub-agent needs; provenance lives in the standing block's section header.
  */
 export async function readProjectInstructionsBody(workspaceDir: string): Promise<string> {
   return (await readProjectInstructions(workspaceDir)).body
 }
 
 /**
- * The main agent's `## Project Instructions` state-block section. Full file
+ * The main agent's `## Project Instructions` standing-context section (cached
+ * system prefix, 2026-12-06). Full file
  * when present (PulseMind's own, else the shared root AGENTS.md as fallback);
  * otherwise a one-line empty-state pointer — but ONLY for project-bound
  * conversations (opts.projectName): the pointer teaches the write path, and
@@ -667,9 +702,19 @@ async function buildProjectInstructionsSection(opts: AgentEngineOptions): Promis
  * `readGitSettings` in src/main/storage/settings-store.ts (the source of truth,
  * written by the toggle in DataRuntimeSettings); keep the three in step.
  */
+async function readStateBlockSettings(): Promise<{ git?: { contextInjection?: boolean }; commands?: { projectInjection?: boolean } } | null> {
+  const host = getHost()
+  const now = Date.now()
+  const hit = settingsSnapshotCache
+  if (hit && hit.host === host && now - hit.at < SETTINGS_SNAPSHOT_TTL_MS) return hit.settings
+  const settings = (await host.getSettings()) as { git?: { contextInjection?: boolean }; commands?: { projectInjection?: boolean } } | null
+  settingsSnapshotCache = { at: now, host, settings: settings ?? null }
+  return settingsSnapshotCache.settings
+}
+
 async function readGitInjectionEnabled(): Promise<boolean> {
   try {
-    const settings = await getHost().getSettings()
+    const settings = await readStateBlockSettings()
     return settings?.git?.contextInjection === true
   } catch {
     return false
@@ -686,7 +731,7 @@ async function readGitInjectionEnabled(): Promise<boolean> {
  */
 async function readProjectCommandsEnabled(): Promise<boolean> {
   try {
-    const settings = await getHost().getSettings()
+    const settings = await readStateBlockSettings()
     return settings?.commands?.projectInjection === true
   } catch {
     return false
@@ -775,19 +820,6 @@ function buildClockSection(): string {
   return `## Current Date\n- Date: ${date} ${time} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`
 }
 
-/**
- * The context-window gauge. The number arrives from the engine already
- * computed: `copyTokensOf(finalMessages, fixedOverhead)` — the POST-PIPELINE
- * copy's content price plus this request's overhead — the same quantity the
- * CompactionEvent's tokensAfter carries, so the ring's projection
- * (projectContextUsed) reads the same unit after a cut. It is deliberately
- * NOT an anchor reader (requestTokensOf/contextTokensOf): both key on the
- * last wire report riding the messages, and after a compaction pass that
- * report prices the PRE-cut request — a 110,535-token report kept every
- * anchor reading at ~74% of the window while the copy shipped 54,005 (36%),
- * which is how the gauge, the ring and the model's own answers diverged
- * (conv_20261120152212, 2026-11-21). Exported for the section's math pins.
- */
 /** The `## Background Tasks` wake-up section (2026-10-28). Exported pure for
  *  the format pins; prepareLoopRequest drains the engine's queue into the
  *  param, so a notice renders EXACTLY ONCE — the state block is never
@@ -813,19 +845,6 @@ export function buildRunningBackgroundTasksSection(tasks: Array<{ pid: number; n
     `- pid=${t.pid} \`${t.name.slice(0, 80)}\` — still running; read progress with exec_logs(pid=${t.pid}), stop with exec_kill(pid=${t.pid}). The full list (incl. ended ones) is one exec_list call away.`,
   )
   return ['## Background Tasks (running)', 'These background processes are STILL RUNNING — the user may be waiting on them; do not assume their outcome:', ...lines].join('\n')
-}
-
-/** The gauge line. The number is the POST-PIPELINE size of THIS request (see
- *  BuildSystemPromptParams.contextUsage for the 口径 history). Guard ③ still
- *  refuses context_compact in transcript-pressure units and prints its own
- *  honest percentage in the refusal envelope, so the line no longer cites the
- *  55% threshold against a differently-unit'd number. */
-export function buildContextWindowSection(usage: { tokens: number; window: number }): string {
-  const pct = Math.min(100, Math.max(0, Math.round((usage.tokens / usage.window) * 100)))
-  const k = (n: number): string => `${Math.round(n / 1000)}K`
-  return `## Context Window
-- ~${pct}% used (~${k(usage.tokens)} / ${k(usage.window)} tokens) — the size of THIS request, measured after automatic compaction. Every request is re-fitted automatically; work normally and do not rush to finish or ration detail to save context.
-- context_compact at a phase boundary, with a handover note, is how you deliberately free room for what comes next; calls with nothing droppable are refused.`
 }
 
 /** Which page this turn is about, two sources with a fixed precedence
@@ -1006,22 +1025,49 @@ function gitListLines(label: string, files: string[]): string[] {
   return [`${label} (${files.length}):`, ...shown, ...more]
 }
 
+/** Git status is the single most expensive state-block section (one
+ *  subprocess; measured ~22ms on this machine) and the section rebuilds on
+ *  EVERY tool-loop iteration. Branch/index state does not move between two
+ *  iterations of the same turn, so the RENDERED section is cached per cwd for
+ *  a short window. Non-repo/failure results cache as null too — a workspace
+ *  without a repo must not spawn `git status` twice per second either. The
+ *  entry stores the host identity so a swapped host never serves another
+ *  host's repo state. */
+export const GIT_CONTEXT_CACHE_TTL_MS = 3_000
+const gitContextCache = new Map<string, { at: number; host: unknown; section: string | null }>()
+
+/** Test reset hook (resetProjectInstructionsRootCache precedent). */
+export function resetGitContextCache(): void {
+  gitContextCache.clear()
+}
+
 async function buildGitContext(cwd: string): Promise<string | null> {
+  let host: ReturnType<typeof getHost> | null = null
+  try { host = getHost() } catch { host = null }
+  const now = Date.now()
+  const hit = host ? gitContextCache.get(cwd) : undefined
+  if (host && hit && hit.host === host && now - hit.at < GIT_CONTEXT_CACHE_TTL_MS) return hit.section
+
+  let section: string | null = null
   try {
     const status = await getHost().gitInvoke({ action: 'status', cwd })
-    if (!status.ok) return null
-    const d = status.data as GitStatusInfo
-    if (!d.isRepo) return null
-    const lines = ['--- Git Context ---', `Repo: ${cwd} (branch: ${d.branch ?? 'detached'})`, `Ahead: ${d.ahead} | Behind: ${d.behind}`]
-    lines.push(...gitListLines('Staged', d.staged))
-    lines.push(...gitListLines('Unstaged', d.unstaged))
-    lines.push(...gitListLines('Untracked', d.untracked))
-    lines.push(...gitListLines('Conflicts', d.conflict))
-    lines.push('--- End Git Context ---')
-    return lines.join('\n')
+    if (status.ok) {
+      const d = status.data as GitStatusInfo
+      if (d.isRepo) {
+        const lines = ['--- Git Context ---', `Repo: ${cwd} (branch: ${d.branch ?? 'detached'})`, `Ahead: ${d.ahead} | Behind: ${d.behind}`]
+        lines.push(...gitListLines('Staged', d.staged))
+        lines.push(...gitListLines('Unstaged', d.unstaged))
+        lines.push(...gitListLines('Untracked', d.untracked))
+        lines.push(...gitListLines('Conflicts', d.conflict))
+        lines.push('--- End Git Context ---')
+        section = lines.join('\n')
+      }
+    }
   } catch {
-    return null
+    section = null
   }
+  if (host) gitContextCache.set(cwd, { at: Date.now(), host, section })
+  return section
 }
 
 /**
@@ -1071,7 +1117,7 @@ const WINDOWS_SHELL_NOTES = `\
 
 const SESSION_STATE_NOTICE = `\
 ## Session State
-Volatile per-turn context — the current date and time, the workspace, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. Read the values from the LATEST block; earlier blocks in the history are snapshots of earlier turns and may be stale.`
+Volatile per-turn context — the current date and time, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. Read the values from the LATEST block; earlier blocks in the history are snapshots of earlier turns and may be stale. The workspace and the project's standing instructions live in the system prompt (not in this block): they only change when the instructions file changes.`
 
 // ── Batch independent calls (2026-10-29) ─────────────────────────────
 // The engine has always run read/list_dir/find/search under Promise.all
@@ -1145,7 +1191,7 @@ Very old tool execution results may be compressed to save context space. You may
 const CONTEXT_MANAGEMENT_NOTICE = `\
 ## Context Management
 
-When the conversation grows long, older context is compacted automatically: a summary, verbatim key user messages, and an archived-reads reminder are injected into subsequent requests, and archived tool results stay retrievable in full via \`tool_result_search\` by their \`tool_result_id\`. Compaction needs nothing from you — continue the current task as if the break never happened; do not wrap up early, re-explore files the reminder already names, or change how you work because the context is long. At a phase boundary you may free room immediately with the \`context_compact\` tool (a handover note markedly improves what the summary preserves).`
+When the conversation grows long, older context is compacted automatically: a summary, verbatim key user messages, and an archived-reads reminder are injected into subsequent requests, and archived tool results stay retrievable in full via \`tool_result_search\` by their \`tool_result_id\`. Compaction needs nothing from you — continue the current task as if the break never happened; do not wrap up early, re-explore files the reminder already names, or change how you work because the context is long.`
 
 const RENDER_REFERENCE = `\
 ## Render Reference

@@ -20,15 +20,26 @@ export interface HistorySummaryInput {
 // style) and must stay machine-recognizable so a rolled chain can be
 // consolidated section-wise instead of re-invented from prose
 // (PLAN-context-summary-structure).
+//
+// D9 expansion (PLAN-compaction-bands M5): 【任务执行情况】 must name 错误与
+// 修复 and 下一步 explicitly — those are the two facts a later turn re-derives
+// most expensively (re-running the failed approach, re-planning the next
+// step), and leaving them implicit let a "done / pending" list omit both. The
+// body budget rose 2K → 3K chars accordingly; the user's own words still ride
+// the separate 10K replay arm, so the summary never repeats them.
+export const HISTORY_SUMMARY_BODY_MAX_CHARS = 3_000
+
 const REGION_PROMPT_ZH = `你是对话历史摘要器。
 任务：将下面的对话历史压缩为一份结构化摘要，供后续对话在被压缩掉的上下文之外延续工作。
 输出固定使用以下三节，节标题原样使用【…】格式，不增删节、不改节名：
 【用户诉求与决策】用户的诉求、已拍板的决策、用户的纠正与约束。
-【任务执行情况】已完成 / 进行中 / 待办 / 失败教训（试过什么不行、应改用什么），以最新状态为准。
+【任务执行情况】已完成 / 进行中 / 待办，以最新状态为准；其中必须显式包含两类条目（存在时不得省略）：
+- 错误与修复：报错信息、原因、已采用的修复；尚未解决的写明阻塞点；
+- 下一步：接下来要做的具体事项。
 【文件与产物】涉及文件的路径与对它们做了什么、结果如何，路径逐字保留。
 格式约束：
-1. 每节用「- 」开头的短条目，每条不超过 40 字，每节最多 5 条；无内容的节写「无」，不要凑字；
-2. 全文不超过 500 字；
+1. 每节用「- 」开头的短条目，每条不超过 40 字，每节最多 6 条；无内容的节写「无」，不要凑字；
+2. 全文不超过 800 字；
 3. 只输出摘要正文，不要解释或任何额外文字；
 4. 严禁向用户提问、请求澄清或索要更多信息；
 5. 用对话本身的语言输出。`
@@ -37,11 +48,13 @@ const REGION_PROMPT_EN = `You are a conversation-history summarizer.
 Task: compress the conversation history below into a structured summary, so the conversation can continue beyond the compacted-away context.
 Use EXACTLY the three sections below — keep the 【…】 headers verbatim; never add, drop, or rename a section:
 【用户诉求与决策】 the user's asks, decisions already made, the user's corrections and constraints.
-【任务执行情况】 done / in progress / pending / failed attempts (what failed, what to use instead), latest state first.
+【任务执行情况】 done / in progress / pending, latest state first; it MUST explicitly carry these two kinds of bullets whenever they exist:
+- 错误与修复 (errors & fixes): the error message, its cause, the fix already applied; if unresolved, state the blocker;
+- 下一步 (next steps): the concrete items to do next.
 【文件与产物】 file paths touched, what was done to them and the outcome; keep paths verbatim.
 Format rules:
-1. Each section holds short "- " bullets of at most 40 characters, at most 5 per section; write 无 in an empty section — never pad;
-2. Keep the whole summary under 500 characters;
+1. Each section holds short "- " bullets of at most 40 characters, at most 6 per section; write 无 in an empty section — never pad;
+2. Keep the whole summary under 800 characters;
 3. Output only the summary body — no explanations or extra text;
 4. Never ask the user questions, request clarification, or ask for more information;
 5. Output in the same language as the conversation.`
@@ -51,11 +64,11 @@ const ROLL_PROMPT_ZH = `你是对话历史摘要器。下面的文本不是原�
 归并规则：
 1. 输出固定三节，节标题原样使用【…】格式：【用户诉求与决策】【任务执行情况】【文件与产物】，不增删节、不改节名；
 2. 【用户诉求与决策】：取并集去重，用户的纠正与约束全部保留；
-3. 【任务执行情况】：以最新状态归并，已完成的不重复罗列，失败教训保留；
+3. 【任务执行情况】：以最新状态归并，已完成的不重复罗列；错误与修复、下一步两类条目必须保留（未解决的写明阻塞点）；
 4. 【文件与产物】：文件路径全部保留、逐字不改；
 5. 输入中的【交接笔记】是模型的逐字交接内容，若存在则原样保留，不改写、不删减；
-6. 每节用「- 」开头的短条目，每条不超过 40 字，每节最多 5 条；无内容的节写「无」；
-7. 全文不超过 800 字；
+6. 每节用「- 」开头的短条目，每条不超过 40 字，每节最多 6 条；无内容的节写「无」；
+7. 全文不超过 1000 字；
 8. 只输出归并后的摘要正文，不要解释；严禁向用户提问；用对话本身的语言输出。`
 
 const ROLL_PROMPT_EN = `You are a conversation-history summarizer. The text below is NOT a raw conversation — it is an accumulated chain of earlier summaries (possibly with repeated section headers and a 【交接笔记】 block).
@@ -63,11 +76,11 @@ Task: consolidate it into one structured summary, so the conversation can contin
 Consolidation rules:
 1. Output EXACTLY three sections with the 【…】 headers verbatim: 【用户诉求与决策】 【任务执行情况】 【文件与产物】; never add, drop, or rename a section;
 2. 【用户诉求与决策】: merge and deduplicate; keep every user correction and constraint;
-3. 【任务执行情况】: consolidate to the latest state; do not repeat completed items; keep failed-attempt lessons;
+3. 【任务执行情况】: consolidate to the latest state; do not repeat completed items; keep the errors & fixes and next-steps bullets (state the blocker when unresolved);
 4. 【文件与产物】: keep every file path verbatim;
 5. A 【交接笔记】 block in the input is the model's verbatim handover note — preserve it as-is when present; never rewrite or trim it;
-6. Each section holds short "- " bullets of at most 40 characters, at most 5 per section; write 无 in an empty section;
-7. Keep the whole summary under 800 characters;
+6. Each section holds short "- " bullets of at most 40 characters, at most 6 per section; write 无 in an empty section;
+7. Keep the whole summary under 1000 characters;
 8. Output only the consolidated body — no explanations; never ask the user questions; output in the same language as the conversation.`
 
 /**
@@ -99,9 +112,8 @@ export class HistorySummaryAgent extends OneShotAgent<HistorySummaryInput, strin
     // line-wise into regions; a region carrying the fixed section header IS
     // the body; else a fully-fenced response keeps its body minus the
     // markers; else stray fences strip with the old blanket rule. The
-    // 2000-char ceiling gives the roll's 800-char consolidated target
-    // headroom while still bounding a runaway output — the old 800-char slice
-    // was sized for one prose paragraph, not a structured body.
+    // HISTORY_SUMMARY_BODY_MAX_CHARS ceiling gives the roll's 1000-char
+    // consolidated target headroom while still bounding a runaway output.
     let cleaned = raw.trim()
     // The fence we rescue is the one carrying the fixed section header: the
     // structured template makes the model MORE likely to wrap the summary in
@@ -175,7 +187,7 @@ export class HistorySummaryAgent extends OneShotAgent<HistorySummaryInput, strin
     if (cleaned.length < 20 && !cleaned.includes('【用户诉求与决策】')) {
       throw new Error(`[${this.name}] summary parse produced no structured body (${cleaned.length} chars) — re-asking`)
     }
-    return cleaned.slice(0, 2000)
+    return cleaned.slice(0, HISTORY_SUMMARY_BODY_MAX_CHARS)
   }
 
   protected getDefaultOutput(): string {

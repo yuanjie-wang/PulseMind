@@ -18,7 +18,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { EPOCH_DEEP_BAR, EPOCH_TRIGGER_PAD, OUTPUT_HEADROOM, fitLineOf, outputAsk } from '../src/renderer/src/agent/engine/window-budget'
+import { EPOCH_TRIGGER_PAD, OUTPUT_HEADROOM, fitLineOf, floorLineOf, outputAsk } from '../src/renderer/src/agent/engine/window-budget'
 
 const REPO = process.cwd()
 const read = (...p: string[]): string => readFileSync(join(REPO, ...p), 'utf-8')
@@ -65,34 +65,41 @@ describe('probe arithmetic IS window-budget arithmetic (not a copy)', () => {
     expect(fitLineOf(24_000, 4_096)).toBe(24_000 - outputAsk(4_096) - EPOCH_TRIGGER_PAD)
   })
 
-  it('the deep bar the probe leans on is the same fixed 4K', () => {
-    // 探针靠「overshoot 超过升格门才深切」来设计注水量；这个门是固定 4K，换个
-    // 比例版会让探针的「必深切」前提失效。
-    expect(EPOCH_DEEP_BAR).toBe(4_000)
-    expect(COMPACTOR).toContain('deep = overshoot > EPOCH_DEEP_BAR')
+  it('the landing is floorLineOf(y), clamped to T when the floor overshoots it', () => {
+    // y=24K: floorLineOf = 20K + 0.4×4K = 21,600 > T = 12,856 ⇒ the engine
+    // clamps (`Math.min(line, floorLineOf(totalWindow))`), so on this probe
+    // window the landing line IS the trigger line. Product windows keep the
+    // floor below T and the cut lands there; the probe can only see the
+    // clamped shape, which is why the log prints both numbers.
+    expect(floorLineOf(24_000)).toBe(21_600)
+    expect(fitLineOf(24_000, 4_096)).toBe(12_856)
+    expect(ENGINE).toContain('const floor = Math.min(line, floorLineOf(totalWindow))')
+    // One landing for every arm: prewarm derives the floor from the same
+    // y-only formula when the caller cannot name the lines.
+    expect(COMPACTOR).toContain('floorLineOf(contextLength)')
   })
 })
 
 describe('the three production log templates keep the field order the probe parses', () => {
-  it('fit line: price, line, y, ask, overshoot, Δ, deep, cut, target, arrow, [strategies]', () => {
+  it('fit line: price, line, floor, y, ask, overshoot, deep, cut, target, arrow, [strategies]', () => {
     // 生产发射点（AgentEngine prepareLoopRequest）：字段顺序就是 parseFit 正则
     // 的分组顺序。任意一处调序/改名都会让探针静默丢样本（fits 为空 → 断言
     // 第一条就红），所以这里逐段钉原文。
-    expect(ENGINE).toContain('[AgentEngine] fit price=${Math.round(price)} line=${Math.round(line)} ')
+    expect(ENGINE).toContain('[AgentEngine] fit price=${Math.round(price)} line=${Math.round(line)} floor=${Math.round(floor)} ')
     expect(ENGINE).toContain('y=${totalWindow} ask=${outputAsk(opts.maxTokens)} ')
-    expect(ENGINE).toContain('overshoot=${overshoot} Δ=${Math.round(this.compactor.depthFor(totalWindow))} ')
+    expect(ENGINE).toContain('overshoot=${overshoot} ')
     expect(ENGINE).toContain("deep=${cut?.cut ? (cut.deep ? 'yes' : 'no') : '-'} ")
-    expect(ENGINE).toContain('target=${Math.round(cutTarget ?? line)} → ${Math.round(this.compactor.priceFullCopy(pipelineMessages, fixedOverhead))}')
+    expect(ENGINE).toContain('target=${Math.round(cutTarget ?? floor)} → ${Math.round(this.compactor.priceFullCopy(pipelineMessages, fixedOverhead))}')
     // 探针侧分组顺序与之逐字对应。
-    expect(PROBE).toContain('price=(-?\\d+) line=(-?\\d+) y=(\\d+) ask=(\\d+) overshoot=(-?\\d+) Δ=(\\d+) deep=(\\S+) cut=(\\w+)')
+    expect(PROBE).toContain('price=(-?\\d+) line=(-?\\d+) floor=(-?\\d+) y=(\\d+) ask=(\\d+) overshoot=(-?\\d+) deep=(\\S+) cut=(\\w+)')
     expect(PROBE).toContain('target=(-?\\d+) → (-?\\d+)(?: \\[([^\\]]+)\\])?')
   })
 
-  it('directCut line: strategies, em-dash, before → after, parenthesised depth', () => {
+  it('directCut line: strategies, em-dash, before → after, parenthesised trigger/floor/step/deep', () => {
     expect(COMPACTOR).toContain("[AgentEngine] directCut: ${strategies.join('+')} — copy ${priceBefore} → ${priceAfter} ")
-    // margin 是 2026-12-01 的浅档落点余量 δ（诊断字段）：它落在括号里，探针的
-    // `\((.*)\)$` 仍是贪婪整段，不需要改解析。
-    expect(COMPACTOR).toContain("line ${shallow}, margin ${shallowMargin}, deep=${deep ? 'yes' : 'no'}")
+    // 括号里是「触发线、落点、步进目标、深度、丢弃数」——探针的 `\((.*)\)$` 仍是
+    // 贪婪整段，字段怎么扩都不影响解析。
+    expect(COMPACTOR).toContain("(trigger ${trigger}, floor ${target}, step ${Math.round(stepTarget)}, deep=${deep ? 'yes' : 'no'}")
     expect(PROBE).toContain('directCut: (\\S+) — copy (\\d+) → (\\d+) \\((.*)\\)$')
   })
 
@@ -102,19 +109,27 @@ describe('the three production log templates keep the field order the probe pars
   })
 })
 
-describe('ride / shallow / deep tiers — the probe can only see what this control flow emits', () => {
-  it('a crossing request cuts at the shallow line, and carries shallowTokens so the engine can upgrade', () => {
-    // 只有「越线」这条臂设 cutTarget；被动/工具走同一行，overflow 与 manual
-    // 是各自点名的单级路径（探针不制造这两种，故只钉被动臂）。
-    expect(ENGINE).toContain('else if (price > line) cutTarget = line')
-    expect(ENGINE).toContain('...(twoTier ? { shallowTokens: line } : {}),')
+describe('one trigger / one landing — the probe can only see what this control flow emits', () => {
+  it('the passive arm cuts only when price > T, and its target is the floor', () => {
+    // 只有「越线」这条臂设 cutTarget；manual / tool 是各自点名的单级路径
+    // （探针不制造这两种，故只钉被动臂）。δ/Δ 的两级载荷已退役：压缩器只拿
+    // 触发线，落点自己从 floor 公式推。
+    expect(ENGINE).toContain('else if (price > line) cutTarget = floor')
+    expect(ENGINE).not.toContain('shallowTokens:')
   })
 
-  it('the shallow→deep upgrade is ONE gate, evaluated once on the frozen copy', () => {
-    // 探针 9 次切割全 deep，靠的就是 overshoot 5.4K > 4K 这一门；它是唯一门，
-    // 且必须在 cut 时刻、冻结副本上算（比例版会破 5K 垫的 ride 承诺）。
-    const gate = at(COMPACTOR, 'const overshoot = this.copyTokens(working, overhead) - shallow')
-    expect(COMPACTOR.slice(gate, gate + 200)).toContain('deep = overshoot > EPOCH_DEEP_BAR')
+  it('the ladder runs thinking → nano → images → tool_args → light → hard, each only while over the step target', () => {
+    // 顺序即损失阶梯：thinking 是纯再推导、最便宜，必须第一刀；参数回显归档
+    // 排在整周期删除之前（调用还留着、文件可 read 回）；每往下一步都重新问
+    // 一次「还高于落点吗」——探针看到的 strategies 就是这条链的实录。
+    const steps = ['stripStaleThinking(working)', 'nanoCompact(working', 'archiveStaleImages(working)', 'archiveToolUseArgs(working', 'lightCompact(working', 'hardTruncate(working']
+    let cursor = -1
+    for (const step of steps) {
+      const pos = at(COMPACTOR, step)
+      expect(pos, `ladder step out of order: ${step}`).toBeGreaterThan(cursor)
+      cursor = pos
+    }
+    expect(COMPACTOR.match(/if \(this\.copyTokens\(working, overhead\) > stepTarget/g)?.length).toBe(6)
   })
 
   it('the no-op gate returns BEFORE strategies.push(epoch) — a ride never carries the epoch marker', () => {
@@ -137,8 +152,9 @@ describe('ride / shallow / deep tiers — the probe can only see what this contr
 })
 
 describe('the premises that make its evidence about the production path', () => {
-  it('zero tools ⇒ the shallow tier can only no-op, so every real cut is the deep path', () => {
-    // 浅档（nano/图片归档）无材料可切；探针想要的是「深切真的落地」的干净样本。
+  it('zero tools ⇒ nano/images/light can only no-op, so every real cut is deep', () => {
+    // 没有工具结果、没有图片 ⇒ 占位族与骨架带都无材料可切；探针想要的是
+    // 「落点真的落地」的干净样本（thinking 剥离或 hard 截断都会置 deep）。
     expect(PROBE).toContain('allowedTools: [],')
   })
 

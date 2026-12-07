@@ -209,6 +209,8 @@ export const IPC_CHANNELS = {
   // models-changed 让设置页与引导卡在导入/删除后自行刷新。
   ASR_GET_STATE: 'asr:get-state',
   ASR_TRANSCRIBE: 'asr:transcribe',
+  /** 只预热引擎/模型（不转写）：快捷键按下时与录音并行，见 useVoiceInput。 */
+  ASR_WARMUP: 'asr:warmup',
   ASR_IMPORT_MODEL: 'asr:import-model',
   ASR_REMOVE_MODEL: 'asr:remove-model',
   ASR_MODELS_CHANGED: 'asr:models-changed',

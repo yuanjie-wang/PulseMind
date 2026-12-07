@@ -95,6 +95,38 @@ const TROUBLESHOOTING_BODY = `## Troubleshooting (lookup)
 - evaluate returns null → expression error is swallowed by the page; wrap in try/catch INSIDE the expression to get the message.
 - No browser available → the managed backend failed to launch; report "未找到可用浏览器，请安装 Chrome 或在设置中选择浏览器内核" (M4 settings) to the user.`
 
+const NETWORK_BODY = `## Network observation & interception (lookup)
+
+Reading is safe on both backends; route/mock is MANAGED ONLY (the app-view pane shares the user's real session — modifying its traffic is out of bounds).
+
+Read:
+- \`await agent.browsers.network.requests({ since?, limit?, urlContains?, tabId? })\` — a ring buffer (last 200) of THIS conversation's requests, in chronological order (newest last). Each item: \`{ seq, ts, tabId, method, url, resourceType, status?, ok?, failure?, durationMs?, contentType? }\`. Paging: pass the last \`seq\` you saw as \`since\`; \`limit\` defaults to 50 (max 200). Use it when a page "did nothing": a 4xx/5xx or a failed XHR is invisible in the snapshot.
+- \`await agent.browsers.network.waitForResponse({ urlContains, timeoutMs?, includeBody?, tabId? })\` — waits for a response whose URL CONTAINS the string (substring, NOT glob). Answers \`{ met, status, ok, url, method, contentType?, body?, elapsedMs }\`; a timeout answers \`{ met: false, note }\` instead of throwing. \`includeBody: true\` adds the response text (capped at 4KB) — use it for JSON/API results the DOM does not show.
+- \`tabId\` is optional: requests spans the whole conversation; waitForResponse defaults to the most recent tab. Logging arms the first time the tool touches a tab (same arming as dialogs/faults), so earlier traffic is not in the buffer. Prefer \`waitForResponse\` over \`waitForTimeout\` + polling after a click that fires AJAX.
+
+Intercept (managed only):
+- \`const r = await agent.browsers.network.route({ urlContains: '/api/track', action: 'block' })\` — abort every matching request; \`action: 'mock'\` answers instead: \`{ urlContains, action: 'mock', status: 200, headers?, body?, contentType? }\` (defaults: 200, empty body, text/plain). \`urlContains\` must be non-empty — a catch-all would block the whole conversation.
+- \`await agent.browsers.network.unroute(r.id)\` removes one rule; \`unroute('all')\` clears every rule. Rules die with the conversation's last tab (a hidden rule must not keep intercepting traffic) — do not rely on them surviving a tab close.
+- Every route/unroute is audited. Use mock to unblock a page that depends on a hostile/flaky third-party endpoint, or to reproduce a specific response deterministically; do not mock the app under test to make a check pass.`
+
+const STORAGE_BODY = `## Cookies & login state (lookup)
+
+Managed backend only — the app-view pane shares the user's REAL browser session, so these are hidden there on purpose.
+
+- \`await agent.browsers.cookies.list({ urls? })\` — cookie METADATA only: \`{ name, domain, path, expires, httpOnly, secure, sameSite, hasValue }\`. Values are credentials and are never returned. \`urls\` narrows to matching domains; capped at 200.
+- \`await agent.browsers.storage.state()\` — the full Playwright storageState (\`cookies + localStorage origins\`) as a JSON string plus \`{ bytes, truncated, cookieCount, originCount }\`. This DOES contain session credentials: call it only when the user asked to export login state, and never paste it into a page or a log. When \`truncated: true\`, whole entries were dropped (the returned JSON is still valid).
+- \`await agent.browsers.storage.restore(state)\` — the inverse: pass the JSON from state() (or \`{ cookies, origins }\`). Cookies apply immediately; localStorage is seeded through an init script, so it applies to pages loaded AFTERWARDS — reload an already-open page. Caps: 500 cookies / 100 origins. Only for an explicit export/import task; this writes credentials into the conversation's jar (audited).
+- All of these read/write THIS conversation's jar — the same one every tab of the conversation shares. It dies with the managed browser; other conversations never see it.`
+
+const TRACE_BODY = `## Trace recording (lookup)
+
+Managed backend only. A Playwright trace records screenshots + DOM snapshots of the conversation's pages — the artifact to attach to a flaky-flow bug report (open it with \`npx playwright show-trace <file>\`).
+
+- \`await agent.browsers.trace.start()\` — begin. Idempotent: calling again answers \`tracing: true\` with the already-running path.
+- Do the work you want recorded, then \`const t = await agent.browsers.trace.stop()\` — writes \`<workspace>/traces/pulsemind-trace-<stamp>.zip\` and returns \`{ stopped, path, bytes, elapsedMs }\`. \`stopped: false\` means nothing was recording.
+- Traces are large and slow to record: start them for a concrete debugging request, not as a default. Closing the conversation's last tab flushes a running trace to its file; app quit may lose it.
+- Recording itself is audited (start and stop). The file lands in the conversation workspace, so the file tools can move or read it.`
+
 const DOCUMENTS: BrowserDocument[] = [
   { name: 'overview', title: 'Runtime overview', mode: 'included', body: OVERVIEW_BODY },
   { name: 'workflow', title: 'Workflow protocol', mode: 'included', body: WORKFLOW_BODY },
@@ -112,6 +144,9 @@ const DOCUMENTS: BrowserDocument[] = [
       mode: 'lookup',
       body: `## Favorites (lookup)\n\n\`agent.browsers.favorites\` is the user's curated list of sites (收藏 — where they WANT to go; history is where they went).\n\n- The user mentions a saved site (「打开我收藏的知乎」) → \`favorites.list()\` FIRST, match by title/host, then \`open(url)\` with the STORED URL — NEVER reconstruct a URL from memory.\n- The user says 收藏/收藏一下 → \`favorites.add(url, title?)\`; the envelope says \`added: true\` or \`added: 'already'\` (tell the user it already existed). 取消收藏 → \`favorites.remove(url)\`.\n- Navigating NEVER auto-populates favorites — only explicit user requests write here.`,
     },
+  { name: 'network', title: 'Network observation & interception', mode: 'lookup', body: NETWORK_BODY },
+  { name: 'storage', title: 'Cookies & login state', mode: 'lookup', body: STORAGE_BODY },
+  { name: 'trace', title: 'Trace recording', mode: 'lookup', body: TRACE_BODY },
   { name: 'app-view', title: 'App-view backend', mode: 'lookup', when: (d) => d.type === 'app-view', body: APP_VIEW_BODY },
   { name: 'real-input', title: 'Real input — canvas apps', mode: 'lookup', body: REAL_INPUT_BODY },
   { name: 'troubleshooting', title: 'Troubleshooting', mode: 'lookup', body: TROUBLESHOOTING_BODY },

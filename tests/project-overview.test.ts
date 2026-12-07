@@ -48,47 +48,47 @@ describe('normalizeProjectOverview — one rule for every overview writer', () =
   })
 })
 
-// ── the `## Project` state-block section ───────────────────────────────────
+// ── the `## Project` standing-context section ──────────────────────────────
 
-describe('## Project prompt section — per-turn state, never the invariant core', () => {
-  it('carries name and overview in the state block', async () => {
+describe('## Project prompt section — standing context, cached prefix', () => {
+  it('carries name and overview in the system prompt', async () => {
     const result = await buildSystemPrompt({
       opts: { projectName: '设计系统', projectOverview: '给设计师用的组件库' } as never,
       messages: [],
       plan: null,
     })
-    expect(result.stateBlock).toContain('## Project')
-    expect(result.stateBlock).toContain('- Name: 设计系统')
-    expect(result.stateBlock).toContain('- Overview: 给设计师用的组件库')
+    expect(result.systemPrompt).toContain('## Project')
+    expect(result.systemPrompt).toContain('- Name: 设计系统')
+    expect(result.systemPrompt).toContain('- Overview: 给设计师用的组件库')
+    // The per-turn tail must stay lean (its bytes are re-billed every request).
+    expect(result.stateBlock ?? '').not.toContain('## Project')
   })
 
-  it('sits in the project → workspace order and never leaks into the frozen core', async () => {
+  it('sits in the project → workspace order inside the cached prefix', async () => {
     const result = await buildSystemPrompt({
       opts: { projectName: '设计系统', projectOverview: '给设计师用的组件库', workspaceDir: '/tmp/ws' } as never,
       messages: [],
       plan: null,
     })
-    const block = result.stateBlock ?? ''
-    const project = block.indexOf('## Project')
-    const workspace = block.indexOf('## Workspace')
+    const prompt = result.systemPrompt
+    const project = prompt.indexOf('## Project')
+    const workspace = prompt.indexOf('## Workspace')
     expect(project).toBeGreaterThanOrEqual(0)
     expect(workspace).toBeGreaterThan(project)
-    // The cache contract: the overview rides the per-turn tail only.
-    expect(result.systemPrompt).not.toContain('给设计师用的组件库')
   })
 
   it('is omitted entirely when the project has neither (若无则忽略)', async () => {
     const result = await buildSystemPrompt({ opts: {} as never, messages: [], plan: null })
-    expect(result.stateBlock).not.toContain('## Project')
+    expect(result.systemPrompt).not.toContain('## Project')
   })
 
   it('renders whichever of the two exists', async () => {
     const nameOnly = await buildSystemPrompt({ opts: { projectName: 'X' } as never, messages: [], plan: null })
-    expect(nameOnly.stateBlock).toContain('- Name: X')
-    expect(nameOnly.stateBlock).not.toContain('- Overview:')
+    expect(nameOnly.systemPrompt).toContain('- Name: X')
+    expect(nameOnly.systemPrompt).not.toContain('- Overview:')
     const overviewOnly = await buildSystemPrompt({ opts: { projectOverview: 'Y' } as never, messages: [], plan: null })
-    expect(overviewOnly.stateBlock).toContain('- Overview: Y')
-    expect(overviewOnly.stateBlock).not.toContain('- Name:')
+    expect(overviewOnly.systemPrompt).toContain('- Overview: Y')
+    expect(overviewOnly.systemPrompt).not.toContain('- Name:')
   })
 })
 

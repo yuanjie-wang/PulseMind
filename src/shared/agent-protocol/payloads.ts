@@ -289,12 +289,24 @@ export interface StatusToolInfo {
 /** One compaction pass over the outgoing API copy. Emitted by the engine when
  *  a request build actually changed the copy ('request'), when the post-turn
  *  prewarm ran ('post-turn' — the summary is warmed, the drop lands on the
- *  next request), on an explicit /compact ('manual') and on the model's own
- *  `context_compact` tool call ('tool' — same landing semantics as 'manual':
- *  the summary is warmed mid-task, the drop rides the next request build).
+ *  next request), and on an explicit /compact ('manual').
  *  `summary` rides only when the cached history summary changed, so the
  *  mirror's persisted copy stays fresh without re-shipping the text every
  *  request. */
+/** The four-band split of a landed copy (PLAN-compaction-bands D14): an
+ *  observation-only breakdown in heuristic token units, computed at emit time
+ *  from the message identities the cut knows. `compensation` carries the
+ *  pinned contract / replays / pointer reminder / file backfill; `skeleton`
+ *  carries light's text-only shells; `placeholder` carries archived result
+ *  bodies and archived tool_use arguments; `verbatim` is the rest. */
+export interface CompactionBands {
+  summary: number
+  compensation: number
+  skeleton: number
+  placeholder: number
+  verbatim: number
+}
+
 export interface CompactionEvent {
   ts: number
   source: 'request' | 'post-turn' | 'manual' | 'tool'
@@ -306,6 +318,23 @@ export interface CompactionEvent {
   replayedUserMessages: number
   tokensBefore: number
   tokensAfter: number
+  /** D14 observation (optional — old events lack it): the ladder-only price
+   *  before the compensation block was prepended, and whether the landing is
+   *  still above the trigger line (the next request cuts again). */
+  tokensPostCut?: number
+  willRetriggerNextTurn?: boolean
+  /** D14: transcript messages kept after the ladder / removed by it. */
+  keptMessages?: number
+  summarizedMessages?: number
+  /** D14: the landed copy's four-band split (see CompactionBands). */
+  bands?: CompactionBands
+  /** 会话级累计执行次数（含本次；`refill_breaker` 通知不计）。由引擎唯一的
+   *  发射漏斗写入并随 `last_compaction` 落库，冷打开会话时 hydrate 带回，
+   *  上下文环的「压缩策略」行据此展示。旧版落库事件缺席 → 浮窗读作 1 次。 */
+  passCount?: number
+  /** 会话级累计释放 token：每次 pass 的 `max(0, tokensBefore - tokensAfter)`
+   *  之和，与 passCount 同源。旧版事件缺席 → 浮窗回落到本次差值。 */
+  totalFreedTokens?: number
   /** The history-summary frontier: the id of the NEWEST message the summary
    *  text covers (the last dropped one). Historical field name — light drops
    *  holes (whole tool cycles), not a clean prefix, so "first kept message"

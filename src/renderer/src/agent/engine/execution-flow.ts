@@ -34,10 +34,10 @@ import { beginTerminalSpan } from '../terminal-span'
 
 /** The trusted memory group's membership — ONE list shared by the dispatch
  *  partition (isMemoryTool below) and approveTool's release routing. A drifted
- *  third copy in approveTool once missed context_compact: exactly the
- *  copy-drift accident the dispatch-side comment warns about, so the list
- *  lives once, here. */
-const MEMORY_GROUP_TOOL_NAMES = ['recall', 'memory_save', 'tool_result_search', 'context_compact']
+ *  third copy in approveTool once missed a member: exactly the copy-drift
+ *  accident the dispatch-side comment warns about, so the list lives once,
+ *  here. */
+const MEMORY_GROUP_TOOL_NAMES = ['recall', 'memory_save', 'tool_result_search']
 
 /** Swap one tool_use block for a restamped replacement inside the message that
  *  owns it (the stream's just-appended assistant message). Engine-side the
@@ -605,8 +605,8 @@ export class ExecutionFlow {
    * 权限」): .pulsemind/AGENTS.md and the workspace-root AGENTS.md used to ride
    * a dedicated hold at every level (2026-10-27) with an /init-only grant
    * window around it (2026-11-11) — both are gone. The interactive gate is now
-   * exactly the session's own approval mode ('outside-ask' holds only exec, so
-   * an AGENTS.md edit runs free; 'always-ask' still asks, like for any write).
+   * exactly the session's own approval mode ('always-ask' asks for any write,
+   * an AGENTS.md edit included; '自主模式' lets it run free).
    * What keeps the injected-instructions channel from silent drift: the
    * prompt-side discipline (buildProjectInstructionsSection — append, never
    * reword; PulseMind-specific conventions route to the .pulsemind file) and
@@ -644,16 +644,14 @@ export class ExecutionFlow {
     const isSystemTool = (name: string): boolean => name === 'install' || name === 'pick_skill' || name === 'pick_tool' || name === 'spawn_agent' || name === 'create_plan' || name === 'advance_plan' || name === 'todo_write' || name === 'create_sub_plan' || name === 'webfetch' || name === 'browser'
     // install(type=mcp) 是 exec 档决定（audit 2026-10-10 #1）：注册完立即
     // mcpStartServer 拉起 stdio command——信任组曾让它对审批梯子隐身，一条
-    // 注入指令就能在 outside-ask 下绕过 exec 审批拿到进程启动。skill 分支
+    // 注入指令就能在自主模式下绕过 exec 审批拿到进程启动。skill 分支
     // 只写文件不执行，留在信任组。梯子按 exec 档扣留（与 shell 同档）。
     const isInstallMcp = (t: ToolUseBlock): boolean => t.name === 'install' && installTypeOf(t) === 'mcp'
     const systemTools = tools.filter(t => isSystemTool(t.name) && !isInstallMcp(t))
     const installMcpTools = tools.filter(isInstallMcp)
-    // context_compact rides the memory group on purpose (PLAN-context-compact-tool
-    // D7): the trusted-group exemption is name-based HERE, not category-based —
-    // leaving it out drops the tool into otherTools and puts a compaction behind
-    // the approval ladder. Single source: MEMORY_GROUP_TOOL_NAMES (approveTool's
-    // release routing reads the same list).
+    // The trusted-group exemption is name-based HERE, not category-based.
+    // Single source: MEMORY_GROUP_TOOL_NAMES (approveTool's release routing
+    // reads the same list).
     const isMemoryTool = (name: string): boolean => MEMORY_GROUP_TOOL_NAMES.includes(name)
     const memoryTools = tools.filter(t => isMemoryTool(t.name))
     const isKnowledgeTool = (_name: string): boolean => false  // knowledge_read 已退役（E8）：知识读取走 read 绝对路径（read 组）
@@ -717,7 +715,7 @@ export class ExecutionFlow {
       }
       if (writes.auto.length > 0) for (const t of writes.auto) await this.engine.toolExecutor.execWorkspaceTool(t)
       // A page write clears the ladder only when its own tier allows it
-      // (page_execute_js is 'exec' and stays held at 'outside-ask').
+      // (page_execute_js is 'exec' and stays held at 'always-ask').
       for (const t of pageWriteTools) {
         if (!requiresApproval(this.engine.opts.approvalMode ?? 'auto', tierOfTool(t.name))) {
           await this.engine.toolExecutor.execPageTool(t)
@@ -860,7 +858,7 @@ export class ExecutionFlow {
     const pageWriteTools = pageTools.filter(t => tierOfTool(t.name) !== 'read')
     const isSystemTool = (name: string): boolean => name === 'install' || name === 'pick_skill' || name === 'pick_tool' || name === 'spawn_agent' || name === 'create_plan' || name === 'advance_plan' || name === 'todo_write' || name === 'create_sub_plan' || name === 'webfetch' || name === 'browser'
     // install(type=mcp) 挂 exec 档（audit 2026-10-10 #1，同 dispatch 侧注释）：
-    // 注册完立即拉起 stdio 进程，信任组曾让它在 outside-ask 下绕过 exec 审批。
+    // 注册完立即拉起 stdio 进程，信任组曾让它在自主模式下绕过 exec 审批。
     const isInstallMcp = (t: ToolUseBlock): boolean => t.name === 'install' && installTypeOf(t) === 'mcp'
     const installMcpTools = toolUses.filter(isInstallMcp)
     const systemTools = toolUses.filter(t => isSystemTool(t.name) && !isInstallMcp(t))
@@ -875,12 +873,13 @@ export class ExecutionFlow {
     const mcpTools = toolUses.filter(t => isMCPTool(t.name))
     const pageHeldTools = pageWriteTools.filter(t => requiresApproval(this.engine.opts.approvalMode ?? 'auto', tierOfTool(t.name)))
     // finish_stage 不进 otherTools：它是阶段完成协议，派发侧独立成组（永不
-    // 上梯子），这里若漏掉排除，outside-ask 下它会被当成普通工具扣留。
+    // 上梯子），这里若漏掉排除，always-ask 下它会被当成普通工具扣留。
     const otherTools = toolUses.filter(t => !readOnlyTools.includes(t) && !writeEditTools.includes(t) && !pageTools.includes(t) && !systemTools.includes(t) && !memoryTools.includes(t) && !knowledgeTools.includes(t) && !mcpTools.includes(t) && !installMcpTools.includes(t) && t.name !== 'ask_user' && t.name !== 'exec_logs' && t.name !== 'exec_list' && t.name !== STAGE_FINISH_TOOL)
 
-    // The approval ladder decides what waits: shell / ungrouped / gated MCP
-    // calls at 'outside-ask' and above, file writes as well at 'always-ask',
-    // and page writes by their own tier (reads are dispatched, never held).
+    // The approval ladder decides what waits: at 'always-ask' shell / ungrouped
+    // / gated MCP calls and file writes all wait; 'auto' (自主模式) and
+    // 'no-sandbox' hold nothing. Page writes go by their own tier (reads are
+    // dispatched, never held).
     // A session-allowlisted exec command (P0-2 #5) is NOT held at any level —
     // the user already named its prefix with 本会话总是允许.
     const held = this.heldTiers()

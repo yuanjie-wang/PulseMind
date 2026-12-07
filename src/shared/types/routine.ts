@@ -52,7 +52,9 @@ export interface Routine {
    *  workspace, minted per run exactly like a normal conversation. */
   workspaceDir?: string
   /** Approval level for the unattended run; absent = the unattended default
-   *  ('outside-ask') — needs-approval calls are auto-skipped either way. */
+   *  ('auto', 自主模式 — 2026-12-04) — needs-approval calls are auto-skipped
+   *  either way. Never DEFAULT_APPROVAL_MODE: that one is the interactive
+   *  default ('always-ask'), which in an unwatched run would skip every write. */
   approvalMode?: SandboxApprovalMode
   /** LLM profile to run with; absent = the active profile at run time. A
    *  deleted profile falls back to the active one when the run fires. */

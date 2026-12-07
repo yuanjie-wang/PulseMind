@@ -42,9 +42,13 @@ export type ConversationLight = 'running' | 'waiting' | 'error' | 'unread'
  *  activateEngine (clearUnreadLight). */
 export function statusToLight(status: AgentStatus['status'], isRead: boolean): ConversationLight | null {
   switch (status) {
+    case 'queued':
     case 'streaming':
     case 'executing':
     case 'awaiting_extension':
+      // `queued` = 已受理、等全局并发槽位：回合还没开跑，但它不再「空闲」——
+      // 灯亮着才说得清「消息出去了，只是还没轮到」（2026-12-04 首条消息停在
+      // welcome 的用户报告：队列那一臂此前连灯都没有）。
       return 'running'
     case 'awaiting_approval':
     case 'awaiting_user_input':
@@ -84,6 +88,9 @@ export interface SessionEngineHandle {
   reset(): void
   loadConversation(messages: AgentMessage[]): void
   seedHistorySummary(text?: string, firstKeptId?: string): void
+  /** 冷打开时把 hydrateConversation 带回的持久化压缩事实种进镜像（累计
+   *  次数/释放量随事件落库）。live 事件同等非空时不覆盖——事件比库新。 */
+  seedLastCompaction(event: CompactionEvent | null): void
   loadPlan(convId: string): void
   startLoop(userMessage: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void>
   /** 图片附件（PLAN-0.5.3 二）：发送前暂存，prepareTurn 消费进下一条用户
@@ -231,6 +238,25 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   const [bgRunningCounts, setBgRunningCounts] = useState<Record<string, number>>({})
   const bgPidsRef = useRef<Map<string, Set<number>>>(new Map())
 
+  // ── 已受理、尚未回声的发送（2026-12-04）──
+  // 发送那一刻界面已经离开 welcome（会话已物化、草稿已清空），而镜像（以及
+  // 它喂给 React 的 status/messages）要等主进程的第一个事件才动：建会话、
+  // 刷 options、装配引擎这几步在卡顿机器上能拖出好几秒，排队时更久。这段空窗
+  // 里关掉 welcome 的唯一依据就是「这条 ask 已经发出去了」——所以按会话记下
+  // 它，主进程对该会话的第一个镜像事实（status / messages / error）到达即清。
+  // 不用定时器：那是在猜主进程的节奏，而事件就是主进程亲口说的「收到了」。
+  // 失败臂（ask 的 catch 已把 error 状态写进镜像）也清，错误态由 welcome 门
+  // 的 isError 分支接管。
+  const [pendingAsks, setPendingAsks] = useState<Record<string, boolean>>({})
+  const clearPendingAsk = useCallback((convId: string) => {
+    setPendingAsks((prev) => {
+      if (!prev[convId]) return prev
+      const next = { ...prev }
+      delete next[convId]
+      return next
+    })
+  }, [])
+
   // ── Session registry ──
   const ensureSession = useCallback((convId: string): SessionState => {
     touchTimesRef.current.set(convId, Date.now())
@@ -253,14 +279,21 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     // One ask path, two entry points: a normal loop and the @-summon roster
     // (main picks the engine method off its length). forcedSkills rides the
     // same ask — the turn's $-pinned skills, staged main-side like knowledgeBase.
-    const ask = (content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) =>
-      window.electronAPI.agentSessionAsk(convId, content, summon, knowledgeBase, forcedSkills).catch((err: unknown) => {
+    const ask = (content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
+      // 空文本在主进程不会成回合（prepareTurn 早退），挂 pending 会永远等不到
+      // 回声——只对真会开跑的 ask 记「在飞」。
+      if (content.trim()) setPendingAsks((prev) => (prev[convId] ? prev : { ...prev, [convId]: true }))
+      return window.electronAPI.agentSessionAsk(convId, content, summon, knowledgeBase, forcedSkills).catch((err: unknown) => {
         // A failed ask (session creation blew up, profile missing, …) must be
         // visible in the conversation, not swallowed as an unhandled rejection
         // — that silence is how a dead first message used to look like nothing.
         st.agentStatus = { status: 'error', error: err instanceof Error ? err.message : String(err) }
         if (activeEngineIdRef.current === convId) setAgentStatus(st.agentStatus)
+        // 失败也是「回声」：镜像已是 error，pending 的职责到此为止（否则
+        // welcome 门会为一个不会开跑的回合永远关着）。
+        clearPendingAsk(convId)
       })
+    }
     return {
     get messages() { return st.messages },
     get agentStatus() { return st.agentStatus },
@@ -298,6 +331,13 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       st.historySummary = { text, firstKeptId: firstKeptId ?? '' }
       void window.electronAPI.agentSessionHydrate(convId, st.messages, { text, firstKeptId: firstKeptId ?? '' })
     },
+    seedLastCompaction(event: CompactionEvent | null) {
+      // 库里的持久化事件只在镜像还没有 live 事件时种下：hydrate 期间到达的
+      // 压缩事件比库新，覆盖它会把累计统计回退。
+      if (event == null || st.lastCompaction != null) return
+      st.lastCompaction = event
+      if (activeEngineIdRef.current === convId) setLastCompaction(event)
+    },
     loadPlan(_convId: string) {
       // The main-side hydrate loads the persisted plan alongside history.
     },
@@ -330,7 +370,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       void window.electronAPI.agentSessionRefreshOptions(convId)
     },
     }
-  }, [])
+  }, [clearPendingAsk])
 
   const getOrCreateEngine = useCallback((convId: string): SessionEngineHandle => {
     let handle = enginesRef.current.get(convId)
@@ -463,6 +503,14 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // Transport-only events (token/tool_start/spawn_progress/…) are not
       // mirrored; the follow-up below must not run for them.
       if (!applySessionEvent(st, data)) return
+
+      // 主进程第一次以镜像事实（status / messages / error）回应这条会话 =
+      // 它收下了那条 ask：pendingAsk 的使命结束，后续「在跑」由镜像自己的
+      // status 说。`error` 是独立的终局事件类型（startTurn 抛错走它，不经
+      // status），不在这里清就会把「正在发送…」永远挂在错误卡旁边。只认这四
+      // 类：token/spawn_progress 是传输层（可能是上一回合的迟到尾巴），拿它们
+      // 清会把 welcome 又放回来。
+      if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') clearPendingAsk(sessionId)
 
       // The 工作区 tree reads the ledger off a store, not the mirror (the mirror
       // is a ref here and four component layers away from the tree) — mirror
@@ -723,11 +771,14 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     enginesRef.current.delete(convId)
     statesRef.current.delete(convId)
     touchTimesRef.current.delete(convId)
+    // 在飞的发送随会话一起作废：镜像没了，那条 ask 的回声再也不会被折进来，
+    // 留着 pending 只会让这个 id 复活时顶着一个注定不动的「正在发送」。
+    clearPendingAsk(convId)
     useSessionFileChangesStore.getState().drop(convId)
     // 悬浮面板的行随镜像一起退场（PLAN-background-tasks D）：引擎已 dispose，
     // 后台进程的 exit 事件不会再被本窗口的行消费。
     useBackgroundTasksStore.getState().drop(convId)
-  }, [])
+  }, [clearPendingAsk])
 
   const listEvictionCandidates = useCallback((): string[] => {
     const entries: Array<{ id: string; status: AgentStatus['status']; touchedAt: number }> = []
@@ -750,6 +801,9 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     /** 每会话仍在跑的后台任务数（PLAN-background-tasks B）：exec 结果带
      *  backgroundPid 时 +1、exit 事件 -1；侧栏状态灯槽画「后台运行中」标记。 */
     bgRunningCounts,
+    /** 已发出、主进程还没回声的 ask（2026-12-04）：welcome 门据此把「消息
+     *  出去了、首个事件还没到」的空窗算成在跑，别把用户退回 welcome。 */
+    pendingAsks,
     markConversationRead,
     getOrCreateEngine,
     activateEngine,

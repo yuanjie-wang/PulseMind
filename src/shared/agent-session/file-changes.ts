@@ -37,17 +37,27 @@ export class SessionFileLedger {
   private readonly entries = new Map<string, SessionFileChange>()
   /** Paths whose line counts cannot be trusted again — see "unknown is sticky". */
   private readonly uncountable = new Set<string>()
+  /** Per-file unified-diff segments (0.5.3 阶段 C 另一半): recorded only when
+   *  the caller passes a diff text — exactly the shapes that can also count
+   *  (patch both forms, edit old/new, write fresh/append). Engine memory only:
+   *  list() and the `file_changes` event / snapshot stay counts-only
+   *  (SessionFileChange's protocol ruling), so the 改动 tree pulls ONE file's
+   *  diff on demand via engineCall `getFileDiff`. Keys are normalizeChangePath
+   *  spellings — the tree's row keys — while entries keep the caller's. */
+  private readonly segments = new Map<string, string[]>()
   /** Fires after the ledger ACTUALLY changed, with the full list (small, and
    *  the consumer wants the set). Owned by the engine that hosts the session;
    *  sub-engines share the instance and never set their own. */
   onChange?: (changes: SessionFileChange[]) => void
 
-  note(path: string, kind: SessionFileChangeKind, delta?: SessionFileChangeDelta): boolean {
+  note(path: string, kind: SessionFileChangeKind, delta?: SessionFileChangeDelta, diff?: string): boolean {
     if (!path) return false
     const prev = this.entries.get(path)
     if (!prev) {
-      if (delta) this.entries.set(path, { path, kind, added: delta.added, removed: delta.removed })
-      else {
+      if (delta) {
+        this.entries.set(path, { path, kind, added: delta.added, removed: delta.removed })
+        this.pushSegment(path, diff)
+      } else {
         this.entries.set(path, { path, kind })
         this.uncountable.add(path)
       }
@@ -72,8 +82,28 @@ export class SessionFileLedger {
       added: (prev.added ?? 0) + delta.added,
       removed: (prev.removed ?? 0) + delta.removed,
     })
+    this.pushSegment(path, diff)
     this.onChange?.(this.list())
     return true
+  }
+
+  /** The file's session diff: every recorded segment joined in touch order,
+   *  null when nothing was recorded (uncountable shapes, unknown path). These
+   *  are true statements about text the session wrote — NOT a git view — so
+   *  they survive hand-edits and non-repo workspaces; a later uncountable
+   *  write leaves old segments in place (its counts going unknown just hides
+   *  the row's diff button). */
+  diffFor(path: string): string | null {
+    const segs = this.segments.get(normalizeChangePath(path))
+    return segs && segs.length > 0 ? segs.join('\n') : null
+  }
+
+  private pushSegment(path: string, diff?: string): void {
+    if (!diff) return
+    const key = normalizeChangePath(path)
+    const segs = this.segments.get(key)
+    if (segs) segs.push(diff)
+    else this.segments.set(key, [diff])
   }
 
   list(): SessionFileChange[] {
@@ -85,6 +115,7 @@ export class SessionFileLedger {
   }
 
   clear(): void {
+    this.segments.clear()
     if (this.entries.size === 0) return
     this.entries.clear()
     this.uncountable.clear()

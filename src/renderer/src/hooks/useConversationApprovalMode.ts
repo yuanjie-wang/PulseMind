@@ -6,7 +6,7 @@
 //
 //   · read: the conversation row's column on activate; a row that does not
 //     exist yet (a thread nothing was ever sent to) reads undefined and the
-//     composer falls back to the shared default 按需确认 — the same fallback
+//     composer falls back to the shared default 全部确认 — the same fallback
 //     rule the engine's own resolver (pickApprovalMode) follows;
 //   · write: optimistic locally, then the main chat's exact two steps — the
 //     `conversations.approval_mode` write lands BEFORE the engine refresh, or
@@ -21,15 +21,15 @@ import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
 
 export interface ConversationApprovalMode {
   /** The conversation's level; `undefined` = never chosen (row absent or the
-   *  column null) — the composer renders the shared default 按需确认. */
+   *  column null) — the composer renders the shared default 全部确认. */
   approvalMode: SandboxApprovalMode | undefined
   /** Pick a level: the optimistic local move happens synchronously, the
    *  durable column write and the live-engine refresh follow in order. */
   setApprovalMode: (mode: SandboxApprovalMode) => void
   /** Mirror a column value learned OUTSIDE setApprovalMode into the state —
-   *  the tool studio's first-create seed writes 按需确认→全部允许 behind this
-   *  hook's back; without the mirror the button kept reading the pre-seed row
-   *  for the whole first mount (labeled 按需确认 while the engine ran 全部允许).
+   *  the tool studio's first-create seed writes 自主模式 behind this hook's
+   *  back; without the mirror the button kept reading the pre-seed row
+   *  for the whole first mount (labeled 全部确认 while the engine ran 自主模式).
    *  Marks the state dirty, so an initial read still in flight cannot roll it
    *  back — the same guard setApprovalMode relies on. */
   mirrorApprovalMode: (mode: SandboxApprovalMode) => void

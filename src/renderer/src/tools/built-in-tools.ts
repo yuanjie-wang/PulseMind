@@ -538,10 +538,9 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   },
 
   // ── tool_result_search ────────────────────────────────────────────────
-  // 上下文类目（user 2026-10-10，随 context_compact 同迁）：压缩结果的取回
-  // 是上下文治理的取回半边。availability 是 'always' 而非 gated——占位符
-  // 出现在对话中段时模型必须能立即取回，不能等用户文本关键词激活
-  // （2026-10-26 修正本注释：旧文说「仍 gated」与代码相悖；该工具当天还被
+  // 压缩结果的取回是上下文治理的取回半边。availability 是 'always' 而非
+  // gated——占位符出现在对话中段时模型必须能立即取回，不能等用户文本关键词
+  // 激活（2026-10-26 修正本注释：旧文说「仍 gated」与代码相悖；该工具当天还被
   // 发现从未接过执行器，模型调用落到 shell 兜底路径以 exit 0 假成功收场）。
   {
     name: 'tool_result_search',
@@ -564,50 +563,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     // Always available: compacted tool_results surface as ⟨archived: xxx⟩
     // placeholders mid-conversation, and the model must be able to resolve them
     // without relying on user-text keyword triggers.
-    availability: 'always',
-  },
-
-  // ── context_compact (PLAN-context-compact-tool) ──────────────────────
-  {
-    name: 'context_compact',
-    description:
-      'Manually compact the conversation context at a phase boundary you judge right (exploration finished, topic switch, before a large new stage): older context is archived into a summary injected into later requests, freeing window space. Attach a handover note (notes) to carry your progress and next steps verbatim. Refused when plenty of window remains (the refusal reports the actual headroom), when already used this turn, or while a request is streaming.',
-    // 上下文类目（user 2026-10-10：压缩是上下文管理，不是记忆）。原 'memory'
-    // 是计划书 D1 的「取回半边归队」推理——tool_result_search 早已在 memory，
-    // 驱逐半边跟进即可省一个类目；该推理混淆了知识面（记忆：跨会话的用户
-    // 知识）与上下文面（会话内窗口治理）。功能面无感：审批豁免按名字枚举
-    // （execution-flow isMemoryTool）、关键词门只看 gated、schema 不携带
-    // category——消费方只有设置面板的分组显示。
-    category: 'session',
-    input_schema: {
-      type: 'object',
-      properties: {
-        instruction: {
-          type: 'string',
-          description:
-            'Focus instruction for the summarizer: what this summary must preserve for the work ahead (key decisions / file paths / open items).',
-        },
-        notes: {
-          type: 'string',
-          description:
-            'Your handover note, injected verbatim into later requests (never rewritten). State current progress, next steps, and pitfalls to remember.',
-        },
-        free_results: {
-          type: 'array',
-          items: { type: 'string' },
-          description:
-            'tool_use ids of YOUR earlier calls whose results should be compressed to placeholders right away. Content stays retrievable via tool_result_search; results inside the last few turns are protected and will be skipped. Usable on its own.',
-        },
-      },
-      required: [],
-    },
-    instructions: toolInstructions.context_compact,
-    builtIn: true,
-    // Always (user ruling 2026-10-01): proactivity first — the model must SEE the
-    // tool to reach for it at a semantic boundary. Precedent = tool_result_search
-    // (same category, always). The `triggers` field is inert on non-gated tools,
-    // so none are set; the manual below rides buildToolProtocols like every
-    // other always tool's.
     availability: 'always',
   },
 

@@ -82,6 +82,79 @@ export const BROWSER_API_MANIFEST: BrowserApiManifest = {
         remove: { signature: 'remove(url): Promise<boolean>', summary: '取消收藏; false = that url was not saved' },
       },
     },
+    'agent.browsers.network': {
+      summary:
+        'Network FACTS for THIS conversation (read-only) plus route/mock. Facts: the last ~200 requests with method/url/status/duration — no headers, no bodies (except the opt-in 4KB preview). Route: block or mock requests by URL substring (managed only).',
+      members: {
+        requests: {
+          signature: 'requests({ since?, limit?, urlContains?, tabId? }?): Promise<Array<{seq, ts, tabId, method, url, resourceType, status?, ok?, failure?, durationMs?, contentType?}>>',
+          summary:
+            'Chronological facts, newest last. `limit` default 50 (max 200); pass the last `seq` as `since` for the next page. Use it to see WHY a page did nothing — a 4xx/5xx or a failed XHR is invisible in the snapshot',
+        },
+        waitForResponse: {
+          signature: 'waitForResponse({ urlContains, timeoutMs?, includeBody?, tabId? }): Promise<{met, status?, ok?, url?, method?, contentType?, body?, elapsedMs, note?}>',
+          summary:
+            'Wait for a response whose URL CONTAINS `urlContains` (substring, not glob) — the deterministic wait after a click that fires AJAX, instead of polling the DOM. met:false on timeout; includeBody adds the response text (≤4KB)',
+        },
+        route: {
+          signature: "route({ urlContains, action: 'block' | 'mock', status?, headers?, body?, contentType? }): Promise<{id, urlContains, action, note}>",
+          summary:
+            'Block or mock every request whose URL contains `urlContains` on this conversation. Returns an id for unroute(). HIDDEN on app-view: modifying traffic in the user’s real session is out of bounds',
+          unsupportedByDefaultIn: ['app-view'],
+        },
+        unroute: {
+          signature: "unroute(id | 'all'): Promise<{removed, note?}>",
+          summary: 'Remove one rule by its route id, or clear every rule for the conversation',
+          unsupportedByDefaultIn: ['app-view'],
+        },
+      },
+    },
+    'agent.browsers.cookies': {
+      summary:
+        'Cookie METADATA for THIS conversation’s jar — name/domain/path/flags only. Values are credentials and never leave the host. Managed backend only.',
+      unsupportedByDefaultIn: ['app-view'],
+      members: {
+        list: {
+          signature: 'list({ urls? }?): Promise<{cookies: Array<{name, domain, path, expires, httpOnly, secure, sameSite, hasValue}>, truncated}>',
+          summary:
+            'Inspect which cookies a site set (and their flags) without reading secrets. `urls` narrows to matching domains; capped at 200',
+        },
+      },
+    },
+    'agent.browsers.storage': {
+      summary:
+        'The explicit login-state EXPORT/IMPORT pair: full Playwright storageState (cookies + localStorage). Contains credentials — only when the user asked to export or restore a session. Managed backend only.',
+      unsupportedByDefaultIn: ['app-view'],
+      members: {
+        state: {
+          signature: 'state(): Promise<{state, bytes, truncated, cookieCount, originCount}>',
+          summary:
+            'Full storageState as a JSON string (valid even when truncated: whole entries are dropped, never cut mid-token). Caps: 200 cookies / 50 origins / 128KB',
+        },
+        restore: {
+          signature: 'restore(state): Promise<{cookies, origins, note}>',
+          summary:
+            'Write a storageState back into THIS conversation’s jar: cookies immediately, localStorage via an init script (applies to pages loaded afterwards; reload an already-open page). Needs the model’s explicit export/import task',
+        },
+      },
+    },
+    'agent.browsers.trace': {
+      summary:
+        'Playwright trace recording for this conversation (managed only). stop() writes a zip under the conversation workspace (traces/).',
+      unsupportedByDefaultIn: ['app-view'],
+      members: {
+        start: {
+          signature: 'start(): Promise<{tracing, path?, startedAt?, note?}>',
+          summary:
+            'Begin recording (screenshots + DOM snapshots). Idempotent: calling again says it is already recording. Use it when the user wants evidence of a flaky flow',
+        },
+        stop: {
+          signature: 'stop(): Promise<{stopped, path?, bytes?, elapsedMs?, note?}>',
+          summary:
+            'Stop and write the trace zip; the return carries the absolute path and size. stopped:false means nothing was recording',
+        },
+      },
+    },
     tab: {
       summary: 'One live tab. Created fresh per tabs.get()/open() call.',
       members: {

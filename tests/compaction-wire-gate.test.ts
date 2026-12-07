@@ -136,8 +136,9 @@ describe('执行器没有门：唯一谓词是调用方给的目标', () => {
     const archived = archivedIds(out)
     expect(archived.length).toBeGreaterThan(0)
     expect(order.slice(0, archived.length)).toEqual(archived)
-    // 最近四个 tool_result 整段保留（NANO_PROTECTION_WINDOW）。
-    for (const id of order.slice(-4)) expect(archived).not.toContain(id)
+    // Token hot zone (target 60K → 16.8K) covers the newest 12 results;
+    // the read rule keeps the next 8. The newest 12 must never be archived.
+    for (const id of order.slice(-12)) expect(archived).not.toContain(id)
   })
 
   it('NanoArchiveStats carries no gate field — the decision moved out of the executor', () => {

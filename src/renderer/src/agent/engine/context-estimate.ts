@@ -11,9 +11,9 @@
 // shown against an 88K wire request) and stayed there across restarts, while
 // the compactor — which NEEDS that transcript-pressure number — kept working.
 // `contextTokensOf` remains the trigger-chain contract; `requestTokensOf` is
-// the ring's; `copyTokensOf` prices the POST-PIPELINE copy itself — the gauge
-// section and the compaction event's before/after — because both anchor
-// readers key on the last wire report, which after a cut prices the PRE-cut
+// the ring's; `copyTokensOf` prices the POST-PIPELINE copy itself — the
+// compaction event's before/after — because both anchor readers key on the
+// last wire report, which after a cut prices the PRE-cut
 // request and poisons every reading downstream of it (2026-11-21).
 //
 // The estimator itself is CJK-aware (the 0.4.1 ring froze at 35% on a
@@ -147,13 +147,13 @@ export function requestTokensOf(messages: AgentMessage[], fixedOverhead = 0): nu
  *  wire report RIDING the messages, and after a compaction pass that report
  *  prices the PRE-cut request while the copy now ships the post-cut one: a
  *  110,535-token report anchored every reading at ~74% of the window while
- *  the next request carried 54,005 (36%) — the gauge told the model a number
- *  2× its real context, and the CompactionEvent's tokensAfter, guarded by the
+ *  the next request carried 54,005 (36%) — the ring and the compaction event
+ *  told a number 2× the real context, and tokensAfter, guarded by the
  *  same anchor, could never drop below it, so the ring's projection channel
  *  stayed poisoned (conv_20261120152212, 2026-11-21 00:24 local).
  *
- *  Surfaces that must describe THE COPY — the state block's gauge section and
- *  the compaction event's tokensBefore/tokensAfter — read this. Surfaces that
+ *  Surfaces that must describe THE COPY — the compaction event's
+ *  tokensBefore/tokensAfter — read this. Surfaces that
  *  must price transcript pressure (the backstop readers: provider-400 recast,
  *  emergencyTruncate, the final hard insurance) keep `contextTokensOf`; the
  *  ring's anchor-plus-tail keeps `requestTokensOf` via
