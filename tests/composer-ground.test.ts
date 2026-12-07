@@ -59,7 +59,7 @@ describe('composer ground: the strip', () => {
 })
 
 describe('composer ground: the host', () => {
-  const renderLine = '{!hideComposer && <ComposerGround height={composerFadeHeight} />'}
+  const renderLine = '{!hideComposer && <ComposerGround height={composerFadeHeight} />}'
 
   it('is rendered after the spacer and inside the scroller, and only with a composer', () => {
     expect(body).toContain("import { ComposerGround } from './ComposerGround'")
