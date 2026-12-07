@@ -59,10 +59,14 @@ describe('the live elapsed line', () => {
   })
 
   it('rides the transcript foot slot, not a fixed footer', () => {
-    // 流内（跟随尾部时可见），与主对话徽章同位
-    expect(tv).toContain('{foot}')
-    expect(tv).toContain('foot?: React.ReactNode')
-    expect(sub).toContain('foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}')
+    // 流内（跟随尾部时可见），与主对话徽章同位；render-prop 下发紧贴开关
+    expect(tv).toContain('foot(segments.length > 0 && segments[segments.length - 1].type === \'execution\')')
+    expect(tv).toContain('foot?: (prevIsExecutionSegment: boolean) => React.ReactNode')
+    expect(sub).toContain('(prevIsExecution) => <TurnElapsedLine startedAt={turnStartedAt} paused={paused} tight={prevIsExecution} />')
+    // 紧贴分支 = 主对话徽章同款（执行段根 8px 下外边距，-8 抵掉 + 顶 padding 归零）
+    expect(tv).toContain("foot(segments.length > 0 && segments[segments.length - 1].type === 'execution')")
+    expect(line).toContain("margin: tight ? '-8px auto 0' : '0 auto',")
+    expect(line).toContain('padding: tight ? `0 ${contentInset}px 4px` : `10px ${contentInset}px 4px`,')
     // 起点 = 最后一条普通 user 消息（回合统计同一条规则），回落首条消息
     expect(sub).toMatch(/m\.role === 'user' && !\(m\.contentBlocks \?\? \[\]\)\.some\(\(b\) => b\.type === 'tool_result'\)/)
     expect(sub).toContain('turnStartedAt = messages[0]?.createdAt')
@@ -86,15 +90,7 @@ describe('the live elapsed line', () => {
     // 期取当前时间是 react-hooks 判定的不纯渲染）
     expect(line).toMatch(/if \(paused \|\| !startedAt\) return/)
     expect(line).toContain('const elapsed = Math.max(0, (lastTick ?? startMs) - startMs)')
+    expect(line).toContain('tight = false')
   })
 
-  it('rides the transcript foot slot, not a fixed footer', () => {
-    // 流内（跟随尾部时可见），与主对话徽章同位
-    expect(tv).toContain('{foot}')
-    expect(tv).toContain('foot?: React.ReactNode')
-    expect(sub).toContain('foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}')
-    // 起点 = 最后一条普通 user 消息（回合统计同一条规则），回落首条消息
-    expect(sub).toMatch(/m\.role === 'user' && !\(m\.contentBlocks \?\? \[\]\)\.some\(\(b\) => b\.type === 'tool_result'\)/)
-    expect(sub).toContain('turnStartedAt = messages[0]?.createdAt')
-  })
 })

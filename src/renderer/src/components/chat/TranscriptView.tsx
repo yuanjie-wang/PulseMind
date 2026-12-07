@@ -50,9 +50,10 @@ export interface TranscriptViewProps {
    *  等宿主维持默认 true。 */
   showCursor?: boolean
   /** 转写脚部的宿主槽位——渲染在段流之后、错误卡之前（流内，跟随尾部）。
-   *  下钻宿主在这里放「执行中，已运行 X」行（TurnElapsedLine），与主对话
-   *  徽章同位同形。 */
-  foot?: React.ReactNode
+   *  参数 = 最后一段是否执行段：宿主据它取紧贴分支（执行段根自带 8px 下外
+   *  边距，主对话徽章用 -8 抵掉），与主对话徽章同位同形。下钻宿主在这里放
+   *  「执行中，已运行 X」行（TurnElapsedLine）。 */
+  foot?: (prevIsExecutionSegment: boolean) => React.ReactNode
   /** Conversation id of the transcript's own session — threaded to the
    *  assistant action row's 「存到知识库」 (full_20261011 M5-P1): without it
    *  the save action's blank-id guard no-ops silently and the two embedded
@@ -259,7 +260,7 @@ export function TranscriptView({
         />
         )
       })}
-      {foot}
+      {foot && foot(segments.length > 0 && segments[segments.length - 1].type === 'execution')}
       <StreamingCursor show={showCursor && isRequesting && !hasLiveTextTail(segments)} contentInset={contentInset} />
       {agentStatus.status === 'error' && (
         <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>

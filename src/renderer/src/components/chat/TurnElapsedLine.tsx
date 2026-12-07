@@ -14,10 +14,15 @@ import { TurnStopwatchIcon } from './TurnStopwatchIcon'
 export function TurnElapsedLine({
   startedAt,
   paused = false,
+  tight = false,
   contentInset = MESSAGE_COLUMN_INSET,
 }: {
   startedAt?: string
   paused?: boolean
+  /** 上一段是执行段时的主对话同款紧贴：执行段根自带 8px 下外边距，负 margin
+   *  抵掉 + 顶 padding 归零（ChatBody 徽章的 prevIsExecutionSegment 分支）。
+   *  非执行段（文本气泡等）保持 10px 呼吸位。 */
+  tight?: boolean
   contentInset?: number
 }): React.ReactElement | null {
   const { t, locale } = useTranslation()
@@ -35,7 +40,14 @@ export function TurnElapsedLine({
   if (!Number.isFinite(startMs)) return null
   const elapsed = Math.max(0, (lastTick ?? startMs) - startMs)
   return (
-    <div data-pm-turn-status style={{ maxWidth: 1000, margin: '0 auto', padding: `10px ${contentInset}px 4px` }}>
+    <div
+      data-pm-turn-status
+      style={{
+        maxWidth: 1000,
+        margin: tight ? '-8px auto 0' : '0 auto',
+        padding: tight ? `0 ${contentInset}px 4px` : `10px ${contentInset}px 4px`,
+      }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', height: 34, padding: '0 10px', overflow: 'hidden' }}>
         <TurnStopwatchIcon running={!paused} />
         <span

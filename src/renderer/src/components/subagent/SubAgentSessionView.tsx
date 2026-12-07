@@ -290,7 +290,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         onRespondToTool={noopResponse}
         onClearError={noop}
         onRetry={noop}
-        foot={live && !loading ? <TurnElapsedLine startedAt={turnStartedAt} paused={paused} /> : undefined}
+        foot={live && !loading ? (prevIsExecution) => <TurnElapsedLine startedAt={turnStartedAt} paused={paused} tight={prevIsExecution} /> : undefined}
       />
     </div>
   )
