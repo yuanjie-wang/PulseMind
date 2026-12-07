@@ -13,6 +13,7 @@ import { useSettings } from '../../hooks/SettingsContext'
 import { MemoryManager } from '../../memory/MemoryManager'
 import FeatureSwitch, { SettingCard } from './FeatureSwitch'
 import MemoryPagesBrowser from '../knowledge/MemoryPagesPanel'
+import { SectionTitle } from './SectionTitle'
 
 const { Text } = Typography
 
@@ -108,7 +109,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
 
   const body = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>{t('memoryDrawer.title')}</Text>
+      <SectionTitle>{t('memoryDrawer.title')}</SectionTitle>
 
       {/* ── 手动记忆（MEMORY.md）── */}
       <SettingCard

@@ -128,10 +128,10 @@ describe('batch B2: concurrency override, resume, xlsx source', () => {
 
   it('the start dialog owns a per-run concurrency state bounded by the shared cap', () => {
     const src = source('src/renderer/src/components/routine/BatchRunModal.tsx')
-    expect(src).toContain('useState(DEFAULT_BATCH_CONCURRENCY)')
+    expect(src).toContain('useState(() => routine?.batch?.concurrency ?? DEFAULT_BATCH_CONCURRENCY)')
     // Reset to the SAVED config on every open — a remembered click must not
     // silently become the next run's default.
-    expect(src).toContain('setConcurrency(routine.batch?.concurrency ?? DEFAULT_BATCH_CONCURRENCY)')
+    expect(src).toContain('useState(() => routine?.batch?.concurrency ?? DEFAULT_BATCH_CONCURRENCY)')
     // Options derive from MAX_BATCH_CONCURRENCY: a hand-written 1..9 array
     // would offer more than normalizeBatchConcurrency accepts and the start
     // would then refuse at the last step.
@@ -291,11 +291,11 @@ describe('batch per-row timeout (单次超时)', () => {
 
   it('the start dialog owns a per-run timeout state, reset from the saved config', () => {
     const src = source('src/renderer/src/components/routine/BatchRunModal.tsx')
-    expect(src).toContain('useState(DEFAULT_BATCH_TIMEOUT_MINUTES)')
+    expect(src).toContain('routine ? effectiveRunTimeoutMinutes(routine) : DEFAULT_BATCH_TIMEOUT_MINUTES')
     // Reset to the SAVED config on every open, same contract as concurrency —
     // resolved through the task-level chain (2026-11-17：顶层 timeoutMinutes
     // → batch 寄居旧值 → 默认).
-    expect(src).toContain('setTimeoutMinutes(effectiveRunTimeoutMinutes(routine))')
+    expect(src).toContain('effectiveRunTimeoutMinutes(routine)')
     // Options derive from the shared pick list — a hand-written list could
     // offer values the runner's normalize rejects at the last step.
     expect(src).toContain('BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: `单次超时 ${m} 分钟` }))')

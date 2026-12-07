@@ -15,6 +15,7 @@ import ProjectSidebarList from './ProjectSidebarList'
 import SidebarNav from './SidebarNav'
 import type { ConversationLight } from '../../hooks/useConversationEngine'
 import { ViewHost } from './ViewHost'
+import { VIEW_ENTER_CLASS } from './view-motion'
 import { ProjectModal } from '../project/ProjectModal'
 import CommandPalette from './CommandPalette'
 import { TITLE_BAR_HEIGHT, titleBarActionsRight, captionButtonVars } from '../../../../shared/window-chrome'
@@ -261,6 +262,12 @@ function AppLayout({
   })
   const effSidebarWidth = clampSidebarWidth(rawSidebarWidth, window.innerWidth)
   const view = useNavigationStore((s) => s.view)
+  // True from ViewHost's mount until the first view it reveals has faded in
+  // (two-slot host, see ViewHost): the chat column then stays painted UNDER
+  // that view instead of blanking for the chunk and the fade's first frames.
+  // Settled by the host from a layout effect, so the swap never paints an
+  // empty pane.
+  const [viewPending, setViewPending] = useState(false)
   const rawNavigate = useNavigationStore((s) => s.navigate)
   const navigateKind = useNavigationStore((s) => s.navigateKind)
   // 全局导航也过未保存守卫（full_20261011 M4-P1-3）：runSettingsLeaveGuard
@@ -572,6 +579,11 @@ function AppLayout({
   // macOS traffic lights land on it and its content has to move out of their way.
   const headerLeft = headerLeftInset(collapsed)
 
+  // The centered title. Keyed on its own text so a change fades the new title
+  // up (the view-enter motion) instead of swapping glyphs in place; the span is
+  // gone for the centers views, whose switcher doubles as the title.
+  const headerTitle = view.kind === 'chat' ? activeConvTitle || '' : t(VIEW_TITLE_KEY[view.kind])
+
   // The three centers share one page (D4a revision); their switcher is the centered
   // content of the title bar (it doubles as the page title, so the centered header
   // title is skipped for these views), and the tab is the view kind itself.
@@ -865,6 +877,8 @@ function AppLayout({
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: '60%', minWidth: 0 }}>
               <span
+                key={headerTitle}
+                className={VIEW_ENTER_CLASS}
                 style={{
                   fontSize: FONT_SIZE.lg,
                   fontWeight: FONT_WEIGHT.semibold,
@@ -875,7 +889,7 @@ function AppLayout({
                   whiteSpace: 'nowrap',
                 }}
               >
-                {view.kind === 'chat' ? activeConvTitle || '' : t(VIEW_TITLE_KEY[view.kind])}
+                {headerTitle}
               </span>
             </div>
           )}
@@ -961,12 +975,14 @@ function AppLayout({
             overflow: 'hidden',
           }}
         >
-          {/* Chat stays mounted; only the active view is visible. */}
+          {/* Chat stays mounted; only the active view is visible. It keeps the
+              screen while the next view is still loading (viewPending), so the
+              hand-over happens when the new view can actually be shown. */}
           <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
             <div
               style={{
                 height: '100%',
-                display: view.kind === 'chat' ? 'flex' : 'none',
+                display: view.kind === 'chat' || viewPending ? 'flex' : 'none',
                 flexDirection: 'column',
                 overflow: 'hidden',
                 minWidth: 0,
@@ -988,6 +1004,7 @@ function AppLayout({
                 importError={importError}
                 onSelectConversation={onSelectConversation}
                 onReloadConversations={onReloadConversations}
+                onPendingChange={setViewPending}
               />
             )}
           </div>
@@ -1120,7 +1137,7 @@ function AppLayout({
           margin: 10px 12px 6px;
           padding: 2px;
           background: var(--pm-hover);
-          border-radius: 9px;
+          border-radius: 10px;
         }
         .sidebar-list-thumb {
           position: absolute;
@@ -1129,7 +1146,7 @@ function AppLayout({
           left: 2px;
           width: calc(50% - 2px);
           background: var(--pm-seg-thumb);
-          border-radius: 7px;
+          border-radius: 8px;
           box-shadow: inset 0 0 0 1px var(--pm-seg-thumb-ring), var(--pm-shadow-chip);
           pointer-events: none;
           transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -1156,7 +1173,7 @@ function AppLayout({
           font-size: 13px !important;
           height: 24px !important;
           padding: 0 12px !important;
-          border-radius: 7px !important;
+          border-radius: 8px !important;
           transition: color 0.16s ease;
         }
         .sidebar-list-tab:hover {
@@ -1217,14 +1234,15 @@ function AppLayout({
            window renders PopoutApp without AppLayout and needs the same classes
            (probe-popout-boot caught the popout's button unstyled). */
 
-        /* Native scrollbar colour only (2026-11-23): a ::-webkit-scrollbar
-           declaration here would put this pane back in custom-bar mode, where
-           the thumb is main-thread painted and freezes for the whole compositor
-           scroll gesture (see src/renderer/index.html's scrollbar block). The
-           palette variable stays the single theme hook. */
-        .settings-scroll {
-          scrollbar-color: var(--pm-scrollbar) transparent;
-        }
+        /* .settings-scroll's scrollbar-color override (2026-11-23) is gone:
+           the global * rule in src/renderer/index.html now declares
+           var(--pm-scrollbar) itself, so no per-class hook is needed. The
+           class name STAYS on SettingsPage/CenteredPage — probe-settings-page
+           and probe-theme-dark locate panes through it. Red line unchanged
+           (2026-11-23): a ::-webkit-scrollbar declaration would put this pane
+           back in custom-bar mode, where the thumb is main-thread painted and
+           freezes for the whole compositor scroll gesture (see index.html's
+           scrollbar block). */
 
         .knowledge-header-tabs {
           align-self: flex-end;

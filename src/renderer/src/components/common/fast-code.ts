@@ -25,6 +25,7 @@
 // with literal '\n' — the pre-wrap code shell breaks on those (see the join
 // note in buildHtml).
 
+import { RADIUS } from '../../theme/tokens'
 import { refractor } from 'refractor/core'
 import bash from 'refractor/bash'
 import cLang from 'refractor/c'
@@ -254,7 +255,9 @@ export function codeShellStyles(
 ): { pre: StyleObj; code: StyleObj } {
   const prepared = prepareTheme(theme)
   return {
-    pre: { ...prepared.preBase, margin: 0, padding: 12, background: 'var(--pm-code-bg)', fontSize },
+    // 卡面圆角一枚（RADIUS.md）：主题基座自带 0.3em（14px 下 ≈4px），和
+    // 无语言路径（CodeBlock 的 plain card）同一张卡两种圆角——覆盖掉。
+    pre: { ...prepared.preBase, margin: 0, padding: 12, background: 'var(--pm-code-bg)', fontSize, borderRadius: RADIUS.md },
     code: { whiteSpace: 'pre-wrap', fontFamily: fontStack, fontSize, lineHeight: 1.6 },
   }
 }

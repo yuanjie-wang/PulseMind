@@ -9,8 +9,8 @@
 // 停止都在 UnifiedRunsSidebar 内。
 
 import React, { useCallback, useEffect, useState } from 'react'
-import { App as AntdApp, Button, Switch, Tooltip } from 'antd'
-import { ClockCircleOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined } from '@ant-design/icons'
+import { App as AntdApp, Button, Dropdown, Switch, Tooltip } from 'antd'
+import { ClockCircleOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, EllipsisOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import { useNavigationStore } from '../../stores/navigationStore'
@@ -30,6 +30,9 @@ import { copyName, duplicateTriggers } from './task-copy'
 import { discardAssistConversation } from '../form-assist/session-lifecycle'
 import { formAssistConversationId } from '../form-assist/form-assist'
 import { ROUTINE_ASSIST_SPEC } from './routine-assist'
+import { EmptyState } from '../common/EmptyState'
+import { Skeleton, SkeletonBar } from '../common/Skeleton'
+import { RADIUS } from '../../theme/tokens'
 import type { Routine } from '../../../../shared/types/routine'
 import type { WorkflowDefinition } from '../../../../shared/workflow/types'
 import type { SharePreviewItem } from '../../../../shared/share/types'
@@ -45,6 +48,9 @@ export interface RoutineCenterProps {
 const CENTER_STYLES = `
   .routine-card { transition: box-shadow 0.2s, border-color 0.2s; cursor: pointer; min-width: 0; }
   .routine-card:hover { box-shadow: var(--pm-shadow-soft); border-color: var(--pm-border); }
+  /* 卡片可 Tab（2026-12-07）：div 卡此前 Tab 键够不到；focus-visible 才画环，
+     鼠标点击不留痕。 */
+  .routine-card:focus-visible { outline: 2px solid var(--pm-link); outline-offset: 2px; }
   .routine-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; background: var(--pm-fill); color: var(--pm-text-secondary); font-size: 11px; line-height: 18px; white-space: nowrap; }
   .routine-template { display: flex; flex-direction: column; align-items: stretch; gap: 4px;
     text-align: left; font: inherit; color: inherit; background: var(--pm-elevated); cursor: pointer;
@@ -59,6 +65,8 @@ const CENTER_STYLES = `
 `
 
 const TEMPLATE_GRID = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 } as const
+/** 任务卡栅格——真卡与首载骨架共用同一份，数据落地时列宽不变。 */
+const CARD_GRID = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 } as const
 
 /** 执行计划标签（user 2026-11-09：标签只留「执行计划」「批量数据」两个）：
  *  有效 cron 且启用 → 「下次运行：<时刻>」；否则「手动执行」。
@@ -89,6 +97,10 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
   const navigate = useNavigationStore((s) => s.navigate)
   const [routines, setRoutines] = useState<Routine[]>([])
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([])
+  /** False until the first list round-trip settles. `[]` before that is a
+   *  LOADING state, not an empty one — without this flag the page flashed
+   *  「还没有任务」on every entry for the length of the IPC (2026-12-07). */
+  const [loaded, setLoaded] = useState(false)
   /** Non-null = the run workspace is open for this task (three-pane mode). */
   const [historyOfId, setHistoryOfId] = useState<string | null>(runHistoryOf ?? null)
   /** A specific run to preselect on first workspace mount. */
@@ -113,6 +125,9 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
       }
     } catch (err) {
       console.warn('[RoutineCenter] load failed:', err)
+    } finally {
+      // 读取失败也算落定——否则页面永远停在骨架上，连失败后的空态都看不到。
+      setLoaded(true)
     }
   }, [])
 
@@ -403,78 +418,115 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                   </div>
                 )}
               />
-              {cards.length === 0 && (
-                <div style={{ color: 'var(--pm-text-muted)', padding: '0 0 16px', fontSize: 13 }}>
-                  {t('routine.emptyHint')}
+              {loaded && cards.length === 0 && (
+                <EmptyState title={t('routine.emptyHint')} style={{ padding: '8px 0 12px', marginBlock: 0, textAlign: 'left' }} />
+              )}
+              {!loaded ? (
+                // 首载在途：按任务卡自己的形状占位（标题 + 两行简介 + 计划胶囊 +
+                // 动作行），与真卡同栅格——数据落地时网格与下方模板区都不跳。
+                <Skeleton label={t('common.loading')} style={CARD_GRID}>
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} style={{ display: 'flex', flexDirection: 'column', borderRadius: 12, border: '1px solid var(--pm-border-hairline)', padding: '14px 16px' }}>
+                      <SkeletonBar width={`${52 - i * 10}%`} height={14} />
+                      <SkeletonBar height={12} style={{ marginTop: 8 }} />
+                      <SkeletonBar width="62%" height={12} style={{ marginTop: 6 }} />
+                      <SkeletonBar width={112} height={18} radius={RADIUS.sm} style={{ marginTop: 10 }} />
+                      <div style={{ display: 'flex', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--pm-border-faint)' }}>
+                        <SkeletonBar width={24} height={14} radius={RADIUS.pill} />
+                        <SkeletonBar width={18} height={14} style={{ marginInlineStart: 'auto' }} />
+                      </div>
+                    </div>
+                  ))}
+                </Skeleton>
+              ) : (
+                <div style={CARD_GRID}>
+                  {cards.map((card) => (
+                    <div
+                      key={card.key}
+                      className="routine-card"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={card.name}
+                      style={{ display: 'flex', flexDirection: 'column', borderRadius: 12, border: '1px solid var(--pm-border-hairline)', padding: '14px 16px' }}
+                      onClick={card.onOpen}
+                      onKeyDown={(e) => {
+                        // Enter/Space 激活（button 语义）；页脚动作已 stopPropagation
+                        // 挡住冒泡点击，键盘同样只在卡片本体聚焦时触发。
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          card.onOpen()
+                        }
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {card.name}
+                        </span>
+                      </div>
+                      <Tooltip title={card.description} styles={{ root: { maxWidth: 420 } }}>
+                        <div
+                          data-routine-desc
+                          style={{
+                            fontSize: 12, color: 'var(--pm-text-quiet)', marginTop: 6, minHeight: 36,
+                            display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                          }}
+                        >
+                          {card.description}
+                        </div>
+                      </Tooltip>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                        <span className="routine-pill" data-pill="plan"><ClockCircleOutlined />{card.planText}</span>
+                        {card.batchPill && <span className="routine-pill" data-pill="batch"><DatabaseOutlined />批量数据</span>}
+                      </div>
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--pm-border-faint)' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {card.scheduled && (
+                          <Switch size="small" checked={card.enabled} onChange={card.onToggle} data-action="task-toggle" />
+                        )}
+                        <span style={{ flex: 1 }} />
+                        <Tooltip title={card.enabled === false ? '已停用' : '立即运行'}>
+                          <Button type="text" disabled={card.enabled === false} icon={<PlayCircleOutlined style={{ fontSize: 18 }} />} onClick={card.onRun} />
+                        </Tooltip>
+                        {card.onBatch && (
+                          <Tooltip title="批量运行（按 CSV 逐行执行）">
+                            <Button type="text" icon={<DatabaseOutlined style={{ fontSize: 15 }} />} data-action="batch-run" onClick={card.onBatch} />
+                          </Tooltip>
+                        )}
+                        <Tooltip title="编辑">
+                          <Button type="text" icon={<EditOutlined style={{ fontSize: 15 }} />} onClick={card.onEdit} />
+                        </Tooltip>
+                        <Tooltip title={t('routine.duplicate')}>
+                          <Button type="text" icon={<CopyOutlined style={{ fontSize: 15 }} />} data-action="task-duplicate" onClick={card.onDuplicate} />
+                        </Tooltip>
+                        <Tooltip title="导出">
+                          <Button type="text" icon={<ExportOutlined style={{ fontSize: 15 }} />} data-action="share-export" onClick={card.onExport} />
+                        </Tooltip>
+                        {/* 删除降权（user 2026-12-07「删除和其它同权」）：收进 ⋯
+                            菜单——破坏性动作不该和运行/编辑并排常驻同一行。
+                            确认弹窗仍在 card.onDelete（removeRoutine/removeWorkflow）。 */}
+                        <Dropdown
+                          menu={{
+                            items: [{ key: 'delete', label: '删除', danger: true, 'data-action': 'task-delete' }],
+                            onClick: ({ key }) => { if (key === 'delete') card.onDelete() },
+                          }}
+                          trigger={['click']}
+                        >
+                          <Button type="text" icon={<EllipsisOutlined style={{ fontSize: 15 }} />} data-action="task-more" />
+                        </Dropdown>
+                      </div>
+                    </div>
+                  ))}
+
+                  {cards.length === 0 && (
+                    <button type="button" data-action="create-task" className="routine-new-card" onClick={() => openEditor()}>
+                      <PlusOutlined />
+                      {t('routine.createTask')}
+                    </button>
+                  )}
                 </div>
               )}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
-                {cards.map((card) => (
-                  <div
-                    key={card.key}
-                    className="routine-card"
-                    style={{ display: 'flex', flexDirection: 'column', borderRadius: 12, border: '1px solid var(--pm-border-hairline)', padding: '14px 16px' }}
-                    onClick={card.onOpen}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {card.name}
-                      </span>
-                    </div>
-                    <Tooltip title={card.description} styles={{ root: { maxWidth: 420 } }}>
-                      <div
-                        data-routine-desc
-                        style={{
-                          fontSize: 12, color: 'var(--pm-text-quiet)', marginTop: 6, minHeight: 36,
-                          display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-                        }}
-                      >
-                        {card.description}
-                      </div>
-                    </Tooltip>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-                      <span className="routine-pill" data-pill="plan"><ClockCircleOutlined />{card.planText}</span>
-                      {card.batchPill && <span className="routine-pill" data-pill="batch"><DatabaseOutlined />批量数据</span>}
-                    </div>
-                    <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--pm-border-faint)' }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {card.scheduled && (
-                        <Switch size="small" checked={card.enabled} onChange={card.onToggle} data-action="task-toggle" />
-                      )}
-                      <span style={{ flex: 1 }} />
-                      <Tooltip title={card.enabled === false ? '已停用' : '立即运行'}>
-                        <Button type="text" disabled={card.enabled === false} icon={<PlayCircleOutlined style={{ fontSize: 17 }} />} onClick={card.onRun} />
-                      </Tooltip>
-                      {card.onBatch && (
-                        <Tooltip title="批量运行（按 CSV 逐行执行）">
-                          <Button type="text" icon={<DatabaseOutlined style={{ fontSize: 15 }} />} data-action="batch-run" onClick={card.onBatch} />
-                        </Tooltip>
-                      )}
-                      <Tooltip title="编辑">
-                        <Button type="text" icon={<EditOutlined style={{ fontSize: 15 }} />} onClick={card.onEdit} />
-                      </Tooltip>
-                      <Tooltip title={t('routine.duplicate')}>
-                        <Button type="text" icon={<CopyOutlined style={{ fontSize: 15 }} />} data-action="task-duplicate" onClick={card.onDuplicate} />
-                      </Tooltip>
-                      <Tooltip title="导出">
-                        <Button type="text" icon={<ExportOutlined style={{ fontSize: 15 }} />} data-action="share-export" onClick={card.onExport} />
-                      </Tooltip>
-                      <Tooltip title="删除">
-                        <Button type="text" danger icon={<DeleteOutlined style={{ fontSize: 15 }} />} onClick={card.onDelete} />
-                      </Tooltip>
-                    </div>
-                  </div>
-                ))}
-
-                {cards.length === 0 && (
-                  <button type="button" data-action="create-task" className="routine-new-card" onClick={() => openEditor()}>
-                    <PlusOutlined />
-                    {t('routine.createTask')}
-                  </button>
-                )}
-              </div>
             </section>
 
             <section data-section="templates" style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', padding: '24px 24px 20px' }}>

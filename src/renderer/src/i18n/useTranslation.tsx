@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_LOCALE, getDict, t as translate } from './index'
 import type { Locale, TranslationDict } from './index'
 
@@ -29,6 +29,13 @@ export function TranslationProvider({
   const tFn = useCallback((path: string, values?: Record<string, string | number>) => {
     return translate(dictRef.current, path, values)
   }, [])
+
+  // <html lang> 跟着生效的界面语言走（三个窗口各有本 provider，各管各的根节点）：
+  // Chromium 按 lang 挑 CJK 回退字形（index.html 的说明），读屏也按它发音。
+  // zh 映射到 zh-CN——裸 zh 不是 BCP-47 的简体子标签，部分栈会当 zh-TW 处理。
+  useEffect(() => {
+    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN'
+  }, [locale])
 
   const value = useMemo<TranslationContextValue>(
     () => ({ locale, setLocale, t: tFn }),

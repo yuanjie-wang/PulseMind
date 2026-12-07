@@ -21,6 +21,9 @@ import '@ant-design/x-markdown/es/XMarkdown/index.css'
 // unrelated component being in the bundle (PLAN-dark-mode B4).
 import '@ant-design/x-markdown/themes/light.css'
 import '@ant-design/x-markdown/themes/dark.css'
+// The app's one markdown element override: wide tables scroll instead of
+// crushing to one character per column in narrow panes (theme/markdown-tables.css).
+import './theme/markdown-tables.css'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import AppLayout from './components/layout/AppLayout'
@@ -61,7 +64,7 @@ import { NotifyBridge } from './utils/notify'
 import { reportSilentFailure } from './utils/notify-core'
 import { installFileDropGuard } from './utils/file-drop-guard'
 import { startTitleBarMaskWatcher } from './utils/title-bar-mask'
-import { buildAntdTheme } from './theme/tokens'
+import { buildAntdTheme, MESSAGE_CONFIG } from './theme/tokens'
 import { resolveThemePreference, type ThemePreference } from './theme/palette'
 import { applyThemeAttr, readThemeMirror, writeThemeMirror } from './theme/dom'
 import { setThemeMode } from './theme/mode'
@@ -363,7 +366,7 @@ function AppContent(): React.ReactElement {
   // settings.lastUsedApprovalMode and the next conversation seeds it) — the
   // shared DEFAULT is only the very first run's fallback. The button must
   // resolve the fallback exactly as the engine does, or it would label a
-  // fresh conversation 全部允许 while the ladder holds calls.
+  // fresh conversation 全部确认 while the ladder holds calls.
   const pendingApprovalMode = usePendingApprovalStore((s) => s.mode)
   const approvalMode: SandboxApprovalMode = activeConvKey
     ? (conversations.find((c: any) => c.key === activeConvKey)?.approvalMode ?? DEFAULT_APPROVAL_MODE)
@@ -787,15 +790,21 @@ function AppContent(): React.ReactElement {
     <ErrorBoundary>
       <XProvider>
         <ConfigProvider locale={locale === 'zh' ? zhCN : enUS} theme={antdTheme}>
-          <AntdApp>
+          <AntdApp message={MESSAGE_CONFIG}>
             <NotifyBridge />
             <AppLayout
+              // messageCount / createdAt 必须一起带过来：这个 map 是侧栏列表的
+              // 最后一站，少带一个字段，悬停面板的「消息 N 条」/「首次活动」
+              // 就永远只有横杠（2026-12-04 用户实报）——IPC 与
+              // reloadConversations 都有数，别在这里截断。
               conversations={conversations.map((c: any) => ({
                 key: c.key,
                 label: c.label,
                 pinned: c.pinned,
                 updatedAt: c.updatedAt,
                 projectId: c.projectId,
+                messageCount: c.messageCount,
+                createdAt: c.createdAt,
               }))}
               activeConversationKey={activeConversationKey}
               // 会话头模式循环钮的 welcome 门控：只在「welcome 正在显示」时

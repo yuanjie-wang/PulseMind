@@ -43,6 +43,9 @@ interface UnifiedRunRow {
   id: string
   entityId: string
   name: string
+  /** 任务已删除（列表里查不到 id）：名字位显示「已删除的任务」并降灰，
+   *  原始 id 留在 title 里备查——曾经发生过什么不该因为任务删了就不可读。 */
+  nameMissing?: boolean
   status: RoutineRun['status']
   triggerText: string
   startedAt: string
@@ -97,13 +100,16 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
   const rows: UnifiedRunRow[] = []
   for (const run of routineRuns) {
     if (run.parentRunId) continue // 批量子行不进时间线（routine 侧既有规则）
-    const name = routineNameById.get(run.routineId) ?? run.routineId
+    // 删除的任务不显示原始 id（user 2026-12-07：十几条 routine_8a5ba5a9 没法读）：
+    // 名字位换「已删除的任务」并降灰，id 进 hover title。
+    const knownName = routineNameById.get(run.routineId)
     rows.push({
       key: `routine:${run.id}`,
       kind: 'routine',
       id: run.id,
       entityId: run.routineId,
-      name,
+      name: knownName ?? t('routine.deletedTask'),
+      nameMissing: knownName == null,
       status: run.status,
       triggerText: run.batch
         ? `批量 · 成功 ${run.batchProgress?.success ?? 0}/${run.batch.totalRows}`
@@ -182,16 +188,17 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
                           }}
                         >
                           <RunStatusIcon status={row.status} />
-                          <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ flex: 1, minWidth: 0 }} title={row.nameMissing ? row.entityId : undefined}>
                             <div style={{
-                              fontSize: 12.5, color: row.running ? 'var(--pm-link)' : 'var(--pm-text-strong)',
+                              fontSize: 13,
+                              color: row.running ? 'var(--pm-link)' : row.nameMissing ? 'var(--pm-text-faint)' : 'var(--pm-text-strong)',
                               fontWeight: row.running ? 600 : 500,
                               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                             }}>
                               {row.name}
                             </div>
                             <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', display: 'flex', gap: 6, alignItems: 'center' }}>
-                              <span>{row.triggerText}</span>
+                              <span style={row.nameMissing ? { fontStyle: 'italic' } : undefined}>{row.triggerText}</span>
                               {timeText && <span>· {timeText}</span>}
                             </div>
                           </div>

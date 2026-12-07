@@ -13,6 +13,7 @@ import { notify } from '../../utils/notify'
 import { parseProxyUrl, PROXY_URL_EXAMPLE } from '../../../../shared/proxy'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
+import { SectionTitle } from './SectionTitle'
 
 const { Text } = Typography
 
@@ -165,9 +166,9 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
 
   const body = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>
+      <SectionTitle>
         {t('dataRuntime.title')}
-      </Text>
+      </SectionTitle>
       <Space orientation="vertical" size="large" style={{ width: '100%' }}>
         {toggle('keepAwake', settings.keepAwakeEnabled ?? false, (value) => {
           void save({ keepAwakeEnabled: value })

@@ -7,6 +7,7 @@ import { SaveOutlined } from '@ant-design/icons'
 import { useSettings } from '../../hooks/SettingsContext'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
+import { SectionTitle } from './SectionTitle'
 
 const { TextArea } = Input
 const { Text } = Typography
@@ -40,7 +41,7 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
 
   const formContent = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>{t('agentDrawer.title')}</Text>
+      <SectionTitle>{t('agentDrawer.title')}</SectionTitle>
       <Space orientation="vertical" size="large" style={{ width: '100%' }}>
       {/* My Name */}
       <div>

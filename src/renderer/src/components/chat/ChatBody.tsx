@@ -33,6 +33,7 @@ import type { Segment } from './message-segments'
 import { getSegmentKey, liveTurnAwaitingFirstOutput } from './message-segments'
 import { ErrorDisplay } from './ErrorDisplay'
 import { ExtensionPrompt, SubAgentStopPrompt } from './ExtensionPrompt'
+import { ComposerGround } from './ComposerGround'
 import { TurnDeliverablesCard } from './TurnDeliverablesCard'
 import type { collectTurnDeliverables, segmentTurnPlacement } from './deliverables'
 import { InputArea, type SendAck } from './InputArea'
@@ -394,6 +395,9 @@ function ChatBody({
   // EITHER source — typing a new draft row at the tail hides the newest
   // message exactly like staging a row does.
   const composerPad = Math.max(160, composerBand + TRANSCRIPT_TAIL_GAP) + aboveCardReserve
+  // The composer's ground (ComposerGround): as tall as the band the reserve
+  // stands on, plus the tail gap the fade itself occupies.
+  const composerFadeHeight = Math.max(160, composerBand) + TRANSCRIPT_TAIL_GAP
   // Padding alone does not keep the newest message visible: at the tail the
   // extra reserve lands BELOW the fold, so the last message stays exactly where
   // it was and still reads as covered. Growing the pad therefore re-pins to
@@ -526,6 +530,19 @@ function ChatBody({
         {/* 空转录占位（浏览器任务的静态开场）：消息一到 segment 就非空，
             占位随之退场；它与转录共用同一个 scroller，滚动条关系不变。 */}
         {renderedSegments.length === 0 && emptySlot}
+
+        {/* 「已发出、还没有可渲染内容」的占位（2026-12-04）：welcome 在发送
+            那一刻就让位了（草稿已清、会话已物化），主进程的第一条消息却要等
+            建会话/装配引擎走完；排队等全局槽位时这段空窗可以是分钟级。空白
+            转录会被读成「什么都没发生」，至少把状态说出来。 */}
+        {renderedSegments.length === 0 && !emptySlot && isRequesting && (
+          <div
+            data-pm-pending-turn
+            style={{ maxWidth: 1000, margin: '0 auto', padding: '4px 24px', color: 'var(--pm-text-quiet)', fontSize: 13 }}
+          >
+            {agentStatus.status === 'queued' ? t('chatView.pendingTurn.queued') : t('chatView.pendingTurn.sending')}
+          </div>
+        )}
 
         {renderedSegments.map((seg, i) => {
           const abs = windowTop + i
@@ -743,6 +760,9 @@ function ChatBody({
             </div>
           )}
         </div>
+
+        {/* The floating composer's ground (see ComposerGround). */}
+        {!hideComposer && <ComposerGround height={composerFadeHeight} fade={TRANSCRIPT_TAIL_GAP} />}
       </div>
 
       {/* 选中文字工具栏（portal 到 body，位置相对视口）：「复制」人人都有，

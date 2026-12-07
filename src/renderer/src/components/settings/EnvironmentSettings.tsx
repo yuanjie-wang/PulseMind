@@ -14,6 +14,7 @@ import { notify } from '../../utils/notify'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
 import { retentionOptions } from './retention-options'
+import { SectionTitle } from './SectionTitle'
 
 const { Text } = Typography
 
@@ -128,9 +129,9 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
 
   const body = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>
+      <SectionTitle>
         {t('environmentDrawer.title')}
-      </Text>
+      </SectionTitle>
       <Space orientation="vertical" size="large" style={{ width: '100%' }}>
         {/* Language Selector — top */}
         <div>
@@ -204,7 +205,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             step={10}
             value={localLoopLimit}
             onChange={(val) => setLocalLoopLimit(val ?? 200)}
-            style={{ width: '100%' }}
+            style={{ width: 160 }}
           />
         </div>
 
@@ -221,7 +222,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             max={10}
             value={localParallelLimit}
             onChange={(val) => setLocalParallelLimit(val ?? 5)}
-            style={{ width: '100%' }}
+            style={{ width: 160 }}
           />
         </div>
 

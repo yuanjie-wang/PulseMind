@@ -1,5 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<!-- lang 跟界面缺省语言（zh）而非操作系统：它只承载字体回退与读屏的初始
+     值——Chromium 按 lang 挑 CJK 字形（zh-TW/zh-JP 栈会把「门」「骨」画成
+     繁体/日式形），写死 en 会让中文回退栈挑错家族。真实偏好（含 system 跟随
+     OS）由 TranslationProvider 挂载后写回 documentElement.lang。 -->
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -50,12 +54,14 @@
         -webkit-backdrop-filter: none !important;
       }
 
-      /* Remove default focus outline on click; keyboard focus uses focus-visible.
-         Tab navigation is globally disabled (see App.tsx), so this is safe. */
-      button:focus-visible,
-      [tabindex]:focus-visible {
-        outline: none;
-      }
+      /* (2026-12-05) The old `button:focus-visible, [tabindex]:focus-visible
+         { outline: none }` is gone: it dated from when App.tsx swallowed all
+         Tab keys, but keyboard navigation is BACK (AppLayout's
+         `:focus:not(:focus-visible)` handles the mouse side), and this rule
+         was killing the keyboard focus ring on every hand-rolled button that
+         hadn't adopted press.ts's ring yet. No replacement needed — the UA
+         paints outlines on :focus-visible only, so mouse clicks stay
+         ring-free. */
 
       /* Scrollbars are NATIVE, never custom (2026-11-23, user「滚动条不跟随
          滚动，等内容停止滚动时，滚动条才更新位置」). A ::-webkit-scrollbar
@@ -72,8 +78,10 @@
          fades out). A bare div carrying the app's global 6px custom bar freezes
          the same way, so this was never specific to the prompt box.
          Therefore: standard properties only — Chromium paints these on the
-         compositor. `thin` ≈ the old 6px look, the colours keep the old grey,
-         the track stays transparent. `scrollbar-color` inherits, but
+         compositor. `thin` ≈ the old 6px look; the thumb colour is the theme
+         hook var(--pm-scrollbar) (palette.ts, dark-aware since 2026-12-05 —
+         the fixed grey read wrong on dark), falling back to that same grey
+         before installThemeVars() runs; the track stays transparent. `scrollbar-color` inherits, but
          `scrollbar-width` does NOT (measured: with the rule on `html` alone the
          textarea computed `auto` — overlay on macOS hides that, but Win/Linux
          would fall back to full-width classic bars), so the pair is declared on
@@ -86,7 +94,7 @@
          it (macOS) instead of painting a fake one. */
       * {
         scrollbar-width: thin;
-        scrollbar-color: rgba(128, 128, 128, 0.45) transparent;
+        scrollbar-color: var(--pm-scrollbar, rgba(128, 128, 128, 0.45)) transparent;
       }
 
       /* `.auto-hide-scroll` used to hide the custom thumb until hover. It keeps

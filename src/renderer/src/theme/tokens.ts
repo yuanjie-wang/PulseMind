@@ -1,6 +1,6 @@
-import type { CSSProperties } from 'react'
+import type { ComponentProps, CSSProperties } from 'react'
 import { theme as antdTheme } from 'antd'
-import type { ThemeConfig } from 'antd'
+import type { App as AntdApp, ThemeConfig } from 'antd'
 import { INK, LINK, SURFACE, type ThemeMode } from './palette'
 
 // ── Design tokens ──
@@ -33,13 +33,66 @@ export {
 // ── Type scale ──
 export const FONT_FAMILY =
   "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', Roboto, 'Helvetica Neue', 'Microsoft YaHei', Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'"
-export const FONT_SIZE = { sm: 12, base: 14, lg: 15, xl: 16 } as const
+// Every font size in the renderer is one of these rungs — the literal is fine
+// at the call site, the VALUE is what the ladder pins (tests/design-ladder
+// scans the source). The ladder is the sizes the app actually set, not an
+// ideal: before 2026-12-07 it declared four rungs while the two most-used
+// sizes (11px ×168, 13px ×112) sat outside it, alongside 25 half-pixel
+// values and 9/10px micro type. 11 is the floor for text AND icons.
+//   xs      metadata, timestamps, badges, chrome labels
+//   sm      captions, dense secondary UI
+//   md      the transcript's reading size (chat body, tool cards)
+//   base    general UI
+//   lg      emphasized body
+//   xl      titles
+//   xxl     icon buttons, emoji glyphs
+//   display hero numbers, empty-state illustrations
+export const FONT_SIZE = { xs: 11, sm: 12, md: 13, base: 14, lg: 15, xl: 16, xxl: 18, display: 24 } as const
 /** CJK never gets 700: PingFang has no bold cut and synthesizes one that goes
  *  fuzzy at small sizes — semibold is the heaviest weight in the app. */
 export const FONT_WEIGHT = { regular: 400, medium: 500, semibold: 600 } as const
 
-// Radius ladder: controls 8, cards 10–12, sheets 16, pills round.
-export const RADIUS = { sm: 6, md: 8, lg: 12, xl: 16, pill: 999 } as const
+// Radius ladder (same contract as FONT_SIZE — the value is pinned, not the
+// literal): micro 2 inline highlights, xs 4 chips / tags / skeleton bars,
+// sm–md 6–8 controls, card 10 to lg 12 cards, xl 16 sheets and welcome cards,
+// pills round. 4 and 10 joined on 2026-12-07: they were the two most-set
+// radii in the app (35 and 29 sites) and off the declared ladder. A circle
+// is `'50%'`, a pill is `pill` — never half the element's height spelled
+// out (3 / 7 / 9 / 13 were exactly that, and broke whenever the height moved).
+export const RADIUS = { micro: 2, xs: 4, sm: 6, md: 8, card: 10, lg: 12, xl: 16, pill: 999 } as const
+
+// ── Motion ──
+// A three-step duration ladder and ONE curve. Before this ladder the renderer
+// carried 82 inline transitions across 11 durations (90ms–600ms) and a single
+// custom easing — the segmented control's thumb curve, which is the curve
+// here. antd's own motion tokens are fed the same values in buildAntdTheme, so
+// a Dropdown, a Drawer and a hand-rolled transition keep one tempo. New motion
+// reads these; the scattered literals are not rewritten in bulk (many are
+// pinned strings).
+export const MOTION = { fast: '0.12s', base: '0.16s', slow: '0.22s' } as const
+export const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)'
+
+/** Monospace for code surfaces (fences, inline code, the code card's label).
+ *  Before this token the renderer carried three stacks — bare `monospace` for
+ *  x-markdown's own code elements, `Menlo, Consolas` in the shared highlighter
+ *  and `SF Mono, Menlo` in the command card. SF Mono first (macOS ships it; the
+ *  command card already chose it), `ui-monospace` as the platform's own mono,
+ *  JetBrains Mono when the user installed it, then the old ladder. */
+export const CODE_FONT = "'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace"
+
+/** The toast policy every `<AntdApp>` mounts with (three of them: the root
+ *  provider in main.tsx, App.tsx's and PopoutApp's — a `useApp()` call resolves
+ *  the nearest one, so the config has to be on all three or a toast's behaviour
+ *  depends on where its caller happened to render). Before this the message
+ *  instance ran on antd's bare defaults: no cap, so a retry loop calling
+ *  `message.error` stacked one pill per attempt down the window; and top: 8,
+ *  which straddles the 56px title bar and its centered title. */
+export const MESSAGE_CONFIG: NonNullable<ComponentProps<typeof AntdApp>['message']> = {
+  maxCount: 3,
+  duration: 3,
+  // Just under the title bar (TITLE_BAR_HEIGHT = 56): the window keeps its name while the toast is up.
+  top: 64,
+}
 
 /** Numeric text (durations, token counts, ratios) aligns digit columns. */
 export const TABULAR_NUMS: CSSProperties = { fontVariantNumeric: 'tabular-nums' }
@@ -91,6 +144,22 @@ export function buildAntdTheme(mode: ThemeMode): ThemeConfig {
       // selected grey per mode (light #ebebeb = --pm-fill-hover's literal).
       controlItemBgActive: dark ? '#333333' : '#f5f5f5',
       controlItemBgActiveHover: dark ? '#404040' : '#ebebeb',
+      // ── Motion ──
+      // One tempo with the app's own transitions (MOTION / EASE above). antd's
+      // defaults are 0.1 / 0.2 / 0.3s under four different curves, so a
+      // Dropdown (slide, ease-out-quint), a Modal (zoom, plain `ease`) and the
+      // segmented control's thumb each kept a tempo of their own. The "in"
+      // curves all take the app curve; the leave and spring curves (InQuint,
+      // In/OutBack — a Checkbox's tick, a Wave) keep antd's: they shape an exit
+      // or a small mechanical snap, not a surface arriving.
+      motionDurationFast: MOTION.fast,
+      motionDurationMid: MOTION.base,
+      motionDurationSlow: MOTION.slow,
+      motionEaseOut: EASE,
+      motionEaseOutCirc: EASE,
+      motionEaseOutQuint: EASE,
+      motionEaseInOut: EASE,
+      motionEaseInOutCirc: EASE,
     },
     components: {
       Select: {

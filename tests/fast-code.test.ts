@@ -14,6 +14,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { highlightToHtml, codeShellStyles, resetFastCodeCache } from '../src/renderer/src/components/common/fast-code'
+import { RADIUS } from '../src/renderer/src/theme/tokens'
 
 // 与 oneLight 同形的迷你主题：键 → 样式对象。
 const THEME = {
@@ -90,7 +91,9 @@ describe('codeShellStyles', () => {
     expect(pre.margin).toBe(0)
     expect(pre.padding).toBe(12)
     expect(pre.color).toBe('hsl(230, 8%, 24%)') // 主题 ink（应用卡面色不覆盖它）
-    expect(pre.borderRadius).toBe('0.3em')
+    // 主题基座的 0.3em 被应用卡面覆盖（fixture 里带的就是 0.3em）——
+    // 高亮路径与无语言路径同一枚圆角（2026-12-07 统一）。
+    expect(pre.borderRadius).toBe(RADIUS.md)
     expect(code).toEqual({ whiteSpace: 'pre-wrap', fontFamily: 'Menlo, Consolas, monospace', fontSize: 12, lineHeight: 1.6 })
   })
 })

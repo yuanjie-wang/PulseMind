@@ -17,6 +17,7 @@ import {
   validateBinding,
   type ShortcutActionId,
 } from '../../../../shared/shortcuts'
+import { SectionTitle } from './SectionTitle'
 
 const { Text } = Typography
 
@@ -140,9 +141,9 @@ function ShortcutsSettings({ open, onClose, inline }: ShortcutsSettingsProps): R
 
   const body = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>
+      <SectionTitle>
         {t('shortcutSettings.title')}
-      </Text>
+      </SectionTitle>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
         <section>
           <Text strong style={{ display: 'block', fontSize: 14, marginBottom: 12 }}>

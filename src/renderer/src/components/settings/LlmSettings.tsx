@@ -6,6 +6,7 @@ import { useSettings } from '../../hooks/SettingsContext'
 import { notify } from '../../utils/notify'
 import { registerSettingsLeaveGuard } from './settings-leave-guard'
 import type { LlmProviderConfig, LlmModelConfig } from '../../types/settings'
+import { SectionTitle } from './SectionTitle'
 
 const { Text, Title } = Typography
 
@@ -330,7 +331,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
     <Text type="secondary" style={{ fontSize: 12 }}>{t('common.loading')}</Text>
   ) : (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>{t('settingsDrawer.title')}</Text>
+      <SectionTitle>{t('settingsDrawer.title')}</SectionTitle>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
         {/* ── 供应商：连接层（接口规范 / URL / 密钥被名下模型共享） ── */}
         {draftProvider && (

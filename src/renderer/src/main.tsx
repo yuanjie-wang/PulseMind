@@ -6,8 +6,10 @@ import { PopoutApp } from './popout/PopoutApp'
 import { parsePopoutParam, parseProjectParam } from './popout/boot'
 import { loadAndApplyPopoutSeed } from './popout/seed'
 import { applyThemePreference, installThemeVars, readThemeMirror } from './theme/dom'
+import { installMotionSheet } from './theme/motion'
 import { setThemeMode } from './theme/mode'
 import { resolveThemePreference } from './theme/palette'
+import { MESSAGE_CONFIG } from './theme/tokens'
 
 // Theme before React: the CSS variable sheet must exist for the first paint,
 // and a dark session must not flash light while settings load over IPC — the
@@ -16,6 +18,10 @@ import { resolveThemePreference } from './theme/palette'
 // render already picks the dark markdown class and the dark Prism style;
 // AppContent re-applies both with the real settings once they arrive.
 installThemeVars()
+// The antd motion sheet rides along: it is keyed on stable motion classes, so
+// it needs nothing from the theme and simply has to exist before the first
+// dialog opens.
+installMotionSheet()
 const bootThemePref = readThemeMirror()
 if (bootThemePref) {
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -46,8 +52,10 @@ function renderRoot(): void {
       {/* App's body hooks call AntdApp.useApp() (useChatController toasts), but the
           <AntdApp> App renders in its own JSX is a DESCENDANT of those call sites —
           context lookup never sees it. This root provider is the one they resolve;
-          PassThrough keeps the DOM byte-identical (Fragment, no wrapper div). */}
-      <AntdApp component={PassThrough}>
+          PassThrough keeps the DOM byte-identical (Fragment, no wrapper div).
+          The toast policy (MESSAGE_CONFIG) sits on every provider for the same
+          reason: `useApp()` only ever sees the nearest one. */}
+      <AntdApp component={PassThrough} message={MESSAGE_CONFIG}>
         {project ? (
           <PopoutApp projectId={project.projectId} />
         ) : popout ? <PopoutApp convId={popout.convId} /> : <App />}

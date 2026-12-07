@@ -10,6 +10,7 @@ import { ApiOutlined, DownloadOutlined, FolderOpenOutlined, ReloadOutlined } fro
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import type { ServiceStatus } from '../../types/electron'
+import { SectionTitle } from './SectionTitle'
 
 const { Text } = Typography
 
@@ -130,9 +131,9 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
 
   const body = (
     <>
-      <Text strong style={{ display: 'block', fontSize: 16, marginBottom: 16, paddingBottom: 8, borderBottom: '1px solid var(--pm-border-hairline)' }}>
+      <SectionTitle>
         {t('extensionSettings.title')}
-      </Text>
+      </SectionTitle>
       <Space orientation="vertical" size="large" style={{ width: '100%' }}>
         <div>
           <Text type="secondary" style={{ fontSize: 12 }}>

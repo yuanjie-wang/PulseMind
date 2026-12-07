@@ -562,7 +562,7 @@ function ChatView({
             gap: 6,
             height: 26,
             padding: '0 12px',
-            borderRadius: 13,
+            borderRadius: 999,
             background: 'var(--pm-elevated)',
             border: '1px solid var(--pm-pop-border)',
             boxShadow: 'var(--pm-shadow-soft)',
@@ -572,7 +572,7 @@ function ChatView({
             ...TABULAR_NUMS,
           }}
         >
-          <span style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pm-link)', flexShrink: 0 }} />
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--pm-link)', flexShrink: 0 }} />
           <span>
             {plan?.mode === 'direct' ? '清单进行中' : '计划进行中'} · {planSettled}/{planTotal}
           </span>
@@ -714,7 +714,14 @@ function ChatView({
   // composer's project from different places: on the welcome form it is the pick
   // (project mode only), past it the conversation's own project. Naming the test
   // keeps the project source in step with whichever one actually renders.
-  const isWelcomeForm = !hasMessages && !isStreaming && !isLoadingConversation
+  // Welcome 只在「这条会话真的什么都没发生」时出现（2026-12-04 收紧）：
+  // 首发消息发出后、主进程第一个事件到达前，转录还是空的、status 还是 idle，
+  // 但草稿已经被清空、会话已经物化——只按 hasMessages/isStreaming 判，卡顿
+  // 机器上就会"消息发出去了，界面还停在 welcome"（用户实报）。isRequesting
+  // 覆盖 queued（等全局并发槽位）/streaming/executing/retrying/审批停靠，以及
+  // controller 侧「ask 已发出、主进程还没回声」的那一拍；isError 让首个事件
+  // 就是失败的回合落到转录面的错误卡（welcome 页没有任何错误出口）。
+  const isWelcomeForm = !hasMessages && !isStreaming && !isLoadingConversation && !isRequesting && !isError
   // Which project the composer belongs to. On the welcome form it is the pick,
   // and only in project mode — a plain conversation, or project mode before a
   // card is chosen, keeps the app's black button (which is how the color
@@ -1040,10 +1047,12 @@ function ChatView({
 
   // ── Render ──
 
-  // Welcome page when no messages and not streaming. While a conversation
-  // switch is still loading its messages from the DB, skip the welcome screen —
-  // falling through to the (empty) message view keeps the layout stable so the
-  // loaded content replaces it without a visible flash.
+  // Welcome page only when the conversation is genuinely untouched — no turn in
+  // flight (isRequesting covers queued + the ask-sent/echo-pending window) and
+  // no failure to show (the welcome form has no error surface). While a
+  // conversation switch is still loading its messages from the DB, skip the
+  // welcome screen — falling through to the (empty) message view keeps the
+  // layout stable so the loaded content replaces it without a visible flash.
   // 视图模式：仅对话优先保留这条整页 welcome 早退（它的 DOM 被探针钉死）；
   // 文件/浏览器优先下 welcome 走下面的布局返回，紧凑版由侧栏 chatSlot 的
   // ChatBody welcome 臂承接。

@@ -1,0 +1,13 @@
+/* Markdown 表格在窄容器里的自保（2026-12-07，质感第三档「一字一行」）：
+   display:table 的盒子不支持 overflow，列宽 auto 布局在 300px 侧栏里会把
+   「实际消耗」这类多列表压到一字一行。GitHub 同款配方：换 display:block 让
+   overflow-x 生效、width:max-content 让表格先按内容排（窄表 = 自然宽，宽表
+   超出容器才横向滚动，单元格不再被压碎）。挂在两套 x-markdown 主题类上，
+   聊天、预览、技能浏览三个宿主一次覆盖。 */
+.x-markdown-light table,
+.x-markdown-dark table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+}

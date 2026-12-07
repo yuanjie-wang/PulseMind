@@ -34,9 +34,9 @@
 // 保存/刷新 survive the address bar's exit without a fork in semantics.
 
 import React, { useEffect, useMemo, useRef } from 'react'
-import { Dropdown, Modal } from 'antd'
+import { Dropdown, Modal, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
-import { ChevronDown, MoreHorizontal, X } from 'lucide-react'
+import { CloseOutlined, DownOutlined, EllipsisOutlined, FileTextOutlined } from '@ant-design/icons'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { isDirty } from '../../stores/preview-edit'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
@@ -167,7 +167,7 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
           written inline (BrowserPaneChrome precedent). The selected tab wears
           the same light grey as its hover state; the shadow is what still tells
           the two apart at rest. */}
-      <style>{`.pm-ws-tabstrip { scrollbar-width: none; } .pm-ws-tabstrip::-webkit-scrollbar { display: none; } .pm-ws-tab { background: transparent; } .pm-ws-tab[data-active='true'] { background: var(--pm-tile-soft); box-shadow: var(--pm-shadow-chip); } .pm-ws-tab:hover { background: var(--pm-tile-soft); } .pm-ws-tab-close { width: 14px; height: 14px; padding: 0; border: none; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: inherit; opacity: 0.6; cursor: pointer; flex: none; } .pm-ws-tab-close:hover { opacity: 1; background: var(--pm-hover); } .pm-ws-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-ws-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); }`}</style>
+      <style>{`.pm-ws-tabstrip { scrollbar-width: none; } .pm-ws-tabstrip::-webkit-scrollbar { display: none; } .pm-ws-tab { background: transparent; } .pm-ws-tab[data-active='true'] { background: var(--pm-tile-soft); box-shadow: var(--pm-shadow-chip); } .pm-ws-tab:hover { background: var(--pm-tile-soft); } .pm-ws-tab-close { width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: inherit; opacity: 0.6; cursor: pointer; flex: none; } .pm-ws-tab-close:hover { opacity: 1; background: var(--pm-hover); } .pm-ws-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-ws-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); }`}</style>
       {/* The ▾ quick-switcher: the strip's far-left button. A real <button> so
           keyboard focus works; antd Dropdown supplies the menu semantics. With
           nothing open it greys out but keeps its 22px — the strip row's
@@ -190,7 +190,7 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
           title={t('previewPane.tabList')}
           style={{ opacity: list.length === 0 ? 0.35 : 1, cursor: list.length === 0 ? 'default' : 'pointer' }}
         >
-          <ChevronDown size={13} />
+          <DownOutlined style={{ fontSize: 13 }} />
         </button>
       </Dropdown>
       <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
@@ -244,24 +244,32 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
                     overflow: 'hidden',
                   }}
                 >
+                  {/* 文件字形 = 本条与「选工具」chips 的区分记号（user 2026-12-07
+                      「三条同款页签条分不出选工具和选文件」）：工具 chips 是纯文字，
+                      文件页签带一个 doc 图标。也压住 chip 中间仍是标题的旧契约。 */}
+                  <FileTextOutlined style={{ fontSize: 11, color: 'var(--pm-text-faint)', flexShrink: 0 }} />
                   {/* flex: 1 so the ✕ rides the chip's right edge and the chip's
                       MIDDLE stays the title — a click there must activate the tab,
                       not close it (the probe caught the collapse: the title and the
                       button were adjacent, and the centre of a narrow chip landed
-                      on the button). */}
+                      on the button). The ✕'s label is an antd Tooltip (the rule
+                      for icon-only buttons) on a longer hover delay: it sits in a
+                      strip the pointer sweeps across, and an instant bubble on
+                      every chip it crosses is noise. */}
                   <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tab.title}</span>
-                  <button
-                    type="button"
-                    className="pm-ws-tab-close"
-                    title={t('previewPane.closeTab')}
-                    aria-label={t('previewPane.closeTab')}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      requestClose(tab.path)
-                    }}
-                  >
-                    <X size={11} />
-                  </button>
+                  <Tooltip title={t('previewPane.closeTab')} mouseEnterDelay={0.4}>
+                    <button
+                      type="button"
+                      className="pm-ws-tab-close"
+                      aria-label={t('previewPane.closeTab')}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        requestClose(tab.path)
+                      }}
+                    >
+                      <CloseOutlined style={{ fontSize: 11 }} />
+                    </button>
+                  </Tooltip>
                 </div>
               )
             })
@@ -275,7 +283,7 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
         // 退场而失联。触发器真按钮、常驻（动作项各自 disabled 表达空屏）。
         <Dropdown menu={{ items: fileActions }} trigger={['click']}>
           <button type="button" className="pm-ws-tab-menu" data-ws-strip-actions title="更多" aria-label="更多">
-            <MoreHorizontal size={14} />
+            <EllipsisOutlined style={{ fontSize: 14 }} />
           </button>
         </Dropdown>
       )}

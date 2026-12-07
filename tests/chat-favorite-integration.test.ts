@@ -96,7 +96,7 @@ describe('MessageGroup knowledge-save integration', () => {
       expect(mounted.container.querySelector('[data-testid="knowledge-save"]')).toBeNull()
       // Prove the actual transcript rendered instead of vacuously finding no button.
       expect(mounted.container.textContent).toContain('A useful conclusion.')
-      expect(mounted.container.querySelector('button[title="复制"]')).not.toBeNull()
+      expect(mounted.container.querySelector('button[aria-label="复制"]')).not.toBeNull()
       expect(save).not.toHaveBeenCalled()
       expect(mounted.marker).not.toHaveBeenCalled()
     } finally { await mounted.close() }

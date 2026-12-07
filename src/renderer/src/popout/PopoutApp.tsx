@@ -67,7 +67,7 @@ import { IMMERSIVE_CARD_RADIUS } from '../../../shared/ui/layout-widths'
 import { storedMessagesToAgentMessages } from '../utils/message-utils'
 import { installFileDropGuard } from '../utils/file-drop-guard'
 import { startTitleBarMaskWatcher } from '../utils/title-bar-mask'
-import { buildAntdTheme } from '../theme/tokens'
+import { buildAntdTheme, MESSAGE_CONFIG } from '../theme/tokens'
 import { resolveThemePreference, type ThemePreference } from '../theme/palette'
 import { applyThemeAttr, readThemeMirror, writeThemeMirror } from '../theme/dom'
 import { setThemeMode } from '../theme/mode'
@@ -386,6 +386,9 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
           handle.loadConversation(msgs)
           handle.seedHistorySummary(conv.historySummary, conv.historySummaryFrontier)
           handle.loadPlan(convId)
+          // 冷恢复压缩统计（2026-12-05）：live 分支由快照种入，冷分支只能从
+          // hydrateConversation 带回的持久化事件取。
+          handle.seedLastCompaction(conv.lastCompaction ?? null)
         }
         activateEngine(convId)
         activateConversation(convId)
@@ -693,7 +696,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
           textAlign: 'center',
         }}
       >
-        <FolderOutlined style={{ fontSize: 26, color: `hsl(${projectHue(project)} 60% 47%)` }} />
+        <FolderOutlined style={{ fontSize: 24, color: `hsl(${projectHue(project)} 60% 47%)` }} />
         <div style={{ fontSize: 15, fontWeight: FONT_WEIGHT.semibold, color: 'var(--pm-text-strong)' }}>
           {t('projectWindow.draftTitle', { name: project.name })}
         </div>
@@ -844,7 +847,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
           >
             {activeConvTitle || t('projectWindow.draftConversation')}
           </span>
-          <DownOutlined style={{ fontSize: 10, color: 'var(--pm-text-quiet)', justifySelf: 'end' }} />
+          <DownOutlined style={{ fontSize: 11, color: 'var(--pm-text-quiet)', justifySelf: 'end' }} />
         </div>
       </Dropdown>
     </div>
@@ -936,7 +939,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
       <ConversationLightDotStyle />
       <XProvider>
         <ConfigProvider locale={locale === 'zh' ? zhCN : enUS} theme={antdTheme}>
-          <AntdApp>
+          <AntdApp message={MESSAGE_CONFIG}>
             <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--pm-bg)', overflow: 'hidden' }}>
               <div
                 style={

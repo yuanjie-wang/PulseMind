@@ -2,6 +2,7 @@ import React from 'react'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { highlightToHtml, codeShellStyles, type ThemeObj } from './fast-code'
 import { useThemeMode } from '../../theme/mode'
+import { CODE_FONT } from '../../theme/tokens'
 // The language table lives in shared/preview/code-lang.ts (the CM editor keys
 // its grammar mapping off the same ids) — re-exported here so every existing
 // consumer keeps importing from this module.
@@ -23,7 +24,9 @@ export { LANG_LOOKUP, resolveCodeLang } from '../../../../shared/preview/code-la
 // lineNumbers/revealLine props and the `[data-reveal-line]` contract retired
 // with the preview path).
 
-const FONT_STACK = 'Menlo, Consolas, monospace'
+// The shared mono stack (tokens.ts) — one family for the chat fences, the
+// inline chips beside them and the skill preview.
+const FONT_STACK = CODE_FONT
 
 interface CodeHighlightProps {
   code: string

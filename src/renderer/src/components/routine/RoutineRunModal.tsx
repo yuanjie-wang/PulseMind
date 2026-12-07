@@ -27,17 +27,16 @@ export interface RoutineRunModalProps {
 
 export function RoutineRunModal({ routine, open, onClose, onRun }: RoutineRunModalProps): React.ReactElement {
   const { t } = useTranslation()
-  const [values, setValues] = useState<Record<string, string>>({})
-
-  // Repopulate from the defaults when the dialog finishes opening — an event,
-  // not a mount effect, so reopening for another routine never shows the last
-  // one's half-typed values.
-  const afterOpenChange = (next: boolean): void => {
-    if (!next || !routine) return
+  // 每次打开都从默认值起（user 2026-12-07「运行弹窗开场闪上一轮的参数」）：
+  // 旧实现在开窗动画结束后才重置（afterOpenChange），首帧画的是上一轮半填的
+  // 值。现在不动 effect——宿主 hook（useRoutineRunNow）给本组件按开窗序号
+  // 发 key，open 那一帧整体重挂，惰性初始化器读到的就是这一次的任务：
+  // 首帧即默认值，关闭即丢草稿，中途任务列表轮询也碰不到已挂载的状态。
+  const [values, setValues] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {}
-    for (const p of routine.params ?? []) initial[p.key] = p.default ?? ''
-    setValues(initial)
-  }
+    for (const p of routine?.params ?? []) initial[p.key] = p.default ?? ''
+    return initial
+  })
 
   const missing = routine ? missingRequiredParamKeys(routine, values) : []
 
@@ -47,7 +46,6 @@ export function RoutineRunModal({ routine, open, onClose, onRun }: RoutineRunMod
       open={open}
       onCancel={onClose}
       onOk={() => routine && onRun(routine, values)}
-      afterOpenChange={afterOpenChange}
       width={440}
       cancelText="取消"
       okText="运行"
@@ -102,6 +100,8 @@ export function useRoutineRunNow(onStarted?: (routine: Routine) => void): {
   const { t } = useTranslation()
   const [pending, setPending] = useState<Routine | null>(null)
   const [open, setOpen] = useState(false)
+  // 开窗序号：作为 modal 的 key，每次 open 整体重挂（见 RoutineRunModal 内注）。
+  const [openSeq, setOpenSeq] = useState(0)
   // Latest-callback ref: callers pass inline arrows (navigation jumps); the
   // launch closure must not go stale between render and click.
   const onStartedRef = useRef(onStarted)
@@ -127,6 +127,7 @@ export function useRoutineRunNow(onStarted?: (routine: Routine) => void): {
       if ((routine.params?.length ?? 0) === 0) launch(routine)
       else {
         setPending(routine)
+        setOpenSeq((n) => n + 1)
         setOpen(true)
       }
     },
@@ -135,6 +136,7 @@ export function useRoutineRunNow(onStarted?: (routine: Routine) => void): {
 
   const modal = (
     <RoutineRunModal
+      key={openSeq}
       routine={pending}
       open={open}
       onClose={() => setOpen(false)}

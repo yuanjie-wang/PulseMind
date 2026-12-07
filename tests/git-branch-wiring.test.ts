@@ -117,7 +117,7 @@ describe('composer git branch picker wiring', () => {
     const chip = button.slice(chipAt)
     expect(panel).not.toContain('--pm-text-faint')
     expect(panel).toContain('--pm-text-quiet')
-    const caret = "style={{ fontSize: 10, color: 'var(--pm-text-faint)', marginLeft: 4 }}"
+    const caret = "style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginLeft: 4 }}"
     expect(chip).toContain(caret)
     expect(inputArea).toContain(caret)
     // Negative control: quieting the caret again is exactly the mismatch.

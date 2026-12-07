@@ -368,7 +368,7 @@ describe('浏览器页签的 ▾ 快切（2026-11-01 用户裁定：页面页签
   it('▾ 在条的最左（滚动器之前），与文件条同一枚箭头、同一个空态几何裁定', () => {
     const pane = src(BROWSER)
     expect(pane).toContain('data-pane-tabstrip-menu')
-    expect(pane).toContain('<ChevronDown size={13} />')
+    expect(pane).toContain('<DownOutlined style={{ fontSize: 13 }} />')
     // 「最左」是几何承诺不是形容：触发器在滚动器包装之前。
     expect(pane.indexOf('data-pane-tabstrip-menu')).toBeLessThan(pane.indexOf('className="pm-pane-tabstrip"'))
     // 空态灰置但 22px 占位不变——首开不得移动行几何（文件条同款）。
