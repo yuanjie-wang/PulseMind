@@ -207,7 +207,7 @@ App.tsx                         # Root: SettingsProvider > TranslationProvider >
 │   ├── AgentEngine.ts          # (~940 lines) State machine: SSE dispatch, tool execution, three-layer compaction
 │   ├── engine/                 # Strategy modules extracted from the engine (stream-runner, execution-flow, context-compactor, …)
 │   ├── tool-executors.ts       # Tool execution implementations (execSpawnAgent, execCommand, etc.)
-│   ├── system-prompt-builder.ts # Prompt assembly: invariant core (system) + per-turn state block (final message)
+│   ├── system-prompt-builder.ts # Prompt assembly: cached prefix (system: contracts + memory + standing project context) + per-turn state block (final message)
 │   ├── command-builder.ts      # Shell command builder (find/search/exec/ask_user)
 │   ├── agent-utils.ts          # Shell escaping (shEscape, psEscape)
 │   ├── context-gc.ts           # Context pressure detection and garbage collection
@@ -364,19 +364,22 @@ After `onStreamComplete`, tools are categorized and dispatched:
 - **otherTools**: unlisted tools — held for approval unless `approvalMode` is `auto`
 
 Gating is the `requiresApproval(mode, tier)` ladder (`shared/sandbox/policy.ts`):
-`auto` runs everything, `outside-ask` holds shell/ungrouped/gated-MCP calls,
-`always-ask` also holds writes. Sub-agent runs hold nothing.
+`auto` (自主模式) runs everything inside the workspace, `always-ask` holds writes and
+commands, `no-sandbox` (完全访问) is `auto` plus lifting the workspace write jail
+(deny roots and the exec shell-write scan stay). Sub-agent runs hold nothing.
 The mode comes from the conversation itself — `conversations.approval_mode`, written
 by the composer's 授权 button (and by the extension panel's same-named dropdown over
 `session.setApprovalMode`), with an explicit per-session override for derived
 sessions (`pickApprovalMode(override, conversation)` in session-manager); the
 session manager re-reads it on every ask, so a change lands on the next message.
-A conversation that never chose a level runs at `DEFAULT_APPROVAL_MODE` = **按需确认**
-(`outside-ask`), not `auto`: reads and workspace writes run unattended and anything
-leaving the workspace waits, while the unrestricted level stays a widening the user
-asks for (which is why the UI tints it amber). Every resolver — the button's label,
-the panel's dropdown, the ladder — reads that one constant, so none of them can
-label a fresh conversation as unrestricted while its calls are held.
+A conversation that never chose a level runs at `DEFAULT_APPROVAL_MODE` = **全部确认**
+(`always-ask`): every write and command waits for a click, and lowering the ladder is
+always an explicit per-conversation pick (which is why the UI tints 自主模式 amber and
+完全访问 red). Stored rows from the retired `outside-ask` middle rung read as
+"never chose" (`toSandboxApprovalMode` → undefined) and fall to 全部确认, never to a
+wider guess. Every resolver — the button's label, the panel's dropdown, the ladder —
+reads that one constant, so none of them can label a fresh conversation wider than
+it runs.
 A conversation that does not exist yet has nowhere to record the choice: the
 welcome composer draws 授权 with no active key (the id is generated when the first
 message materializes the row), so a click there is held in
@@ -390,7 +393,8 @@ key is always resolved through `shared/conversation-key.ts` `conversationKeyOf()
 `isRealConversationId` guard now refuses). The panel has the same "chosen before
 the session exists" case, held per tab in `chrome.storage.session` and replayed
 by `ensureSession`.
-Scheduled routine runs pin `outside-ask` (unattended D13: the runner auto-rejects).
+Scheduled routine runs pin `auto` (unattended D13: the runner auto-rejects nothing;
+the UI default 全部确认 would skip every write in an unwatched run).
 - **askUserTools**: always require user response
 
 Tool blocks transition: `pending` → `running` → `completed` or `rejected`.
