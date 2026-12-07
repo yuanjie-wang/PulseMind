@@ -6,7 +6,14 @@
 // (native multimodal blocks; archived images fall back to OCR text), the
 // script tool (multi-step tool loops packed into one sandboxed script), the
 // browser pane's viewport/zoom toolbar (device presets, custom size, zoom),
-// and the compaction fit line (the ring's scale IS the trigger line). The
+// and the compaction fit line (the ring's scale IS the trigger line) — plus
+// the December waves: window-level ⌥V (no composer focus needed), the final
+// three-level approval ladder (全部确认 / 自主模式 / 完全访问), the browser
+// facade's network insight / request interception / sign-in import / trace,
+// the sidebar hover info cards and row gestures, and the 12-07 craft passes
+// (composer ground, view hand-over cross-fade, the code card's copy pill,
+// motion tokens, the toast policy, and the ten rough-edge fixes; the extended
+// docx/xlsx editing surface is in the Office section below). The
 // 0.5.2 pass carries the voice-input
 // batch (offline mic dictation, model-pack import, ⌥V), the workflow run view
 // (execution-chain navigation, visit-count badges, grey-card rule: no per-card
@@ -86,14 +93,14 @@ PulseMind 是一款本地优先的桌面端 AI 助手，搭载自主 Agent 引�
 - **设置页** — 常规（语言、外观、开机自启、会话与运行记录保留、运行上限、专家并发上限、默认工作区）/ 模型设置 / 浏览器插件 / 快捷键 / 助手设置 / 记忆 / 高级（网络代理、LLM 重试状态码、阻止休眠、调试、后台任务完成通知、Git 状态注入、项目命令注入、知识自动编译）/ 语音输入（模型包导入、转写语言）/ 关于；界面浅色 / 深色 / 跟随系统
 - **⌘K 命令面板与原生菜单** — 常用动作键入即达，快捷键可自定义
 - **全局搜索** — 会话、消息、记忆、知识，一处直达
-- **会话列表** — 置顶 / 今天 / 昨天 / 更早 自动分组
+- **会话列表** — 置顶 / 今天 / 昨天 / 更早 自动分组；悬停会话行或项目头浮出信息卡（所属项目 / 状态 / 消息数 / 首末活动），右键即菜单、双击即重命名，删除先确认
 
 ## 语音输入
 
 输入框旁的麦克风一键听写：模型在本机推理，录音与转写全程不经过任何服务器。
 
 - **离线转写** — 导入一次模型包即可长期使用（中 / 粤 / 英 / 日 / 韩，默认中文、也可自动判定语种），之后完全断网也能用
-- **说完就出字** — 录音时实时显示秒数，再点一次停止即转写，结果插入光标处、不自动发送；⌥V（聚焦输入框时）随时开始 / 停止
+- **说完就出字** — 录音时实时显示秒数，再点一次停止即转写，结果插入光标处、不自动发送；⌥V 随时开始 / 停止，不必先聚焦输入框
 - **可取消** — 录到一半按 Esc 取消，草稿原样保留
 - **模型管理** — 「设置 → 语音输入」里导入、删除模型包（导入前校验 sha256），引擎与版本状态一目了然
 
@@ -189,12 +196,13 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **recall 统一检索** — 记忆页、历史会话、知识库一次查完
 - 计划与子代理编排
 
-**授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。
+**授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。聊天里的代码块悬停即显语言标签与一键复制，流式中的半截代码不给复制。
 
 ## 浏览器
 
 - **内置浏览器面板** — 多标签、地址栏历史与收藏、即时切换；页面快照带原生引用编号，每步只发差异、iframe 内容一并可见，AI 精准定位元素
 - **窗口大小与缩放** — 面板底部工具条可选手机 / 平板 / 幻灯片等视口，也可自定宽高与缩放档，长页面缩放查看不用改窗口
+- **网络观测与登录态** — AI 能读页面的请求流与网络错误，可拦截或模拟指定请求、导入 cookies / localStorage 登录态、录制本次操作的 trace；页面弹窗与运行时报错也会并进它的执行回执——零新增工具面，全部收在浏览器门面里
 - **浏览器视图** — 会话头循环钮切到浏览器，主卡整个换成网页，dock 里保留对话输入面：边看边问，不必来回切窗
 - **浏览任务** — 欢迎页浏览器形态输入网址就开一个容器：标签即地址，打开后可让 AI 总结页面、提取要点、接着操作
 - **历史不串不丢** — 扩展面板的历史按 Chrome 页签隔离：同一个页签刷新、跳转都读得到同一份，页签之间互不串；浏览器重启后旧历史照样找得回来
@@ -206,7 +214,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 ## Office 文档
 
 - **字节级保真编辑** — office_edit 只改要改的（docx / xlsx / pptx）：docx / pptx 未触碰部分逐字节不变，xlsx 保格式保值但整簿重写，最大程度保留原文档的格式与兼容性
-- **表达力完整** — Word 生成可嵌图、编辑可增删表格行；Excel 可设样式、列宽与冻结窗格，生成端表头加粗、列宽自适应
+- **表达力完整** — Word 生成可嵌图；编辑覆盖版式与表格：行距段距、对齐与缩进（含悬挂缩进）、页面设置（纸张 / 页边距 / 分栏）、字体族、表格列宽与单元格合并、三线表，乃至样式表（styles.xml）；Excel 可设样式、列宽与冻结窗格，还支持删除行与工作表的新建 / 改名 / 调序 / 删除（直改路径写公式带「打开即重算」标记）；生成端表头加粗、列宽自适应
 - **设计路线生成** — PPT 从零生成走设计路线：模型先落主题（tokens.css）再写版式（deck.html），引擎用 Chromium 实测布局，输出原生可编辑形状（不是截图）并附保真报告；Markdown 大纲是纯文字的兜底路线
 - **先定位后精读** — office_inspect 看清结构，office_read 按大纲分页读，office_search 坐标锚定的内容搜索——百页大文档也不再盲翻
 - **安全护栏** — 每次编辑展示结果 diff；结构校验不过，整批拒绝、一字不写；首次编辑自动备份
@@ -257,7 +265,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 一直都在的核心能力
 
-- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里
+- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里（累计执行次数与释放量随会话记忆）
 - **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；Anthropic 系连接可开前缀缓存断点（默认开）
 - **记忆** — 手写 MEMORY.md 永远注入，其余自动提取、整理为记忆页（见「记忆」）
 - **经验** — 会话后自动萃取，可固化为 SOP（见「经验」）
@@ -300,14 +308,14 @@ Then hit Test Connection: one click, and it tells you in plain words whether the
 - **Settings** — General (language, appearance, launch at login, conversation & run retention, run limits, expert concurrency, default workspace) / Models / Extension / Shortcuts / Assistant / Memory / Advanced (network proxy, LLM retry codes, keep-awake, debugging, background-completion notice, Git injection, project-commands injection, knowledge auto-compile) / Voice Input (model import, transcription language) / About; light / dark / system appearance
 - **⌘K command palette & native menu** — type to reach any common action, with rebindable shortcuts
 - **Global search** — conversations, messages, memories, knowledge: one place
-- **Conversation list** — auto-grouped into Pinned / Today / Yesterday / Earlier
+- **Conversation list** — auto-grouped into Pinned / Today / Yesterday / Earlier; hovering a row or a project header floats an info card (project, status, message count, first and last activity), right-click opens the menu, double-click renames, and delete confirms first
 
 ## Voice Input
 
 A mic beside the composer turns speech into text; the model runs on your machine, and neither the audio nor the transcript ever touches a server.
 
 - **Offline transcription** — import a model pack once and it keeps working (Chinese / Cantonese / English / Japanese / Korean — Chinese by default, auto language detection available); no network needed afterward
-- **Speak, and the text appears** — a live seconds counter while recording; click once more to stop and the transcript drops in at the caret without sending; ⌥V (while the composer is focused) starts and stops anytime
+- **Speak, and the text appears** — a live seconds counter while recording; click once more to stop and the transcript drops in at the caret without sending; ⌥V starts and stops anytime, no need to focus the composer first
 - **Cancellable** — press Esc mid-recording to cancel; your draft stays untouched
 - **Model management** — import and remove model packs under Settings → Voice Input (sha256 checked before import), with engine and version status in plain sight
 
@@ -403,12 +411,13 @@ Experiences are working methods grown out of your conversations, distilled to th
 - **one-call recall** — memory pages, past conversations, and the knowledge base in a single query
 - plan and sub-agent orchestration
 
-**Three approval levels** — always ask / ask as needed / allow all — remembered per conversation, switchable from the composer; tool runs are narrated with verb labels, result badges, diff highlights, and an activity story, so every step reads clearly.
+**Three approval levels** — Always confirm / Autonomous / Full access — remembered per conversation, switchable from the composer; tool runs are narrated with verb labels, result badges, diff highlights, and an activity story, so every step reads clearly. Code blocks in chat reveal a language tag and a copy button on hover, and half-streamed code never offers one.
 
 ## Browser
 
 - **Built-in browser pane** — tabs, address-bar history and favorites, instant switching; snapshots carry native ref numbers, send only the diff per step, and see into iframes, so the AI points at exactly the right element
 - **Viewport and zoom** — the toolbar at the bottom of the pane offers phone / tablet / slide viewports plus custom width, height, and zoom levels, so long pages fit without resizing the window
+- **Network insight and sign-in state** — the AI can read the page's request flow and network errors, block or mock chosen requests, import a signed-in state (cookies / localStorage), and record a trace of the session; page dialogs and runtime errors fold into its run reports too — all through the browser facade, zero new tool surface
 - **Browser view** — the header cycle button turns the main card into the web page itself while the dock keeps a chat composer: ask while you watch, no window juggling
 - **Browsing tasks** — type a URL on the welcome page and a container opens with the address as its label; from there the AI can summarize the page, pull out key points, or keep operating it
 - **History that never crosses or vanishes** — extension history is scoped per Chrome tab: one tab keeps one history across refreshes and navigations, tabs stay isolated, and restarting the browser finds the old history again
@@ -420,7 +429,7 @@ Experiences are working methods grown out of your conversations, distilled to th
 ## Office Documents
 
 - **Byte-faithful editing** — office_edit (docx / xlsx / pptx) changes only what you change; untouched parts stay byte-identical, preserving the original document's formatting and compatibility
-- **Full expressiveness** — Word generation embeds images and edits table rows; Excel gains styles, column widths, and freeze panes, and generated sheets get bold headers with fitted widths
+- **Full expressiveness** — Word generation embeds images; editing covers layout and tables: line and paragraph spacing, alignment and indents (including hanging indents), page setup (paper / margins / columns), font families, table column widths and cell merges, three-line tables, even the style sheet (styles.xml); Excel gains styles, column widths, and freeze panes, plus row deletion and worksheet create / rename / reorder / delete (the direct-rewrite path marks written formulas for recalculation on open); generated sheets get bold headers with fitted widths
 - **The design route** — PPT generation from scratch goes through the design route: the model pins a theme (tokens.css) and writes the layout (deck.html); the engine measures the real layout with Chromium and emits native editable shapes (not screenshots) with a fidelity report; a Markdown outline stays as the plain-text fallback
 - **Locate, then read** — office_inspect shows the structure, office_read pages through the outline, office_search is coordinate-anchored content search — hundred-page documents no longer get skimmed blind
 - **Safety rails** — every edit shows a result diff; a failed structural check refuses the whole batch and writes nothing; the first edit is backed up automatically
@@ -471,7 +480,7 @@ Build your own tools from three pieces:
 
 ## The Core That Was Always Here
 
-- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover
+- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover (cumulative compaction count and freed tokens, remembered per session)
 - **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; Anthropic connections can mark prefix-cache breakpoints (on by default)
 - **Memory** — hand-written MEMORY.md always injected; everything else extracted and curated into memory pages (see Memory)
 - **Experiences** — distilled after sessions, distillable into SOPs (see Experiences)
