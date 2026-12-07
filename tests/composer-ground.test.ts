@@ -2,7 +2,8 @@
 // 浮动输入框底下原本没有「地面」：滚到卡片下方的文字会从卡片四周透出来——
 // root 透明的 24px 下边距里露一行、毛玻璃后面糊着占位符，2026-12-06 审计
 // 截图深浅两套主题都能看到。ComposerGround 是滚动容器底部的一条 sticky 带，
-// 把滚过去的内容先渐隐到地色。本文件钉的是几何契约与宿主接线；像素级效果
+// 把滚过去的内容先渐隐到地色——渐变铺满整条（2026-12-07 user 裁定「直接渐变
+// 到输入区的上方」，首版只有底部 8px 一条、被指太生硬）。本文件钉的是几何契约与宿主接线；像素级效果
 // 在隔离实例里量过（渐隐 757–925、卡片 799–901、条带右缘 1169 < 容器 1179，
 // 不压滚动条槽）。
 import React from 'react'
@@ -33,8 +34,10 @@ describe('composer ground: the strip', () => {
     expect(height).toBe(168)
     // 负外边距抵消自身高度：滚动几何与 data-pm-composer-spacer 的探针都不受影响。
     expect(marginTop).toBe(-168)
-    // 渐隐到 --pm-bg（ChatView 的地色），到 fade 处完全不透明。
-    expect(style).toContain('linear-gradient(to bottom, transparent, var(--pm-bg) 8px)')
+    // 渐隐铺满整条（user 2026-12-07「直接渐变到输入区的上方」）：条带顶缘
+    // （输入卡上方）全透，底缘全不透明——没有 px 断点，stop 由盒子高度决定。
+    expect(style).toContain('linear-gradient(to bottom, transparent, var(--pm-bg))')
+    expect(style).not.toMatch(/--pm-bg\) \d+px/)
   })
 
   it('rides inside the scroller — sticky, never fixed', () => {
@@ -56,7 +59,7 @@ describe('composer ground: the strip', () => {
 })
 
 describe('composer ground: the host', () => {
-  const renderLine = '{!hideComposer && <ComposerGround height={composerFadeHeight} fade={TRANSCRIPT_TAIL_GAP} />}'
+  const renderLine = '{!hideComposer && <ComposerGround height={composerFadeHeight} />'}
 
   it('is rendered after the spacer and inside the scroller, and only with a composer', () => {
     expect(body).toContain("import { ComposerGround } from './ComposerGround'")
@@ -72,13 +75,15 @@ describe('composer ground: the host', () => {
     expect(at).toBeLessThan(scrollerClose)
   })
 
-  it('stands on the reserve band and fades over exactly the tail gap', () => {
+  it('stands on the reserve band, and the whole strip is the fade', () => {
     // 与占位同一条公式（同一 160 地板 + 同一条带），只少了上方卡片的预留。
     expect(body).toContain('const composerPad = Math.max(160, composerBand + TRANSCRIPT_TAIL_GAP) + aboveCardReserve')
     expect(body).toContain('const composerFadeHeight = Math.max(160, composerBand) + TRANSCRIPT_TAIL_GAP')
-    // 渐隐长度 = 尾部留白：滚到底时最后一条消息恰在渐隐起点结束——静止时
-    // 没有任何可读内容被压暗；这里再长就会吃进最后一行。
-    expect(body).toContain('fade={TRANSCRIPT_TAIL_GAP}')
+    // 宿主只给高度；渐变铺满整条是 ComposerGround 自己的事（user 裁定），
+    // 不再接受「底部一条窄渐变」的旧形态。
+    expect(body).toContain('<ComposerGround height={composerFadeHeight} />')
+    expect(body).not.toContain('fade={')
+    expect(ground).toMatch(/background: 'linear-gradient\(to bottom, transparent, var\(--pm-bg\)\)'/)
   })
 
   it('does not make the transcript a sticky citizen', () => {

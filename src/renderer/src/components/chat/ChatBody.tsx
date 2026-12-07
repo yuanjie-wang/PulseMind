@@ -396,7 +396,8 @@ function ChatBody({
   // message exactly like staging a row does.
   const composerPad = Math.max(160, composerBand + TRANSCRIPT_TAIL_GAP) + aboveCardReserve
   // The composer's ground (ComposerGround): as tall as the band the reserve
-  // stands on, plus the tail gap the fade itself occupies.
+  // stands on, plus the tail gap — the WHOLE strip is the fade now (user
+  // 2026-12-07「直接渐变到输入区的上方」), transparent at its top edge.
   const composerFadeHeight = Math.max(160, composerBand) + TRANSCRIPT_TAIL_GAP
   // Padding alone does not keep the newest message visible: at the tail the
   // extra reserve lands BELOW the fold, so the last message stays exactly where
@@ -762,7 +763,7 @@ function ChatBody({
         </div>
 
         {/* The floating composer's ground (see ComposerGround). */}
-        {!hideComposer && <ComposerGround height={composerFadeHeight} fade={TRANSCRIPT_TAIL_GAP} />}
+        {!hideComposer && <ComposerGround height={composerFadeHeight} />}
       </div>
 
       {/* 选中文字工具栏（portal 到 body，位置相对视口）：「复制」人人都有，

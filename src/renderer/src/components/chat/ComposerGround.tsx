@@ -5,7 +5,7 @@ import React from 'react'
 // out before it reaches the composer card. Without it the card floats over live
 // text: lines scrolled under it stayed legible through the root's transparent
 // 24px bottom padding (a stray line below the card) and blurred behind the glass
-// over the placeholder — seen in both themes in the 2026-12-06 audit shots.
+// over the placeholder.
 //
 // The strip rides INSIDE the scroller on purpose — it ends at the content box,
 // so the scrollbar lane is never painted over (the 2026-10-05 「滚动条拖不动」
@@ -15,12 +15,13 @@ import React from 'react'
 // viewport", which is why it lives in its own module.
 //
 // Geometry is driven by the host: `height` is the composer band the reserve
-// stands on plus the fade, opaque from where the reserve begins; the fade itself
-// is exactly the transcript tail gap — the air between the newest message and
-// the composer. At the tail the last message therefore ends where the fade
-// BEGINS: nothing readable is ever dimmed at rest, and a longer lead here would
-// eat into the last line (it has that much air, not more). The negative margin
-// cancels the strip's own height, so scroll geometry and the reserve probes
+// stands on plus the tail gap. The gradient spans the WHOLE strip — transparent
+// at the strip's top edge (right above the composer card) and opaque at its
+// bottom (user ruling 2026-12-07「期望直接渐变到输入区的上方」: the first cut
+// kept the ramp to the last 8px and read as a hard shelf). At rest the newest
+// message still ends at the strip's top edge — nothing readable sits under the
+// gradient until the user scrolls it into it. The negative margin cancels the
+// strip's own height, so scroll geometry and the reserve probes
 // (`data-pm-composer-spacer`) are untouched.
 //
 // Ground = `--pm-bg`: ChatView paints it on its root and on the card form, and
@@ -28,7 +29,7 @@ import React from 'react'
 // the composer root's zIndex 10, above the transcript's own raised layers.
 const COMPOSER_GROUND_Z = 5
 
-export function ComposerGround({ height, fade }: { height: number; fade: number }): React.ReactElement {
+export function ComposerGround({ height }: { height: number }): React.ReactElement {
   return (
     <div
       aria-hidden
@@ -40,7 +41,7 @@ export function ComposerGround({ height, fade }: { height: number; fade: number 
         marginTop: -height,
         zIndex: COMPOSER_GROUND_Z,
         pointerEvents: 'none',
-        background: `linear-gradient(to bottom, transparent, var(--pm-bg) ${fade}px)`,
+        background: 'linear-gradient(to bottom, transparent, var(--pm-bg))',
       }}
     />
   )
