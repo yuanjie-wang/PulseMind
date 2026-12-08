@@ -15,7 +15,9 @@ const OUT = 'out/extension'
 function browserTarget() {
   return {
     bundle: true,
-    minify: false,
+    // Content script is parsed on every page load; minify by default and leave
+    // unminified only when DEBUG is explicitly set.
+    minify: !process.env.DEBUG,
     platform: 'browser',
     // Matches manifest.json's minimum_chrome_version: syntax the target can't
     // emit is transpiled down, so future ES features cannot silently raise the

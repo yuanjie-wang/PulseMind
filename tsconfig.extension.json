@@ -11,7 +11,7 @@
       "WebWorker"
     ],
     "types": ["chrome"],
-    "outDir": "./out",
+    "outDir": "./.cache/tsbuild",
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,

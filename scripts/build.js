@@ -1,13 +1,17 @@
 const { build } = require('esbuild')
-const { copyFileSync } = require('node:fs')
+const { copyFileSync, rmSync } = require('node:fs')
 const pkg = require('../package.json')
+
+/** Dependencies bundled inline into main rather than left in node_modules:
+ *  - marked: ESM-only (require() throws ERR_REQUIRE_ESM)
+ *  - highlight.js: docx-highlight imports only lib/core + 20 languages (~100KB
+ *    minified inline vs ~2.7MB / ~200 files of all languages in app.asar). */
+const BUNDLED_DEPS = new Set(['marked', 'highlight.js'])
 
 /** Dependencies that must remain in node_modules at runtime (native modules, electron, etc.) */
 const EXTERNAL = [
   'electron',
-  // ESM-only deps: the main bundle is CJS and require() of an ES module throws
-  // ERR_REQUIRE_ESM at launch — bundle them instead so esbuild converts them.
-  ...Object.keys(pkg.dependencies || {}).filter((name) => name !== 'marked')
+  ...Object.keys(pkg.dependencies || {}).filter((name) => !BUNDLED_DEPS.has(name))
 ]
 
 /** Shared esbuild options for all Node-side targets (main, worker, preload) */
@@ -24,6 +28,11 @@ function nodeTarget(external) {
 }
 
 async function main() {
+  // Clean stale files (e.g. legacy tsc -b output) so app.asar only packs real bundles.
+  for (const dir of ['out/main', 'out/preload', 'out/shared', 'out/preview-picker']) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
   // Main process
   await build({
     entryPoints: ['src/main/index.ts'],

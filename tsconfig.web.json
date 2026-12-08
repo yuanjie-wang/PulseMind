@@ -6,7 +6,7 @@
     "target": "ESNext",
     "lib": ["DOM", "DOM.Iterable", "ESNext"],
     "jsx": "react-jsx",
-    "outDir": "./out",
+    "outDir": "./.cache/tsbuild",
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,

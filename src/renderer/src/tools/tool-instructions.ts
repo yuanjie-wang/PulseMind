@@ -17,16 +17,16 @@ export const toolInstructions: Record<string, string> = {
 Produce a REAL deliverable file (docx / xlsx / csv / pptx / pdf) the user can take away — use it when the user wants a file, not a table pasted in chat.
 
 ### Decision tree — read this FIRST
-- 用户要 PPT / 幻灯片 / slides → **本工具 format pptx 走设计路线（htmlPath）**：①先与用户对齐风格（给 1–3 个方向：主色/明暗/字体/气质，确认后才动手——不要自作主张直接出片）→ ②write tokens.css → ③write deck.html → ④本工具转换。这是从零做 PPT 的唯一生成路线；用户明确只要纯文字大纲页时才退 content。要精修/填充一个已有 .pptx 模板才用 office_edit。
-- 用户要 Word 文档 → format docx；表格交付 → format xlsx / csv。
-- 用户要 PDF（合同/公文/不可改版交付）→ **本工具 format pdf**：工作区已有 .docx 就给 sourcePath 指向它（docx→PDF 转换，保真最好）；否则给 markdown content（先按 docx 排版再转 PDF）。修改已有 PDF 的内容不在本工具能力内。
-- **永远不要**用 exec 跑 python-pptx / python-docx / libreoffice / office 脚本之类来生成 Office 文件——那绕开了沙箱护栏、备份与回读门禁，且没有预览联动。本工具就是原生路径，直接用它。
+- PPT / slides → **format pptx via the DESIGN route (htmlPath)**: ① agree the style with the user first (offer 1–3 directions: palette / light-dark / fonts / mood — confirm before producing, never just ship) → ② write tokens.css → ③ write deck.html → ④ export via htmlPath. This is the ONLY from-scratch PPT route; content (plain outline pages) is only for a user who explicitly wants text-only slides. Refining/filling an existing .pptx template is office_edit's job.
+- Word document → format docx; spreadsheet delivery → format xlsx / csv.
+- PDF (contract / official / fixed-layout deliverables) → **format pdf**: an existing workspace .docx goes through sourcePath (docx→PDF conversion, best fidelity); otherwise pass markdown content (typeset as docx first). Editing an existing PDF is NOT a capability here.
+- **Never** generate Office files by running python-pptx / python-docx / libreoffice / office scripts via exec — that bypasses the sandbox guardrails, backups and the read-back gate, with no preview linkage. This tool IS the native path; just use it.
 
 ### Inputs (exactly one of content / htmlPath / sourcePath)
-- content: inline source. docx/pdf take the FULL markdown document — a leading \`---\` frontmatter block carries the document-level design (title/author/date cover, toc, header/footer/page numbers, first-line indent, accent theme; key table in office 技能 references/docx.md), everything after it is the body. pptx takes a markdown outline ONLY as a plain-text fallback (the design route is the real path); xlsx/csv take a markdown table (or CSV data). A \`## 标题\` heading in front of a table names that sheet. For pptx the first \`# \` heading is the cover and every later \`# \`/\`## \` heading starts a new slide.
-- htmlPath: (format pptx only) **设计路线**——从零做 PPT 的唯一生成路线。四步：① **先与用户对齐风格**——给 1–3 个方向（主色/明暗/字体/气质，具体 hex），确认后才动手；不要自作主张套默认主题 → ② write tokens.css（把确认的风格落成 14 个主题变量：色 7 个 --pm-accent/--pm-accent-soft/--pm-ink/--pm-muted/--pm-panel/--pm-bg/--pm-line，字 3 个 --pm-font-zh/--pm-font-latin/--pm-font-mono，字号阶 4 个 --pm-fs-cover/--pm-fs-title/--pm-fs-body/--pm-fs-note；颜色 #RRGGBB、字体限系统字体白名单、字号 8–200px；落定即锁，改风格/换字号阶只改它）→ ③ write deck.html（受限 profile：每页一个 960×540 的 .slide；元素/样式白名单，font-size 引用 var(--pm-fs-*)、font-family 只许 var(--pm-font-*)，禁 script/@font-face/渐变/网络资源/CSS 动画；图表用 <div data-chart='{…deck 图表 JSON…}'> 标注，不要画 SVG 图表）→ ④ 本工具 format pptx + htmlPath 指向 deck.html。转换在引擎里完成：Chromium 实测布局 → 原生可编辑形状，产物与预览面板里看到的 HTML 一致。**profile 全文与流程细节见 office 技能 references/pptx.md 的设计路线节**。交付后双源契约：HTML 是创作源，改版式改它重新导出；交付后的小改走 office_edit，不要回头改 HTML 除非用户明确要重转。
+- content: inline source. docx/pdf take the FULL markdown document — a leading \`---\` frontmatter block carries the document-level design (title/author/date cover, toc, header/footer/page numbers, first-line indent, accent theme; key table in the office skill's references/docx.md), everything after it is the body. pptx takes a markdown outline ONLY as a plain-text fallback (the design route is the real path); xlsx/csv take a markdown table (or CSV data). A \`## 标题\` heading in front of a table names that sheet. For pptx the first \`# \` heading is the cover and every later \`# \`/\`## \` heading starts a new slide.
+- htmlPath: (format pptx only) the DESIGN route — the only from-scratch PPT path. ① **Agree the style with the user first** (1–3 concrete directions: palette / light-dark / fonts / mood with hex values; never impose a default theme) → ② write tokens.css (the agreed style as 14 theme variables: 7 colors --pm-accent/--pm-accent-soft/--pm-ink/--pm-muted/--pm-panel/--pm-bg/--pm-line, 3 fonts --pm-font-zh/-latin/-mono, 4 font sizes --pm-fs-cover/-title/-body/-note; #RRGGBB, system-font whitelist, 8–200px; once set it is locked — style or size-scale changes only go through this file) → ③ write deck.html (restricted profile: one 960×540 .slide per page; element/style whitelists — font-size via var(--pm-fs-*), font-family only var(--pm-font-*), no script/@font-face/gradients/network resources/CSS animation; charts marked as <div data-chart='{…deck chart JSON…}'>, never SVG) → ④ this tool, format pptx + htmlPath. Conversion runs in the engine (measured Chromium layout → native editable shapes; the deliverable matches the preview HTML). Full profile: the office skill's references/pptx.md design-route section. Dual-source contract after delivery: HTML is the authoring source — revise it and re-export; small post-delivery tweaks go through office_edit unless the user explicitly wants a re-export.
 - sourcePath: convert an existing workspace file instead — large sources avoid re-sending content.
-- fontSize: (docx/pdf only) 正文基准字号，磅，6–72 可带 0.5（10.5=五号、12=小四、14=四号、16=三号），标题与代码块按基准等比缩放，层级不塌。**format pdf + sourcePath（既有 .docx）拒绝 fontSize**——那条路是字节转换不重新生成，字号请先用 \`office_edit\` 改好再转。只改某几处字号：先导出，再用 \`office_edit\` 的 \`format_text\` 带 \`font_size\` 补。
+- fontSize: (docx/pdf only) body font size in points, 6–72 with 0.5 steps (10.5=五号, 12=小四, 14=四号, 16=三号); headings and code scale proportionally so hierarchy holds. **format pdf + sourcePath (existing .docx) rejects fontSize** — that path is a byte conversion, not a re-layout; fix sizes with office_edit first. Spot changes: export, then office_edit format_text with font_size.
 
 ### Rules
 - file_path is workspace-relative; omit it to land \`export-<timestamp>.<format>\` in the workspace root. Existing files are NEVER overwritten — \`报告.xlsx\` taken → \`报告-2.xlsx\`.
@@ -34,12 +34,12 @@ Produce a REAL deliverable file (docx / xlsx / csv / pptx / pdf) the user can ta
 - Failure refuses the WHOLE call with a readable reason (nothing is written) — fix the cause and retry.
 
 ### Honest capability limits
-- docx: 图表用 \`\`\`chart 围栏（data-chart 同方言 JSON：type/categories/series），引擎渲染成图片嵌进文档，配色随 frontmatter accent；方言错误整单拒绝点名围栏，浏览器内核缺席降级为代码块。封面/页眉/页脚/页码/目录/首行缩进/主题色走 frontmatter（见 references/docx.md 键位表），键拼错会在文末注点名；目录在预览里是静态条目，页码以 Word 打开更新域为准。工作区图片路径（png/jpg/gif，相对工作区或绝对路径）用 \`![alt](path)\` 会真实嵌入；http(s)/data:/读不到的文件与 math / 内嵌 HTML 一样降级为原文并以文末注说明; 字体走 frontmatter 的 \`font\`（正文）与 \`heading-font\`（各级标题）——单一字体名四槽同用，或「西文字体 | 中文字体」两段写法（如 \`Times New Roman | 宋体\`），不写即 docx 默认；字号只有全文基准 \`fontSize\`，逐段字号/字体走 \`office_edit\` 的 \`format_text\`。
-- pdf: 由 docx 渲染而来（无原生 markdown 排版引擎）——docx 的降级边界在这里同样适用；文本框、页眉页脚、SmartArt 等渲染器不支持的元素会缺失；分页尺寸按文档首页；转换失败整批拒绝，不写半成品。
+- docx: charts via \`\`\`chart fences (same dialect JSON: type/categories/series) render to images embedded by the engine, colored by the frontmatter accent; a dialect error refuses the whole call naming the fence; no browser kernel → degrades to a code block. Cover/header/footer/page numbers/toc/first-line indent/theme color live in frontmatter (key table in references/docx.md; a misspelled key is named in a closing note); the toc in preview is static — page numbers resolve when Word updates fields. Workspace image paths (png/jpg/gif, relative or absolute) embed via \`![alt](path)\`; http(s)/data:/unreadable files, math and inline HTML degrade to literal text with a closing note. Fonts via frontmatter \`font\` + \`heading-font\` — one family across all four slots, or a "Latin | CJK" split ("Times New Roman | 宋体"); omitted = docx defaults. Only a document-wide \`fontSize\` exists — per-run size/font changes go through office_edit format_text.
+- pdf: rendered from the docx path (no native markdown engine) — docx's degradation limits apply; text boxes, headers/footers, SmartArt and other unsupported elements are dropped; page size follows the document's first page; a failed conversion refuses the whole batch, nothing partial.
 - xlsx: NO formulas are generated, dates stay text, numbers convert only when the exact round-trip is safe (leading zeros like 工号 007 stay text on purpose).
 - csv: exports the FIRST table/sheet only.
 - pptx (content/markdown): images / inline HTML degrade to text with a closing 备注 page; one table per page; NO charts, fixed 16:9 layout.
-- pptx (htmlPath): 每页一个 960×540 的 .slide（超界整单拒绝并点名页码；两段文字的框相交同样拒绝并点名元素——按实际渲染高度排布；文字被 overflow:hidden 裁剪同样拒绝——预览里裁掉的部分 pptx 会完整显示；色块/图片画在文字之后且与文字相交也拒绝——字会被盖，内容区从上往下留够间距）；图表是原生形状（改数据 = 改 data-chart 后重转）；**文字色**只收不透明色（rgba 文字色整单拒绝——文字没有透明度可映射，改用调淡后的 hex）；填充/边框/表格底色/页背景的 rgba 半透明会映射成 PowerPoint 透明度，可用（图片蒙版、玻璃卡片、浅色叠层靠它）；box-shadow/opacity/虚线边框按降级如实报告，不静默丢弃；转换结果的保真报告（各页块数 + 降级清单）随成功结果返回——交付时转述给用户。
+- pptx (htmlPath): one 960×540 .slide per page — refusals name the page/element: content outside the slide bounds; two text frames intersecting (lay out by actual rendered height); text clipped by overflow:hidden (the preview clips it, pptx would show it all); shapes/images drawn over text. Charts are native shapes (data change = edit data-chart + re-export). **Text colors must be opaque** (rgba text refuses the call — use a lightened hex instead); rgba translucency on fills/borders/table cells/page background maps to PowerPoint transparency and is fine (image masks, glass cards, light overlays). box-shadow/opacity/dashed borders degrade and are reported, never silently dropped. The fidelity report (blocks per page + degradation list) rides the success result — relay it to the user.
 `,
 
   read: `## read
@@ -63,17 +63,16 @@ Read what the question needs, not what the file contains.
   ocr: `## ocr
 
 ### Guidelines
-- **Image files on disk go through this tool**: \`read\` has no image extractor — it refuses image files and points here. Images the user attached to the conversation are already visible to you; call \`ocr\` on one only when you need exact text, per-line confidence, or bounding boxes (tables, forms, tiny print). Batch with \`files: [...]\` (≤10, one section per file, a failure in one file does not sink the rest).
-- **表格/版面类任务先整图跑一次 \`include_layout: true\`**：每行带 bbox（原图像素坐标），按 y 聚类成行、按 x 聚类成列即可组表——不要先写脚本裁图猜版面。
-- 结果不全时**裁剪重跑，不要换策略**：\`crop {x0,y0,x1,y1}\` 直接喂漏检行的 bbox（同一坐标系），识别只跑区域内、返回的框仍是全图坐标，可与整图结果直接对齐合并。**crop 的读数是独立一票**：区域内缺整图上下文，可能给出与整图相反的读数（实测：同一行整图读 A、裁剪读 B，像素核对 A 对）——复核用多票交叉（两图整图互证 / 像素指纹），**不要拿单次裁剪重读当验证器**。密表小字漏检可调 \`det_limit: 1280\`–2000，但**只对原始高分辨率图成立**：微信/QQ 等被压缩过的截图放大只会放大压缩伪影（实测更差且更慢）——看 \`image:\` 链，原图本身不大于 det_limit 时不要调高。反复整图重试同一张图是错的。
-- **竖长截图（聊天记录/信息流/长表格）优先 \`tile: true\`**：整图 det 会把 1320 宽的图压到 0.34x、36px 的字只剩 12px——同一个字在 12px/36px 下会稳定读成两个不同结果（尺度依赖误读，分数都接近满分、分数提示不了），det_limit 上限 2000 也够不到 1:1。tile 分带后每带 1:1 检测，框仍是全图坐标、行零重复，代价约每带一次 det（实测 ~2-3s）。与 crop 二选一。
-- 头部的 \`image:\` 链显示图片经过的每层尺寸（原图 → decode → det），\`crop:\` 行回声实际生效的裁剪区——发现输入被缩放、裁剪跑偏，先看这两行，别归因成「识别器不友好」。
-- 每行带置信度，但**低分不等于错字**：手写、印章压字、透视畸变的行会掉到 0.6–0.8 而文字仍然对；反过来 0.95 以上也可能是「它」「小」这类界面碎片。判断看上下文，不看单行分数。低于 0.90 的保留行自动列在 \`Low confidence\` 段，0.90–0.96 列在 \`Borderline\` 段（实测的错读恰好藏在这里）——直接复核这两段，不用自己扫全量。
-- 界面噪声（导航栏、按钮、返回箭头）已按双条件过滤（score<0.90 且去空白长度≤2）；被丢的行数写在头部，怀疑误杀时加 \`include_dropped\` 把被丢的行取回来核对——被丢的单字单元格与保留行共享 y 带，bbox 一眼可辨。
-- 行序已按阅读顺序重排（按 y 聚类成行、行内按 x），纯文本直接可读；但**行列归属仍要以 bbox 为准**——跨列的表格行纯文本是串接的。
-- 只认图片，不认 PDF：文本 PDF 用 \`read\`，扫描件 PDF 先转成图片。
-- 成本是真实的：A4 300dpi 约 1.4–1.8s、RSS +235MB；手机截图 500–700ms。一次一张，别为了「多识别一点」反复调用同一张图。
-- 首跑含模型加载（约 650ms），之后同进程内复用。
+- **Image files on disk go through this tool**: \`read\` refuses images and points here. Images the user attached to the conversation are already visible to you — call \`ocr\` only when exact text, per-line confidence or bounding boxes matter (tables, forms, tiny print). Batch with \`files: [...]\` (≤10, one section per file; a failure in one file does not sink the rest).
+- **Tables/layout: run the whole image once with \`include_layout: true\` first** — every line carries a bbox in full-image pixels; cluster by y for rows, then x for columns. Do not script-and-crop blind first.
+- Incomplete result → **re-run \`crop {x0,y0,x1,y1}\` on the missed line's bbox; do not switch strategy** — the crop reads only that region in the same coordinate system and returned boxes stay full-image, so results merge directly with the full pass. A crop is an INDEPENDENT vote: without full-image context it can disagree with the full pass — cross-check votes, never use one crop as the verifier. \`det_limit: 1280\`–2000 helps only for genuinely high-res sources; upscaling a compressed screenshot (WeChat/QQ) amplifies artifacts — check the header's \`image:\` size chain first. Re-running the full image on the same file repeatedly is wrong.
+- **Tall screenshots (chat logs / feeds / long tables): prefer \`tile: true\`** — whole-image detection downscales (a 1320px-wide image → 0.34x: 36px glyphs shrink to 12px) and the same glyph reads DIFFERENTLY at different scales while scores stay near-perfect, so scores cannot warn you. tile detects each band at ~1:1; boxes stay full-image, no duplicate lines, ~one detection per band. Mutually exclusive with crop.
+- The header's \`image:\` chain shows every scaling step (original → decode → det) and \`crop:\` echoes the effective region — diagnose there before blaming the recognizer.
+- **A low score is not a wrong character**: handwriting, seals and perspective can drop a correct line to 0.6–0.8; above 0.95 can still be UI fragments. Judge by context. Kept lines below 0.90 are auto-listed under \`Low confidence\`, 0.90–0.96 under \`Borderline\` (real misreads hide there) — review those two sections instead of scanning everything.
+- UI noise (nav bars, buttons, arrows) is pre-filtered (score<0.90 AND ≤2 non-space chars); the dropped count is in the header — add \`include_dropped\` to fetch them back.
+- Lines are reordered into reading order (rows by y, then left→right); plain text reads directly, but **column membership still needs the bbox** — cross-column table rows concatenate in plain text.
+- Images only, not PDFs: text PDFs go through \`read\`; scanned PDFs must be converted to images first.
+- Cost is real: A4 300dpi ≈ 1.4–1.8s (+235MB RSS), phone screenshots 500–700ms, first call adds ~650ms model load (reused afterwards). One image at a time; do not re-call the same image for "a bit more".
 `,
 
   write: `## write
@@ -89,18 +88,18 @@ Read what the question needs, not what the file contains.
 Read the file first so \`old_str\` matches exactly, whitespace and indentation included. read prints line-number prefixes (\`N\t\`) — copy the text WITHOUT them; a prefixed old_str never matches.
 
 ### Which mode
-**Default: search/replace** (\`old_str\`/\`new_str\`) for every change inside ONE file, whatever the file's size — it needs only the exact text, no line arithmetic. Several changes in one file = several search/replace calls (the same message is fine); each is validated on its own, so one miss never takes the others down.
+**Default: search/replace** (\`old_str\`/\`new_str\`) for every change inside ONE file, whatever the size — it needs only the exact text, no line arithmetic. Several changes in one file = several search/replace calls (same message is fine); each is validated on its own, so one miss never takes the others down.
 
 | Situation | Mode | Why |
 |-----------|------|-----|
-| Any change inside ONE file — few or many lines, deletions, insertions | **search/replace** | exact text is all it needs. A \`diff\` hunk needs an exact start line AND exact text, and hunks are NOT re-anchored — strictly harder, nothing gained |
+| Any change inside ONE file — few or many lines, deletions, insertions | **search/replace** | exact text is all it needs — a diff hunk needs an exact start line AND exact text, and hunks are NOT re-anchored |
 | The same change spans 2+ files AND they must land together (refactor, API change + call sites) | **multi-file diff** | one ATOMIC call — any failed hunk rejects the whole call, nothing partial |
 | Single-file \`diff\` | avoid | only when several hunks in one file must land atomically |
 
 ### Rules
 - search/replace: deleting text = empty \`new_str\`; replace ALL occurrences with \`multi: true\`; no match = the op fails
 - A rejected hunk is a signal to switch, not to retry: redo that change as search/replace from the text the error shows.
-- diff: each hunk opens with the FULL numbered header \`@@ -start,count +start,count @@\` (count may be omitted when it is 1) — \`start\` is the file line number read printed; counts are the body's line sums (old = context + removed, new = context + added); pure insertion = \`@@ -start,0 +start,count @@\`; a bare \`@@\` parses as nothing and rejects the whole call. Body lines each carry one prefix character: \` \` context (1-2 lines for reliable matching — hunks are validated against the file before applying), \`-\` removed, \`+\` added. Example:
+- diff: each hunk opens with the FULL numbered header \`@@ -start,count +start,count @@\` (count may be omitted when it is 1; counts are the body's line sums — old = context + removed, new = context + added; pure insertion = \`@@ -start,0 +start,count @@\`; a bare \`@@\` parses as nothing and rejects the whole call). \`start\` is the file line number read printed; body lines each carry one prefix: \` \` context (1-2 lines for reliable matching — hunks are validated against the file before applying), \`-\` removed, \`+\` added. Example:
 
   \`\`\`
   @@ -12,2 +12,2 @@
@@ -148,12 +147,10 @@ Regex supported. Find the relevant files here before reading or editing them.
   ask_user: `## ask_user
 
 ### Core Mandatory Rules
-1. If you need to provide **2 or more fixed options** for the user to choose from, **you MUST call this tool first**. Do NOT list options directly in natural language.
-2. For fully open-ended questions, simple information clarification, or casual confirmation, reply naturally without using this tool.
-3. Use ask_user uniformly for single choice, multiple choice, plan selection and feature option switching scenarios.
-4. Do NOT join options into a comma-separated string; choices must be passed as a **string array**.
-5. If the user declines to choose, the tool return value is "CANCELLED". Stop option inquiry and switch to free conversation afterward.
-6. Multiple independent questions due at the same time go out as several ask_user calls in ONE assistant message — they render as a single batch card the user answers in order. Do not split them across turns or serialize them artificially; only ask the next question separately when the first question's ANSWER decides what to ask next.
+1. Offering **2 or more fixed options** for the user to choose from? **You MUST call this tool first** — do NOT list options in natural language. Fully open-ended questions, simple clarification and casual confirmation stay natural replies without this tool.
+2. Use ask_user uniformly for single choice, multiple choice, plan selection and feature option switching; choices go as a **string array**, never joined into a comma-separated string.
+3. If the user declines to choose, the tool returns "CANCELLED" — stop option inquiry and switch to free conversation.
+4. Multiple independent questions due at the same time go out as several ask_user calls in ONE assistant message — they render as a single batch card the user answers in order. Do not split them across turns artificially; ask the next question separately only when the first question's ANSWER decides what to ask next.
 `,
 
   exec: `## exec
@@ -169,10 +166,10 @@ Execute a shell command on the local machine.
 - Prefer safe, read-only commands unless the user explicitly asks for modifications; explore the filesystem with \`read\`/\`search\`/\`list_dir\`
 - **The shell persists across calls (macOS/Linux):** every exec runs in this session's own shell, so \`cd\`, \`export\`, \`source .venv/bin/activate\`, \`nvm use\` carry over to later commands — no \`cd x && …\` prefix needed, and an explicit \`cwd\` moves the shell there for good. A command's stdin is /dev/null (interactive prompts read EOF — feed input with pipes or heredocs). A timeout, kill or \`exit\` restarts the shell in the same directory, but exported variables are gone. \`background: true\` starts where the shell currently is. On Windows every command still starts fresh
 - The idle timeout (default 60s) kills a command that produces no output; commands are also hard-capped at a 900s wall-clock — for anything longer-running or persistent, use \`background: true\`. Output is capped at 1MB.
-- **Long commands go to the background, and you keep working:** when the user asks to 放后台/别等, or a command will clearly take minutes (local builds, full test suites, training runs), set \`background: true\` up front — the result returns immediately with a pid, you spend the freed round trips on steps that do not depend on it, and the completion reaches you automatically. A running foreground command can also be moved to the background by the user mid-flight (转入后台). Every backgrounded exec carries a short \`name\` ("前端构建", "跑全量单测") — it is what the user sees on the background-task panel and the completion notice; an unnamed task degrades to its raw command there, which reads like noise.
-- **Remote long operations are watched from the background, never waited on:** after TRIGGERING a remote task (GitHub Actions build, deploy, long-job API), don't block the turn polling it — start ONE local command that blocks until the remote finishes and run IT with \`background: true\` (e.g. \`gh run watch <id> --exit-status\`, or a shell loop that polls until done). Its exit code is the remote result; report it when the background completion arrives.
+- **Long commands go to the background, and you keep working:** when the user asks to 放后台/别等, or a command will clearly take minutes (builds, full test suites, training runs), set \`background: true\` up front — the result returns immediately with a pid and the completion reaches you automatically. A running foreground command can also be moved to the background by the user mid-flight (转入后台). Every backgrounded exec carries a short \`name\` ("前端构建", "跑全量单测") — it is what the user sees on the task panel and the completion notice; an unnamed task degrades to its raw command there.
+- **Remote long operations are watched from the background, never waited on:** after TRIGGERING a remote task (CI build, deploy, long-job API), start ONE local command that blocks until it finishes and run IT with \`background: true\` (e.g. \`gh run watch <id> --exit-status\`, or a shell loop that polls until done). Its exit code is the remote result; report it when the completion arrives.
 - Always explain what the command does and why you are running it
-- **A compound command's exit code is the LAST command's** — \`cat missing; echo done\` reports 0. Never let a trailing echo/cleanup whitewash a real failure: end the command at the statement whose result you care about (or capture \`rc=$?\` first), and expect a stderr note on the exit line when anything wrote to stderr
+- **A compound command's exit code is the LAST command's** — \`cat missing; echo done\` reports 0. Never let a trailing echo/cleanup whitewash a real failure: end at the statement whose result you care about (or capture \`rc=$?\` first), and expect a stderr note on the exit line when anything wrote to stderr
 `,
 
   exec_logs: `## exec_logs
@@ -180,9 +177,9 @@ Execute a shell command on the local machine.
 Read the output log of a background process you started with \`exec background: true\` — pass the pid that result gave you.
 
 ### Guidelines
-- Read it at a JOIN POINT: when you actually need the result to continue the step that depends on it — not on a timer. Each call returns the log TAIL, not the whole history.
-- Do not synthesize a wait — no \`sleep\`, no polling loop, no \`while\` on a pid. Waiting in-turn buys zero information and holds an execution slot the user could be using; the completion notice arrives by itself.
-- The log's last line is \`[exited code=N]\` once the process has ended. When a background process finishes you are also NOTIFIED automatically (a Background Tasks section in the next turn's context, or a completion report turn) — so with nothing else to do, end the turn rather than polling.
+- Read at a JOIN POINT — when you actually need the result to continue. Each call returns the log TAIL, not the whole history.
+- Do not synthesize a wait — no \`sleep\`, no polling loop. In-turn waiting buys zero information and holds an execution slot; the completion notice arrives by itself (a Background Tasks section in the next turn's context, or a completion report turn) — with nothing else to do, end the turn.
+- The log's last line is \`[exited code=N]\` once the process has ended.
 - pids are scoped to this session: a pid you did not start here answers "not found"
 `,
 
@@ -191,9 +188,9 @@ Read the output log of a background process you started with \`exec background: 
 List the background tasks of this conversation (most recent first): pid, task name, status (running / ended with exit code / killed by a signal), start time and the command.
 
 ### Guidelines
-- Call this whenever you cannot recall which pids you started — after a context compaction, a session restart, or before polling a long build. Pids live in a persisted ownership table, NOT in your context; your memory of them is lossy by design.
-- Rows include tasks whose processes already ended (with their exit code) — that is the point: a conversation reopened after a restart can still tell finished from died-mid-run via exec_logs(pid).
-- Most recent 20 rows; a task list in the Background Tasks section of your context already covers the RUNNING ones each turn.
+- Call whenever you cannot recall which pids you started — after a context compaction or a session restart. Pids live in a persisted ownership table, NOT in your context.
+- Rows include already-ended tasks (with exit code) — a reopened conversation can still tell finished from died-mid-run via exec_logs(pid).
+- Most recent 20 rows; the Background Tasks section of your context already covers the RUNNING ones each turn.
 `,
 
   exec_kill: `## exec_kill
@@ -208,11 +205,7 @@ Stop a background process you started with \`exec background: true\`, by its pid
   recall: `## recall
 
 ### When to use
-Not for small talk. Any other turn that could touch the user's standing preferences, past decisions or earlier work on the topic — one cheap query before acting.
-
-### Parameters
-- query (required): keywords, Chinese supported; 2-4 char terms work. Not sentences.
-- limit (optional): max results (default 10).
+Not for small talk. Any other turn that could touch the user's standing preferences, past decisions or earlier work on the topic — one cheap query before acting. \`query\` takes keywords (Chinese supported; 2-4 char terms work), not sentences.
 
 ### Returns
 - [memory] memory pages (preference / decision / fact — experiences are NOT here): short pages inline the full body; long pages carry "(page: <id>, N chars)".
@@ -268,41 +261,41 @@ Byte-faithful in-place editing of .docx / .xlsx / .pptx through structured write
 3. Prefer ONE call with a batch of ops over many small calls.
 
 ### docx ops
-- replace_text - find/replace in the visible text; crosses style runs automatically. Default expects EXACTLY 1 hit; give expected_count or paragraph to widen/narrow. No hit = whole batch refused, nothing written. Add track_changes: true to wrap in revision marks (<w:del>/<w:ins>) so Word/WPS shows the edit as a tracked change — user can accept/reject later. The tracked replacement text is inserted once (at the match's first run) and the deleted marks carry only the matched text.
+- replace_text - find/replace in the visible text; crosses style runs automatically. Default expects EXACTLY 1 hit; give expected_count or paragraph to widen/narrow. No hit = whole batch refused, nothing written. track_changes: true wraps the edit in revision marks (<w:del>/<w:ins>) so Word/WPS shows a tracked change the user can accept/reject — the replacement inserts once (at the match's first run) and the deleted marks carry only the matched text.
 - insert_paragraph - paragraph + position (before/after) + text; optional style.
-- delete_paragraph - TWO anchors, exactly one: paragraph (0-based index — shifts when earlier batch ops insert/delete) or find + expected_count (default 1): delete every paragraph whose text contains the string, each matching paragraph counting once; a hit-count mismatch refuses the batch. The text anchor is immune to index drift — prefer it when positions may have shifted. Both paths refuse a section-break paragraph and a table cell's only paragraph (an empty cell is invalid).
+- delete_paragraph - TWO anchors, exactly one: paragraph (0-based index — shifts when earlier batch ops insert/delete) or find + expected_count (default 1): delete every paragraph containing the string, each counting once; a hit-count mismatch refuses the batch. The text anchor is immune to index drift — prefer it when positions may have shifted. Both paths refuse a section-break paragraph and a table cell's only paragraph (an empty cell is invalid).
 - set_paragraph_style - paragraph + style name (e.g. "Heading1").
-- format_text - find + optional bold/italic/underline/color/font_size (points)/font. \`font\` accepts one family name (applied to all four w:rFonts slots) or "Times New Roman | 宋体" to split the Latin and East-Asian faces — the same grammar as the generation frontmatter. Only the matched range is formatted; runs split automatically, preserving breaks/tabs and sibling text around the match.
-- insert_image - paragraph + position + image (a WORKSPACE image path: png/jpg/jpeg/gif; http(s)/data: are not embedded) + optional width_px/height_px (max width 600px, ratio kept). The image lands inline as its own paragraph.
+- format_text - find + optional bold/italic/underline/color/font_size (points)/font. \`font\` accepts one family name (all four w:rFonts slots) or "Times New Roman | 宋体" to split Latin and East-Asian faces — same grammar as the generation frontmatter. Only the matched range is formatted; runs split automatically, preserving breaks/tabs and sibling text.
+- insert_image - paragraph + position + image (a WORKSPACE image path: png/jpg/jpeg/gif; http(s)/data: are not embedded) + optional width_px/height_px (max width 600px, ratio kept). Lands inline as its own paragraph.
 - insert_table_row - table + after_row + optional cells[] (one text per cell; missing = empty). Clones the anchor row's cell formatting (borders/widths). Refuses rows with vertical merges (vMerge) or nested tables.
 - delete_table_row - table + row. Refuses the last remaining row and rows carrying vMerge.
-- set_table_column_width - table + widths: one width per column, comma-separated and never mixed — percentages ("20%, 30%, 50%", or bare "2, 3, 5" which means the same) or absolute units ("2cm, 4cm, 3.5cm"; cm/mm/pt/in, bare number = cm). Rewrites w:tblGrid, w:tblW (percentage form keeps 100% = 5000 pct) and every cell's w:tcW (merged cells get the sum of their columns) so Word's first layout already matches. Refuses a column-count mismatch and tables without w:tblGrid.
-- merge_table_cells - table + row + col (0-based GRID column of the top-left cell) + optional rows/cols (default 1; at least one must exceed 1). Horizontal merge writes w:gridSpan, vertical writes w:vMerge (restart on the anchor row, continue below) and the merged cell's w:tcW becomes the sum of its columns. Content stays in the top-left cell; other cells are emptied — the op reports the discarded text. Refuses a rectangle that is only partially inside the table, one touching an existing merge (unmerge first), and dropping a cell that contains a nested table.
-- unmerge_table_cells - table + row + col of ANY cell inside the merge (vertical merges are located by walking up to their vMerge restart anchor). Splits back into individual cells with even column widths; the anchor keeps the text, the generated cells start empty. Refuses a cell that is not merged and inconsistent vMerge structures (fix in Word).
-- set_table_borders - table + EITHER preset (three-line | grid | none) OR borders {top/left/bottom/right/insideH/insideV: {style: single|double|dashed|dotted|none, size_pt: 0.25–6, color: 6-hex or auto}}. three-line = 1.5pt top/bottom + 0.75pt under the header row, every cell-level border cleared (the 中文论文/公文 三线表); optional header_row (0-based, default 0) picks which row receives the thin rule (call set_table_header_row separately if it must also repeat across pages). Writes w:tblBorders plus per-cell w:tcBorders; omitted custom sides are cleared ('none'). This is the op for 表格边框 / 三线表.
-- set_cell_shading - table + row + col (0-based grid column; any cell of a merge addresses the merge) + fill (6-hex RRGGBB with or without #, or none to clear). Writes w:tcPr/w:shd. This is the op for 表头底纹 / 单元格底色.
-- set_table_header_row - table + optional row (default 0) + optional enabled (default true). true writes <w:tblHeader/> so Word/WPS repeats the row at the top of every page; false removes it.
-- set_paragraph_format - paragraph (0-based) + any subset of line_spacing / spacing_before / spacing_after (points, 0–200) / align (left|center|right|justify — justify is NOT accepted by xlsx set_style) / first_line_chars (0–8 characters) / hanging_chars (0–8 characters, hanging indent — clears first_line_chars) / left_indent / right_indent (length: "2cm", "28pt", "0.3in"; bare number = cm). line_spacing takes a number 0.5–5 (multiple-of-single: 1.5 = 1.5 lines) OR a unit string for a FIXED height: "28pt" = exactly 28pt (固定值), ">=20pt" = at least 20pt (最小值). Only the requested properties are rewritten; everything else on the paragraph mark (tabs, borders, outline level, numbering) is preserved. This is the op for 行距（含固定值）/ 段前段后 / 首行缩进 / 悬挂缩进 / 左右缩进 / 对齐 on EXISTING paragraphs — the generation-side frontmatter only sets document-wide defaults.
-- set_page_setup - page (a4/a5/letter/legal) / orientation (portrait|landscape) / margin ("2.5cm" for all sides, or four values top,right,bottom,left — units cm/mm/pt/in, a bare number means cm) / column_count (1–3 equal-width columns; 1 removes an existing multi-column layout). Applies to EVERY w:sectPr in the file (section breaks all updated), preserves header/footer references and other section settings, and keeps whichever of paper/orientation you omit. Paragraph content is untouched.
-- set_default_font - font (same grammar as format_text.font: one family or "Latin | 中文") + optional font_size (points). Rewrites word/styles.xml's docDefaults/rPrDefault/rPr — the document-wide DEFAULT for everything that does not override it (creates the levels if missing). Use this for 「全文宋体」 when the document has no explicit per-run fonts; per-run fonts already present still win — use set_style/format_text for those.
-- set_style - style_id + optional name / based_on / font / font_size / bold / italic / underline / color / line_spacing / spacing_before / spacing_after / align / first_line_chars / hanging_chars / left_indent / right_indent. UPDATES the style if style_id exists (a built-in like Heading1 or Normal included — only the fields you pass change, the name is kept unless you pass name), otherwise CREATES a paragraph style (customStyle, visible in Word/WPS's style list). Apply it afterwards with set_paragraph_style. Line-spacing/indent arithmetic is shared with set_paragraph_format, so a style and directly formatted paragraphs cannot drift apart.
-- Never: .doc / encrypted files (ask to save as .docx); nested tables inside merged cells; adding/removing COLUMNS (set_table_column_width changes widths only); headers/footers, TOC/fields, numbering definition edits, and changing an existing style's type (paragraph→character) — refuse and explain. Everything else in the layout layer IS supported: page setup / line spacing (multiple, fixed, minimum) / paragraph alignment / first-line, hanging and left/right indents / fonts incl. the East-Asian face / document default font / paragraph styles / table widths, borders (三线表), header-row repeat, cell shading / merges — do not refuse those.
+- set_table_column_width - table + widths: one per column, comma-separated, never mixed — percentages ("20%, 30%, 50%", or bare "2, 3, 5" meaning the same) or absolute ("2cm, 4cm, 3.5cm"; cm/mm/pt/in, bare number = cm). Rewrites w:tblGrid, w:tblW (percentage form keeps 100% = 5000 pct) and every cell's w:tcW (merged cells get their columns' sum) so Word's first layout already matches. Refuses a column-count mismatch and tables without w:tblGrid.
+- merge_table_cells - table + row + col (0-based GRID column of the top-left cell) + optional rows/cols (default 1; at least one must exceed 1). Horizontal merge writes w:gridSpan, vertical w:vMerge (restart on the anchor row, continue below); the merged cell's w:tcW becomes the columns' sum. Content stays in the top-left cell, others emptied — the op reports the discarded text. Refuses a rectangle partially outside the table, one touching an existing merge (unmerge first), and emptying a cell that contains a nested table.
+- unmerge_table_cells - table + row + col of ANY cell inside the merge (vertical merges located by walking up to their vMerge restart anchor). Splits into individual cells with even column widths; the anchor keeps the text, generated cells start empty. Refuses an unmerged cell and inconsistent vMerge structures (fix in Word).
+- set_table_borders - table + EITHER preset (three-line | grid | none) OR borders {top/left/bottom/right/insideH/insideV: {style: single|double|dashed|dotted|none, size_pt: 0.25–6, color: 6-hex or auto}}. three-line = 1.5pt top/bottom + 0.75pt under the header row, all cell-level borders cleared (the classic CN paper three-line table); optional header_row (0-based, default 0) picks the row receiving the thin rule (set_table_header_row separately if it must repeat across pages). Writes w:tblBorders + per-cell w:tcBorders; omitted custom sides are cleared ('none').
+- set_cell_shading - table + row + col (0-based grid column; any cell of a merge addresses the merge) + fill (6-hex RRGGBB with or without #, or none to clear). Writes w:tcPr/w:shd.
+- set_table_header_row - table + optional row (default 0) + optional enabled (default true). true writes <w:tblHeader/> so Word/WPS repeats the row atop every page; false removes it.
+- set_paragraph_format - paragraph (0-based) + any subset of line_spacing / spacing_before / spacing_after (points, 0–200) / align (left|center|right|justify) / first_line_chars (0–8 characters) / hanging_chars (0–8 characters, hanging indent — clears first_line_chars) / left_indent / right_indent ("2cm", "28pt", "0.3in"; bare number = cm). line_spacing: a number 0.5–5 (multiple of single) OR a unit string — "28pt" = exactly 28pt, ">=20pt" = at least 20pt. Only the requested properties are rewritten; the rest of the paragraph mark (tabs, borders, outline level, numbering) is preserved. The op for line/paragraph formatting on EXISTING paragraphs — the generation frontmatter only sets document-wide defaults.
+- set_page_setup - page (a4/a5/letter/legal) / orientation (portrait|landscape) / margin ("2.5cm" for all sides, or four values top,right,bottom,left — cm/mm/pt/in, bare number = cm) / column_count (1–3 equal-width columns; 1 removes multi-column). Applies to EVERY w:sectPr (all section breaks updated), preserves header/footer references and other section settings, keeps whichever of paper/orientation you omit. Paragraph content untouched.
+- set_default_font - font (same grammar as format_text.font) + optional font_size (points). Rewrites word/styles.xml docDefaults/rPrDefault/rPr — the document-wide DEFAULT for everything that does not override it (creates the levels if missing). Use for a document-wide CJK/Latin default when no per-run fonts exist; per-run fonts already present still win — use set_style/format_text for those.
+- set_style - style_id + optional name / based_on / font / font_size / bold / italic / underline / color / line_spacing / spacing_before / spacing_after / align / first_line_chars / hanging_chars / left_indent / right_indent. UPDATES an existing style (built-ins like Heading1/Normal included — only passed fields change; name kept unless passed), otherwise CREATES a paragraph style (visible in Word/WPS's list). Apply with set_paragraph_style. Line-spacing/indent arithmetic is shared with set_paragraph_format, so a style and directly formatted paragraphs cannot drift apart.
+- Never: .doc / encrypted files (ask to save as .docx); nested tables inside merged cells; adding/removing COLUMNS (set_table_column_width changes widths only); headers/footers, TOC/fields, numbering definition edits, changing an existing style's type (paragraph→character) — refuse and explain. Everything else in the layout layer IS supported — page setup, line spacing (multiple/fixed/minimum), alignment, first-line/hanging/left/right indents, fonts incl. the East-Asian face, document default font, paragraph styles, table widths/borders (three-line)/header-row repeat/cell shading/merges — do not refuse those.
 
 ### xlsx ops
 - set_cell - cell ("B3") + value OR formula, optional number_format (e.g. "0.00%", "yyyy-mm-dd"); optional sheet (defaults to first). A written formula has no cached result: the workbook is marked fullCalcOnLoad (Excel/WPS recompute on open) and office_read shows the expression only — never treat that as a computed value.
 - find_replace - replaces in VALUES only. include_formulas: true extends matching to formula cells, whose cached RESULT text gets replaced — the formula expression itself is never rewritten. Rich-text/hyperlink cells that match are refused (whole-cell replacement would destroy their formatting). expected_count defaults to actual.
-- add_row - after_row (0-based index) + values array. Inserts a new row and shifts existing rows down.
-- delete_row - row (1-based) + optional count. Rows below shift up; merge ranges, hyperlinks, data validation and the autofilter shift too, and anything INTERSECTING the deleted rows refuses (unmerge first) — deleting half a merge is not something Excel can do either. Formulas elsewhere are NOT re-aimed, so re-check them in Excel/WPS afterwards (Excel would have adjusted them; the tool says so in warnings).
-- add_sheet - name + optional index (0-based position, default appends). Excel's name rules apply: 1–31 chars, none of [ ] : * ? / \\, not "History"; case-insensitive duplicate refuses.
+- add_row - after_row (0-based) + values array. Inserts a row, shifts the rest down.
+- delete_row - row (1-based) + optional count. Rows below shift up; merge ranges, hyperlinks, data validation and the autofilter shift too; anything INTERSECTING the deleted rows refuses (unmerge first) — deleting half a merge is not something Excel can do either. Formulas elsewhere are NOT re-aimed — re-check them in Excel/WPS afterwards (Excel would have adjusted them; the tool says so in warnings).
+- add_sheet - name + optional index (0-based, default appends). Excel's name rules: 1–31 chars, none of [ ] : * ? / \\, not "History"; case-insensitive duplicate refuses.
 - rename_sheet - sheet + name: rewrites every cross-sheet formula, defined name and chart reference so nothing turns into #REF; refused on pivot workbooks.
-- delete_sheet - sheet: refused when it is the last sheet or when any formula/defined name/chart still references it (#REF guard) — clear the references first.
+- delete_sheet - sheet: refused when it is the last sheet or any formula/defined name/chart still references it (#REF guard) — clear the references first.
 - move_sheet - sheet + index (0-based destination) reorders the sheet tabs.
-- Copying a whole sheet is NOT supported (there is no clone API in either engine) — recreate it with add_sheet + set_cell, or copy the file in Excel.
-- set_style - cells ("B3" or "A1:C10") + bold/italic/font_size/color/fill/font/align(left|center|right)/wrap_text. Colors are 6-digit RRGGBB without #. One op covers up to 50,000 cells. Not available on workbooks with charts/drawings/themes (refused).
+- Copying a whole sheet is NOT supported (no clone API in either engine) — recreate with add_sheet + set_cell, or copy the file in Excel.
+- set_style - cells ("B3" or "A1:C10") + bold/italic/font_size/color/fill/font/align(left|center|right)/wrap_text. Colors are 6-digit RRGGBB without #. Up to 50,000 cells per op. Not available on workbooks with charts/drawings/themes (refused).
 - set_column_width - columns ("A" or "A:C", comma-stacks groups) + width (number).
 - freeze_panes - cell ("B2") freezes rows above and columns left of it; "A2" freezes the first row.
-- Chart/drawing/theme workbooks go through a raw-XML path: inspect, set_cell (value or formula), find_replace, delete_row and the sheet-level ops (add/rename/delete/move_sheet) work; set_style / set_column_width / freeze_panes / add_row and number_format are refused there. A rewritten cell keeps its existing style. A written formula carries no cached value (the package is marked fullCalcOnLoad, so Excel/WPS recompute on open) — a read-back shows the expression only, never a computed result. Its delete_row also refuses sheets with shared formulas (t="shared") or ListObject tables — those compressed/table definitions are not rewritten.
-- Never: workbooks with pivot tables, VBA, conditional formatting, sparklines, legacy .xls or encrypted files are REFUSED outright (the engine cannot preserve them); inserting/deleting COLUMNS (formulas would not re-aim; set_column_width only changes widths); copying a whole sheet; chart data editing, pivot refresh.
+- Chart/drawing/theme workbooks go through a raw-XML path: inspect, set_cell (value or formula), find_replace, delete_row and the sheet-level ops (add/rename/delete/move_sheet) work; set_style / set_column_width / freeze_panes / add_row and number_format are refused. A rewritten cell keeps its existing style; a written formula carries no cached value (fullCalcOnLoad — Excel/WPS recompute on open). Its delete_row also refuses sheets with shared formulas (t="shared") or ListObject tables — those compressed/table definitions are not rewritten.
+- Never: workbooks with pivot tables, VBA, conditional formatting, sparklines, legacy .xls or encrypted files — REFUSED outright (the engine cannot preserve them); inserting/deleting COLUMNS (formulas would not re-aim; set_column_width only changes widths); copying a whole sheet; chart data editing, pivot refresh.
 
 ### pptx ops
 - replace_text - find/replace in the visible text; crosses runs automatically; optional slide (default 1). expected_count must match the hit count exactly or the batch refuses.
@@ -312,7 +305,7 @@ Byte-faithful in-place editing of .docx / .xlsx / .pptx through structured write
 - set_slide_background - slide + color.
 - set_shape_geometry - slide + shape_id + x/y/w/h in INCHES.
 - Styling ops NEVER change visible text — the engine refuses the batch if they do. Slide numbers are PRESENTATION order (office_read's), never filename order. Slide-number/date fields (a:fld) are never matched — PowerPoint recomputes them. Cached autofit scales are left as-is (PowerPoint recomputes on user edit). Text boxes do not reflow — a much longer replacement can overflow the shape.
-- Byte-faithful — masters, layouts, media and theme are preserved exactly. Backups: the first edit of a file saves the original automatically (backup path in the result).
+- Byte-faithful — masters, layouts, media and theme are preserved exactly.
 
 ### Backups (all formats)
 The first edit of a file saves the original automatically (the backup path rides the result); every edit snapshots into the workspace's .versions/ before writing.
@@ -377,31 +370,20 @@ Delegate a task to a sub-agent. The sub-agent runs with the same tools as this s
 1. Review the available experts list above — pick one when its expertise fits the task, otherwise omit the ID
 2. The sub-agent starts with that expert's persona and runs independently
 3. When complete, its results are returned as the tool result
-4. **With a plan active**: only READY nodes with no live attempt are accepted (a node whose dependencies are not all completed, or one already being dispatched, is rejected). In a delegated plan — the default — the SCHEDULER dispatches the READY set itself: you only emit spawn_agent by hand to **retry a node that failed**. A delivered node settles automatically and its output becomes the handoff downstream nodes receive; a failure brings the decision back to you.
+4. **With a plan active**: only READY nodes with no live attempt are accepted (a node whose dependencies are not all completed, or one already being dispatched, is rejected). In a delegated plan — the default — the SCHEDULER dispatches the READY set itself; hand-spawns are for **retrying a failed node** only (create_plan covers the flow).
 
 ### Guidelines
 - Use for complex, self-contained sub-tasks (research, analysis, code review, refactoring)
 - Be very specific about what context the sub-agent needs, and specify the expected output format in the task description
 - The sub-agent CANNOT install skills or modify tool preferences
-- **One delegation per task.** When a result arrives with status \`completed\`, the text under **### Summary** IS the deliverable: report it to the user in your own words and move on. NEVER re-dispatch the same or a near-identical task — a second run cannot improve a result you already hold. Enforced: re-sending a task text this session already completed is rejected before any sub-agent starts (a FAILED task's retry is not blocked). If the result misses the mark, say so and ask the user, don't delegate again silently
-- **preset="explore"** delegates a READ-ONLY reconnaissance pass: the sub-agent gets only search/find/read/list_dir/office_read/recall and must return a \`path:line\` map (entry points, key facts, gaps) instead of changing anything. Use it to map unfamiliar code cheaply before planning or editing — its isolated context absorbs the reading cost yours would have. It cannot be combined with planNode.
-- **agentId (follow-up)** continues a COMPLETED sub-agent instead of spawning a new one: pass the agentId printed in its Sub-Agent Result and the agent wakes with its FULL prior context — follow-up questions, corrections and iterations cost no re-discovery. Prefer it over a fresh spawn whenever you would otherwise re-explain the same background; a follow-up cannot be combined with subAgentId/preset/planNode. Fresh spawns (no agentId) start clean agents.
+- **One delegation per task.** A \`completed\` result's **### Summary** IS the deliverable — report it to the user in your own words and move on. NEVER re-dispatch the same or a near-identical task; a second run cannot improve a result you already hold (enforced: re-sending a task text this session already completed is rejected before any sub-agent starts; a FAILED task's retry is not blocked). If the result misses the mark, say so and ask the user — don't delegate again silently
+- **preset="explore"** delegates a READ-ONLY reconnaissance pass (search/find/read/list_dir/office_read/recall only) that must return a \`path:line\` map (entry points, key facts, gaps) instead of changing anything — map unfamiliar code cheaply before planning or editing; its isolated context absorbs the reading cost yours would have. It cannot be combined with planNode.
+- **agentId (follow-up)** continues a COMPLETED sub-agent instead of spawning a new one: pass the agentId printed in its Sub-Agent Result and the agent wakes with its FULL prior context — follow-ups, corrections and iterations cost no re-discovery. Prefer it whenever you would otherwise re-explain the same background; cannot be combined with subAgentId/preset/planNode. Fresh spawns (no agentId) start clean agents.
 `,
 
   create_plan: `## create_plan
 
-Create an execution DAG before starting complex multi-step work. Nodes with no dependency between them run IN PARALLEL; a node starts only after everything it depends on has settled.
-
-### When to use
-- The task requires 3+ coordinated tool calls, or has parts that can proceed independently
-- Work involves multiple files, systems, or experts
-
-### How it works
-1. **Before creating the plan**, investigate first (\`read\`, \`search\`, \`list_dir\`, \`webfetch\`) so dependencies reflect reality
-2. Call \`create_plan\` with the objective and the node graph — put independent nodes on separate branches, that is what runs in parallel
-3. The plan (with its READY set) is injected into every subsequent request as context. Array order assigns each node its fixed number (n1..nN) — depends_on, spawn_agent planNode and advance_plan node all use these numbers
-4. The **scheduler** takes over: READY nodes dispatch automatically (synthetic \`spawn_agent\` batches, one wave at a time), each delivery settles automatically with the node's output recorded as its **handoff**, and downstream nodes receive their direct dependencies' handoffs in their task prompt. Do NOT transcribe the READY set, do NOT spawn for it, do NOT report deliveries
-5. You are consulted at exactly two points: a node **FAILED** (re-dispatch it to retry, or \`advance_plan action="fail"/"skip"\` with node=<number>), and the plan **completing** (write the final answer for the user; \`action="finish"\` only to close early)
+Create a delegated execution DAG (3+ coordinated steps, multi-expert, or parallel sub-agents). Investigate first (\`read\`/\`search\`/\`list_dir\`) so dependencies reflect reality.
 
 ### Example — sequential stages, parallel leaves
 \`\`\`
@@ -412,46 +394,30 @@ steps: [
   { "description": "端到端测试",   "depends_on": [2, 3] }
 ]
 \`\`\`
-n1 first; n2 and n3 run together once n1 settles; n4 waits for both. Written WITHOUT depends_on, all four would start at once — the array order would do nothing.
 
 ### Rules
-- One node per sub-agent; never execute a delegated node yourself, and never re-dispatch a node the scheduler already dispatched (a live attempt is rejected anyway)
-- **Array order never creates order** — every node without \`depends_on\` starts immediately, in parallel with everything else. A plain string step chains to the previous one (serial fallback); prefer the object form with an explicit \`depends_on\`.
-- **If a node consumes another node's output, you MUST list that node in its depends_on — array order does not sequence nodes, and a plan of dependent steps with no edges is a fully parallel plan.**
-- Never call advance_plan to report a delivery — the scheduler settles those; it is for fail/skip/finish and hand correction, always with node=<number>
-- A failed node blocks only its own downstream — retry it (re-dispatch, or \`complete\`), or \`skip\` it and re-plan
-- **Every node owes a report** to the plan's exchange area (the spawn prompt carries the exact path and the standard skeleton: 状态/结论/关键数据/产物清单). Use \`report_spec\` when a node's consumers need a specific structure — the report is what downstream nodes actually read, so the format is the data contract
-- **Delegation is the point** — if the steps are all yours to execute (no experts summoned, no parallelism worth spawning for), close this tool and use \`todo_write\` instead; a create_plan DAG always spawns sub-agents
+- **Array order never creates order** — nodes without \`depends_on\` start in parallel immediately (plain strings chain serially; prefer objects with explicit 1-based \`depends_on\`). **If a node consumes another node's output, you MUST list that node in its depends_on**.
+- **The scheduler drives execution** — READY nodes auto-dispatch via \`spawn_agent\` and deliveries auto-settle as handoffs. Do NOT spawn READY nodes yourself, and **Never call advance_plan to report a delivery** (always with \`node=<number>\`).
+- **Two consultation points only**: a **FAILED** node (re-dispatch to retry, or \`advance_plan action="fail"/"skip"\`) and plan **completion** (write the final answer; \`action="finish"\` only to close early).
+- **Reports are the data contract** — every node writes to the exchange path; pass \`report_spec\` when downstream nodes need a fixed schema.
+- **Delegation only** — if you will execute all steps yourself (no experts/sub-agents), use \`todo_write\` instead.
 `,
 
   advance_plan: `## advance_plan
 
-The plan's decision tool. A delegated plan — the default — runs itself: the scheduler dispatches READY nodes and settles each delivery (recording the node's output as its handoff for downstream nodes). Do NOT call this tool for those. Your legitimate uses are exactly three: decide on a FAILED node, close the plan early, or hand-correct a status.
-
-### When a node fails
-The scheduler stops and pulls you in for one decision: re-dispatch the node with \`spawn_agent planNode=…\` to retry it, or settle it with \`fail\`/\`skip\` so the remaining graph can continue.
+Plan decision tool (always with \`node=<number>\`): settle a FAILED node (\`fail\`/\`skip\`), close early (\`finish\`), or hand-correct a status. Never call advance_plan to report a delivery — the scheduler settles deliveries automatically.
 `,
 
   todo_write: `## todo_write
 
-Your progress checklist for work you execute YOURSELF. It is visible to the user as a live panel and re-injected into your context every turn — it keeps you on task across a long multi-step run and shows the user where things stand. Delegated work (summoned experts, parallel sub-agents) is create_plan's job — the two refuse each other. As a spawned sub-agent the list is still yours: track your own execution with it (the parent's plan panel is not yours — your progress reaches the parent through your report), but never build a delegation graph; create_plan stays out of your reach.
+Live progress checklist for work you execute YOURSELF (re-injected every turn). Delegated/parallel sub-agent work belongs to \`create_plan\` (the two refuse each other; sub-agents may use \`todo_write\` for their own scope).
 
-### The discipline (this is the whole tool)
-1. **One call, full list.** Every call sends the COMPLETE list with each step's status (\`objective\` names the list on the first call; later calls only retitle it). **Identity is the id, not the wording**: every EXISTING entry carries its id — the n-number every row shows — and its description may be reworded freely (it updates in place); pointing an id at a retired entry brings it back. An item WITHOUT an id is a NEW entry, period: omitting the id on an existing step forks it, and the result warns when that happens.
-2. **Exactly one in_progress.** Mark the step you are ACTIVELY working on now; everything else is pending, blocked, or completed. Never two in_progress, never zero while you are mid-task.
-3. **Blocked is for waiting, not for stalling.** A step that is live but pinned on something outside your control (an external reply, a long-running check, user input) is \`blocked\` with a \`note\` saying what it waits on — NOT in_progress, NOT dropped. In-progress stays whatever you are actually hands-on with. When the wait resolves, mark it in_progress (resume) or completed — blocked decays only if you stop listing it, and the result will call that out by name (a forgotten wait is a lost task): re-send it with its id to bring it back.
-4. **Update immediately on every settle.** The moment a step finishes, call todo_write again (that step completed, the next one in_progress). Do not batch three steps of progress into one update — the panel and your context go stale between calls. A \`note\` on the settle call is where a one-line result or pointer lives.
-5. **Rescope freely.** Discovered work: append it. Obsolete steps: just drop them from the list (they retire as skipped, visible in the panel); an empty array retires every open step and closes the list. Settled steps are fully immutable — status, wording and note alike: you cannot un-complete, reword, or re-note them; a correction re-opens the work as a new entry. Up to 20 entries may be OUTSTANDING at once — settled rows never count against that cap, and once the list grows long the oldest settled rows drop off on their own.
-6. **Finish = list fully settled.** When the last open step (pending, blocked or in_progress) resolves, the list closes by itself; then write your final answer to the user as a normal message. The engine enforces the closure: ending your reply while entries are still open is bounced back with a closure directive whenever you did tool work since the last bounce, **and also on the first open-ended reply of a turn even when it contained zero tool rounds** (a pure-text answer does not exempt you) — use each bounce to finish the remaining work and update the list, or to mark genuinely-waiting entries \`blocked\` with a note; a bounce that produced no tool work closes as-is. A closed list is still shown to you with its numbering, and it stays CONTINUABLE: an item without an id appends (the next number keeps counting on from the last one), an item naming an existing n-number revives that entry.
-
-   **A fresh list is a new PHASE, not a new project.** Pass \`fresh: true\` whenever what comes next is the next stage of work rather than a continuation of this one — "the CI pipeline is green" → "now shrink the bundle", "the root cause is found" → "now re-cut the icons", "the icons are committed" → "now chase the Windows crash" each deserve a fresh list, even though all of them serve one release. Append instead when you are continuing the stage you are in, or fixing something the closed list itself produced. The tell that you missed a boundary: one objective dragging a dozen settled rows behind it, so the panel shows a project history where it should show the current stage. The settled rows are not what the panel is for — the open ones are.
-7. **Call messages carry intent, never results** (the Tool Call Format rule, applied double here): never pre-write what the tool will return — no counts (+N added / N retired), no settled tallies (N/M settled), no snapshot lines. The tool computes those; a pre-written copy is fabricated evidence in the most trusted format. Narrate what happened only AFTER the result arrives, quoting it.
-
-### Example
-Call 1 (start): steps 1-4, step 1 in_progress → do step 1
-Call 2 (step 1 done, step 2 waits on a reply): step 1 completed, step 2 blocked + note "等A平台返回", step 3 in_progress → do step 3
-Call 3 (reply arrived): step 2 in_progress again (resume) → do step 2 …
-Call N (last open step resolves): everything completed — the list closes, write the final answer
+### Rules
+1. **One call, full list.** Send the COMPLETE list every call (\`objective\` names it on call 1). **Identity is the id**, not the wording: keep each existing item's n-number to update in place; omitting an id creates a new entry.
+2. **Exactly one \`in_progress\`** while mid-task; everything else is \`pending\`, \`blocked\`, or \`completed\`. Update immediately as each step settles (put a one-line result in \`note\`).
+3. **Blocked is for waiting**, not stalling — use \`blocked\` + \`note\` when waiting on something outside your control; resume to \`in_progress\` or \`completed\` once resolved.
+4. **Rescope & closure.** Append new steps freely; omitted open steps retire as \`skipped\`; \`[]\` closes all open steps (settled rows are immutable; max 20 open). **The engine enforces the closure**: ending your reply while entries are open is bounced back with a closure directive; a bounce that produced no tool work closes as-is. A closed list stays visible and **it stays CONTINUABLE**: an item without an id appends, or pass an existing n-number to revive. **A fresh list is a new PHASE, not a new project** — pass \`fresh: true\` at a new stage (**The tell that you missed a boundary**: settled rows are not what the panel is for).
+5. **Intent only in call narration** — never pre-write counts or results before the tool returns.
 `,
 
   create_sub_plan: `## create_sub_plan
@@ -543,17 +509,16 @@ Revert tracked files back to their state at HEAD. DANGEROUS — use with care: t
 Read the page the user is currently looking at — the real tab, with their real login state — as compact text. Interactive elements carry an \`[index]\`; that index is how every other \`page_*\` tool names its target.
 
 ### Reading the output
-- \`[3]<button type=submit>登录 />\` — index 3 is that button. Lines are indented by DOM depth.
-- \`*[4]<a href=...>详情 />\` — the \`*\` marks an element being numbered for the FIRST time (it was absent, or out of scope, in earlier reads).
-- \`data-scrollable="x=0,y=820"\` — that element scrolls internally; content inside it is not all visible yet.
-- \`... N pixels below (M pages) - scroll to see more ...\` — the page continues past the viewport. Those elements are NOT here: call \`page_scroll\`, then \`page_get_content\` again.
-- \`Page info:\` reports viewport size, total page size and your position in it.
+- \`[3]<button type=submit>登录 />\` — index 3 is that button.
+- \`*[4]<a href=...>详情 />\` — the \`*\` marks an element being numbered for the FIRST time (absent or out of scope in earlier reads).
+- \`data-scrollable="x=0,y=820"\` — that element scrolls internally; its content is not all visible yet.
+- \`... N pixels below (M pages) - scroll to see more ...\` — the page continues past the viewport; those elements are NOT here: \`page_scroll\`, then re-read.
 
 ### The index contract
-Indices are minted when an element is first numbered and stay STABLE for the life of the page: [7] in one read is still [7] after clicks, typing, scrolls and SPA re-renders. You do NOT need to re-read before acting on an index you already hold. A removed element fails loudly on its old index instead of clicking whatever moved into place.
+Indices are minted when an element is first numbered and stay STABLE for the life of the page: [7] in one read is still [7] after clicks, typing, scrolls and SPA re-renders — you do NOT need to re-read before acting on an index you already hold, and re-reading after every action is waste. A removed element fails loudly on its old index instead of clicking whatever moved into place.
 
 ### delta mode
-Pass \`delta: true\` on follow-up reads: the reply lists only what changed since your last read — \`+ \` added, \`~ \` changed, \`- \` removed — and reports how many elements were unchanged (their indices remain valid). Prefer it over re-reading the whole page after every action. It falls back to the full view on the first call, after navigation, when the scoping changed, or when the changes are too large to be cheaper.
+Pass \`delta: true\` on follow-up reads: the reply lists only what changed since your last read — \`+ \` added, \`~ \` changed, \`- \` removed — and reports how many elements were unchanged. **Every state-changing action (click, input, scroll, wait, navigation) is followed by a delta re-read** — newly visible elements only get indices on re-read, and the delta shows exactly what the action revealed. It falls back to the full view on the first call, after navigation, when the scoping changed, or when the changes are too large to be cheaper.
 
 ### Rules
 - Only the visible viewport is analyzed by default. For a long page, walk it: \`page_scroll\` → \`page_get_content { delta: true }\`, rather than asking for the whole page at once (\`viewportExpansion: -1\` is for small pages only).
@@ -563,10 +528,7 @@ Pass \`delta: true\` on follow-up reads: the reply lists only what changed since
 
   page_scroll: `## page_scroll
 
-Scroll the page (or one scrollable container) so content that was outside the viewport becomes readable.
-
-### Always follow with
-\`page_get_content { delta: true }\` — newly visible elements only get indices when you re-read. Indices you already hold stay valid across the scroll; the delta shows exactly what it revealed.
+Scroll the page (or one scrollable container) so content that was outside the viewport becomes readable — then re-read with \`page_get_content { delta: true }\`.
 
 ### Notes
 - \`index\` targets an inner scroll container flagged \`data-scrollable\` in \`page_get_content\` — scrolling the window will not reveal its contents
@@ -575,13 +537,13 @@ Scroll the page (or one scrollable container) so content that was outside the vi
 
   page_wait: `## page_wait
 
-Wait for asynchronous rendering (a spinner, a lazy-loaded list, a search that is still running) before reading the page again. Waits are real time — prefer the shortest plausible one.
+Wait for asynchronous rendering (a spinner, a lazy-loaded list, a still-running search) before reading the page again. Waits are real time — prefer the shortest plausible one.
 
 ### Conditional form
-Pass \`selector\` to wait for a concrete element instead of a fixed sleep: it polls the page and returns the moment the element appears, or reports honestly when the budget ran out. Prefer it whenever you know what to wait for — e.g. a key element of a page that just loaded.
+Pass \`selector\` to wait for a concrete element instead of a fixed sleep: it polls and returns the moment the element appears, or reports honestly when the budget ran out.
 
 ### Use it when
-\`page_get_content\` shows a loading placeholder, or a \`page_click\` triggered work whose result is not there yet. Always follow with \`page_get_content { delta: true }\` — waiting alone changes nothing you can see. Not a retry loop: if two waits do not surface the content, the interaction did not do what you expected and the page should be re-read.
+\`page_get_content\` shows a loading placeholder, or a \`page_click\` triggered work whose result is not there yet. Waiting alone changes nothing you can see — follow with a delta re-read. Not a retry loop: if two waits do not surface the content, the interaction did not do what you expected and the page should be re-read.
 `,
 
   page_click: `## page_click
@@ -589,7 +551,7 @@ Pass \`selector\` to wait for a concrete element instead of a fixed sleep: it po
 Click an element on the current page by its index from \`page_get_content\`.
 
 ### Rules
-- ONE state-changing action per observation, then verify: re-read (delta mode) and confirm the expected effect appeared (a dialog, a new row, a different heading). Do not chain state-changing clicks blind.
+- ONE state-changing action per observation, then verify with a delta re-read: confirm the expected effect appeared (a dialog, a new row, a different heading). Do not chain state-changing clicks blind.
 - Clicking a link or a submit button navigates or submits — that is expected, and the next \`page_get_content\` will describe the new page (the first read of a new page is always full).
 - A failed index means that element is gone or the page moved on — re-read (\`delta: true\`) instead of retrying the same index.
 - A click that opens a new tab does NOT switch this session to it; you stay on this tab.
@@ -601,7 +563,7 @@ Type text into an input or textarea on the current page — the value REPLACES t
 
 ### Rules
 - Focus and typing events are dispatched the way a real user's typing is, so framework-controlled fields (React/Vue) accept the value
-- Type, then verify by re-reading or by the expected effect (an autocomplete list, a validated field)
+- Type, then verify by a delta re-read or by the expected effect (an autocomplete list, a validated field)
 - A search box needs its submit too — \`page_input\` alone does not trigger a search unless the site searches as you type
 `,
 
@@ -612,15 +574,12 @@ Choose an option in a native \`<select>\` dropdown on the current page. A miss r
 
   page_back: `## page_back
 
-Go back one entry in this tab's history (\`history.back()\`) — after a click navigated somewhere you did not need, or to return to a list you came from. Always follow with \`page_get_content\`: the page is different now and so are the indices.
+Go back one entry in this tab's history (\`history.back()\`) — after a click navigated somewhere you did not need, or to return to a list you came from. The page is different now and so are the indices: follow with \`page_get_content\` (delta where possible).
 `,
 
   page_navigate: `## page_navigate
 
-Open an http/https URL in this tab. A \`page_click\` on a link or submit already navigates — reach for this when there is nothing to click: the user gave an address, a redirect landed somewhere useless, or a SPA needs a fresh entry point. Other schemes (javascript:, data:, file:) are refused.
-
-### Always follow with
-\`page_wait\` (pass \`selector\` for a key element of the target page) then \`page_get_content\` — the new page's first read is always full, and the old page's indices do NOT survive the navigation.
+Open an http/https URL in this tab. A \`page_click\` on a link or submit already navigates — reach for this when there is nothing to click: the user gave an address, a redirect landed somewhere useless, or a SPA needs a fresh entry point. Other schemes (javascript:, data:, file:) are refused. Then \`page_wait\` (pass \`selector\` for a key element of the target page) and \`page_get_content\` — the first read of a new page is always full, and the old page's indices do NOT survive the navigation.
 `,
 
   page_execute_js: `## page_execute_js
@@ -656,6 +615,7 @@ Run ONE JavaScript program (\`code\`) instead of a multi-turn tool loop — \`aw
 - \`await agent.shell.background(cmd, { cwd?, name? })\` → \`{ pid }\`, then \`logs(pid)\` / \`kill(pid)\` / \`list()\`; \`await agent.sleep(ms)\` (single call ≤30s) — there is no setTimeout.
 - \`agent.git.*\` (status/diff/log/commit/restore) · \`agent.browsers.*\` (browser domain; manual: \`await agent.browsers.documentation()\`).
 - \`await agent.mcp.listServers()\` → \`[{ id, name, status, requireApproval, tools: [{ name, description }] }]\` · \`await agent.mcp.call(serverId, toolName, args?)\` → the raw MCP result (throws on failure; \`args\` is the JSON object the tool's schema describes). MCP calls ride the SAME single approval card — \`requireApproval\` servers are named on it, so no separate MCP prompts appear inside the script.
+- \`await agent.help('workspace.write')\` → that method's signature + example (\`help()\` lists all) · \`agent.recipes.batchReplace({ include?, from, to })\` / \`readAll(paths|{ dir?, include? })\` / \`pollUntil({ command, pattern })\` — common orchestrations as fill-in calls; per-file failures land in the result, never abort the batch.
 
 Shape: enumerate → filter in JS → loop read/write → \`return\` a summary (\`{ count, file }\`), never the raw dump; a big result goes to a file whose path you return. The whole script is ONE exec-tier approval card — no per-call prompts inside it, so keep anything needing user input outside; paths follow the same workspace jail and audit as the write tool; the return is capped at ~256KB.
 

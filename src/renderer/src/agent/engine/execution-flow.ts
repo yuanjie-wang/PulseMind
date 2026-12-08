@@ -721,11 +721,20 @@ export class ExecutionFlow {
           await this.engine.toolExecutor.execPageTool(t)
         }
       }
-      if (mcpTools.length > 0) for (const t of mcpTools) await this.engine.toolExecutor.execMCPTool(t)
+      // Independent non-gated MCP calls and webfetch calls run concurrently in a
+      // batch (same safety invariant as execReadOnlyTools / spawnBatch: each
+      // executor catches its own errors and settles addToolResult synchronously).
+      if (mcpTools.length > 0) {
+        await Promise.all(mcpTools.map((t) => this.engine.toolExecutor.execMCPTool(t)))
+      }
       if (!held.has('exec') && gatedMcpTools.length > 0) for (const t of gatedMcpTools) await this.engine.toolExecutor.execMCPTool(t)
       if (!held.has('exec')) for (const t of installMcpTools) await this.engine.toolExecutor.execInstall(t)
+      const webfetchTools = systemTools.filter((t) => t.name === 'webfetch')
+      const webfetchBatch = webfetchTools.length > 0
+        ? Promise.all(webfetchTools.map((t) => this.engine.toolExecutor.execWebFetch(t)))
+        : null
       for (const t of systemTools) {
-        if (t.name === 'spawn_agent') continue // started above, awaited after the serial groups
+        if (t.name === 'spawn_agent' || t.name === 'webfetch') continue // started concurrently above
         if (t.name === 'pick_skill') await this.engine.toolExecutor.execPickSkill(t)
         else if (t.name === 'pick_tool') await this.engine.toolExecutor.execPickTool(t, (names) => {
           // Classify by built-in definition set (not mcpToolOwner): an MCP tool from a
@@ -735,8 +744,6 @@ export class ExecutionFlow {
           this.engine.selectedBuiltinTools = names.filter(n => builtinNames.has(n))
         }, () => [...this.engine.selectedBuiltinTools, ...this.engine.selectedMcpTools])
         else if (t.name === 'install') await this.engine.toolExecutor.execInstall(t)
-        else if (t.name === 'spawn_agent') await this.engine.toolExecutor.execSpawnAgent(t)
-        else if (t.name === 'webfetch') await this.engine.toolExecutor.execWebFetch(t)
         else if (t.name === 'browser') await this.engine.toolExecutor.execBrowser(t)
         else if (t.name === 'create_plan') {
           // Sub-agent boundary (v2 R2): the schema is denied at collection;
@@ -757,6 +764,7 @@ export class ExecutionFlow {
         }
         else if (t.name === 'create_sub_plan') await this.engine.toolExecutor.execCreateSubPlan(t)
       }
+      if (webfetchBatch) await webfetchBatch
       if (memoryTools.length > 0) for (const t of memoryTools) await this.engine.toolExecutor.execOtherTool(t)
       if (knowledgeTools.length > 0) for (const t of knowledgeTools) await this.engine.toolExecutor.execOtherTool(t)
       if (procReadTools.length > 0) for (const t of procReadTools) await this.engine.toolExecutor.execOtherTool(t)
