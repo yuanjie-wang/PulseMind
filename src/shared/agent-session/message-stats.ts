@@ -162,3 +162,16 @@ export function collectTurnMessageStats(messages: readonly AgentMessage[]): Map<
   flush()
   return byFinalId
 }
+
+/** 当前回合的起点 = 最后一条普通 user 消息的 createdAt——与回合统计同一条
+ *  「谁开口」规则（非 tool_result 的 user 才算用户说话）；全篇没有普通 user
+ *  消息时回落首条消息（子会话/工具工作室由任务提示词播种，正常都命中前者）。
+ *  「执行中，已运行 X」行（TurnElapsedLine）的计时起点（2026-12-07 user），
+ *  下钻/工具工作室/表单助手/任务运行转写四宿主共用这一份规则。 */
+export function lastTurnStartAt(messages: readonly AgentMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'user' && !(m.contentBlocks ?? []).some((b) => b.type === 'tool_result')) return m.createdAt
+  }
+  return messages[0]?.createdAt
+}

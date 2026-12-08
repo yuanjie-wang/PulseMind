@@ -15,7 +15,6 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import type { AgentMessage, ContentBlock } from '../../types/agent'
 import { storedMessagesToAgentMessages } from '../../utils/message-utils'
 import { TranscriptView } from '../chat/TranscriptView'
-import { TurnElapsedLine } from '../chat/TurnElapsedLine'
 import { DECLARED_STATUS_LABEL } from '../../../../shared/plan/graph'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 
@@ -126,20 +125,11 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
     return () => { cancelled = true; clearInterval(timer) }
   }, [subConvId, live])
 
-  // 当前回合的起点 = 最后一条普通 user 消息的 createdAt（回合统计同一条
-  // 规则）；全篇没有普通 user 消息时回落首条消息——子会话由任务提示词播种，
-  // 正常都命中前者。运行中的「执行中，已运行 X」行与主对话徽章同形
-  // （2026-12-07 user）；paused 冻结读数、换「已暂停」口径。
+  // 运行中的「执行中，已运行 X」行由 TranscriptView 的 turnIndicator 单源
+  // 配方给（2026-12-07 user，12-08 收口）；paused 冻结读数、换「已暂停」
+  // 口径——本宿主的状态章是合成的 idle，冻结树的真相只在 paused 里，
+  // 对象形态覆写给 TranscriptView。
   const requesting = live && !paused && !loading
-  let turnStartedAt: string | undefined
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m.role === 'user' && !(m.contentBlocks ?? []).some((b) => b.type === 'tool_result')) {
-      turnStartedAt = m.createdAt
-      break
-    }
-  }
-  if (turnStartedAt == null) turnStartedAt = messages[0]?.createdAt
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--pm-bg)', position: 'relative' }}>
@@ -263,8 +253,9 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
       )}
 
       {/* The same transcript the main chat renders — minus the composer, and
-          (2026-12-07 user ruling, overturning 2026-09-25) with NO foot cursor:
-          与主对话保持一致，运行指示只剩渐变文本本身与头部的运行状态章
+          with NO foot cursor（2026-12-07 user ruling, overturning 2026-09-25；
+          12-08 起由 turnIndicator 单源配方表达）：与主对话保持一致，运行指示
+          只剩渐变文本本身、「执行中，已运行 X」行与头部的运行状态章
           （isRequesting 仍下发，驱动段落的 pending 呈现）。`live` is the
           App-derived node state (no engine handle here), `paused` gates it off
           for a frozen tree (停止 → awaiting_continue — the blocks still read
@@ -276,7 +267,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         agentStatus={{ status: 'idle' }}
         streamingBlocks={[] as ContentBlock[]}
         isRequesting={requesting}
-        showCursor={false}
+        turnIndicator={paused ? { paused: true } : true}
         restoring={loading}
         emptyHint={loadError ?? '暂无对话内容'}
         actions={live ? 'viewOnly' : 'full'}
@@ -290,7 +281,6 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         onRespondToTool={noopResponse}
         onClearError={noop}
         onRetry={noop}
-        foot={live && !loading ? (prevIsExecution) => <TurnElapsedLine startedAt={turnStartedAt} paused={paused} tight={prevIsExecution} /> : undefined}
       />
     </div>
   )

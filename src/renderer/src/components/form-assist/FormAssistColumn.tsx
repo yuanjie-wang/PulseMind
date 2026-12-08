@@ -164,6 +164,7 @@ export function FormAssistColumn<P extends object>({
         restoringHint={<div style={{ padding: '0 14px', color: 'var(--pm-text-muted)', fontSize: 13 }}>{t('formAssist.restoring')}</div>}
         emptyContent={emptyContent}
         contentInset={0}
+        turnIndicator
         onApproveTool={(id, alwaysAllow) => session.engineCall('approveTool', id, alwaysAllow === true)}
         onRejectTool={(id) => session.engineCall('rejectTool', id)}
         onKillTool={(id) => session.engineCall('killTool', id)}

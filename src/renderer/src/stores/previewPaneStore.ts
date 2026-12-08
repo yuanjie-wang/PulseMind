@@ -9,7 +9,7 @@
 // preview-tabs.ts (pure, unit-tested).
 
 import { create } from 'zustand'
-import { openTabInList, closeTabInList, type PreviewTab } from './preview-tabs'
+import { openTabInList, closeTabInList, closeManyInList, reorderTabsInList, type PreviewTab } from './preview-tabs'
 import { resolvePreviewPath } from '../../../shared/preview/file-kind'
 import { autoOpenTab } from './workbenchStore'
 import type { DraftEntry } from './preview-edit'
@@ -97,6 +97,13 @@ interface PreviewPaneState {
   setOversized: (path: string, on: boolean) => void
   openFile: (conversationId: string | null, path: string) => void
   closeTab: (conversationId: string | null, path: string) => void
+  /** Batch close (页签右键菜单：关闭其它/左侧/右侧/全部). Same per-path cleanup
+   *  as closeTab, once for the whole batch; `closed` comes from the list helper
+   *  so cleanup only touches paths that were actually open. */
+  closeTabs: (conversationId: string | null, paths: string[]) => void
+  /** Drag reorder (页签拖拽排序 2026-12-08). Order only — active path, drafts
+   *  and every per-path map stay put; no-op moves leave the state alone. */
+  reorderTab: (conversationId: string | null, path: string, toIndex: number) => void
   setActive: (conversationId: string | null, path: string) => void
   setWorkspaceDir: (dir: string | null) => void
   switchConversation: (conversationId: string | null) => void
@@ -219,6 +226,37 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
     // No fold-back when the strip empties: the preview lives beside the 工作区
     // tree now, and closing the last tab just returns the tree to full width —
     // folding the pane would yank it away from a user who is browsing.
+  },
+
+  closeTabs: (conversationId, paths) => {
+    const key = convKey(conversationId)
+    const tabs = get().tabsByConversation[key] ?? []
+    const activePath = get().activeByConversation[key] ?? null
+    const result = closeManyInList(tabs, paths, activePath)
+    if (result.closed.length === 0) return
+    for (const path of result.closed) useHtmlEditStore.getState().forgetFile(path)
+    set((s) => ({
+      tabsByConversation: { ...s.tabsByConversation, [key]: result.tabs },
+      ...(result.nextActive !== undefined ? { activeByConversation: { ...s.activeByConversation, [key]: result.nextActive } } : {}),
+      drafts: omitKeys(s.drafts, result.closed),
+      previewModes: omitKeys(s.previewModes, result.closed),
+      externalChanges: omitKeys(s.externalChanges, result.closed),
+      oversized: omitKeys(s.oversized, result.closed),
+      diffVisible: omitKeys(s.diffVisible, result.closed),
+      loadedTexts: omitKeys(s.loadedTexts, result.closed),
+      agentDiffCaptures: omitKeys(s.agentDiffCaptures, result.closed),
+      agentDiffBases: omitKeys(s.agentDiffBases, result.closed),
+      revealTargets: omitKeys(s.revealTargets, result.closed),
+    }))
+  },
+
+  reorderTab: (conversationId, path, toIndex) => {
+    const key = convKey(conversationId)
+    const tabs = get().tabsByConversation[key]
+    if (!tabs) return
+    const next = reorderTabsInList(tabs, path, toIndex)
+    if (next === tabs) return
+    set((s) => ({ tabsByConversation: { ...s.tabsByConversation, [key]: next } }))
   },
 
   setActive: (conversationId, path) => {

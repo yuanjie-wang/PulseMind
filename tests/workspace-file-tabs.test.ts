@@ -392,3 +392,163 @@ describe('浏览器页签的 ▾ 快切（2026-11-01 用户裁定：页面页签
     expect(pane).toContain('dropdownOpen ? dropdownRef.current : menuVisible ? tabMenuRef.current')
   })
 })
+
+describe('页签右键菜单（2026-12-08 用户裁定「文件tab，右键，弹出操作菜单」）', () => {
+  it('每枚页签包 contextMenu Dropdown，菜单 = 三项关闭家族 + 定位/复制路径（2026-12-08 user 精简）', () => {
+    const strip = src(STRIP)
+    expect(strip).toContain("trigger={['contextMenu']}")
+    // key 挂在 Dropdown 上（chip 成了触发器 child），每枚一份菜单位次参数。
+    expect(strip).toContain("<Dropdown key={tab.path} menu={tabContextMenu(tab, index)} trigger={['contextMenu']}>")
+    for (const key of ['close', 'closeOthers', 'closeRight', 'reveal', 'copyPath']) {
+      expect(strip).toContain(`key: '${key}'`)
+    }
+    // 精简裁定：关闭左侧/关闭全部退役（残留即回归）。
+    expect(strip).not.toContain("key: 'closeLeft'")
+    expect(strip).not.toContain("key: 'closeAll'")
+    expect(strip).toContain("{ type: 'divider' }")
+  })
+
+  it('禁用态按被点页签的位次：关闭其他剩一枚才灰、关闭右侧看尾', () => {
+    const strip = src(STRIP)
+    expect(strip).toContain('disabled: list.length === 1')
+    expect(strip).not.toContain('disabled: index === 0')
+    expect(strip).toContain('disabled: index === list.length - 1')
+  })
+
+  it('批量关闭汇入 requestCloseMany：干净整批直关 closeTabs，脏草稿数进确认弹窗（D10）', () => {
+    const strip = src(STRIP)
+    // 直关与 onOk 各一处（确认弹窗的确认也必须落回 closeTabs）。
+    expect(strip.match(/closeTabs\(convArg, paths\)/g)?.length).toBe(2)
+    expect(strip).toContain("t('previewPane.closeDirtyBatchBody', { count: paths.length, dirty: dirtyCount })")
+    // 与单页签确认同源：同一标题、同一个放弃按钮。
+    expect(strip.match(/title: t\('previewPane.closeDirtyTitle'\)/g)?.length).toBe(2)
+    expect(strip.match(/okButtonProps: \{ danger: true \}/g)?.length).toBe(2)
+  })
+
+  it('复制路径走 navigator.clipboard，拒剪贴板静默（CodeCard 同款口径）', () => {
+    expect(src(STRIP)).toContain('navigator.clipboard.writeText(tab.path).catch(() => {})')
+  })
+
+  it('打开文件位置（2026-12-08 user）：与预览 ⋯ 菜单同一条 revealItem IPC、同一个失败 toast', () => {
+    const strip = src(STRIP)
+    expect(strip).toContain('window.electronAPI.revealItem(tab.path)')
+    // 失败路径报 openInOsFailed（⋯ 菜单 revealInFolder 的同款兜底文案）。
+    expect(strip).toContain("t('previewPane.openInOsFailed')")
+    // 分隔区次序：定位在上、复制路径在下（都是文件级动作，不混进关闭家族）。
+    const strip2 = src(STRIP)
+    expect(strip2.indexOf("key: 'reveal'")).toBeGreaterThan(strip2.indexOf("{ type: 'divider' }"))
+    expect(strip2.indexOf("key: 'reveal'")).toBeLessThan(strip2.indexOf("key: 'copyPath'"))
+  })
+
+  it('i18n：右键菜单五键在 zh/en 双份；精简掉的两键零残留', () => {
+    const keys = ['closeOthers', 'closeRight', 'copyPath', 'openFileLocation', 'closeDirtyBatchBody']
+    for (const locale of ['zh', 'en']) {
+      const text = src(`src/renderer/src/i18n/locales/${locale}.ts`)
+      for (const k of keys) expect(text).toContain(`${k}: `)
+      expect(text).not.toContain('closeLeft: ')
+      expect(text).not.toContain('closeAll: ')
+    }
+    // 措辞跟 user 原话：关闭 / 关闭其他标签 / 关闭右侧标签。
+    expect(src('src/renderer/src/i18n/locales/zh.ts')).toContain("closeTab: '关闭',")
+    expect(src('src/renderer/src/i18n/locales/zh.ts')).toContain("closeOthers: '关闭其他标签',")
+  })
+})
+
+describe('store 行为：closeTabs 批量关闭（真 store 驱动）', () => {
+  beforeEach(() => {
+    usePreviewPaneStore.setState({
+      tabsByConversation: {},
+      activeByConversation: {},
+      drafts: {},
+      activeConversationId: null,
+      workspaceDir: null,
+    })
+  })
+
+  it('关闭其它形态：被右键留下的那枚接管激活，被关页签的草稿同批清除', () => {
+    const s = usePreviewPaneStore.getState()
+    s.openFile(null, '/w/a.md')
+    s.openFile(null, '/w/b.md')
+    s.openFile(null, '/w/c.md')
+    usePreviewPaneStore.getState().setActive(null, '/w/a.md')
+    usePreviewPaneStore.getState().setDraft('/w/a.md', { ...makeDraftFromDisk('x\n'), content: 'y\n' })
+    usePreviewPaneStore.getState().closeTabs(null, ['/w/a.md', '/w/b.md'])
+    const now = usePreviewPaneStore.getState()
+    expect(now.tabsByConversation[DRAFT_CONVERSATION_KEY].map((t) => t.path)).toEqual(['/w/c.md'])
+    expect(now.activeByConversation[DRAFT_CONVERSATION_KEY]).toBe('/w/c.md')
+    expect(now.drafts).toEqual({})
+  })
+
+  it('激活不在被关集合 → 激活与列表序都不动（关闭右侧形态）', () => {
+    const s = usePreviewPaneStore.getState()
+    s.openFile(null, '/w/a.md')
+    s.openFile(null, '/w/b.md')
+    s.openFile(null, '/w/c.md')
+    usePreviewPaneStore.getState().setActive(null, '/w/b.md')
+    usePreviewPaneStore.getState().closeTabs(null, ['/w/c.md'])
+    const now = usePreviewPaneStore.getState()
+    expect(now.tabsByConversation[DRAFT_CONVERSATION_KEY].map((t) => t.path)).toEqual(['/w/a.md', '/w/b.md'])
+    expect(now.activeByConversation[DRAFT_CONVERSATION_KEY]).toBe('/w/b.md')
+  })
+
+  it('全关 → 空列表 + 激活 null；全不命中是 no-op', () => {
+    const s = usePreviewPaneStore.getState()
+    s.openFile(null, '/w/a.md')
+    usePreviewPaneStore.getState().closeTabs(null, ['/w/a.md'])
+    expect(usePreviewPaneStore.getState().tabsByConversation[DRAFT_CONVERSATION_KEY]).toEqual([])
+    expect(usePreviewPaneStore.getState().activeByConversation[DRAFT_CONVERSATION_KEY]).toBeNull()
+    usePreviewPaneStore.getState().closeTabs(null, ['/w/ghost.md'])
+    expect(usePreviewPaneStore.getState().tabsByConversation[DRAFT_CONVERSATION_KEY]).toEqual([])
+  })
+})
+
+describe('页签拖拽排序（2026-12-08 用户裁定「允许拖动文件tab来改变顺序」）', () => {
+  it('接线：chip 可拖，dragstart 以 ref 为真相 + effectAllowed/setData（会话项目头同款配方）', () => {
+    const strip = src(STRIP)
+    expect(strip).toContain('draggable')
+    expect(strip).toContain('dragPathRef.current = tab.path')
+    expect(strip).toContain("e.dataTransfer.effectAllowed = 'move'")
+    expect(strip).toContain("e.dataTransfer.setData('text/plain', tab.path)")
+    expect(strip).toContain('onDragEnd={clearDrag}')
+  })
+
+  it('插入界按指针的左右半边算（横向轴），dropEffect=move；插入条画 inset box-shadow', () => {
+    const strip = src(STRIP)
+    // 项目头竖排用 clientY，页签横排换 clientX——同款半分法。
+    expect(strip).toContain('e.clientX > rect.left + rect.width / 2')
+    expect(strip).toContain("e.dataTransfer.dropEffect = 'move'")
+    // 横向插入条 = 左缘/右缘竖线（项目头是上/下缘横线的镜像）。
+    expect(strip).toContain("`inset ${dropAt.after ? '-' : ''}2px 0 0 var(--pm-link)`")
+    // 拖拽中的源页签半透明。
+    expect(strip).toContain('opacity: dragPath === tab.path ? 0.4 : undefined')
+    expect(strip).toContain("userSelect: 'none'")
+  })
+
+  it('drop 换算成摘除后落位并提交 reorderTab；落点用 ref（拖拽源）+ dropAt 双真相', () => {
+    const strip = src(STRIP)
+    // 被拖页签在插入界左侧 → 摘除后插入界左移一格。
+    expect(strip).toContain('if (fromIndex < edge) edge -= 1')
+    expect(strip).toContain('usePreviewPaneStore.getState().reorderTab(convArg, from, edge)')
+    // 提交前清态（拖拽引用不滞留）。
+    expect(strip).toContain('const from = dragPathRef.current')
+    expect(strip).toContain('const target = dropAt')
+  })
+
+  it('store 行为：reorderTab 只动顺序，激活/草稿不动；no-op 原样', () => {
+    const s = usePreviewPaneStore.getState()
+    s.openFile(null, '/w/a.md')
+    s.openFile(null, '/w/b.md')
+    s.openFile(null, '/w/c.md')
+    usePreviewPaneStore.getState().setActive(null, '/w/b.md')
+    usePreviewPaneStore.getState().setDraft('/w/a.md', { ...makeDraftFromDisk('x\n'), content: 'y\n' })
+    usePreviewPaneStore.getState().reorderTab(null, '/w/a.md', 2)
+    const now = usePreviewPaneStore.getState()
+    expect(now.tabsByConversation[DRAFT_CONVERSATION_KEY].map((t) => t.path)).toEqual(['/w/b.md', '/w/c.md', '/w/a.md'])
+    expect(now.activeByConversation[DRAFT_CONVERSATION_KEY]).toBe('/w/b.md')
+    expect(Object.keys(now.drafts)).toEqual(['/w/a.md'])
+    // 同位与未知路径都不改任何东西。
+    usePreviewPaneStore.getState().reorderTab(null, '/w/b.md', 0)
+    usePreviewPaneStore.getState().reorderTab(null, '/w/ghost.md', 0)
+    expect(usePreviewPaneStore.getState().tabsByConversation[DRAFT_CONVERSATION_KEY].map((t) => t.path)).toEqual(['/w/b.md', '/w/c.md', '/w/a.md'])
+  })
+})

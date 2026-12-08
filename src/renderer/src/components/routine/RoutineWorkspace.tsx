@@ -548,6 +548,7 @@ function RunTranscript({ convId, routine, unattended }: RunTranscriptProps): Rea
         isRequesting={isBusy}
         restoring={session.restoring}
         emptyHint={emptyHint}
+        turnIndicator
         onApproveTool={(id, alwaysAllow) => session.engineCall('approveTool', id, alwaysAllow === true)}
         onRejectTool={(id) => session.engineCall('rejectTool', id)}
         onKillTool={(id) => session.engineCall('killTool', id)}

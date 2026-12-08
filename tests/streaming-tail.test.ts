@@ -1,26 +1,22 @@
 // @vitest-environment jsdom
 // The streaming tail (2026-10-26, restructured 2026-11-21): the live text
 // renders through x-markdown's streaming mode (hasNextChunk holds unclosed
-// tokens back, enableAnimation fades in each refresh's new text). The in-text
-// caret that used to ride its `tail` slot is RETIRED (user ruling 2026-11-21,
-// 渐变流式期间不要光标): the growing fading text is the streaming indicator,
-// so the invariant here is ZERO cursors while text streams. TranscriptView
-// hosts' foot StreamingCursor (the only remaining host, tagged; 2026-12-07 起
-// TranscriptView 加 showCursor 门——plan 节点的子对话下钻传 false 与主对话对齐,
-// data-streaming-cursor) keeps the hasLiveTextTail yield — it shows only in
-// the textless phases (thinking, tool rounds) and never during text, so
-// counting the attribute across a host that composes them the way
-// ChatView/TranscriptView do reads one in those phases, zero while text
-// streams or once settled. createElement, not JSX — vitest here runs plain
-// .ts through esbuild.
+// tokens back, enableAnimation fades in each refresh's new text). ALL cursors
+// are retired now — the in-text caret on 2026-11-21 (渐变流式期间不要光标),
+// the foot StreamingCursor family on 2026-12-08 (user「几个助手的对话转写区
+// 的风格和主对话区不一致了」：运行指示收口为 TranscriptView 的 turnIndicator
+// 单源配方，「执行中，已运行 X」行 + 渐变文本本身；StreamingCursor/
+// StreamingCaret/hasLiveTextTail 组件删除，负扫钉死不长回来)。本文件留下的
+// 是与光标无关的流式行为不变量：渐变淡入、hasNextChunk 的回吐、tool-call
+// flush（执行卡挂载的那一拍句子必须完整）。createElement, not JSX — vitest
+// here runs plain .ts through esbuild.
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SegmentBlock } from '../src/renderer/src/components/chat/SegmentView'
-import { StreamingCursor } from '../src/renderer/src/components/chat/StreamingCursor'
-import { buildSegments, getSegmentKey, hasLiveTextTail, lastLiveTextIndex, type Segment } from '../src/renderer/src/components/chat/message-segments'
+import { buildSegments, getSegmentKey, type Segment } from '../src/renderer/src/components/chat/message-segments'
 import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
 import type { ContentBlock } from '../src/renderer/src/types/agent'
 
@@ -46,18 +42,17 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-/** The hosts' composition, reduced to what the cursor rule needs: the segments
- *  buildSegments derives from the live blocks, then the foot cursor behind the
- *  same gate ChatView and TranscriptView use. */
+/** The hosts' composition, reduced to what the streaming rules need: the
+ *  segments buildSegments derives from the live blocks. No foot slot of any
+ *  kind — the run indicator lives in TranscriptView's turnIndicator, and this
+ *  harness is the place that proves the SEGMENT layer needs nothing else. */
 function Host({ blocks, isRequesting }: { blocks: ContentBlock[]; isRequesting: boolean }): React.ReactElement {
   const segs: Segment[] = buildSegments({ messages: [], isStreaming: isRequesting, streamingBlocks: blocks, cached: [], streamingToolAccum: new Map() })
   return React.createElement(TranslationProvider, { initialLocale: 'zh' },
     ...segs.map((seg, i) => React.createElement(SegmentBlock, {
       key: getSegmentKey(seg), seg, isLastSegment: i === segs.length - 1, isRequesting,
       onApproveTool: noop, onRejectTool: noop,
-    })),
-    React.createElement('div', { 'data-foot': '' },
-      React.createElement(StreamingCursor, { show: isRequesting && !hasLiveTextTail(segs) })))
+    })))
 }
 
 async function mount(blocks: ContentBlock[], isRequesting = true) {
@@ -69,117 +64,13 @@ async function mount(blocks: ContentBlock[], isRequesting = true) {
     await act(async () => { root.render(React.createElement(Host, { blocks: next, isRequesting: req })); await flush() })
   }
   await render(blocks)
-  const carets = () => [...container.querySelectorAll('[data-streaming-cursor]')]
-  const inText = (el: Element) => !!el.closest('.x-markdown')
-  const atFoot = (el: Element) => !!el.closest('[data-foot]')
-  return { container, carets, inText, atFoot, render, close: async () => {
+  return { container, render, close: async () => {
     await act(async () => { root.unmount(); await flush() })
     container.remove()
   } }
 }
 
-describe('hasLiveTextTail / lastLiveTextIndex', () => {
-  it('finds the last text block that has text', () => {
-    expect(lastLiveTextIndex([])).toBe(-1)
-    expect(lastLiveTextIndex([text('')])).toBe(-1)
-    expect(lastLiveTextIndex([text('a'), thinking('t'), text('')])).toBe(0)
-    expect(lastLiveTextIndex([text('a'), text('b')])).toBe(1)
-  })
-
-  // 2026-11-13 step 2: the live tail is a `single` segment carrying `live` —
-  // the `type: 'streaming'` union member is gone, so the flag is the only test.
-  const liveSeg = (blocks: ContentBlock[], toolsStarted = false): Segment => ({
-    type: 'single',
-    msg: { id: 'streaming-text', role: 'assistant', createdAt: '', contentBlocks: blocks },
-    live: { toolsStarted },
-  })
-
-  it('is true only for a live tail segment carrying text', () => {
-    expect(hasLiveTextTail([liveSeg([text('hi')])])).toBe(true)
-    expect(hasLiveTextTail([liveSeg([text('')])])).toBe(false)
-    expect(hasLiveTextTail([{ type: 'execution', msgs: [{ id: 'streaming-think', role: 'assistant', createdAt: '', contentBlocks: [thinking('…')] }] }])).toBe(false)
-    expect(hasLiveTextTail([])).toBe(false)
-  })
-
-  it('is false once the round\'s tool call has begun — the finished text yields to the foot', () => {
-    expect(hasLiveTextTail([liveSeg([text('done narrating')], true)])).toBe(false)
-  })
-})
-
-describe('cursor per run phase', () => {
-  it('streaming text: no cursor anywhere — the fading text is the indicator', async () => {
-    const m = await mount([text('Hello **world**')])
-    try {
-      expect(m.carets()).toHaveLength(0)
-    } finally { await m.close() }
-  })
-
-  it('thinking only: the caret sits at the foot', async () => {
-    const m = await mount([thinking('weighing options')])
-    try {
-      const carets = m.carets()
-      expect(carets).toHaveLength(1)
-      expect(m.atFoot(carets[0])).toBe(true)
-    } finally { await m.close() }
-  })
-
-  it('an opened but still empty text block has not taken over yet — the foot keeps the caret', async () => {
-    const m = await mount([text('')])
-    try {
-      const carets = m.carets()
-      expect(carets).toHaveLength(1)
-      expect(m.atFoot(carets[0])).toBe(true)
-    } finally { await m.close() }
-  })
-
-  it('two text blocks: still no cursor while either streams', async () => {
-    const m = await mount([text('first'), text('second')])
-    try {
-      expect(m.carets()).toHaveLength(0)
-      const roots = [...m.container.querySelectorAll('.x-markdown')]
-      expect(roots).toHaveLength(2)
-    } finally { await m.close() }
-  })
-
-  it('the caret leaves the foot as the first token lands and never enters the text', async () => {
-    const m = await mount([thinking('…')])
-    try {
-      expect(m.atFoot(m.carets()[0])).toBe(true)
-      await m.render([thinking('…'), text('Answer')])
-      expect(m.carets()).toHaveLength(0)
-      await m.render([], false)
-      expect(m.carets()).toHaveLength(0)
-    } finally { await m.close() }
-  })
-
-  // 2026-10-28 report: the caret used to stay parked at the end of the
-  // completed narration while the tool card ran below it. Now the whole text
-  // phase is caret-free; the foot caret only returns once the round's tool
-  // call begins (and in the chat it never returns — the foot cursor there is
-  // retired in favour of the live badge).
-  it('the foot caret takes over when the round moves on to its tool call', async () => {
-    const m = await mount([text('Done narrating.'), toolUse('tu_1')])
-    try {
-      const carets = m.carets()
-      expect(carets).toHaveLength(1)
-      expect(m.inText(carets[0])).toBe(false)
-      expect(m.atFoot(carets[0])).toBe(true)
-    } finally { await m.close() }
-  })
-
-  it('full round lifecycle: foot while thinking, none while text streams, foot once the tool call begins', async () => {
-    const m = await mount([thinking('…')])
-    try {
-      expect(m.atFoot(m.carets()[0])).toBe(true)
-      await m.render([thinking('…'), text('Answer text')])
-      expect(m.carets()).toHaveLength(0)
-      await m.render([thinking('…'), text('Answer text'), toolUse('tu_1')])
-      expect(m.carets()).toHaveLength(1)
-      expect(m.inText(m.carets()[0])).toBe(false)
-      expect(m.atFoot(m.carets()[0])).toBe(true)
-    } finally { await m.close() }
-  })
-
+describe('the streaming markdown body', () => {
   it('the streamed markdown fades its text in (x-markdown enableAnimation)', async () => {
     const m = await mount([text('fade me')])
     try {
@@ -254,20 +145,29 @@ describe('tool-call flush signal', () => {
   })
 })
 
-// The two production hosts compose the rule the harness above reproduces; a
-// host that reverted to `show={isRequesting}` would blink two cursors again.
+// The two production hosts compose the rule the harness above reproduces.
 describe('wiring', () => {
-  it('the chat foot cursor is retired — the live badge is the run indicator', () => {
-    // 2026-11-21 user ruling: 「本回合已运行 X」就是会话进行中的指示，聊天
-    // 脚部光标退役（徽章已覆盖 streaming/executing/retry/等待全状态）。负扫
-    // 钉死不长回来；TranscriptView（工具 studio / 表单助手 / 例行转写——无
-    // 徽章的宿主）保留光位与 hasLiveTextTail 门。同日第二刀：正文流式尾巴的
-    // 内联 caret 也退役（渐变流式期间不要光标，见上面的 cursor per run phase）。
+  it('every cursor is retired — turnIndicator is the run indicator everywhere', () => {
+    // 2026-11-21 user ruling: 聊天脚部光标退役，「本回合已运行 X」徽章就是
+    // 会话进行中的指示。2026-12-08 user ruling: TranscriptView 侧的 foot
+    // 光标家族同刀退役（工具 studio / 表单助手 / 例行转写 / 下钻全部由
+    // turnIndicator 单源配方给「执行中，已运行 X」行）。负扫钉死不长回来。
     const body = read(R('components', 'chat', 'ChatBody.tsx'))
     expect(body).not.toContain('<StreamingCursor')
     expect(body).toContain('data-pm-turn-elapsed')
-    expect(read(R('components', 'layout', 'ChatView.tsx'))).not.toContain('showCursor')
-    expect(read(R('components', 'chat', 'TranscriptView.tsx'))).toContain('show={showCursor && isRequesting && !hasLiveTextTail(segments)}')
+    const tv = read(R('components', 'chat', 'TranscriptView.tsx'))
+    expect(tv).not.toContain('StreamingCursor')
+    expect(tv).not.toContain('showCursor')
+    expect(tv).toContain('<TurnElapsedLine')
+  })
+
+  it('the cursor component family is gone from the tree', () => {
+    const exists = (p: string[]): boolean => { try { return readFileSync(join(__dirname, '..', ...p), 'utf8').length > 0 } catch { return false } }
+    expect(exists(['src', 'renderer', 'src', 'components', 'chat', 'StreamingCursor.tsx'])).toBe(false)
+    expect(exists(['src', 'renderer', 'src', 'components', 'chat', 'StreamingCaret.tsx'])).toBe(false)
+    // 闸门函数随之退役（唯一消费者就是光标门）
+    expect(read(R('components', 'chat', 'message-segments.ts'))).not.toContain('hasLiveTextTail')
+    expect(read(R('components', 'chat', 'message-segments.ts'))).not.toContain('lastLiveTextIndex')
   })
 
   it('the live tail renders through x-markdown streaming mode with NO tail caret', () => {

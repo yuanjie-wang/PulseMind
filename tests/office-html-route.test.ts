@@ -704,10 +704,10 @@ describe('wiring scans', () => {
 
   it('tool manual carries the design-route recipe and dual-source contract', () => {
     const src = read('src/renderer/src/tools/tool-instructions.ts')
-    expect(src).toMatch(/htmlPath: \(format pptx only\) \*\*设计路线\*\*——从零做 PPT 的唯一生成路线/)
-    expect(src).toMatch(/先与用户对齐风格/)
-    expect(src).toMatch(/落定即锁，改风格\/换字号阶只改它/)
-    expect(src).toMatch(/双源契约/)
+    expect(src).toMatch(/htmlPath: \(format pptx only\) the DESIGN route — the only from-scratch PPT path/)
+    expect(src).toMatch(/Agree the style with the user first/)
+    expect(src).toMatch(/once set it is locked/)
+    expect(src).toMatch(/Dual-source contract/)
     expect(src).toMatch(/content \/ htmlPath \/ sourcePath/)
   })
 

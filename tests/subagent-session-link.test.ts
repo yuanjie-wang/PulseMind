@@ -205,29 +205,31 @@ describe('the spawn card opens the one sub-agent session view', () => {
   })
 
   // The other ruling — OVERTURNED 2026-12-07 (user「转写区 UX 和主对话保持一致，
-  // 去除光标」; the 2026-09-25 ruling wanted the blink). TranscriptView still
-  // derives isRequesting from live (it drives the segments' pending rendering),
-  // but the foot cursor is gated off: SubAgentSessionView passes
-  // showCursor={false} and the run indicator is the fading text itself plus the
-  // header's run-state chip — exactly the main conversation's shape.
-  it('threads the live flag into the transcript as isRequesting, with the foot cursor gated off', () => {
+  // 去除光标」; the 2026-09-25 ruling wanted the blink), COLLAPSED 2026-12-08
+  // (user「几个助手的对话转写区…」：配方收进 TranscriptView 的 turnIndicator
+  // 单源，光标家族全仓退役). TranscriptView still derives isRequesting from
+  // live (it drives the segments' pending rendering AND the 「执行中，已运行 X」
+  // line), and the run indicator is that line plus the fading text itself plus
+  // the header's run-state chip — exactly the main conversation's shape.
+  it('threads the live flag into the transcript as isRequesting, with the run indicator declared once', () => {
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
       .toContain('const requesting = live && !paused && !loading')
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
       .toContain('isRequesting={requesting}')
-    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
-      .toContain('showCursor={false}')
     // 光标退场后，运行指示是同形的「执行中，已运行 X」行（user 2026-12-07
-    // 「执行中，已运行xxx 这一行」）：起点取最后一条普通 user 消息，暂停冻结。
+    // 「执行中，已运行xxx 这一行」）：配方单源在 TranscriptView（计时起点/
+    // 等人语义/紧贴分支都在那边），本宿主只声明开关；冻结树的真相只在
+    // paused 里，对象形态覆写。
     expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
-      .toContain('tight={prevIsExecution}')
-    // The hook the DOM tests/probe key on. The glyph lives in StreamingCaret
-    // (shared with SegmentView's in-text streaming tail since 2026-10-26), and
-    // the foot cursor must still draw it.
-    expect(read(R('components', 'chat', 'StreamingCaret.tsx')))
-      .toContain('data-streaming-cursor=')
-    expect(read(R('components', 'chat', 'StreamingCursor.tsx')))
-      .toContain('<StreamingCaret />')
+      .toContain('turnIndicator={paused ? { paused: true } : true}')
+    // 配方不在宿主手里，光标家族也不在仓里（负扫）。
+    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
+      .not.toContain('showCursor')
+    expect(read(R('components', 'subagent', 'SubAgentSessionView.tsx')))
+      .not.toContain('TurnElapsedLine')
+    const exists = (p: string[]): boolean => { try { readFileSync(join(__dirname, '..', ...p), 'utf8'); return true } catch { return false } }
+    expect(exists(['src', 'renderer', 'src', 'components', 'chat', 'StreamingCursor.tsx'])).toBe(false)
+    expect(exists(['src', 'renderer', 'src', 'components', 'chat', 'StreamingCaret.tsx'])).toBe(false)
   })
 
   // Third ruling of the same pass: 输出流的尾部会被输入框遮挡，应该要把输入框隐藏.

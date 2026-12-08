@@ -2,8 +2,11 @@
 // TranscriptView 此前是「半套主对话」：回合统计回落成逐消息数字（没有完成
 // 时间戳、没有回合合计）、尾部还带一个主对话早已退役的闪烁光标。现在：
 // 回合统计走与 ChatView 同一条 collectTurnMessageStats 规则（回合最后一段
-// 下发聚合、中间段撤行、尾回合等运行落定）；光标改 showCursor 门，下钻关、
-// 其它宿主默认开。
+// 下发聚合、中间段撤行、尾回合等运行落定）；运行指示收口为 turnIndicator
+// 单源配方——2026-12-08 user「几个助手的对话转写区的风格和主对话区不一致了」
+// 把对齐推广到全部助手宿主，并把配方收进 TranscriptView：光标家族全仓退役，
+// 「执行中，已运行 X」行是唯一运行指示（全宿主接线见
+// tests/assistant-transcript-alignment.test.ts）。
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -29,68 +32,18 @@ describe('drill-in transcript alignment', () => {
     expect(tv).toContain('const runLive =')
   })
 
-  it('the foot cursor is an opt-out, and the drill-in opts out', () => {
-    expect(tv).toContain('showCursor = true')
-    expect(tv).toContain('show={showCursor && isRequesting && !hasLiveTextTail(segments)}')
-    expect(sub).toContain('showCursor={false}')
-    // 负扫：主对话的转录（ChatBody）不得挂光标，也不得借 showCursor 复活
+  it('the run indicator is TranscriptView\'s single-source recipe; the drill-in declares it', () => {
+    // turnIndicator：光标熄灭 + 「执行中，已运行 X」行（等人冻结、换「已暂停」）
+    expect(tv).toContain('turnIndicator?: boolean | { paused?: boolean }')
+    expect(tv).toContain('<TurnElapsedLine')
+    expect(tv).not.toContain('StreamingCursor')
+    expect(tv).not.toContain('showCursor')
+    // 下钻的冻结树真相只在宿主手里（传给 TranscriptView 的状态章是合成的
+    // idle）——对象形态覆写 paused
+    expect(sub).toContain('turnIndicator={paused ? { paused: true } : true}')
+    // 负扫：主对话的转录（ChatBody）不得挂光标
     const body = read('src/renderer/src/components/chat/ChatBody.tsx')
     expect(body).not.toContain('<StreamingCursor')
     expect(body).not.toContain('showCursor')
   })
-})
-
-describe('the live elapsed line', () => {
-  const line = read('src/renderer/src/components/chat/TurnElapsedLine.tsx')
-
-  it('mirrors the main badge — same icon, same wording key, same row shape', () => {
-    const body = read('src/renderer/src/components/chat/ChatBody.tsx')
-    // 同一枚秒表图标（独立模块，两个宿主共用）
-    expect(line).toContain("from './TurnStopwatchIcon'")
-    expect(body).toContain("from './TurnStopwatchIcon'")
-    // 同一句文案（i18n key 就是「执行中，已运行 {{time}}」）
-    expect(line).toContain('chatView.turnElapsedPaused')
-    expect(line).toContain('chatView.turnElapsed')
-    expect(line).toContain('data-pm-turn-elapsed')
-    // 暂停 = 拆 interval 冻结 lastTick（Date.now 只活在 tick 回调里，render
-    // 期取当前时间是 react-hooks 判定的不纯渲染）
-    expect(line).toMatch(/if \(paused \|\| !startedAt\) return/)
-    expect(line).not.toMatch(/useEffect\(\(\) => \{\s*set(FrozenMs|Tick)\(/)
-  })
-
-  it('rides the transcript foot slot, not a fixed footer', () => {
-    // 流内（跟随尾部时可见），与主对话徽章同位；render-prop 下发紧贴开关
-    expect(tv).toContain('foot(segments.length > 0 && segments[segments.length - 1].type === \'execution\')')
-    expect(tv).toContain('foot?: (prevIsExecutionSegment: boolean) => React.ReactNode')
-    expect(sub).toContain('(prevIsExecution) => <TurnElapsedLine startedAt={turnStartedAt} paused={paused} tight={prevIsExecution} />')
-    // 紧贴分支 = 主对话徽章同款（执行段根 8px 下外边距，-8 抵掉 + 顶 padding 归零）
-    expect(tv).toContain("foot(segments.length > 0 && segments[segments.length - 1].type === 'execution')")
-    expect(line).toContain("margin: tight ? '-8px auto 0' : '0 auto',")
-    expect(line).toContain('padding: tight ? `0 ${contentInset}px 4px` : `10px ${contentInset}px 4px`,')
-    // 起点 = 最后一条普通 user 消息（回合统计同一条规则），回落首条消息
-    expect(sub).toMatch(/m\.role === 'user' && !\(m\.contentBlocks \?\? \[\]\)\.some\(\(b\) => b\.type === 'tool_result'\)/)
-    expect(sub).toContain('turnStartedAt = messages[0]?.createdAt')
-  })
-})
-
-describe('the live elapsed line', () => {
-  const line = read('src/renderer/src/components/chat/TurnElapsedLine.tsx')
-
-  it('mirrors the main badge — same icon, same wording keys, same row shape', () => {
-    const body = read('src/renderer/src/components/chat/ChatBody.tsx')
-    // 同一枚秒表图标（独立模块，两个宿主共用）
-    expect(line).toContain("from './TurnStopwatchIcon'")
-    expect(body).toContain("from './TurnStopwatchIcon'")
-    expect(body).not.toMatch(/function TurnStopwatchIcon/)
-    // 同一句文案（i18n key 就是「执行中，已运行 {{time}}」/「已暂停…」）
-    expect(line).toContain('chatView.turnElapsedPaused')
-    expect(line).toContain('chatView.turnElapsed')
-    expect(line).toContain('data-pm-turn-elapsed')
-    // 暂停 = 拆 interval 冻结 lastTick（Date.now 只活在 tick 回调里，render
-    // 期取当前时间是 react-hooks 判定的不纯渲染）
-    expect(line).toMatch(/if \(paused \|\| !startedAt\) return/)
-    expect(line).toContain('const elapsed = Math.max(0, (lastTick ?? startMs) - startMs)')
-    expect(line).toContain('tight = false')
-  })
-
 })
