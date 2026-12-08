@@ -51,7 +51,8 @@ describe('conversation hover panel: 精简版 rows', () => {
     // prop 在 App.tsx 里被重新 map 成裁剪视图，漏了这一个字段，前面两站
     // （IPC / reloadConversations）明明都有数。这里钉住最后一站。
     const app = read('renderer/src/App.tsx')
-    const layoutMap = app.slice(app.indexOf('<AppLayout'), app.indexOf('activeConversationKey='))
+    const mapStart = app.indexOf('const sidebarConversations')
+    const layoutMap = app.slice(mapStart >= 0 ? mapStart : app.indexOf('<AppLayout'), app.indexOf('activeConversationKey='))
     expect(layoutMap).toContain('key: c.key')
     expect(layoutMap).toContain('messageCount: c.messageCount')
     expect(layoutMap).toContain('createdAt: c.createdAt')

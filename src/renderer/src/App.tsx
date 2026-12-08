@@ -333,6 +333,9 @@ function AppContent(): React.ReactElement {
   // guard, the unread semantics and the adoption all hang off it, so re-sync
   // from main on mount. Without this a reloaded main window would re-open a
   // popped conversation in-window and stop saving it.
+  // After syncing popouts, also consume any one-shot crash-recovery target
+  // armed by `render-process-gone` so a forced recovery re-attaches the user
+  // to their live session instead of stranding them on welcome.
   useEffect(() => {
     void window.electronAPI
       .popoutList()
@@ -341,9 +344,22 @@ function AppContent(): React.ReactElement {
           usePopoutWatchStore.getState().add(id)
           void adoptConversation(id)
         }
+        return window.electronAPI.consumeCrashRecoveryConversation?.()
+      })
+      .then((restoreConvId) => {
+        if (restoreConvId && !usePopoutWatchStore.getState().byConversation[restoreConvId]) {
+          setActiveConversationKey(restoreConvId)
+        }
       })
       .catch((err: unknown) => reportSilentFailure('popout-list-sync', err))
-  }, [adoptConversation])
+  }, [adoptConversation, setActiveConversationKey])
+
+  // Mirror the active conversation id to main so a crash/watchdog reload can
+  // restore it (normal launches leave the recovery slot empty).
+  useEffect(() => {
+    const key = conversationKeyOf(activeConversationKey)
+    window.electronAPI?.setActiveConversation?.(key ?? null)
+  }, [activeConversationKey])
 
   // Keep conversationId ref in sync for the afterSession hook
   // eslint-disable-next-line react-hooks/refs -- afterSession reads the live conversation id; mirrored fresh each render
@@ -775,7 +791,7 @@ function AppContent(): React.ReactElement {
   // storage key，看不到主窗落盘的布局记忆，seed 仍是模式的唯一通道）；页签即使在工作台
   // 关着时也携带（弹窗里后开工作台照样复原）。两条入口（新建弹窗/聚焦已弹窗）
   // 共用一份——各写一份必然漂移。
-  const popoutSeedFor = (key: string): PopoutWorkbenchSeed => {
+  const popoutSeedFor = useCallback((key: string): PopoutWorkbenchSeed => {
     const wb = useWorkbenchStore.getState()
     const pp = usePreviewPaneStore.getState()
     return {
@@ -784,7 +800,49 @@ function AppContent(): React.ReactElement {
       previewPaths: pp.tabsByConversation[key]?.map((t) => t.path),
       activePreviewPath: pp.activeByConversation[key] ?? null,
     }
-  }
+  }, [])
+
+  // Stable projected list for AppLayout / ConversationSidebar: prevents
+  // 12.5Hz streaming ticks in AppContent from minting a fresh array of row
+  // objects and forcing full sidebar re-renders + re-sorts on every chunk.
+  // messageCount / createdAt 必须一起带过来：这个 map 是侧栏列表的最后一站，
+  // 少带一个字段，悬停面板的「消息 N 条」/「首次活动」就永远只有横杠。
+  const sidebarConversations = useMemo(
+    () =>
+      conversations.map((c: any) => ({
+        key: c.key,
+        label: c.label,
+        pinned: c.pinned,
+        updatedAt: c.updatedAt,
+        projectId: c.projectId,
+        messageCount: c.messageCount,
+        createdAt: c.createdAt,
+      })),
+    [conversations],
+  )
+
+  const handleCreateNew = useCallback(() => {
+    createNewConversation()
+    regenerateGreeting()
+  }, [createNewConversation, regenerateGreeting])
+
+  const handlePopoutConversation = useCallback(
+    (key: string, label: string) => {
+      void window.electronAPI.popoutOpen(key, label, popoutSeedFor(key))
+    },
+    [popoutSeedFor],
+  )
+
+  const handleFocusPoppedConversation = useCallback(
+    (key: string) => {
+      void window.electronAPI.popoutOpen(key, undefined, popoutSeedFor(key))
+    },
+    [popoutSeedFor],
+  )
+
+  const handleEnterProjectWindow = useCallback((projectId: string, name: string) => {
+    void window.electronAPI.projectWindowOpen(projectId, name)
+  }, [])
 
   return (
     <ErrorBoundary>
@@ -793,19 +851,7 @@ function AppContent(): React.ReactElement {
           <AntdApp message={MESSAGE_CONFIG}>
             <NotifyBridge />
             <AppLayout
-              // messageCount / createdAt 必须一起带过来：这个 map 是侧栏列表的
-              // 最后一站，少带一个字段，悬停面板的「消息 N 条」/「首次活动」
-              // 就永远只有横杠（2026-12-04 用户实报）——IPC 与
-              // reloadConversations 都有数，别在这里截断。
-              conversations={conversations.map((c: any) => ({
-                key: c.key,
-                label: c.label,
-                pinned: c.pinned,
-                updatedAt: c.updatedAt,
-                projectId: c.projectId,
-                messageCount: c.messageCount,
-                createdAt: c.createdAt,
-              }))}
+              conversations={sidebarConversations}
               activeConversationKey={activeConversationKey}
               // 会话头模式循环钮的 welcome 门控：只在「welcome 正在显示」时
               // 隐藏——chat 优先 + 零消息 + 非流式（对齐 ChatView 的
@@ -815,29 +861,20 @@ function AppContent(): React.ReactElement {
               activeConvShowCycle={!!activeConvKey && (primary !== 'chat' || messages.length > 0 || isRequesting)}
               totalSessions={conversations.length}
               autoCleanup={settings.autoCleanup ?? false}
-              onCreateNew={() => {
-                createNewConversation()
-                regenerateGreeting()
-              }}
+              onCreateNew={handleCreateNew}
               onDeleteConversation={deleteConversation}
               onRenameConversation={renameConversation}
               onSelectConversation={setActiveConversationKey}
               onTogglePinConversation={togglePin}
-              onPopoutConversation={(key, label) => {
-                void window.electronAPI.popoutOpen(key, label, popoutSeedFor(key))
-              }}
+              onPopoutConversation={handlePopoutConversation}
               // Same seed on both entries: normally this only raises an existing
               // popout (the registry already holds its seed, ignored on re-open),
               // but a stale registry would otherwise mint a chat-mode window.
-              onFocusPoppedConversation={(key) => {
-                void window.electronAPI.popoutOpen(key, undefined, popoutSeedFor(key))
-              }}
+              onFocusPoppedConversation={handleFocusPoppedConversation}
               // The project's immersive window reuses the popout machinery end to
               // end; `popoutOpen` is also what raises a conversation that window
               // is driving, so no extra focus path is needed here.
-              onEnterProjectWindow={(projectId, name) => {
-                void window.electronAPI.projectWindowOpen(projectId, name)
-              }}
+              onEnterProjectWindow={handleEnterProjectWindow}
               onReloadConversations={reloadConversations}
               skills={skills}
               onToggleSkill={toggleSkill}

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { XMarkdown } from '@ant-design/x-markdown'
-import Latex from '@ant-design/x-markdown/plugins/Latex'
+import { useLatexConfig } from './lazy-latex'
 import {
   CopyOutlined,
   CheckOutlined,
@@ -114,7 +114,21 @@ const userToolBtnStyle: React.CSSProperties = {
  *  resets to `normal` and `breaks` re-encodes the newlines the user actually typed
  *  as <br>, so soft breaks keep rendering as line breaks while the parser's own
  *  block separators collapse away. */
-const USER_MD_CONFIG: React.ComponentProps<typeof XMarkdown>['config'] = { breaks: true, extensions: Latex() }
+const USER_MD_BASE: NonNullable<React.ComponentProps<typeof XMarkdown>['config']> = { breaks: true }
+const USER_MD_COMPONENTS = { code: CodeBlock, img: LocalImage }
+const FLEX_COL: React.CSSProperties = { display: 'flex', flexDirection: 'column' }
+
+function UserMarkdownText({ text }: { text: string }): React.ReactElement {
+  const config = useLatexConfig(text, USER_MD_BASE)
+  return (
+    <FileRefChip
+      text={text}
+      xmarkdownStyle={FLEX_COL}
+      config={USER_MD_BASE}
+      textRenderer={(t) => <XMarkdown content={t} style={FLEX_COL} components={USER_MD_COMPONENTS} config={config} />}
+    />
+  )
+}
 
 // --- Helpers ---
 
@@ -693,7 +707,6 @@ export const MessageGroup = React.memo(function MessageGroup({
             // display:flex on XMarkdown root hides whitespace-only text nodes
             // (including the trailing \n the Parser adds after </p>), eliminating
             // the ~22px gap without changing content or breaking markdown
-            const flexCol = { display: 'flex' as const, flexDirection: 'column' as const }
             const shownText = stripImageFileRefs(block.text, userImagePaths)
             // 纯图片消息：文本块只剩被剥掉的 [file:] 标记，连空 markdown 容器
             // 一起省掉（autoSummary 标签还要用它，不能跳）。
@@ -705,7 +718,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                     {t('autoSummary.label') || 'Auto Summary'}
                   </div>
                 )}
-                <FileRefChip text={shownText} xmarkdownStyle={flexCol} config={USER_MD_CONFIG} textRenderer={(t) => <XMarkdown content={t} style={flexCol} components={{ code: CodeBlock, img: LocalImage }} config={USER_MD_CONFIG} />} />
+                <UserMarkdownText text={shownText} />
               </div>
             )
           }

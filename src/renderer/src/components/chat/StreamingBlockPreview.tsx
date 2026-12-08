@@ -1,10 +1,17 @@
 import React from 'react'
 import { XMarkdown } from '@ant-design/x-markdown'
-import Latex from '@ant-design/x-markdown/plugins/Latex'
 import type { ContentBlock, ToolUseBlock } from '../../../../shared/types/agent'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { useLatexConfig } from './lazy-latex'
 import { useMarkdownThemeClass } from '../../theme/mode'
+
+const STREAMING_COMPONENTS = { code: CodeBlock, img: LocalImage }
+
+function StreamingTextLeaf({ text }: { text: string }): React.ReactElement {
+  const config = useLatexConfig(text)
+  return <XMarkdown content={text} components={STREAMING_COMPONENTS} config={config} />
+}
 
 const assistantBubbleStyle: React.CSSProperties = {
   borderRadius: 12,
@@ -42,7 +49,7 @@ export function StreamingBlockPreview({
           if (block.type === 'text') {
             return (
               <div key={i} className={mdClass} style={{ color: 'var(--pm-text-strong)', lineHeight: 1.6 }}>
-                <XMarkdown content={block.text} components={{ code: CodeBlock, img: LocalImage }} config={{ extensions: Latex() }} />
+                <StreamingTextLeaf text={block.text} />
               </div>
             )
           }

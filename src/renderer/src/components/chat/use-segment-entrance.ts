@@ -26,6 +26,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { getSegmentKey, type Segment } from './message-segments'
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
+const MAX_FRESH_KEYS = 64
 
 export function useSegmentEntrance(segments: readonly Segment[], resetKey?: string): ReadonlySet<string> {
   const seenRef = useRef<Set<string> | null>(null)
@@ -65,6 +66,11 @@ export function useSegmentEntrance(segments: readonly Segment[], resetKey?: stri
     setFresh((prev) => {
       const next = new Set(prev)
       for (const key of newly) next.add(key)
+      while (next.size > MAX_FRESH_KEYS) {
+        const oldest = next.values().next().value
+        if (oldest === undefined) break
+        next.delete(oldest)
+      }
       return next
     })
   }, [segments, resetKey])

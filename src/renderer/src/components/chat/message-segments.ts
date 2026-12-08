@@ -93,32 +93,6 @@ export function getSegmentAnchorId(seg: Segment | undefined): string | undefined
   return seg.msgs[0]?.id ? stripMessageIdSuffix(seg.msgs[0].id) : undefined
 }
 
-/** Index of the last text block that already carries text, -1 when none. The
- *  streaming caret rides that block (SegmentView's streaming tail): it is the
- *  end of what the user is reading, and a later block still empty has no text
- *  token for x-markdown to put a tail after anyway. */
-export function lastLiveTextIndex(blocks: readonly ContentBlock[]): number {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i]
-    if (b.type === 'text' && b.text.length > 0) return i
-  }
-  return -1
-}
-
-/** A live text tail is on screen — the streaming segment has text and the
- *  round has not moved past it (its tool_use is not streaming yet). The
- *  in-text caret it used to anchor is retired (user ruling 2026-11-21,
- *  渐变流式期间不要光标): the growing text itself is the streaming indicator,
- *  and hosts' foot StreamingCursor still yields through this gate
- *  (`show={isRequesting && !hasLiveTextTail(segments)}`) so the textless
- *  phases — thinking, tool rounds — are where the foot caret shows. Once
- *  `toolsStarted` flips (the text block is done, tool args are streaming)
- *  the gate opens again — the finished sentence is reading material, the
- *  live position is the foot (2026-10-28 report). */
-export function hasLiveTextTail(segs: readonly Segment[]): boolean {
-  return segs.some((s) => s.type === 'single' && s.live !== undefined && s.live.toolsStarted !== true && lastLiveTextIndex(s.msg.contentBlocks) >= 0)
-}
-
 /** The live turn has produced nothing yet — its only segment is the user's own
  *  send (2026-11-28 user report: 刚发送消息、模型还未开始响应时，转录里只剩
  *  「执行中，已运行 X」徽章，没有任何「在干活」的占位，像卡住了).
@@ -163,11 +137,18 @@ export function matchSegment(a: Segment, b: Segment): boolean {
     if (messageStatsSignature(a.msg) !== messageStatsSignature((b as typeof a).msg)) return false
     // If tool_use block statuses differ, content has changed (e.g. ask_user
     // responded) — don't match, so the new segment isn't replaced with cached.
+    // Index b's tool_use statuses once so tool-heavy messages stay O(k) instead of O(k²).
     const bSeg = b as typeof a
+    let bStatusById: Map<string, string | undefined> | null = null
     for (const block of a.msg.contentBlocks) {
       if (block.type !== 'tool_use') continue
-      const bBlock = bSeg.msg.contentBlocks.find(c => c.type === 'tool_use' && c.id === block.id)
-      if (bBlock && (block as { status?: string }).status !== (bBlock as { status?: string }).status) return false
+      if (!bStatusById) {
+        bStatusById = new Map()
+        for (const c of bSeg.msg.contentBlocks) {
+          if (c.type === 'tool_use') bStatusById.set(c.id, (c as { status?: string }).status)
+        }
+      }
+      if (bStatusById.has(block.id) && (block as { status?: string }).status !== bStatusById.get(block.id)) return false
     }
     return true
   }
@@ -383,13 +364,31 @@ function adoptLiveKeys(segs: Segment[], streaming: { text: boolean; think: boole
   adoptExecLiveKey(segs, 'exec', live, streaming.tools)
 }
 
+// Committed-prefix grouping cache keyed by `messages` array identity.
+// During streaming (~12.5Hz), `streamingBlocks` changes on every tick while
+// `messages` keeps the same reference until a commit/tool-status update lands.
+// Caching the grouped prefix avoids re-scanning and re-filtering the entire
+// message history per streamed tick. Execution wrappers are shallow-cloned on
+// checkout so callers never share a mutable tail or suppress ExecutionSegment
+// re-renders when tests mutate tool_use blocks in place.
+const groupedMessagesCache = new WeakMap<readonly AgentMessage[], Segment[]>()
+
+function groupMessagesCached(messages: AgentMessage[]): Segment[] {
+  let base = groupedMessagesCache.get(messages)
+  if (!base) {
+    base = groupMessages(messages)
+    groupedMessagesCache.set(messages, base)
+  }
+  return base.map((seg) => (seg.type === 'execution' ? { ...seg, msgs: seg.msgs.slice() } : seg))
+}
+
 /** Group messages for rendering, then append the live streaming tail: text
  *  blocks as a streaming segment, tool_use blocks accumulated across renders so
  *  OpenAI's per-delta tool_call chunks don't appear as scattered segments.
  *  Returns the new segment list, which doubles as the next call's `cached`. */
 export function buildSegments(input: BuildSegmentsInput): Segment[] {
   const { messages, isStreaming, streamingBlocks, cached, streamingToolAccum, liveKeys } = input
-  const segs = groupMessages(messages)
+  const segs = groupMessagesCached(messages)
 
   // Reuse cached segment objects for the unchanged prefix (by type, msg ID, and length).
   // This lets React.memo detect that unchanged segments don't need re-render.

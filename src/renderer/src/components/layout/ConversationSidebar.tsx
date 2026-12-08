@@ -64,4 +64,4 @@ function ConversationSidebar({
   )
 }
 
-export default ConversationSidebar
+export default React.memo(ConversationSidebar)

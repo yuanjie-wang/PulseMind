@@ -7,12 +7,13 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { AgentStatus, AgentMessage, ContentBlock, ToolUseBlock } from '../../types/agent'
-import { buildSegments, createLiveKeys, getSegmentKey, hasLiveTextTail, stripMessageIdSuffix, type Segment } from './message-segments'
+import { buildSegments, createLiveKeys, getSegmentKey, stripMessageIdSuffix, type Segment } from './message-segments'
 import { SegmentBlock, MESSAGE_COLUMN_INSET } from './SegmentView'
 import { useSegmentEntrance } from './use-segment-entrance'
 import type { MessageActions } from './MessageGroup'
-import { collectTurnMessageStats } from '../../../../shared/agent-session/message-stats'
-import { StreamingCursor } from './StreamingCursor'
+import { collectTurnMessageStats, lastTurnStartAt } from '../../../../shared/agent-session/message-stats'
+import { TurnElapsedLine } from './TurnElapsedLine'
+import { isWaitingOnUserStatus } from '../../agent/engine/turn-clock'
 import { ErrorDisplay } from './ErrorDisplay'
 import { useTailFollow } from '../../../../shared/ui/useTailFollow'
 
@@ -44,16 +45,17 @@ export interface TranscriptViewProps {
    *  entrance wave) instead of a burst of animations. A host that remounts per
    *  conversation needs nothing. */
   entranceKey?: string
-  /** 尾部光标开关。主对话不画光标（user 2026-11-21：渐变文本本身就是运行
-   *  指示），plan 节点的子对话下钻要与主对话一致（2026-12-07 翻案，推翻
-   *  2026-09-25 的「子对话也要闪烁光标」）传 false；tool studio / 表单助手
-   *  等宿主维持默认 true。 */
-  showCursor?: boolean
-  /** 转写脚部的宿主槽位——渲染在段流之后、错误卡之前（流内，跟随尾部）。
-   *  参数 = 最后一段是否执行段：宿主据它取紧贴分支（执行段根自带 8px 下外
-   *  边距，主对话徽章用 -8 抵掉），与主对话徽章同位同形。下钻宿主在这里放
-   *  「执行中，已运行 X」行（TurnElapsedLine）。 */
-  foot?: (prevIsExecutionSegment: boolean) => React.ReactNode
+  /** 活会话转写区的运行指示开关——单源配方（2026-12-08 user「几个助手的对
+   *  话转写区的风格和主对话区不一致了」把 12-07 只落在下钻的翻案收口到这里）：
+   *  传 true = 光标熄灭（渐变文本即运行指示，主对话 2026-11-21 同款退役），
+   *  且 isRequesting 期间在 foot 位（段流后、错误卡前，跟随尾部）挂「执行中，
+   *  已运行 X」行——起点 = lastTurnStartAt(messages)（回合统计同一条「谁开口」
+   *  规则），等人（审批/提问/暂停）= isWaitingOnUserStatus(agentStatus) 时读数
+   *  冻结、换「已暂停」，与主对话徽章同一语义。对象形态给 paused 覆写：下钻
+   *  宿主的状态章是合成的 idle，冻结树（停止→awaiting_continue）的真相只在
+   *  宿主手里。不传 = 只读宿主（工作流运行页）：isRequesting 恒 false，什么
+   *  都不会画。闪烁光标家族随本刀全仓退役（组件文件已删，负扫钉死）。 */
+  turnIndicator?: boolean | { paused?: boolean }
   /** Conversation id of the transcript's own session — threaded to the
    *  assistant action row's 「存到知识库」 (full_20261011 M5-P1): without it
    *  the save action's blank-id guard no-ops silently and the two embedded
@@ -83,8 +85,7 @@ export function TranscriptView({
   contentInset = MESSAGE_COLUMN_INSET,
   entranceKey,
   conversationId,
-  showCursor = true,
-  foot,
+  turnIndicator,
   onApproveTool,
   onRejectTool,
   onKillTool,
@@ -236,32 +237,54 @@ export function TranscriptView({
       ))}
       {segments.map((seg, i) => {
         const segKey = getSegmentKey(seg)
+        const isLastSegment = i === segments.length - 1
         const isAssistantSingle = seg.type === 'single' && seg.msg.role === 'assistant'
         const turnFinal = isAssistantSingle && turnPlacements.finalKeys.has(segKey)
+        const block = (
+          <SegmentBlock
+            key={segKey}
+            seg={seg}
+            nextSeg={segments[i + 1]}
+            isLastSegment={isLastSegment}
+            isRequesting={isRequesting}
+            awaitingApproval={agentStatus.status === 'awaiting_approval'}
+            actions={actions}
+            contentInset={contentInset}
+            conversationId={conversationId}
+            turnStats={turnFinal ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined}
+            hideStats={isAssistantSingle && !turnFinal ? true : undefined}
+            enter={freshSegKeys.has(segKey)}
+            onApproveTool={approveTool}
+            onRejectTool={rejectTool}
+            onKillTool={killTool}
+            onPromoteTool={onPromoteTool ? promoteTool : undefined}
+            onRespondToTool={respondToTool}
+          />
+        )
+        // Settled off-screen rows in long sub-agent/routine transcripts skip
+        // layout & paint until scrolled near the viewport. Keep the live/tail
+        // segment unwrapped so tail-follow scrollHeight measurements stay exact.
+        if (isLastSegment || (seg.type === 'single' && seg.live !== undefined)) return block
         return (
-        <SegmentBlock
-          key={segKey}
-          seg={seg}
-          nextSeg={segments[i + 1]}
-          isLastSegment={i === segments.length - 1}
-          isRequesting={isRequesting}
-          awaitingApproval={agentStatus.status === 'awaiting_approval'}
-          actions={actions}
-          contentInset={contentInset}
-          conversationId={conversationId}
-          turnStats={turnFinal ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined}
-          hideStats={isAssistantSingle && !turnFinal ? true : undefined}
-          enter={freshSegKeys.has(segKey)}
-          onApproveTool={approveTool}
-          onRejectTool={rejectTool}
-          onKillTool={killTool}
-          onPromoteTool={onPromoteTool ? promoteTool : undefined}
-          onRespondToTool={respondToTool}
-        />
+          <div key={segKey} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}>
+            {block}
+          </div>
         )
       })}
-      {foot && foot(segments.length > 0 && segments[segments.length - 1].type === 'execution')}
-      <StreamingCursor show={showCursor && isRequesting && !hasLiveTextTail(segments)} contentInset={contentInset} />
+      {/* 运行指示单源（turnIndicator）：isRequesting 期间画「执行中，已运行 X」
+          行；等人（paused 覆写，或 agentStatus 的等待态）冻结读数换「已暂停」
+          ——两态都亮行，落定两态皆灭，与主对话徽章同一语义。紧贴分支取最后
+          一段是否执行段（执行段根自带 8px 下外边距，-8 抵掉）。 */}
+      {turnIndicator
+        && (isRequesting || (typeof turnIndicator === 'object' && turnIndicator.paused === true))
+        && (
+          <TurnElapsedLine
+            startedAt={lastTurnStartAt(messages)}
+            paused={typeof turnIndicator === 'object' ? turnIndicator.paused === true : isWaitingOnUserStatus(agentStatus.status)}
+            tight={segments.length > 0 && segments[segments.length - 1].type === 'execution'}
+            contentInset={contentInset}
+          />
+        )}
       {agentStatus.status === 'error' && (
         <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
           <ErrorDisplay

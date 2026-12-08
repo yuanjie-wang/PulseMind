@@ -15,7 +15,7 @@
 // pinned rows in the project tab's flat list) render whole, because a pin
 // hidden behind a button is a pin that failed.
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntdApp, Dropdown, Input, Modal, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import {
@@ -389,8 +389,8 @@ function ConversationRows({
     return () => clearInterval(timer)
   }, [])
 
-  const sorted = [...conversations].sort(byPinnedThenRecency)
-  const presentKeys = new Set(conversations.map((c) => c.key))
+  const sorted = useMemo(() => [...conversations].sort(byPinnedThenRecency), [conversations])
+  const presentKeys = useMemo(() => new Set(conversations.map((c) => c.key)), [conversations])
   const tabStopKey =
     focusKey && presentKeys.has(focusKey)
       ? focusKey
@@ -616,4 +616,4 @@ function ConversationRows({
   )
 }
 
-export default ConversationRows
+export default React.memo(ConversationRows)

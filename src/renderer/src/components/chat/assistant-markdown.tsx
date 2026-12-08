@@ -18,9 +18,9 @@
  */
 import React, { useRef } from 'react'
 import { XMarkdown, type XMarkdownProps } from '@ant-design/x-markdown'
-import Latex from '@ant-design/x-markdown/plugins/Latex'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { useLatexConfig } from './lazy-latex'
 import { createTextThrottle, STREAM_PARSE_MIN_INTERVAL } from './stream-throttle'
 
 /** x-markdown's streaming mode for the live tail. `hasNextChunk` holds an
@@ -44,6 +44,7 @@ const STREAMING_MD: StreamingOption = { hasNextChunk: true, enableAnimation: tru
  *  the commit flips it to undefined and that one change MUST reach XMarkdown. */
 const MarkdownOnce = React.memo(
   function MarkdownOnce({ shown, streaming }: { shown: string; streaming?: StreamingOption }): React.ReactElement {
+    const config = useLatexConfig(shown)
     return (
       <XMarkdown
         content={shown}
@@ -53,7 +54,7 @@ const MarkdownOnce = React.memo(
         // unifying the two chains without it would strip that renderer the
         // moment a paragraph lands.
         components={{ code: CodeBlock, img: LocalImage }}
-        config={{ extensions: Latex() }}
+        config={config}
       />
     )
   },

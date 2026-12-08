@@ -632,8 +632,9 @@ describe('renderer: popout UX rulings (2026-10-30 追加)', () => {
     expect(layout).toContain('onFocusPoppedConversation?: (key: string) => void')
     // Welcome quick entries do the same via popoutOpen (which focuses).
     expect(app).toMatch(/if \(isPoppedOut\(key\)\) \{\s*void window\.electronAPI\.popoutOpen\(key, undefined, popoutSeedFor\(key\)\)\s*return\s*\}/)
-    // The wiring hands the focus handler down.
-    expect(app).toMatch(/onFocusPoppedConversation=\{\(key\) => \{\s*void window\.electronAPI\.popoutOpen\(key, undefined, popoutSeedFor\(key\)\)\s*\}\}/)
+    // The wiring hands the focus handler down (either inline or memoized via useCallback).
+    expect(app).toMatch(/handleFocusPoppedConversation = useCallback\(\s*\(key: string\) => \{\s*void window\.electronAPI\.popoutOpen\(key, undefined, popoutSeedFor\(key\)\)\s*\}/)
+    expect(app).toContain('onFocusPoppedConversation={handleFocusPoppedConversation}')
   })
 })
 

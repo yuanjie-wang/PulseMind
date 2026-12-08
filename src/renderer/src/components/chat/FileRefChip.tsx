@@ -1,9 +1,9 @@
 import React, { type ReactNode, useState, useEffect } from 'react'
 import { Tooltip } from 'antd'
 import { XMarkdown } from '@ant-design/x-markdown'
-import Latex from '@ant-design/x-markdown/plugins/Latex'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage, IMAGE_EXTS, getExt } from './LocalImage'
+import { useLatexConfig } from './lazy-latex'
 import { stringToHue } from '../../../../shared/hash-color'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
@@ -345,8 +345,6 @@ const XMD_COMPONENTS: Record<string, React.ComponentType<any>> = {
   'web-chip': WebChip,
 }
 
-const XMD_CONFIG = { extensions: Latex() }
-
 // ── FileRefChip ───────────────────────────────────────────────────────
 
 interface FileRefChipProps {
@@ -355,11 +353,12 @@ interface FileRefChipProps {
   textRenderer?: (text: string) => ReactNode
   /** Extra style forwarded to the internal XMarkdown root div. */
   xmarkdownStyle?: React.CSSProperties
-  /** Marked config forwarded to the internal XMarkdown; defaults to XMD_CONFIG. */
+  /** Marked config forwarded to the internal XMarkdown; defaults to lazy LaTeX config. */
   config?: React.ComponentProps<typeof XMarkdown>['config']
 }
 
-export function FileRefChip({ text, textRenderer, xmarkdownStyle, config = XMD_CONFIG }: FileRefChipProps): React.ReactElement {
+export function FileRefChip({ text, textRenderer, xmarkdownStyle, config }: FileRefChipProps): React.ReactElement {
+  const lazyConfig = useLatexConfig(text, config)
   // Check if text contains any file/folder references or ![](file://...) patterns.
   // Use match() instead of test(): with the global flag, test() carries lastIndex
   // state between calls, whereas match() always starts from index 0.
@@ -376,7 +375,7 @@ export function FileRefChip({ text, textRenderer, xmarkdownStyle, config = XMD_C
     <XMarkdown
       content={html}
       components={XMD_COMPONENTS}
-      config={config}
+      config={lazyConfig}
       style={xmarkdownStyle}
     />
   )

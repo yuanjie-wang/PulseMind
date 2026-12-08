@@ -910,8 +910,9 @@ function ChatView({
   // Map any message id to the chat-msg-* anchor of its segment. Execution
   // segments merge several assistant messages but expose only one DOM anchor
   // (msgs[0].id), so plan steps whose advance_plan lives deeper in a segment
-  // must resolve to that anchor to be locatable. Kept in a ref because
-  // allSegments changes on every message append (avoid re-running scroll).
+  // must resolve to that anchor to be locatable. Keyed on `messages` (not
+  // `allSegments`): streaming synthetic tail blocks are never jump targets, so
+  // skipping rebuilds during 80ms streaming ticks avoids O(N) Map churn.
   const msgIdToAnchorRef = useRef(new Map<string, string>())
   useEffect(() => {
     const map = new Map<string, string>()
@@ -925,7 +926,8 @@ function ChatView({
       }
     }
     msgIdToAnchorRef.current = map
-  }, [allSegments])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only committed `messages` changes create/move jump anchors
+  }, [messages])
 
   // Unified scroll-to-message for both jump sources: the plan panel's node
   // click (parent-driven via planScrollToMsgId) and the message navigator's
