@@ -46,6 +46,7 @@ import { estimateTextTokens as estimateTokens, copyTokensOf } from './engine/con
 import { applyToolResultBudget } from './engine/result-ingestion'
 import { promoteForegroundExec } from './executors/foreground-exec'
 import { RepeatCallGuard, formatRepeatHint, toolCallSignature } from './engine/loop-guard'
+import { TurnToolSteer } from './engine/script-steering'
 import type { CompactionEvent, SessionFileChange } from '../../../shared/agent-protocol/payloads'
 import { cumulativeCompactionStats } from '../../../shared/agent-session/compaction-stats'
 import type { EngineCore } from './engine/engine-core'
@@ -424,6 +425,14 @@ export class AgentEngine implements EngineCore {
   /** Armed by the gate, consumed by prepareLoopRequest's state block. */
   /** @internal */
   pendingTodoCloseNudge = false
+  // ── Script steering state（2026-12-08 首用成功率刀 2/3）──
+  /** 每回合的工具编排观测/教学（engine/script-steering.ts）；prepareTurn 归零。 */
+  /** @internal */
+  scriptSteer = new TurnToolSteer()
+  /** 铸于 prepareTurn（上回合计数 reset 前），经 prepareLoopRequest 进下一回
+   *  合首个请求的 state block，build 时消费清空（continuationNudge 同款一次性）。 */
+  /** @internal */
+  pendingScriptSteerNote: string | null = null
   /** Provider context-overflow state (0.4.1 fix). The limit is parsed off the
    *  provider's own rejection — the one ground truth the estimates answer to —
    *  and prepareLoopRequest answers it with compactor.emergencyTruncate on the
@@ -1188,6 +1197,11 @@ export class AgentEngine implements EngineCore {
     // clean slate (stale signatures from the previous turn would flag a
     // legitimate first call of this one as churn).
     this.repeatGuard.reset()
+    // Script steering（2026-12-08）：上回合的工具计数还热着，先铸一次性小结
+    // 给下一个请求的 state block，再随其它 per-turn 计数一起归零。
+    const steerNote = this.scriptSteer.summaryNote()
+    if (steerNote) this.pendingScriptSteerNote = steerNote
+    this.scriptSteer.reset()
     // Same for the stream idle-timeout budget. The cancel path already resets
     // it in the runner's catch (stream-runner, unconditional before the
     // isCancel return), so this is DEFENSE, not a bug fix: the "a new turn
@@ -1655,8 +1669,12 @@ export class AgentEngine implements EngineCore {
       backgroundNotices,
       runningBackgroundTasks,
       handoffNotice: this.extensionHandoffNotice || undefined,
+      scriptSteerNote: this.pendingScriptSteerNote ?? undefined,
     })
     if (backgroundNotices) this.backgroundNotices = []
+    // 一次性小结随 build 消费（continuationNudge 同款取舍：本回合的流层重试
+    // 重建时不再携带）。
+    this.pendingScriptSteerNote = null
     const systemPrompt = spResult.systemPrompt
     // The state block's MESSAGE is per-turn context, not history: it must never
     // be summarized, truncated or moved off the end. fixedOverhead prices the
@@ -2189,6 +2207,10 @@ export class AgentEngine implements EngineCore {
     this.maxLoopCount = getLoopIterationLimit()
     this.streamingBlocks = []
     this.repeatGuard.reset()
+    // Script steering 是会话范围的（2026-12-08 首用成功率刀）：换历史即弃——
+    // 旧会话铸的小结不许骑进新会话的首个 state block。
+    this.scriptSteer.reset()
+    this.pendingScriptSteerNote = null
     // The messages were replaced wholesale — the gated scan's watermark can no
     // longer trust its count, and the overflow re-aim belonged to whatever
     // history just left the engine.
@@ -2328,6 +2350,10 @@ export class AgentEngine implements EngineCore {
     if (callBlock) {
       const { level, count } = this.repeatGuard.record(toolCallSignature(callBlock.name, callBlock.input), isError)
       if (level !== 'none') resultText = `${text}\n${formatRepeatHint(level, count)}`
+      // Script steering（2026-12-08）：同一条「工具结果尾部」通道——第 2 次
+      // 同族调用落一次转向教学，之后只报计数；script 自己只计数不落行。
+      const steer = this.scriptSteer.record(callBlock.name, this.mcpToolOwner.has(callBlock.name))
+      if (steer.line) resultText = `${resultText}\n${steer.line}`
     }
 
     const msgs = this.messages

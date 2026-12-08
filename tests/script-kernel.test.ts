@@ -10,7 +10,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runScriptCode, describeScriptCapabilities, SCRIPT_MAX_SLEEP_MS } from '../src/main/script/kernel'
+import { runScriptCode, describeScriptCapabilities, SCRIPT_MAX_SLEEP_MS, roiFooter } from '../src/main/script/kernel'
+import { createScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { tierOfTool } from '../src/renderer/src/agent/engine/tool-tiers'
 import { SCRIPT_SKILL_PROMPT } from '../src/renderer/src/skills/built-in/script'
 
@@ -69,15 +70,63 @@ describe('script kernel：真 vm 驱动', () => {
     expect(taps.writes).toEqual(r.writes)
   })
 
-  it('沙盒阴性：require / process / fs 不可用', async () => {
-    const r = await runScriptCode({ code: `return [typeof require, typeof process, typeof globalThis.fs]` }, facade(() => ({})))
-    expect(JSON.parse(r.result)).toEqual(['undefined', 'undefined', 'undefined'])
+  it('沙盒阴性：require / process / fs / Buffer 不可用', async () => {
+    const r = await runScriptCode({ code: `return [typeof require, typeof process, typeof globalThis.fs, typeof Buffer]` }, facade(() => ({})))
+    expect(JSON.parse(r.result)).toEqual(['undefined', 'undefined', 'undefined', 'undefined'])
   })
 
   it('定时器教学：setTimeout 报错直接指到唯一合法等待原语', async () => {
     const r = await runScriptCode({ code: `setTimeout(() => {}, 5)` }, facade(() => ({})))
     expect(r.error).toContain('agent.sleep(ms)')
     expect(r.result).toBe('null')
+  })
+
+  it('纯数据内置可用：UTF-8 字节数 / base64 编解码 / 深拷贝', async () => {
+    const r = await runScriptCode(
+      {
+        code: `
+          const s = '你好👋'
+          const bytes = new TextEncoder().encode(s).length
+          const back = new TextDecoder().decode(new TextEncoder().encode(s))
+          const b64 = btoa('hi')
+          return { bytes, back, b64, roundTrip: atob(b64), clone: structuredClone({ a: [1, 2] }).a.length }
+        `,
+      },
+      facade(() => ({})),
+    )
+    expect(r.error).toBeUndefined()
+    // 你(3) + 好(3) + 👋(4) = 10 —— agent.workspace.write 之后想回报字节数的那个场景
+    expect(JSON.parse(r.result)).toEqual({ bytes: 10, back: '你好👋', b64: 'aGk=', roundTrip: 'hi', clone: 2 })
+  })
+
+  it('Buffer 教学：报错指到 TextEncoder / btoa，而不是一句裸的 is not defined', async () => {
+    const r = await runScriptCode({ code: `return Buffer.byteLength('你好', 'utf8')` }, facade(() => ({})))
+    expect(r.result).toBe('null')
+    expect(r.error).toContain('Buffer is not defined')
+    expect(r.error).toContain('new TextEncoder().encode(s).length')
+    expect(r.error).toContain('btoa(str)')
+  })
+
+  // 2026-12-08 实报（browser use 同款）：await 落在非 async 回调里，编译期
+  // SyntaxError 曾在 try 外裸抛到 IPC；现在编译也在 try 里，走教学 hint 通道。
+  it('编译期 SyntaxError（await 在非 async 回调里）回带提示的 error，不再裸抛', async () => {
+    const r = await runScriptCode({ code: `const t = [1].map((el) => { return await el })` }, facade(() => ({})))
+    expect(r.result).toBe('null')
+    expect(r.writes).toEqual([])
+    expect(r.error).toContain('await is only valid in async functions')
+    expect(r.error).toContain('async el')
+    expect(r.error).toContain('for…of')
+  })
+
+  it('顶层 await 直接可用（wrapper 是 async IIFE）', async () => {
+    const r = await runScriptCode({ code: `const v = await Promise.resolve(42); return v` }, facade(() => ({})))
+    expect(r.error).toBeUndefined()
+    expect(r.result).toContain('42')
+  })
+
+  it('不相关的未定义名原样返回（提示不泛化）', async () => {
+    const r = await runScriptCode({ code: `return nopeVariable` }, facade(() => ({})))
+    expect(r.error).toBe('ReferenceError: nopeVariable is not defined')
   })
 
   it('空 code = 活能力清单（walk 真实 facade，永不漂移）', async () => {
@@ -113,9 +162,10 @@ describe('script kernel：常量与形态', () => {
     expect(SCRIPT_MAX_SLEEP_MS).toBe(30_000)
   })
 
-  it('沙盒只注入 agent/emitImage/console，codeGeneration 关闭', () => {
+  it('沙盒注入三个宿主对象 + 一组纯数据内置，codeGeneration 关闭', () => {
     const kernel = read('src/main/script/kernel.ts')
     expect(kernel).toContain('codeGeneration: { strings: false, wasm: false }')
+    expect(kernel).toContain('...pureDataGlobals()')
     expect(kernel).toContain('agent: facade.agent')
     expect(kernel).toContain('console: { log: line, info: line, warn: line, error: line }')
   })
@@ -249,5 +299,69 @@ describe('script wiring contract (source scans)', () => {
     expect(summary).toContain("'script',")
     expect(read('src/renderer/src/i18n/locales/zh.ts')).toContain("script: '运行脚本'")
     expect(read('src/renderer/src/i18n/locales/en.ts')).toContain("script: 'Run script'")
+  })
+})
+
+// ── ROI 脚注（2026-12-08 首用成功率刀 3）：opCount → 结果尾部的一行——让
+// 「打包省了多少往返」可见，ops=1 如实告知单步更省。 ──────────────────────
+const scriptServices: ScriptServices = {
+  readFile: async (p: string) => `t:${p}`,
+  writeFile: async () => ({ success: true }),
+  editFile: async () => ({ success: true, replacements: 1 }),
+  listDir: async () => ({ entries: [] }),
+  fileStat: async () => null,
+  searchWorkspace: async () => ({ ok: true, lines: [] }),
+  findFiles: async () => ({ ok: true, paths: [], truncated: false }),
+  executeCommand: async () => '',
+  executeBackground: async () => ({ pid: 1, processId: 'p1' }),
+  execLogs: async () => null,
+  execKill: async () => true,
+  execList: async () => [],
+  gitInvoke: async () => ({}),
+  browserExecute: async () => ({ ok: true }),
+  mcpListServers: () => [],
+  mcpCallTool: async () => ({ success: true, result: {} }),
+  workspaceDir: () => '/ws',
+}
+const createFacadeWithCounts = () =>
+  createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: scriptServices })
+
+describe('ROI 脚注（ops → 结果尾部）', () => {
+  it('ops≥2 → 省 N-1；ops=1 → 单步提示；ops=0 → 不注', async () => {
+    expect(roiFooter(0)).toBe('')
+    expect(roiFooter(1)).toContain('单步任务直接用原子工具')
+    expect(roiFooter(3)).toContain('1 次调用完成 3 个操作（省 2 次独立工具往返）')
+    const r2 = await runScriptCode({ code: 'return 1' }, { create: () => ({ agent: {}, opCount: () => 3 }) })
+    expect(r2.result).toBe('1\n\n[script] 1 次调用完成 3 个操作（省 2 次独立工具往返）——同类批量/编排任务继续用 script。')
+    const r1 = await runScriptCode({ code: 'return 1' }, { create: () => ({ agent: {}, opCount: () => 1 }) })
+    expect(r1.result).toContain('[script] 本次只执行了 1 个操作')
+    const r0 = await runScriptCode({ code: 'return 1' }, { create: () => ({ agent: {} }) })
+    expect(r0.result).toBe('1')
+  })
+
+  it('截断不吞脚注（footer 在 serialize 之后追加）；错误路径不注', async () => {
+    const rt = await runScriptCode({ code: `return 'x'.repeat(300 * 1024)` }, { create: () => ({ agent: {}, opCount: () => 2 }) })
+    expect(rt.truncated).toBe(true)
+    expect(rt.result.endsWith('[script] 1 次调用完成 2 个操作（省 1 次独立工具往返）——同类批量/编排任务继续用 script。')).toBe(true)
+    const re = await runScriptCode({ code: `await new Promise(() => {})`, timeoutMs: 1000 }, { create: () => ({ agent: {}, opCount: () => 5 }) })
+    expect(re.error).toBeDefined()
+    expect(re.result).not.toContain('[script]')
+  }, 10_000)
+
+  it('空 code 活清单点名 help 与 recipes（发现性在第一次自检就给）', async () => {
+    const r = await runScriptCode({ code: '' }, facade(() => ({})))
+    expect(r.result).toContain('agent.help')
+    expect(r.result).toContain('agent.recipes')
+    expect(r.result).toContain("help('recipes')")
+  })
+
+  it('真 facade 链路：脚本里的每次 agent.* 调用都计数并落 ROI 脚注', async () => {
+    const f = createFacadeWithCounts()
+    const r = await runScriptCode(
+      { code: `await agent.workspace.read('/ws/a'); await agent.workspace.read('/ws/b'); return 'ok'` },
+      { create: () => f },
+    )
+    expect(r.result).toBe('ok\n\n[script] 1 次调用完成 2 个操作（省 1 次独立工具往返）——同类批量/编排任务继续用 script。')
+    expect(f.opCount()).toBe(2)
   })
 })

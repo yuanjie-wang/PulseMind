@@ -1,8 +1,10 @@
 // ── Script vm kernel (PLAN-code-mode M1) ──
 // Every script:run-code call gets a BRAND-NEW node:vm context — no variables
 // survive across calls, and state lives on the host (files, tabs, processes),
-// not in JS variables. The sandbox exposes exactly three things: the facade
-// (agent), emitImage, and a console. No require/process/fs/net — the facade is
+// not in JS variables. The sandbox injects three HOST objects — the facade
+// (agent), emitImage, and a console — plus a handful of PURE-DATA builtins
+// (TextEncoder/TextDecoder/atob/btoa/structuredClone, see ../sandbox/vm-globals)
+// that touch nothing. No require/process/fs/net and no timers — the facade is
 // the ONLY way the script touches the world, so the path jail, the audit trail
 // and the URL whitelist all hold no matter what the script says.
 //
@@ -11,6 +13,7 @@
 // untouched as the shipped reference (PLAN-code-mode 裁定：零回归面).
 
 import vm from 'node:vm'
+import { hintForAwaitOutsideAsync, hintForMissingGlobal, pureDataGlobals } from '../sandbox/vm-globals'
 import { serializeResult } from '../../shared/browser-client/serialize'
 import type { FacadeImage } from '../../shared/browser-client/facade'
 
@@ -49,8 +52,9 @@ export const SCRIPT_MAX_SLEEP_MS = 30_000
 export interface ScriptKernelDeps {
   /** Facade factory: builds the `agent` object graph for THIS call. The ctx is
    *  the kernel-owned side channels — noteWrite feeds the writes[] manifest,
-   *  emitImage feeds the images[] out-of-band channel. */
-  create: (ctx: { noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void; emitImage: (image: FacadeImage) => void }) => { agent: object }
+   *  emitImage feeds the images[] out-of-band channel. opCount (2026-12-08 首
+   *  用成功率刀) 供 ROI 脚注；缺席按 0（不落脚注）。 */
+  create: (ctx: { noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void; emitImage: (image: FacadeImage) => void }) => { agent: object; opCount?: () => number }
 }
 
 /** The live capability manifest — derived by walking an ACTUAL facade instance
@@ -74,12 +78,22 @@ export function describeScriptCapabilities(agent: object): string {
   return [
     '## Script sandbox — live capability manifest',
     '',
-    '沙盒全局只有三个：`agent`（门面，成员如下）、`emitImage(base64, mime?)`（出图）、`console`。没有 require/process/fs/net，也没有定时器——等待用 `await agent.sleep(ms)`（单次 ≤30s）。',
+    '沙盒的宿主对象只有三个：`agent`（门面，成员如下）、`emitImage(base64, mime?)`（出图）、`console`。另有一组纯数据内置：`TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone`（算 UTF-8 字节数、编解码 base64 用它们；没有 Buffer）。没有 require/process/fs/net，也没有定时器——等待用 `await agent.sleep(ms)`（单次 ≤30s）。',
     '',
     ...walk(agent, 'agent.', 3),
     '',
-    '各方法签名与使用模式：`await agent.documentation()`（或 `agent.documentation.list()` / `.get(name)`）。',
+    '各方法签名+示例：`await agent.help(\'workspace.write\')`（一域：help(\'workspace\')，全部：help()）；常用编排配方：`agent.recipes.batchReplace / readAll / pollUntil`（help(\'recipes\')）；分域手册：`await agent.documentation()`。',
   ].join('\n')
+}
+
+/** ROI 脚注（2026-12-08 首用成功率刀）：让「打包省了多少往返」可见——模型
+ *  对自己结果里的数字有反应；反过来 ops=1 的脚本如实告知「单步任务用原子工
+ *  具更省」，避免 script 变成默认包装。ops=0（纯 sleep/documentation、空 code
+ *  自检）不注；错误路径不注（报错本身已是教学时刻）。 */
+export function roiFooter(ops: number): string {
+  if (ops >= 2) return `\n\n[script] 1 次调用完成 ${ops} 个操作（省 ${ops - 1} 次独立工具往返）——同类批量/编排任务继续用 script。`
+  if (ops === 1) return '\n\n[script] 本次只执行了 1 个操作——单步任务直接用原子工具（read/write/exec 等）更省。'
+  return ''
 }
 
 export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDeps): Promise<ScriptRunOutput> {
@@ -101,20 +115,26 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
   })
   const line = (...args: unknown[]) => consoleLines.push(args.map(fmt).join(' '))
   const sandbox = {
+    ...pureDataGlobals(),
     agent: facade.agent,
     emitImage: (image: FacadeImage) => images.push(image),
     console: { log: line, info: line, warn: line, error: line },
   }
 
   const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } })
-  // Sync portion (tight loops) is bounded by the vm timeout; the awaited rest
-  // by the wall-clock race below — together they make up the per-call budget.
-  const script = new vm.Script(`(async () => {\n${input.code}\n})()`)
-  const execution = script.runInContext(context, { timeout: SYNC_TIMEOUT_MS })
   const budgetMs = Math.min(Math.max(input.timeoutMs ?? SCRIPT_DEFAULT_TIMEOUT_MS, 1_000), SCRIPT_MAX_TIMEOUT_MS)
 
   let value: unknown
   try {
+    // Sync portion (tight loops) is bounded by the vm timeout; the awaited rest
+    // by the wall-clock race below — together they make up the per-call budget.
+    // Compile + sync run stay INSIDE the try: a SyntaxError in the model's code
+    // (await in a non-async callback) must reach the model through the same
+    // teaching-hint path as runtime errors — raw, it escapes the kernel as a
+    // bare "Error: await is only valid …" with zero sandbox context
+    // (2026-12-08 实报，vm.Script 在 try 外编译时编译期报错直接裸抛到 IPC).
+    const script = new vm.Script(`(async () => {\n${input.code}\n})()`)
+    const execution = script.runInContext(context, { timeout: SYNC_TIMEOUT_MS })
     value = await Promise.race([
       Promise.resolve(execution),
       new Promise((_, reject) =>
@@ -131,12 +151,12 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
       images,
       console: consoleLines,
       writes,
-      error: withSleepHint(err instanceof Error ? err.message : String(err)),
+      error: hintForAwaitOutsideAsync(hintForMissingGlobal(err instanceof Error ? err.message : String(err), NO_TIMER_HINT)),
     }
   }
 
   const { text, truncated } = serializeResult(value)
-  return { result: text, truncated, images, console: consoleLines, writes }
+  return { result: text + roiFooter(facade.opCount?.() ?? 0), truncated, images, console: consoleLines, writes }
 }
 
 function fmt(v: unknown): string {
@@ -148,17 +168,5 @@ function fmt(v: unknown): string {
   }
 }
 
-/** 沙盒刻意不注入定时器（kernel 只暴露 agent/emitImage/console）；模型按
- *  惯用写法摸 setTimeout 时，报错直接指到唯一合法的等待原语。 */
-const TIMER_GLOBALS = new Set([
-  'setTimeout', 'setInterval', 'setImmediate',
-  'clearTimeout', 'clearInterval', 'clearImmediate', 'queueMicrotask',
-])
-
-function withSleepHint(message: string): string {
-  // vm 跨 realm 传回的 ReferenceError 自带 "ReferenceError: " 前缀，两态都接。
-  const missing = /^(?:[A-Za-z]+Error: )?(\w+) is not defined$/.exec(message)?.[1]
-  return missing && TIMER_GLOBALS.has(missing)
-    ? `${message} —— 沙盒没有定时器，需要等待就用 await agent.sleep(ms)（单次 ≤30s）`
-    : message
-}
+/** 本内核唯一的等待原语是 agent.sleep —— 定时器族报错时的教学落点。 */
+const NO_TIMER_HINT = '沙盒没有定时器，需要等待就用 await agent.sleep(ms)（单次 ≤30s）'

@@ -14,7 +14,8 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 ## Bootstrap（核心 facade 已在工具协议里；拿不准或要用高级形态时）
 
 - **空 code** 返回沙盒的活能力清单（从真实 facade 实例派生，方法名永不会漂移）——比这份手册更权威。
-- \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'mcp'|'patterns')\` 按需取分域手册。
+- \`await agent.documentation()\`：included 手册（概览+安全）；\`agent.documentation.get('workspace'|'shell'|'git'|'mcp'|'patterns'|'recipes')\` 按需取分域手册。
+- \`agent.help('workspace.write')\`：单方法签名+一行示例（help('workspace') 看一域，help() 全列）——拿不准就查它，别猜。
 - 未知成员不会给你裸 TypeError——报错会列出该对象实际有什么。读菜单，不要猜第二遍。
 
 ## Facade 速查
@@ -40,6 +41,11 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 - \`call(serverId, toolName, args?)\` → 服务器原样返回的结果（通常 { content: [{ type: 'text', text }] }）；未知服务器/未连接/工具报错/结果超 10MB 都会 throw。args 就是该工具 schema 描述的 JSON 对象。
 
 **agent.sleep(ms)**：单次 ≤30s。没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。
+
+**agent.recipes**（常用编排的填参形态；逐文件失败不中断整批，成败在返回值里）
+- \`batchReplace({ dir?, include?, from, to, maxFiles? })\` → { scanned, total, changed: [{path, replacements}], failed, truncated }——工作区批量精确串替换。
+- \`readAll(paths | { dir?, include?, maxFiles? })\` → { files: [{path, text}], errors, truncated }——并行批量读，读不到的进 errors。
+- \`pollUntil({ command, cwd?, pattern, intervalMs?, timeoutMs? })\` → { matched, pid, logs, killed? }——后台跑命令轮询日志到 pattern 出现，超时 kill。
 
 ## 模式（脚本的价值就在这里）
 

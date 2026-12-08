@@ -16,9 +16,10 @@ export interface ScriptDocument {
 const OVERVIEW_BODY = `## Script sandbox overview
 
 - Your JS runs in a fresh, stateless sandbox per call: serial dependencies chain with await, INDEPENDENT calls fan out with Promise.all, loops/filters/retries are plain JavaScript — intermediate data stays in YOUR variables and never enters the conversation. Return (or console.log) only what the next decision actually needs.
-- Sandbox globals: agent (the facade), console, emitImage(base64, mime?). NO require/process/fs/net and NO timers — wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
+- Sandbox globals: agent (the facade), console, emitImage(base64, mime?), plus a few PURE-DATA builtins — TextEncoder, TextDecoder, atob, btoa, structuredClone (UTF-8 byte counts go through new TextEncoder().encode(s).length; there is NO Buffer). NO require/process/fs/net and NO timers — wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
 - The return value is serialized to JSON (bare strings stay bare) and capped (~256KB — keep it distilled; write big payloads to a file and return the path).
 - An unknown member never gives a bare TypeError: the error lists what that object actually has. Read the menu; do not guess twice.
+- Signatures on demand: await agent.help('workspace.write') prints that method's signature + one example (help('workspace') for a whole domain, help() for everything). Common orchestrations ship as fill-in recipes — agent.recipes.batchReplace / readAll / pollUntil (help('recipes')).
 - Workspace-relative paths and default cwd resolve to THIS conversation's workspace. Absolute paths work anywhere the sandbox allows reads.`
 
 const SAFETY_BODY = `## Safety boundaries
@@ -71,6 +72,16 @@ const PATTERNS_BODY = `## Script patterns (lookup)
 - Big output → file: const rows = …large…; await agent.workspace.write('/abs/path/out.json', JSON.stringify(rows)); return { file: 'out.json', count: rows.length }.
 - Anti-patterns: returning raw dumps (context bloat), sleeping in tight loops instead of background+logs, and silent catch — let errors surface, the tool result shows them.`
 
+const RECIPES_BODY = `## agent.recipes (lookup)
+
+常见编排的「填参」形态——不用自己写循环，返回值自带逐文件成败（部分失败不中断整批）：
+
+- batchReplace({ dir?, include?, from, to, maxFiles? }) → { scanned, total, changed: [{ path, replacements }], failed: [{ path, error }], truncated } —— 工作区批量精确串替换；from 必填，include 是文件名 glob。
+- readAll(paths | { dir?, include?, maxFiles? }) → { files: [{ path, text }], errors: [{ path, error }], truncated } —— 并行批量读；读不到的文件进 errors，整批照常返回。
+- pollUntil({ command, cwd?, pattern, intervalMs?, timeoutMs?, name? }) → { matched, pid, logs, killed? } —— 后台跑命令、按 intervalMs（默认 2s）轮询日志直到 pattern（RegExp 或串）出现；超时 kill 进程并如实回 matched:false。
+- 帽：单次最多 200 个文件（maxFiles 缺省 50）；路径监狱与审计同 workspace/shell 通道。
+- 三个配方底层就是 agent.workspace / agent.shell 的常规调用——想手工组合同样形状时，patterns 手册里有原始循环写法。`
+
 const DOCUMENTS: ScriptDocument[] = [
   { name: 'overview', title: 'Sandbox overview', mode: 'included', body: OVERVIEW_BODY },
   { name: 'safety', title: 'Safety boundaries', mode: 'included', body: SAFETY_BODY },
@@ -79,6 +90,7 @@ const DOCUMENTS: ScriptDocument[] = [
   { name: 'git', title: 'agent.git', mode: 'lookup', body: GIT_BODY },
   { name: 'mcp', title: 'agent.mcp', mode: 'lookup', body: MCP_BODY },
   { name: 'patterns', title: 'Script patterns', mode: 'lookup', body: PATTERNS_BODY },
+  { name: 'recipes', title: 'agent.recipes', mode: 'lookup', body: RECIPES_BODY },
 ]
 
 /** documentation() output: included docs + lookup catalog. The browser domain
@@ -87,7 +99,7 @@ export function documentationText(): string {
   const included = DOCUMENTS.filter((d) => d.mode === 'included')
   const lookups = DOCUMENTS.filter((d) => d.mode === 'lookup')
   return [
-    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers / agent.sleep',
+    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers / agent.recipes / agent.sleep（签名速查：agent.help）',
     '',
     ...included.map((d) => d.body),
     '',

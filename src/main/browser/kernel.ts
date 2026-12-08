@@ -1,10 +1,13 @@
 // ── Browser vm kernel (L1, A-M1) ──
 // Every browser:runCode call gets a BRAND-NEW node:vm context — no variables
 // survive across calls, and continuity lives on the host's tabs, not in JS
-// state (无状态内核 §2.2). The sandbox exposes exactly three things: the
-// facade (agent), emitImage, and a console. No require/process/fs/net.
+// state (无状态内核 §2.2). The sandbox injects three HOST objects — the facade
+// (agent), emitImage, and a console — plus a handful of PURE-DATA builtins
+// (TextEncoder/TextDecoder/atob/btoa/structuredClone, see ../sandbox/vm-globals)
+// that touch nothing. No require/process/fs/net and no timers.
 
 import vm from 'node:vm'
+import { hintForAwaitOutsideAsync, hintForMissingGlobal, pureDataGlobals } from '../sandbox/vm-globals'
 import { createBrowserFacade, type BrowserFacade, type FacadeImage } from '../../shared/browser-client/facade'
 import { serializeResult } from '../../shared/browser-client/serialize'
 import { BROWSER_DEFAULT_TIMEOUT_MS, type BrowserCommand, type BrowserCommandResult } from '../../shared/browser-client/protocol'
@@ -48,7 +51,7 @@ export function describeBrowserCapabilities(facade: BrowserFacade): string {
   return [
     '## Browser sandbox — live capability manifest',
     '',
-    '沙盒全局只有三个：`agent`（门面，成员如下）、`emitImage(base64, mime?)`（截图出图）、`console`。没有 require/process/fs/net，也没有定时器——等待用 `await tab.waitForTimeout(ms)`。',
+    '沙盒的宿主对象只有三个：`agent`（门面，成员如下）、`emitImage(base64, mime?)`（截图出图）、`console`。另有一组纯数据内置：`TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone`（算 UTF-8 字节数、编解码 base64 用它们；没有 Buffer）。没有 require/process/fs/net，也没有定时器——等待用 `await tab.waitForTimeout(ms)`。',
     '',
     ...walk(facade.agent, 'agent.', 3),
     '',
@@ -77,20 +80,26 @@ export async function runBrowserCode(input: BrowserRunInput, execute: (cmd: Brow
   })
   const line = (...args: unknown[]) => consoleLines.push(args.map(fmt).join(' '))
   const sandbox = {
+    ...pureDataGlobals(),
     agent: facade.agent,
     emitImage: facade.emitImage,
     console: { log: line, info: line, warn: line, error: line },
   }
 
   const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } })
-  // Sync portion (tight loops) is bounded by the vm timeout; the awaited rest
-  // by the wall-clock race below — together they make up the per-call budget.
-  const script = new vm.Script(`(async () => {\n${input.code}\n})()`)
-  const execution = script.runInContext(context, { timeout: 10_000 })
   const budgetMs = Math.min(Math.max(input.timeoutMs ?? BROWSER_DEFAULT_TIMEOUT_MS, 1_000), 300_000)
 
   let value: unknown
   try {
+    // Sync portion (tight loops) is bounded by the vm timeout; the awaited rest
+    // by the wall-clock race below — together they make up the per-call budget.
+    // Compile + sync run stay INSIDE the try: a SyntaxError in the model's code
+    // (await in a non-async callback) must reach the model through the same
+    // teaching-hint path as runtime errors — raw, it escapes the kernel as a
+    // bare "Error: await is only valid …" with zero sandbox context
+    // (2026-12-08 实报，vm.Script 在 try 外编译时编译期报错直接裸抛到 IPC).
+    const script = new vm.Script(`(async () => {\n${input.code}\n})()`)
+    const execution = script.runInContext(context, { timeout: 10_000 })
     value = await Promise.race([
       Promise.resolve(execution),
       new Promise((_, reject) =>
@@ -106,7 +115,7 @@ export async function runBrowserCode(input: BrowserRunInput, execute: (cmd: Brow
       truncated: false,
       images,
       console: consoleLines,
-      error: withTimerHint(err instanceof Error ? err.message : String(err)),
+      error: hintForAwaitOutsideAsync(hintForMissingGlobal(err instanceof Error ? err.message : String(err), NO_TIMER_HINT)),
     }
   }
 
@@ -123,18 +132,6 @@ function fmt(v: unknown): string {
   }
 }
 
-/** 沙盒刻意不注入定时器（kernel 只暴露 agent/emitImage/console）；模型按
- *  惯用写法摸 setTimeout 时，报错直接指到唯一合法的等待原语，免得再去猜
- *  browsers.waitForTimeout 这类不存在的岔路。 */
-const TIMER_GLOBALS = new Set([
-  'setTimeout', 'setInterval', 'setImmediate',
-  'clearTimeout', 'clearInterval', 'clearImmediate', 'queueMicrotask',
-])
-
-function withTimerHint(message: string): string {
-  // vm 跨 realm 传回的 ReferenceError 自带 "ReferenceError: " 前缀，两态都接。
-  const missing = /^(?:[A-Za-z]+Error: )?(\w+) is not defined$/.exec(message)?.[1]
-  return missing && TIMER_GLOBALS.has(missing)
-    ? `${message} —— 沙盒没有定时器，需要等待就用 await tab.waitForTimeout(ms)`
-    : message
-}
+/** 本内核唯一的等待原语是 tab.waitForTimeout —— 定时器族报错时的教学落点。
+ *  免得模型再去猜 browsers.waitForTimeout 这类不存在的岔路。 */
+const NO_TIMER_HINT = '沙盒没有定时器，需要等待就用 await tab.waitForTimeout(ms)'

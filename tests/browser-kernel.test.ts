@@ -17,6 +17,39 @@ describe('runBrowserCode', () => {
     expect(out.error).toBe('ReferenceError: undefinedVariable is not defined')
   })
 
+  // 2026-12-08：与 script 内核同组对齐 —— 两个沙盒的纯数据内置是同一份事实源
+  // （src/main/sandbox/vm-globals.ts），Buffer 同样走教学 hint。
+  it('pure-data builtins are available here too (shared with the script kernel)', async () => {
+    const out = await runBrowserCode({ code: `return { n: new TextEncoder().encode('你好').length, b: btoa('hi') }` }, execute)
+    expect(out.error).toBeUndefined()
+    expect(JSON.parse(out.result)).toEqual({ n: 6, b: 'aGk=' })
+  })
+
+  it('appends the Buffer hint pointing at TextEncoder', async () => {
+    const out = await runBrowserCode({ code: `return Buffer.byteLength('hi')` }, execute)
+    expect(out.result).toBe('null')
+    expect(out.error).toContain('Buffer is not defined')
+    expect(out.error).toContain('new TextEncoder().encode(s).length')
+  })
+
+  // 2026-12-08 实报：模型写了 await 落在非 async 回调里的代码，编译期
+  // SyntaxError 曾在 try 外裸抛（IPC 收到裸 "Error: await is only valid …"）。
+  // 现在编译也在 try 里，报错走同一条教学 hint 通道。
+  it('compile-time SyntaxError (await in a non-async callback) returns a hinted error instead of throwing', async () => {
+    const out = await runBrowserCode({ code: 'const t = [1].map((el) => { return await el })' }, execute)
+    expect(out.result).toBe('null')
+    expect(out.images).toEqual([])
+    expect(out.error).toContain('await is only valid in async functions')
+    expect(out.error).toContain('async el')
+    expect(out.error).toContain('for…of')
+  })
+
+  it('top-level await compiles and runs (the wrapper is an async IIFE)', async () => {
+    const out = await runBrowserCode({ code: 'const v = await Promise.resolve(42); return v' }, execute)
+    expect(out.error).toBeUndefined()
+    expect(out.result).toContain('42')
+  })
+
   it('returns the serialized value and console output on success', async () => {
     const out = await runBrowserCode({ code: "console.log('hi'); return { ok: 42 }" }, execute)
     expect(out.error).toBeUndefined()

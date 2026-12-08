@@ -28,9 +28,10 @@ import { createBrowserFacade } from '../../shared/browser-client/facade'
 import type { FacadeImage } from '../../shared/browser-client/facade'
 import type { BrowserCommand, BrowserCommandResult } from '../../shared/browser-client/protocol'
 import type { GitAction } from '../../shared/types/git'
-import { SCRIPT_MAX_SLEEP_MS } from './kernel'
+import { SCRIPT_DEFAULT_TIMEOUT_MS, SCRIPT_MAX_SLEEP_MS } from './kernel'
 import type { ScriptWriteRecord } from './kernel'
 import { documentationText, listScriptDocuments, getScriptDocument } from './documentation'
+import { helpText, teachTypeError } from './signatures'
 
 /** One connected MCP server as the script sees it — deliberately trimmed:
  *  config/secrets never enter the sandbox, only what a script needs to choose
@@ -121,6 +122,10 @@ export interface ScriptFacadeDeps {
 
 export interface ScriptFacade {
   agent: object
+  /** 本实例（每次运行新建）的 facade 调用计数——kernel 据此落 ROI 脚注
+   *  （「1 次调用完成 N 个操作」，2026-12-08 首用成功率刀）。documentation /
+   *  help / sleep 不计：它们不是被省掉的工具往返。 */
+  opCount: () => number
 }
 
 const INSTRUCTION_REJECTION =
@@ -263,23 +268,172 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
     '（先 listServers() 看已连接服务器与工具；call(serverId, toolName, args) 的 args 就是该工具 schema 描述的 JSON 对象。整个脚本一张授权卡同时覆盖这些调用）',
   )
 
+  // ── telemetry + recipes（2026-12-08 首用成功率刀）──
+  // telemetry：代理叠在 guardMembers 外层——未知成员仍在内层报菜单，这里只
+  // 包「取到的函数」：每次调用计数（喂 kernel 的 ROI 脚注），TypeError（实参
+  // 形状错，「盲写」最常见的死法）上贴签名教学。教学与计数都不改变行为。
+  const ops = { n: 0 }
+  const telemetrySeen = new WeakMap<object, object>()
+
+  /** documentation / help / sleep 不计数：不是被省掉的工具往返；对它们做
+   *  TypeError 签名教学也无意义（它们的失败本来就是教学性 Error）。 */
+  const UNCOUNTED = (key: string): boolean =>
+    key === 'agent.documentation' || key.startsWith('agent.documentation.') || key === 'agent.help' || key === 'agent.sleep'
+
+  const countedFn = (fn: (...args: unknown[]) => unknown, key: string): ((...args: unknown[]) => unknown) =>
+    UNCOUNTED(key)
+      ? fn
+      : async (...args: unknown[]) => {
+        ops.n++
+        try {
+          return await fn(...args)
+        } catch (err) {
+          if (err instanceof TypeError) teachTypeError(err, key)
+          throw err
+        }
+      }
+
+  const telemetry = <T extends object>(target: T, prefix: string): T => {
+    const hit = telemetrySeen.get(target)
+    if (hit) return hit as T
+    const proxied = new Proxy(target, {
+      get(t, prop, receiver) {
+        if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
+        const v = Reflect.get(t, prop, receiver)
+        if (typeof v === 'function') {
+          const key = `${prefix}.${String(prop)}`
+          // 带自身成员的 callable（documentation = Object.assign(fn, {list,get})）
+          // 不能整体包成 async fn——成员会丢；交给递归代理，调用走默认 apply。
+          return Object.keys(v as object).length > 0
+            ? telemetry(v as object, key)
+            : countedFn(v as (...args: unknown[]) => unknown, key)
+        }
+        if (v !== null && typeof v === 'object') return telemetry(v as object, `${prefix}.${String(prop)}`)
+        return v
+      },
+    })
+    telemetrySeen.set(target, proxied)
+    return proxied
+  }
+
+  const pxWorkspace = telemetry(workspace, 'agent.workspace')
+  const pxShell = telemetry(shell, 'agent.shell')
+  const pxGit = telemetry(git, 'agent.git')
+  const pxMcp = telemetry(mcp, 'agent.mcp')
+  const pxBrowsers = telemetry(browserFacade.agent.browsers, 'agent.browsers')
+  const pxPlaywright = telemetry(browserFacade.agent.playwright, 'agent.playwright')
+
+  // recipes：把手册里回报最高的三个编排形状做成「填参」——模型不再盲写循环。
+  // 全部经由 px*（计数/教学代理）实现，ROI 脚注里每个底层调用都如实计数。
+  const RECIPES_MAX_FILES = 200
+
+  const clampNum = (v: number | undefined, lo: number, hi: number, dflt: number): number =>
+    Math.min(Math.max(Math.round(Number(v) || dflt), lo), hi)
+
+  const recipes = guardMembers(
+    {
+      batchReplace: async (opts?: { dir?: string; include?: string; from?: string; to?: string; maxFiles?: number }) => {
+        const from = opts?.from
+        if (typeof from !== 'string' || from.length === 0) {
+          throw new Error("batchReplace 需要 from（被替换的精确串）与 to（替换串）：batchReplace({ include: '*.md', from: 'a', to: 'b' })")
+        }
+        const to = typeof opts?.to === 'string' ? opts.to : ''
+        const dir = opts?.dir ?? requireWorkspaceDir()
+        const found = await pxWorkspace.findFiles({ dir, pattern: opts?.include })
+        const paths = found.paths.slice(0, clampNum(opts?.maxFiles, 1, RECIPES_MAX_FILES, 50))
+        const changed: Array<{ path: string; replacements: number }> = []
+        const failed: Array<{ path: string; error: string }> = []
+        for (const p of paths) {
+          try {
+            const text = await pxWorkspace.read(p)
+            if (!text.includes(from)) continue
+            const r = await pxWorkspace.edit(p, from, to, { multi: true })
+            changed.push({ path: p, replacements: r.replacements })
+          } catch (err) {
+            // 逐文件失败不中断整批——「脚本全有或全无」正是模型回避脚本的原因。
+            failed.push({ path: p, error: err instanceof Error ? err.message : String(err) })
+          }
+        }
+        return {
+          scanned: paths.length,
+          total: found.paths.length,
+          changed,
+          failed,
+          truncated: found.truncated || found.paths.length > paths.length,
+        }
+      },
+
+      readAll: async (pathsOrOpts?: string[] | { dir?: string; include?: string; maxFiles?: number }) => {
+        const max = clampNum(Array.isArray(pathsOrOpts) ? undefined : pathsOrOpts?.maxFiles, 1, RECIPES_MAX_FILES, 50)
+        let paths: string[]
+        let truncated: boolean
+        if (Array.isArray(pathsOrOpts)) {
+          paths = pathsOrOpts.slice(0, max)
+          truncated = pathsOrOpts.length > paths.length
+        } else {
+          const dir = pathsOrOpts?.dir ?? requireWorkspaceDir()
+          const found = await pxWorkspace.findFiles({ dir, pattern: pathsOrOpts?.include })
+          paths = found.paths.slice(0, max)
+          truncated = found.truncated || found.paths.length > paths.length
+        }
+        const settled = await Promise.allSettled(paths.map(async (p) => ({ path: p, text: String(await pxWorkspace.read(p)) })))
+        const files: Array<{ path: string; text: string }> = []
+        const errors: Array<{ path: string; error: string }> = []
+        settled.forEach((s, i) => {
+          if (s.status === 'fulfilled') files.push(s.value)
+          else errors.push({ path: paths[i], error: s.reason instanceof Error ? s.reason.message : String(s.reason) })
+        })
+        return { files, errors, truncated }
+      },
+
+      pollUntil: async (opts?: { command?: string; cwd?: string; pattern?: string | RegExp; intervalMs?: number; timeoutMs?: number; name?: string }) => {
+        if (typeof opts?.command !== 'string' || opts.command.length === 0) throw new Error('pollUntil 需要 command（要后台跑的命令）')
+        const pattern = opts?.pattern
+        if (typeof pattern !== 'string' && !(pattern instanceof RegExp)) {
+          throw new Error("pollUntil 需要 pattern（轮询日志直到它出现——RegExp 或字符串）：pollUntil({ command: 'npm test', pattern: /passed|failed/i })")
+        }
+        let re: RegExp
+        try {
+          re = pattern instanceof RegExp ? pattern : new RegExp(pattern)
+        } catch {
+          throw new Error(`pollUntil 的 pattern 不是合法正则：${String(pattern)}`)
+        }
+        const { pid } = await pxShell.background(opts.command, { cwd: opts?.cwd, name: opts?.name })
+        const interval = clampNum(opts?.intervalMs, 200, SCRIPT_MAX_SLEEP_MS, 2000)
+        const deadline = Date.now() + clampNum(opts?.timeoutMs, 1_000, SCRIPT_DEFAULT_TIMEOUT_MS, SCRIPT_DEFAULT_TIMEOUT_MS)
+        let logs = ''
+        while (Date.now() < deadline) {
+          await sleepPromise(interval)
+          logs = (await pxShell.logs(pid)) ?? ''
+          if (re.test(logs)) return { matched: true, pid, logs }
+        }
+        const killed = await pxShell.kill(pid)
+        return { matched: false, pid, killed, logs }
+      },
+    },
+    'agent.recipes',
+    "（常用编排的填参形态：批量替换 / 批量读 / 后台轮询到 pattern 出现——不用自己写循环；签名与示例见 help('recipes')）",
+  )
+
   const agent = guardMembers(
     {
-      workspace,
-      shell,
-      git,
-      mcp,
+      workspace: pxWorkspace,
+      shell: pxShell,
+      git: pxGit,
+      mcp: pxMcp,
       // The full browser surface, composed: tabs/locators/screenshot/evaluate… —
       // its own documentation lives at agent.browsers.documentation.
-      browsers: browserFacade.agent.browsers,
-      playwright: browserFacade.agent.playwright,
+      browsers: pxBrowsers,
+      playwright: pxPlaywright,
+      recipes,
       sleep: guardCallable(async (ms: number) => sleepPromise(ms), 'agent.sleep', `（单次 ≤${SCRIPT_MAX_SLEEP_MS / 1000}s；更长的等待交给 wall-clock 预算或后台任务轮询）`),
       documentation,
+      help: guardCallable(async (path?: string) => helpText(path), 'agent.help', "（单方法签名+示例：help('workspace.write')；一域：help('workspace')；全部条目：help()）"),
     },
     'agent',
   )
 
-  return { agent }
+  return { agent, opCount: () => ops.n }
 }
 
 function sleepPromise(ms: number): Promise<void> {

@@ -5,8 +5,9 @@
  * 分级。生产装配（真实 svc*）由 probe-script-mode 端到端覆盖。
  */
 import { describe, expect, it } from 'vitest'
-import { createScriptFacade, type ScriptServices } from '../src/main/script/facade'
+import { createScriptFacade, type ScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { runScriptCode } from '../src/main/script/kernel'
+import { SCRIPT_SIGNATURES } from '../src/main/script/signatures'
 
 function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
   return {
@@ -299,5 +300,189 @@ describe('workspace 扩展面（2026-11-29 去 shell 化随刀）', () => {
     expect(captured).toMatchObject({ query: 'y', dir: '/elsewhere' })
     const r = (await agent.workspace.edit('/ws/a.txt', 'x', 'y')) as { contextAfter?: { startLine: number } }
     expect(r.contextAfter?.startLine).toBe(3)
+  })
+})
+
+// ── telemetry / help / recipes（2026-12-08 首用成功率刀 4）──
+// 模型不用 script 的病根是「盲写失败一次就永久回避」：这一组钉住让首用必胜
+// 的三件事——调用计数喂 ROI 脚注、TypeError 贴签名教学、help()/recipes 把
+// 盲写降成填参。漂移钉 walk 真实 facade：加方法不进签名表即红。
+
+type FacadeAgent = Record<string, unknown>
+
+describe('telemetry：opCount 与 TypeError 教学', () => {
+  it('opCount：facade 调用计数；documentation/help/sleep 不计', async () => {
+    const f: ScriptFacade = createScriptFacade({
+      scopeId: 'test',
+      noteWrite: () => {},
+      emitImage: () => {},
+      services: baseServices({ readFile: async (p) => (p === '/ws/a' ? 'x' : null) }),
+    })
+    const agent = f.agent as FacadeAgent
+    const ws = agent.workspace as Record<string, (...a: unknown[]) => Promise<unknown>>
+    await ws.read('/ws/a')
+    await ws.read('/ws/a')
+    await (agent.mcp as Record<string, (...a: unknown[]) => Promise<unknown>>).listServers()
+    expect(f.opCount()).toBe(3)
+    await (agent.documentation as (...a: unknown[]) => Promise<unknown>)()
+    await (agent.help as (p?: string) => Promise<string>)('workspace')
+    await (agent.sleep as (ms: number) => Promise<void>)(1)
+    expect(f.opCount()).toBe(3)
+  })
+
+  it('未知成员菜单穿透 telemetry 外层（guard 链不受代理影响）', async () => {
+    const f: ScriptFacade = createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: baseServices() })
+    const ws = (f.agent as FacadeAgent).workspace as Record<string, unknown>
+    try {
+      void ws.nope
+      throw new Error('should have thrown')
+    } catch (e) {
+      expect((e as Error).message).toContain('未知成员 agent.workspace.nope')
+    }
+  })
+
+  it('TypeError 教学：实参形状错 → 报错带 [签名] 与 [例]；逻辑 Error 原样', async () => {
+    const f: ScriptFacade = createScriptFacade({
+      scopeId: 'test',
+      noteWrite: () => {},
+      emitImage: () => {},
+      services: baseServices({
+        writeFile: async () => { throw new TypeError('Cannot read properties of undefined') },
+      }),
+    })
+    const ws = (f.agent as FacadeAgent).workspace as Record<string, (...a: unknown[]) => Promise<unknown>>
+    const err = await ws.write('/ws/a.txt', 'x').catch((e: Error) => e)
+    expect((err as Error).message).toContain('[签名] agent.workspace.write(path, content, { append? }?)')
+    expect((err as Error).message).toContain('[例]')
+    // 逻辑失败（Error）不贴签名——原始报错更有价值
+    const f2: ScriptFacade = createScriptFacade({
+      scopeId: 'test',
+      noteWrite: () => {},
+      emitImage: () => {},
+      services: baseServices({ readFile: async () => null }),
+    })
+    const ws2 = (f2.agent as FacadeAgent).workspace as Record<string, (...a: unknown[]) => Promise<unknown>>
+    await expect(ws2.read('/ws/gone')).rejects.toThrow('无法读取')
+  })
+})
+
+describe('agent.help：签名按需一跳', () => {
+  const help = async (path?: string): Promise<string> => {
+    const f: ScriptFacade = createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: baseServices() })
+    return (await ((f.agent as FacadeAgent).help as (p?: string) => Promise<string>)(path)) as string
+  }
+
+  it('单方法：签名 + 示例', async () => {
+    const one = await help('workspace.write')
+    expect(one).toContain('agent.workspace.write(path, content, { append? }?)')
+    expect(one).toContain('例:')
+  })
+
+  it('一域：workspace 全部方法；全部：含 recipes 与头说明', async () => {
+    const domain = await help('workspace')
+    expect(domain).toContain('agent.workspace.read(path)')
+    expect(domain).toContain('agent.workspace.findFiles(')
+    const all = await help()
+    expect(all).toContain('## agent.help')
+    expect(all).toContain('agent.recipes.pollUntil(')
+    expect(all).toContain('agent.browsers.documentation()')
+  })
+
+  it('未知条目回可用清单（报错给菜单，不给裸错）', async () => {
+    const bad = await help('workspace.nope')
+    expect(bad).toContain('未知条目：agent.workspace.nope')
+    expect(bad).toContain('可用域')
+  })
+})
+
+describe('agent.recipes：常用编排的填参形态', () => {
+  const buildFacade = (overrides?: Partial<ScriptServices>): { f: ScriptFacade; recipes: Record<string, (...a: unknown[]) => Promise<unknown>> } => {
+    const f: ScriptFacade = createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: baseServices(overrides) })
+    return { f, recipes: (f.agent as FacadeAgent).recipes as Record<string, (...a: unknown[]) => Promise<unknown>> }
+  }
+
+  it('batchReplace：命中替换、未命中跳过、失败进 failed 不中断；缺 from 教学性报错', async () => {
+    const { f, recipes } = buildFacade({
+      findFiles: async () => ({ ok: true, paths: ['/ws/a.md', '/ws/b.md', '/ws/c.md'], truncated: false }),
+      readFile: async (p) => (p === '/ws/a.md' ? 'see http://x' : p === '/ws/b.md' ? 'no hit' : null),
+      editFile: async () => ({ success: true, replacements: 1 }),
+    })
+    const r = (await recipes.batchReplace({ include: '*.md', from: 'http://', to: 'https://' })) as {
+      scanned: number; total: number; changed: Array<{ path: string; replacements: number }>; failed: Array<{ path: string; error: string }>; truncated: boolean
+    }
+    expect(r.changed).toEqual([{ path: '/ws/a.md', replacements: 1 }])
+    expect(r.failed).toEqual([{ path: '/ws/c.md', error: expect.stringContaining('无法读取') }])
+    expect(r.scanned).toBe(3)
+    expect(r.total).toBe(3)
+    expect(r.truncated).toBe(false)
+    await expect(recipes.batchReplace({ to: 'x' })).rejects.toThrow('batchReplace 需要 from')
+    // 底层调用走 px* 代理：opCount 如实计数（findFiles 1 + a 读改 2 + b 读 1 + c 读 1）
+    expect(f.opCount()).toBe(5)
+  })
+
+  it('readAll：并行读，坏文件进 errors 不中断整批', async () => {
+    const { recipes } = buildFacade({
+      readFile: async (p) => (p === '/ws/bad' ? Promise.reject(new Error('boom')) : `t:${p}`),
+    })
+    const r = (await recipes.readAll(['/ws/a', '/ws/bad', '/ws/c'])) as { files: Array<{ path: string }>; errors: Array<{ path: string; error: string }> }
+    expect(r.files.map((x) => x.path)).toEqual(['/ws/a', '/ws/c'])
+    expect(r.errors).toEqual([{ path: '/ws/bad', error: 'boom' }])
+    await expect(recipes.readAll({ dir: '/ws', include: '*.ts', maxFiles: 1 })).resolves.toBeTruthy()
+  })
+
+  it('pollUntil：pattern 命中即回；超时 kill 并如实 matched:false', async () => {
+    const hit = buildFacade({
+      executeBackground: async () => ({ pid: 9, processId: 'p9' }),
+      execLogs: async () => 'all passed',
+      execKill: async () => { throw new Error('matched arm must not kill') },
+    })
+    const r1 = (await hit.recipes.pollUntil({ command: 'npm test', pattern: /passed/, intervalMs: 10, timeoutMs: 5000 })) as { matched: boolean; pid: number }
+    expect(r1.matched).toBe(true)
+    expect(r1.pid).toBe(9)
+
+    let killed = false
+    const miss = buildFacade({
+      executeBackground: async () => ({ pid: 3, processId: 'p3' }),
+      execLogs: async () => 'still running…',
+      execKill: async () => { killed = true; return true },
+    })
+    const t0 = Date.now()
+    const r2 = (await miss.recipes.pollUntil({ command: 'npm run watch', pattern: 'DONE', intervalMs: 200, timeoutMs: 1000 })) as { matched: boolean; killed?: boolean }
+    expect(r2.matched).toBe(false)
+    expect(r2.killed).toBe(true)
+    expect(killed).toBe(true)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900)
+    await expect(miss.recipes.pollUntil({ command: 'x' })).rejects.toThrow('pattern')
+    await expect(miss.recipes.pollUntil({ pattern: 'x' })).rejects.toThrow('command')
+  }, 10_000)
+})
+
+describe('签名表漂移钉（PLAN-code-mode A4-r 同款：表跟对象走）', () => {
+  it('facade 可达的每个方法路径都在 SCRIPT_SIGNATURES（browsers/playwright 豁免）', () => {
+    const f: ScriptFacade = createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: baseServices() })
+    const acc = new Set<string>()
+    const walk = (target: object, prefix: string, depth: number): void => {
+      for (const [name, value] of Object.entries(target)) {
+        const path = `${prefix}.${name}`
+        if (typeof value === 'function') acc.add(path)
+        else if (value !== null && typeof value === 'object' && depth > 0 && name !== 'browsers' && name !== 'playwright') walk(value, path, depth - 1)
+      }
+    }
+    walk(f.agent, 'agent', 3)
+    const missing = [...acc].filter((p) => !SCRIPT_SIGNATURES[p.replace(/^agent\./, '')])
+    expect(missing).toEqual([])
+    // 「不缺」之外钉「都在」：三件配方与 help 必须在册（模型的首用入口）
+    for (const k of ['recipes.batchReplace', 'recipes.readAll', 'recipes.pollUntil', 'help']) {
+      expect(SCRIPT_SIGNATURES[k]).toBeTruthy()
+    }
+  })
+
+  it('documentation 分级把 recipes 查阅手册挂进目录', async () => {
+    const f: ScriptFacade = createScriptFacade({ scopeId: 'test', noteWrite: () => {}, emitImage: () => {}, services: baseServices() })
+    const doc = (f.agent as FacadeAgent).documentation as unknown as { list: () => Promise<Array<{ name: string }>>; get: (n: string) => Promise<string> }
+    expect((await doc.list()).map((d) => d.name)).toContain('recipes')
+    const body = await doc.get('recipes')
+    expect(body).toContain('## agent.recipes (lookup)')
+    expect(body).toContain('batchReplace')
   })
 })

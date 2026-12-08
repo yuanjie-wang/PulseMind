@@ -49,6 +49,10 @@ export interface BuildSystemPromptParams {
   /** `$`-pinned skill names for THIS turn ($-mention in the composer).
    *  Per-turn volatile — state block only, like summon. Null/empty elsewhere. */
   forcedSkills?: ReadonlyArray<string> | null
+  /** 上回合的工具编排小结（2026-12-08 首用成功率刀）：铸于 prepareTurn（上回
+   *  合计数 reset 前），由下一回合首个请求的 state block 消费。Per-turn
+   *  volatile，与 continuationNudge 同一通道纪律：从不持久化、从不渲染。 */
+  scriptSteerNote?: string
 }
 
 export interface BuildSystemPromptResult {
@@ -78,7 +82,7 @@ export interface BuildSystemPromptResult {
 }
 
 export async function buildSystemPrompt(params: BuildSystemPromptParams): Promise<BuildSystemPromptResult> {
-  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, summon, toolProtocols, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice } = params
+  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, summon, toolProtocols, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, scriptSteerNote } = params
 
   if (spawnSystemPrompt) {
     const base = spawnSystemPromptAppendix
@@ -116,6 +120,7 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
     backgroundNotices,
     runningBackgroundTasks,
     handoffNotice,
+    scriptSteerNote,
   })
   return { systemPrompt, stateBlock }
 }
@@ -324,8 +329,11 @@ async function buildStateBlock(params: {
   /** `$`-pinned skill names for THIS turn ($-mention in the composer).
    *  Per-turn volatile — state block only, like summon. Null/empty elsewhere. */
   forcedSkills?: ReadonlyArray<string> | null
+  /** 上回合的工具编排小结（engine/script-steering.ts）：一次性 per-turn
+   *  volatile，铸于 prepareTurn、由本请求消费。 */
+  scriptSteerNote?: string
 }): Promise<string> {
-  const { opts, plan, summon, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills } = params
+  const { opts, plan, summon, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills, scriptSteerNote } = params
   const sections: string[] = []
 
   // Git status — OFF unless the user turned the injection on in settings, and
@@ -405,6 +413,10 @@ async function buildStateBlock(params: {
       '## Handoff\n- 本会话已从浏览器扩展转入桌面端：page_* 系列工具（page_get_content/page_click 等）不再可用。如需页面信息，请让用户粘贴内容或截图。'
     )
   }
+
+  // 上回合工具编排小结（2026-12-08 首用成功率刀）：与 continuationNudge 同一
+  // 位次纪律——last-but-clock，缺席时只有块尾重付；从不持久化、从不渲染。
+  if (scriptSteerNote) sections.push(scriptSteerNote)
 
   // Continuation directive (2026-10-08 early-stop guard; 2026-11-12 todo
   // closure gate shares the slot): armed for exactly one request. Volatile by

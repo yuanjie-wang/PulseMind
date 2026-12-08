@@ -1191,7 +1191,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'script',
     description:
-      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Self-check: omit `code` to dump the live capability manifest.',
+      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Signatures on demand: agent.help(\'domain.method\'); fill-in batch helpers: agent.recipes.batchReplace / readAll / pollUntil. Self-check: omit `code` to dump the live capability manifest.',
     category: 'script',
     input_schema: {
       type: 'object',
