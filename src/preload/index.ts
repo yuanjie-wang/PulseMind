@@ -322,6 +322,11 @@ const electronAPI = {
   systemResumedAck: (): void => {
     ipcRenderer.send(IPC_CHANNELS.APP_SYSTEM_RESUMED_ACK)
   },
+  setActiveConversation: (conversationId: string | null): void => {
+    ipcRenderer.send(IPC_CHANNELS.APP_SET_ACTIVE_CONVERSATION, conversationId)
+  },
+  consumeCrashRecoveryConversation: (): Promise<string | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_CONSUME_CRASH_RECOVERY),
   onHooksCompleted: (callback: () => void): (() => void) => {
     const handler = () => callback()
     ipcRenderer.on(IPC_CHANNELS.APP_HOOKS_COMPLETED, handler)

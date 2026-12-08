@@ -33,6 +33,39 @@ export interface DataPaths {
 let resumeAckReceived = false
 let resumeFallbackTimer: ReturnType<typeof setTimeout> | null = null
 
+// ── Renderer crash-reload conversation restoration ──────────────────
+// Tracks the last active conversation per webContents. Normal launches return
+// null; only `render-process-gone` reloads call `armCrashRecovery(wc.id)` so
+// the reloaded renderer re-attaches to the running session instead of landing
+// back on the welcome screen.
+const activeConversationByWc = new Map<number, string>()
+const pendingCrashRestoreByWc = new Map<number, string>()
+
+export function recordActiveConversation(wcId: number, conversationId: string | null): void {
+  if (conversationId && conversationId.trim()) {
+    activeConversationByWc.set(wcId, conversationId.trim())
+  } else {
+    activeConversationByWc.delete(wcId)
+  }
+}
+
+export function armCrashRecovery(wcId: number): string | null {
+  const convId = activeConversationByWc.get(wcId) ?? null
+  if (convId) pendingCrashRestoreByWc.set(wcId, convId)
+  return convId
+}
+
+export function consumeCrashRecovery(wcId: number): string | null {
+  const convId = pendingCrashRestoreByWc.get(wcId) ?? null
+  if (convId !== null) pendingCrashRestoreByWc.delete(wcId)
+  return convId
+}
+
+export function clearCrashRecoveryState(wcId: number): void {
+  activeConversationByWc.delete(wcId)
+  pendingCrashRestoreByWc.delete(wcId)
+}
+
 ipcMain.on(IPC_CHANNELS.APP_SYSTEM_RESUMED_ACK, () => {
   resumeAckReceived = true
   if (resumeFallbackTimer) {
@@ -65,6 +98,19 @@ export function registerAppHandlers(): void {
     const tag = typeof source === 'string' ? source.replace(/[\r\n]/g, ' ').slice(0, 64) : 'renderer'
     const line = typeof message === 'string' ? message.replace(/[\r\n]/g, ' ').slice(0, 512) : ''
     if (line) logMain('INFO', tag, line)
+  })
+
+  ipcMain.on(IPC_CHANNELS.APP_SET_ACTIVE_CONVERSATION, (event, convId: unknown) => {
+    const wc = event.sender
+    const id = typeof convId === 'string' && convId.trim() ? convId.trim() : null
+    if (!activeConversationByWc.has(wc.id) && id) {
+      wc.once('destroyed', () => clearCrashRecoveryState(wc.id))
+    }
+    recordActiveConversation(wc.id, id)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.APP_CONSUME_CRASH_RECOVERY, (event): string | null => {
+    return consumeCrashRecovery(event.sender.id)
   })
 
   // The renderer's mask watcher reports the combined alpha of the full-window

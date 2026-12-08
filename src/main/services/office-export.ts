@@ -19,11 +19,10 @@ import {
   measureLayout, parseTokensCss, resolveTokenTheme, scanHtmlProfile,
 } from '../office-export/html-measure'
 import { HTML_SOURCE_LIMIT, type TokenKey } from '../office-export/html-route-types'
-import { htmlDeckToPptxBuffer } from '../office-export/html-to-pptx'
 
 // Every generator and read-back parser is loaded on demand: this module is
 // reached at launch (ipc → file-ops → here), while the engines behind it are the
-// heavy requires (exceljs ~187ms of the lot) and only a tool call needs them.
+// heavy requires (exceljs / pptxgenjs / docx) and only a tool call needs them.
 // Loading inside each branch means one export pays for its own format, not five.
 
 import type { DeckChart } from '../../shared/deck/spec'
@@ -300,6 +299,7 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
         // internals; a profile refusal names its page and element).
         try {
           const measured = await measureLayout(htmlPlan.absolutePath)
+          const { htmlDeckToPptxBuffer } = await import('../office-export/html-to-pptx')
           const built = await htmlDeckToPptxBuffer({
             facts: { slides: measured.slides },
             images: htmlPlan.images,

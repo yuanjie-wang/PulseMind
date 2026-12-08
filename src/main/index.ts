@@ -6,7 +6,7 @@ import { serveLocalFile } from './preview/serve-preview'
 import { registerIpcHandlers } from './ipc'
 import { ensureDataDir, getBundlePresetsDir, DATA_DIR } from './storage'
 import { safeExternalUrl } from './utils/external-url'
-import { initializeDatabase, ensureDbHealthy } from './storage/database'
+import { initializeDatabase, ensureDbHealthy, runDeferredDbMaintenance, runDbMaintenance } from './storage/database'
 import { backfillConversationWorkspaces } from './storage/conversation-workspace'
 import { repairSwappedProjectBindings } from './storage/conversation.db'
 import { backfillProjectColors } from './storage/project-store'
@@ -26,6 +26,7 @@ import { cancelAllRequests } from './ipc/api-proxy.handler'
 import { createTray, applyLaunchAtLogin } from './tray'
 import { windowIconName } from './app-icon'
 import { routineScheduler } from './routine/routine-scheduler'
+import { serverManager } from './mcp/MCPServerManager'
 import { browserService } from './browser/BrowserService'
 import { enableAppViewDebugPort } from './browser/cdp-port'
 import { appViewDock } from './browser/app-view-dock'
@@ -38,7 +39,7 @@ import { toolStore } from './storage/tool-store'
 import { serviceRuntime } from './service-runtime'
 import { settingsStore } from './storage/settings-store'
 import { keepAwake } from './system/keep-awake'
-import { notifyResume } from './ipc/app.handler'
+import { notifyResume, armCrashRecovery } from './ipc/app.handler'
 import { createRendererHealth, type RendererHealth } from './renderer-health'
 import { hardenDataDirPermissions } from './storage/permissions'
 import { migrateEncryptedSecrets } from './storage/settings-store'
@@ -245,7 +246,8 @@ app.on('render-process-gone', (_e, wc, details) => {
   if (isQuitting) return
   if ((details.reason === 'crashed' || details.reason === 'oom' || selfInflicted) && !wc.isDestroyed()) {
     try {
-      writeLog('INFO', `render-process-gone: reloading window to recover (reason=${details.reason})`)
+      const armed = armCrashRecovery(wc.id)
+      writeLog('INFO', `render-process-gone: reloading window to recover (reason=${details.reason}${armed ? `, restore=${armed}` : ''})`)
       wc.reload()
     } catch { /* webContents may already be gone */ }
   }
@@ -867,21 +869,12 @@ if (gotTheLock) {
   // (fixed 2026-09-17) were invisible to every type='normal' surface — put the
   // columns back before anything lists or cleans them up.
   repairSwappedProjectBindings()
-  // P0 (PLAN-security-hardening): repair the EXISTING tree's modes — the
-  // umask at module top only covers files created from now on. Best-effort
-  // by design; its own summary line reports what it found.
-  if (process.platform !== 'win32') hardenDataDirPermissions()
   // 对话管理 · 最长保留时长: expire conversations older than the policy allows
   // before any session can resurrect one.
   try { await cleanupExpiredConversations() } catch (err) { writeLog('WARN', `startup: conversation retention failed: ${err}`) }
   // P1 (PLAN-security-hardening): rewrite settings.json whose secrets are
-  // still plaintext. Before the retention pass, because the backups this
-  // expires hold the same secrets the migration is about to encrypt.
+  // still plaintext before the deferred backup retention pass expires backups.
   try { await migrateEncryptedSecrets() } catch (err) { writeLog('WARN', `startup: secret migration failed: ${err}`) }
-  // P3-a: expire unmanaged db backups past their retention window.
-  try { expireOldBackups() } catch (err) { writeLog('WARN', `startup: backup retention failed: ${err}`) }
-  // PLAN-voice-input M2: 安装中掉电留下的模型 tmp 残留（rename 成功路径不产生）。
-  try { cleanupAsrTmpInstalls() } catch (err) { writeLog('WARN', `startup: asr tmp cleanup failed: ${err}`) }
   registerIpcHandlers()
   writeLog('INFO', 'startup: ipc handlers registered')
 
@@ -992,7 +985,13 @@ if (gotTheLock) {
       toolStore.migrateLegacyTemplates()
       // Routine scheduler: ticks for due cron schedules (works under tray residency).
       routineScheduler.start()
-      app.on('before-quit', () => { isQuitting = true; routineScheduler.stop(); void serviceRuntime.handle?.close(); void browserService.stopAll() })
+      app.on('before-quit', () => {
+        isQuitting = true
+        routineScheduler.stop()
+        void serviceRuntime.handle?.close()
+        void browserService.stopAll()
+        void serverManager.stopAll()
+      })
       createTray({
         getServiceStatus: async () => serviceRuntime.handle ? `服务运行中 :${serviceRuntime.handle.port}` : '服务未运行',
         getLaunchAtLogin: async () => !!(await settingsStore.get()).launchAtLogin,
@@ -1013,6 +1012,18 @@ if (gotTheLock) {
       writeLog('WARN', `startup: tray creation failed: ${err}`)
     }
   })()
+
+  // Deferred post-window maintenance: disk chmod sweep, backup/ASR-tmp cleanup,
+  // wiki FTS disk sync, orphan tool_results sweep, and WAL/planner hygiene.
+  // Kept off the pre-window critical path so first paint isn't held by sweeps.
+  setTimeout(() => {
+    if (process.platform !== 'win32') {
+      try { hardenDataDirPermissions() } catch (err) { writeLog('WARN', `startup: permission hardening failed: ${err}`) }
+    }
+    try { expireOldBackups() } catch (err) { writeLog('WARN', `startup: backup retention failed: ${err}`) }
+    try { cleanupAsrTmpInstalls() } catch (err) { writeLog('WARN', `startup: asr tmp cleanup failed: ${err}`) }
+    try { runDeferredDbMaintenance() } catch (err) { writeLog('WARN', `startup: deferred db maintenance failed: ${err}`) }
+  }, 0)
 
   // Tmp cleanup runs in the background (async fs, fire-and-forget) so it never
   // blocks window creation or the UI event loop. Also swept periodically for
@@ -1053,6 +1064,7 @@ if (gotTheLock) {
       // 2. Reinitialize database connection (SQLite may have stale locks)
       try {
         ensureDbHealthy()
+        runDbMaintenance()
       } catch (err) {
         writeLog('ERROR', `power: DB reinit failed: ${err}`)
       }

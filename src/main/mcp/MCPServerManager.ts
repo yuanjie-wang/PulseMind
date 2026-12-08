@@ -272,6 +272,19 @@ class MCPServerManagerImpl {
     }
   }
 
+  /** Stop all registered MCP servers cleanly (app shutdown sweep). Cancels
+   *  pending reconnect timers first so a closing transport never re-spawns. */
+  async stopAll(): Promise<void> {
+    for (const id of Array.from(this.reconnectTimers.keys())) {
+      this.clearReconnectTimer(id)
+    }
+    const active = Array.from(this.servers.values()).filter(
+      (s) => s.status === 'connected' || s.status === 'connecting',
+    )
+    if (active.length === 0) return
+    await Promise.allSettled(active.map((s) => this.stop(s.id)))
+  }
+
   /** Auto-start all registered servers */
   async startAll(): Promise<void> {
     const results: Array<{ id: string; success: boolean; error?: string }> = []

@@ -55,6 +55,10 @@ export interface LlmRequestDump {
  * the tri-state; flipping the switch applies to the next request without a
  * restart, because the gate re-reads on every call.
  */
+export async function isLlmDumpEnabled(): Promise<boolean> {
+  return dumpEnabled()
+}
+
 async function dumpEnabled(): Promise<boolean> {
   if (app.isPackaged) {
     try {

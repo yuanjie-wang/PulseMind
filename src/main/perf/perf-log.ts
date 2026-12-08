@@ -54,19 +54,22 @@ function refreshPackagedGate(): void {
     .catch(() => { cachedPackaged = false })
 }
 
-function timed<T>(label: string, fn: () => T): T {
+function timed<T>(label: string | (() => string), fn: () => T): T {
   const t0 = performance.now()
   try {
     return fn()
   } finally {
-    console.log(`[perf] ${label} ${(performance.now() - t0).toFixed(1)}ms`)
+    const text = typeof label === 'function' ? label() : label
+    console.log(`[perf] ${text} ${(performance.now() - t0).toFixed(1)}ms`)
   }
 }
 
 /** Time `fn` and print `[perf] <label> <ms>ms` when the gate is on. Sync on
  *  purpose — the whole point is the length of a synchronous main-process
- *  stretch, which an async wrapper would hide from itself. */
-export function perfTime<T>(label: string, fn: () => T): T {
+ *  stretch, which an async wrapper would hide from itself. Accepts a lazy label
+ *  factory so expensive diagnostics (like serializing message sizes) stay
+ *  zero-cost when the gate is off. */
+export function perfTime<T>(label: string | (() => string), fn: () => T): T {
   if (process.env.PM_PERF === '1' || realElectronDev()) return timed(label, fn)
   if (!packagedBuild()) return fn()
   if (cachedPackaged !== true) {

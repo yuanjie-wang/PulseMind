@@ -20,6 +20,20 @@ import { setHost } from '../../renderer/src/agent/host'
 import { mainHost } from './main-host'
 import { bindLiveSkillManager } from './live-skill-registry'
 import { logMain, describeError } from '../main-log'
+
+/** Evict the oldest entries from an insertion-ordered Map once it exceeds
+ *  `maxSize`, trimming down to `keepSize`. Unlike `map.clear()`, this preserves
+ *  recent keys so the next diff never re-ships every settled block in history
+ *  in one multi-MB IPC burst. */
+export function trimMapLRU<K, V>(map: Map<K, V>, maxSize: number, keepSize: number): void {
+  if (map.size <= maxSize) return
+  let toDelete = map.size - keepSize
+  for (const key of map.keys()) {
+    if (toDelete <= 0) break
+    map.delete(key)
+    toDelete--
+  }
+}
 import { settingsStore } from '../storage/settings-store'
 import { toolPreferencesStore } from '../storage/tool-preferences-store'
 import { skillStore } from '../storage/skill-store'
@@ -389,7 +403,7 @@ export class AgentSessionManagerImpl {
         })
       }
     }
-    if (registry.size > 4000) registry.clear() // runaway guard for very long sessions
+    trimMapLRU(registry, 4000, 3500)
     this.toolStatusRegistry.set(sessionId, registry)
     if (updates.length > 0) this.emit(sessionId, { type: 'tool_status', updates })
   }
@@ -406,7 +420,7 @@ export class AgentSessionManagerImpl {
   private emitMessageStatsDiff(sessionId: string, messages: AgentMessage[]): void {
     const registry = this.messageStatsRegistry.get(sessionId) ?? new Map<string, string>()
     const updates = diffMessageStats(registry, messages)
-    if (registry.size > 4000) registry.clear() // runaway guard, as above
+    trimMapLRU(registry, 4000, 3500)
     this.messageStatsRegistry.set(sessionId, registry)
     if (updates.length > 0) {
       // Persist, don't just announce. The turn total is stamped on an assistant

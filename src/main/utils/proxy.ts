@@ -13,7 +13,7 @@
 //    undici 6.x，npm undici 6 的 ProxyAgent 与之同大版本兼容；v7 改了
 //    handler 回调面，跨实例混用没有兼容承诺。
 
-import { ProxyAgent, type Dispatcher } from 'undici'
+import type { ProxyAgent, Dispatcher } from 'undici'
 import { settingsStore } from '../storage/settings-store'
 import { parseProxyUrl } from '../../shared/proxy'
 
@@ -32,8 +32,11 @@ export function resetProxyDispatcherCache(): void {
   cached = null
 }
 
-export function buildProxyAgent(proxyUrl: string, strictSSL: boolean): ProxyAgent {
-  return new ProxyAgent({
+/** Lazy-load undici on first proxy construction: requiring undici eagerly at
+ *  main startup adds ~300ms even for users without an HTTP proxy configured. */
+export async function buildProxyAgent(proxyUrl: string, strictSSL: boolean): Promise<ProxyAgent> {
+  const { ProxyAgent: UndiciProxyAgent } = await import('undici')
+  return new UndiciProxyAgent({
     uri: proxyUrl,
     // 抓包工具解密 HTTPS 时用自签根证书重签目标站点的证书，而 undici 走
     // Node 内置 CA（不读系统钥匙串）——strictSSL 关掉即两侧都跳过校验：
@@ -55,7 +58,7 @@ export async function resolveProxyDispatcher(): Promise<Dispatcher | undefined> 
   const strictSSL = settings.proxyStrictSSL !== false
   if (cached && cached.proxyUrl === proxyUrl && cached.strictSSL === strictSSL) return cached.dispatcher
   const previous = cached
-  cached = { proxyUrl, strictSSL, dispatcher: buildProxyAgent(proxyUrl, strictSSL) }
+  cached = { proxyUrl, strictSSL, dispatcher: await buildProxyAgent(proxyUrl, strictSSL) }
   if (previous)
     void previous.dispatcher.close().catch(() => {
       /* pool already gone */

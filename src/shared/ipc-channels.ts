@@ -21,6 +21,8 @@ export const IPC_CHANNELS = {
   APP_RENDERER_PING: 'app:renderer-ping',
   APP_RENDERER_PONG: 'app:renderer-pong',
   APP_HOOKS_COMPLETED: 'app:hooks-completed',
+  APP_SET_ACTIVE_CONVERSATION: 'app:set-active-conversation',
+  APP_CONSUME_CRASH_RECOVERY: 'app:consume-crash-recovery',
   // Renderer → main.log, fire-and-forget. The renderer's console never reaches
   // main.log, so any diagnostic that must survive a packaged launch needs its
   // own sink (2026-11-22 copyCalibration audit: the raw/wire pair was

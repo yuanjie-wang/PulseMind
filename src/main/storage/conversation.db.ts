@@ -331,7 +331,7 @@ export function listConversations(): ConversationIndexEntry[] {
       `SELECT
         c.id, c.title, c.summary, c.keywords, c.pinned, c.created_at, c.updated_at, c.project_id, c.workspace_dir, c.expert_id, c.approval_mode, c.profile_id,
         (SELECT content FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_message,
-        (SELECT COUNT(*) FROM messages WHERE conversation_id = c.id) AS message_count
+        COALESCE(c.message_count, 0) AS message_count
       FROM conversations c
       WHERE c.type = 'normal'
         AND ${hostedOriginExclusion('c')}
@@ -403,7 +403,11 @@ export function getConversation(id: string): Conversation | null {
 export function saveConversation(conversation: Conversation): void {
   // PLAN-long-task-perf M0-T2: the synchronous full-conversation SQLite write
   // is the other perf-gate suspect (B6) — the wrapper keeps the body untouched.
-  perfTime(`saveConversation conv=${conversation.id} msgs=${conversation.messages?.length ?? 0} bytes≈${(conversation.messages ?? []).reduce((n, m) => n + JSON.stringify(m.contentBlocks ?? []).length, 0)}`, () => saveConversationInner(conversation))
+  // Lazy label factory avoids full JSON.stringify of contentBlocks when perf logging is off.
+  perfTime(
+    () => `saveConversation conv=${conversation.id} msgs=${conversation.messages?.length ?? 0} bytes≈${(conversation.messages ?? []).reduce((n, m) => n + JSON.stringify(m.contentBlocks ?? []).length, 0)}`,
+    () => saveConversationInner(conversation)
+  )
 }
 
 function saveConversationInner(conversation: Conversation): void {

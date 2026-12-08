@@ -37,13 +37,13 @@ import { ProxyConfigError } from '../src/shared/proxy'
 describe('buildProxyAgent — strictSSL 就是构造参数', () => {
   beforeEach(() => state.ctor.mockClear())
 
-  it('默认（严格）：不携带任何跳过校验的 TLS 选项', () => {
-    buildProxyAgent('http://127.0.0.1:8888/', true)
+  it('默认（严格）：不携带任何跳过校验的 TLS 选项', async () => {
+    await buildProxyAgent('http://127.0.0.1:8888/', true)
     expect(state.ctor).toHaveBeenCalledWith({ uri: 'http://127.0.0.1:8888/', requestTls: undefined, proxyTls: undefined })
   })
 
-  it('strictSSL=false：requestTls/proxyTls 双双 rejectUnauthorized:false（MITM 的通路）', () => {
-    buildProxyAgent('http://127.0.0.1:8888/', false)
+  it('strictSSL=false：requestTls/proxyTls 双双 rejectUnauthorized:false（MITM 的通路）', async () => {
+    await buildProxyAgent('http://127.0.0.1:8888/', false)
     expect(state.ctor).toHaveBeenCalledWith({
       uri: 'http://127.0.0.1:8888/',
       requestTls: { rejectUnauthorized: false },

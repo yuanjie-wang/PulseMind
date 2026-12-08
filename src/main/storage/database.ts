@@ -398,15 +398,30 @@ function createTables(): void {
   // upsert，幂等已由 PRIMARY KEY 提供；这一列是防御性的第二道锁——等 B1-b 把 uuid
   // 从 UI 点击一路透传下来，它才成为真正的不变量。
   try { database.exec('ALTER TABLE messages ADD COLUMN client_message_id TEXT') } catch {}
-  // 与 idx_memories_content_hash 同理：索引必须在本条 ALTER 之后建。createTables 的整体
-  // exec 每次启动都跑，存量库里这一列要到上面那行才存在，放进前面的索引块会 SQLITE_ERROR
-  // 而整个 init 被当成损坏。SQLite 视 NULL 互不相等，所以存量行（全 NULL）共存不冲突。
+  // 与 idx_memories_content_hash 同理：索引必须在本条 ALTER 之后建（B1-a 铺路契约，
+  // 见 tests/message-client-id-schema.test.ts）。
   try { database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_message_id ON messages(conversation_id, client_message_id)') } catch {}
-  // 往这一列写值之前必读：upsertMsg（conversation.db.ts，共两处）只写 ON CONFLICT(id)，
-  // 列清单里也没有 client_message_id。今天全写 NULL，所以这条索引形同虚设；一旦有人开始
-  // 填值，主键不同而该列相同的两行会撞索引，而 ON CONFLICT(id) 接不住 → SQLITE_CONSTRAINT
-  // 冒到 transaction 外 → 整批回滚、该会话永久存不进。要写值必须同一批把 upsertMsg 的
-  // conflict target 一起改（加 DO NOTHING / 改复合键），或降级为普通索引 + 应用层去重。
+  // 维护 conversations.message_count 列与原子触发器，让 listConversations 避免
+  // 对每个会话执行 O(总消息数) 的相关子查询 COUNT(*)。仅对 NULL 存量行一次性回填。
+  try { database.exec('ALTER TABLE conversations ADD COLUMN message_count INTEGER') } catch {}
+  try {
+    const missingCount = database.prepare('SELECT 1 FROM conversations WHERE message_count IS NULL LIMIT 1').get()
+    if (missingCount) {
+      database.exec(
+        'UPDATE conversations SET message_count = (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) WHERE message_count IS NULL'
+      )
+    }
+    database.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_messages_after_insert AFTER INSERT ON messages
+      BEGIN
+        UPDATE conversations SET message_count = COALESCE(message_count, 0) + 1 WHERE id = NEW.conversation_id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_messages_after_delete AFTER DELETE ON messages
+      BEGIN
+        UPDATE conversations SET message_count = MAX(0, COALESCE(message_count, 0) - 1) WHERE id = OLD.conversation_id;
+      END;
+    `)
+  } catch {}
   // Ensure tool_results has the is_error column
   try { database.exec('ALTER TABLE tool_results ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0') } catch {}
   try { database.exec('ALTER TABLE knowledge_files ADD COLUMN wiki_outputs TEXT') } catch {}
@@ -676,14 +691,21 @@ function migrateKnowledgeFavoriteSource(database: Database.Database): void {
 
 // ── FTS5 helpers ──
 
-function createMemoryFts(database: Database.Database): void {
-  database.exec(`
-    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-      content, content=memories, content_rowid=rowid
-    );
-  `)
-  database.exec('INSERT INTO memories_fts(rowid, content) SELECT rowid, content FROM memories;')
-  console.log('[DB] Created memories_fts FTS5 table')
+function createMemoryFts(database: Database.Database, forceRebuild = false): void {
+  const existed = Boolean(
+    database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories_fts'").get()
+  )
+  if (!existed) {
+    database.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        content, content=memories, content_rowid=rowid
+      );
+    `)
+  }
+  if (!existed || forceRebuild) {
+    database.exec('INSERT INTO memories_fts(rowid, content) SELECT rowid, content FROM memories;')
+    console.log('[DB] Created/rebuilt memories_fts FTS5 table')
+  }
 }
 
 export function withFtsRecovery<T>(fn: () => T): T {
@@ -851,32 +873,6 @@ export async function initializeDatabase(): Promise<void> {
       getDb().exec("CREATE VIRTUAL TABLE knowledge_wiki_fts USING fts5(title, content, path UNINDEXED, base_id UNINDEXED, tokenize='trigram')")
     }
 
-    // Wiki pages: rebuild when the FTS row count diverges from the page files
-    // (K4) — deletion bugs or manual edits leave ghosts; a rebuild is cheap.
-    try {
-      const wikiFtsCount = (getDb().prepare('SELECT COUNT(*) as c FROM knowledge_wiki_fts').get() as { c: number }).c
-      const onPage = countWikiPageFiles()
-      if (wikiFtsCount !== onPage) {
-        console.log(`[DB] knowledge_wiki_fts (${wikiFtsCount}) out of sync with ${onPage} page files — rebuilding`)
-        rebuildWikiFts()
-      }
-    } catch (err) { console.warn('[DB] wiki FTS sync check failed:', err) }
-
-    // Sweep orphaned tool_results: tool_results.message_id has no FK, so message
-    // deletion (replaceMessagesAtomic, crash-mid-save) leaves dead rows behind.
-    // Idempotent — second run deletes 0 rows; keeps the table lean.
-    const orphanCount = (getDb().prepare(
-      `SELECT COUNT(*) as c FROM tool_results
-       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
-    ).get() as { c: number }).c
-    if (orphanCount > 0) {
-      getDb().prepare(
-        `DELETE FROM tool_results
-         WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
-      ).run()
-      console.log(`[DB] Cleaned ${orphanCount} orphaned tool_result rows`)
-    }
-
     const count = (getDb().prepare('SELECT COUNT(*) as c FROM conversations').get() as { c: number }).c
     console.log(`[DB] ${count} conversations in database`)
   } catch (e) {
@@ -900,6 +896,44 @@ export async function initializeDatabase(): Promise<void> {
       throw e
     }
   }
+}
+
+/** Post-window DB maintenance: wiki FTS disk sync, orphaned tool_results sweep,
+ *  and query-planner optimization. Kept off the pre-window critical path so
+ *  first paint never waits on full-table/disk sweeps. */
+export function runDeferredDbMaintenance(): void {
+  if (!db) return
+  try {
+    const wikiFtsCount = (db.prepare('SELECT COUNT(*) as c FROM knowledge_wiki_fts').get() as { c: number }).c
+    const onPage = countWikiPageFiles()
+    if (wikiFtsCount !== onPage) {
+      console.log(`[DB] knowledge_wiki_fts (${wikiFtsCount}) out of sync with ${onPage} page files — rebuilding`)
+      rebuildWikiFts()
+    }
+  } catch (err) { console.warn('[DB] wiki FTS sync check failed:', err) }
+
+  try {
+    const orphanCount = (db.prepare(
+      `SELECT COUNT(*) as c FROM tool_results
+       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
+    ).get() as { c: number }).c
+    if (orphanCount > 0) {
+      db.prepare(
+        `DELETE FROM tool_results
+         WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
+      ).run()
+      console.log(`[DB] Cleaned ${orphanCount} orphaned tool_result rows`)
+    }
+  } catch (err) { console.warn('[DB] orphan tool_results sweep failed:', err) }
+
+  runDbMaintenance()
+}
+
+/** Idle / resume SQLite hygiene: truncate WAL bloat and refresh planner stats. */
+export function runDbMaintenance(): void {
+  if (!db) return
+  try { db.pragma('wal_checkpoint(TRUNCATE)') } catch (err) { console.warn('[DB] wal_checkpoint failed:', err) }
+  try { db.pragma('optimize') } catch (err) { console.warn('[DB] PRAGMA optimize failed:', err) }
 }
 
 // Circular-safe import: rebuildKnowledgeFts is called from initializeDatabase

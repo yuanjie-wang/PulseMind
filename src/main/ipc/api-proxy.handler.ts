@@ -4,7 +4,7 @@ import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { settingsStore } from '../storage/settings-store'
 import { isPrivateHost } from '../utils/ssrf'
 import { applyLlmRequestHook } from '../llm-hook'
-import { dumpLlmRequest, dumpLlmResponse } from '../llm/request-dump'
+import { dumpLlmRequest, dumpLlmResponse, isLlmDumpEnabled } from '../llm/request-dump'
 import { createChunkCoalescer } from '../llm/stream-chunk-coalescer'
 import { ensureLaunchHooks } from '../hooks-runner'
 import { resolveEnvVarsInString, findUnresolvedEnvVar } from '../../shared/env'
@@ -463,18 +463,22 @@ export async function performLlmStream(
       const errText = await response.text().catch(() => 'Unknown error')
       responseCapture.body = errText
       await writeResponseDump(String(response.status))
-      // Dump full request body for debugging 400 errors — the attempt that
-      // actually produced this response (the hook may have rewritten it).
-      try {
-        const reqBody = JSON.parse(attemptState.last?.options.body || '{}')
-        const msgs = (reqBody.messages || []).map((m: any, i: number) => {
-          const content = m.content
-          const contentStr = typeof content === 'string' ? JSON.stringify(content) : JSON.stringify(content)
-          return `${i}:${m.role} content=${contentStr} len=${typeof content === 'string' ? content.length : '?'} tool_calls=${m.tool_calls?.length ?? 0}${m.tool_calls ? ' calls=[' + m.tool_calls.map((tc: any) => `${tc.function?.name || '?'}(${(tc.function?.arguments || '').length})`).join(',') + ']' : ''}`
-        })
-        console.error(`[API-Proxy] HTTP ${response.status} full messages:`, msgs.join('\n  '))
-      } catch {
-        /* ignore parse error */
+      // Dump compact message summary for debugging non-OK errors only when
+      // request dumping is enabled (avoid multi-MB synchronous serialization on
+      // normal error paths).
+      if (await isLlmDumpEnabled()) {
+        try {
+          const reqBody = JSON.parse(attemptState.last?.options.body || '{}')
+          const msgs = (reqBody.messages || []).map((m: any, i: number) => {
+            const content = m.content
+            const raw = JSON.stringify(content)
+            const preview = raw && raw.length > 200 ? `${raw.slice(0, 200)}…` : raw
+            return `${i}:${m.role} content=${preview} len=${typeof content === 'string' ? content.length : '?'} tool_calls=${m.tool_calls?.length ?? 0}${m.tool_calls ? ' calls=[' + m.tool_calls.map((tc: any) => `${tc.function?.name || '?'}(${(tc.function?.arguments || '').length})`).join(',') + ']' : ''}`
+          })
+          console.error(`[API-Proxy] HTTP ${response.status} messages (${msgs.length}):`, msgs.join('\n  '))
+        } catch {
+          /* ignore parse error */
+        }
       }
       // 终端额度错误把原始 JSON 壳换成中性前缀（渲染端 ErrorDisplay 按同一
       // 判据换专属卡片；扩展面板等直接显示错误串的宿主也读得懂）。前缀保持

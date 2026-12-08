@@ -357,6 +357,12 @@ export interface ElectronAPI {
   onApiStreamRetry: (callback: (data: ApiStreamRetryEvent) => void) => () => void
   onSystemResumed: (callback: () => void) => () => void
   systemResumedAck: () => void
+  /** Track the active conversation in main so a renderer crash/reload can
+   *  re-attach the user to the same running session instead of landing on welcome. */
+  setActiveConversation: (conversationId: string | null) => void
+  /** One-shot read of the conversation id armed on `render-process-gone` reload;
+   *  normal launches always return null. */
+  consumeCrashRecoveryConversation: () => Promise<string | null>
   onHooksCompleted: (callback: () => void) => () => void
   onMcpServersChanged: (callback: () => void) => () => void
   onSkillsChanged: (callback: () => void) => () => void
