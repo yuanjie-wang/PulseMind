@@ -13,7 +13,7 @@ import {
   type BrowserTabInfo,
 } from './protocol'
 import { playwrightSugar, type LocatorSugar } from './playwright-sugar'
-import { pmRefSelector, resolveSelectorArg } from './pm-refs'
+import { pmRefSelector, resolveSelectorArg, snapshotRefToken } from './pm-refs'
 import { matchTabForUrl } from './selection'
 import type { ReadTextResult } from './read-text'
 import { documentationText, getDocument, listDocuments } from './documentation'
@@ -40,8 +40,11 @@ export interface TabApi {
   reload: () => Promise<void>
   close: () => Promise<void>
   /** Numbered interactive elements ([N] refs) first, then the AI/ARIA tree —
-   *  the default and primary observation (协议 §5.4); refs address what it saw. */
-  domSnapshot: (options?: { full?: boolean }) => Promise<string>
+   *  the default and primary observation (协议 §5.4); refs address what it saw.
+   *  Default is the DIFF since the last snapshot; `{ full: true }` prints the
+   *  whole page; `{ ref: 'e74' }` prints ONE subtree (快照分页 — the escape for
+   *  an over-cap render). */
+  domSnapshot: (options?: { full?: boolean; ref?: number | string }) => Promise<string>
   /** PLAIN TEXT reading channel — the cheap complement to domSnapshot (the
    *  action-ADDRESSING channel): no argument reads the auto-detected MAIN
    *  content (article/[role=main] → largest text block → body); `{selector}`
@@ -371,7 +374,15 @@ export function createBrowserFacade(deps: BrowserFacadeDeps): BrowserFacade {
         forward: async () => { await invoke({ method: 'forward', tabId: id }) },
         reload: async () => { await invoke({ method: 'reload', tabId: id }) },
         close: async () => { await invoke({ method: 'close', tabId: id }) },
-        domSnapshot: async (options) => (await invoke({ method: 'snapshot', tabId: id, full: options?.full })) as string,
+        domSnapshot: async (options) => {
+          // full and ref answer different questions (whole page vs one
+          // subtree); letting both through would leave the host guessing.
+          if (options?.full === true && options.ref !== undefined) {
+            throw new Error(`domSnapshot 的 full 与 ref 二选一：ref 看一小枝，full 看整页——例如 domSnapshot({ ref: 'e12' }) 或 domSnapshot({ full: true })`)
+          }
+          const ref = options?.ref !== undefined ? snapshotRefToken(options.ref) : undefined
+          return (await invoke({ method: 'snapshot', tabId: id, full: options?.full, ref })) as string
+        },
         readText: async (options) =>
           (await invoke({
             method: 'readText', tabId: id,

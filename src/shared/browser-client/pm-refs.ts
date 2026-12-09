@@ -65,3 +65,20 @@ export function pmRefOf(selector: string): string | null {
  *  off the last bytes of a tool result, so the last bytes name the fix. */
 export const PM_REF_RECOVERY_HINT =
   '（定位失败：重新调用 domSnapshot()，用返回的最新编号 [ref=eN] 直接寻址——编号带帧前缀时（[ref=f7e74]）把前缀一起原样传入：tab.playwright("f7e74", op)；纯数字编号用 tab.playwright(3, op)。或按新快照的 role/name 重建定位器。不要重试旧编号或旧定位器。）'
+
+/** Normalize a `domSnapshot({ ref })` argument into the tree's ref token.
+ *  `74` / `'74'` → `e74`; `e74` / `f7e74` pass through verbatim (the frame
+ *  prefix is part of the address). Anything else is a caller error — named
+ *  here so the facade can reject it in the model's own vocabulary. */
+export function snapshotRefToken(ref: number | string): string {
+  if (typeof ref === 'number') {
+    if (!Number.isInteger(ref) || ref <= 0) throw new Error(`domSnapshot({ ref }) 的数字编号要是正整数，收到 ${ref}——例如 domSnapshot({ ref: 74 }) 或 domSnapshot({ ref: 'f7e74' })`)
+    return `e${ref}`
+  }
+  const token = ref.trim()
+  if (/^\d+$/.test(token)) return `e${token}`
+  if (isRefLiteral(token)) return token
+  throw new Error(
+    `domSnapshot({ ref }) 只接受快照输出的编号：纯数字、eN 或带帧前缀的 f7eN，收到 "${ref}"——从最近一次 domSnapshot() 的输出里原样复制 [ref=…] 里面的那串`,
+  )
+}

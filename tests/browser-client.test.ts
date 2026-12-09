@@ -245,3 +245,46 @@ describe('facade against a mock execute', () => {
     expect(tabs[0].id).toBe('u1')
   })
 })
+
+describe('domSnapshot ref scoping — facade entry', () => {
+  function facadeWithSent() {
+    const sent: BrowserCommand[] = []
+    const facade = createBrowserFacade({
+      execute: (cmd) => {
+        sent.push(cmd)
+        if (cmd.method === 'listTabs') return { ok: true, value: [{ id: 't1', url: 'https://a.com/' }] }
+        if (cmd.method === 'snapshot') return { ok: true, value: '── 局部快照 ──' }
+        return { ok: true }
+      },
+      emitImage: () => {},
+    })
+    return { facade, sent }
+  }
+
+  it('a number ref normalizes to eN; digit strings and ref tokens pass verbatim', async () => {
+    const { facade, sent } = facadeWithSent()
+    const tab = await facade.agent.browsers.open('https://a.com/')
+    await tab.domSnapshot({ ref: 74 })
+    await tab.domSnapshot({ ref: '74' })
+    await tab.domSnapshot({ ref: 'e74' })
+    await tab.domSnapshot({ ref: 'f7e74' })
+    const refs = sent.filter((c) => c.method === 'snapshot').map((c) => (c as Extract<BrowserCommand, { method: 'snapshot' }>).ref)
+    expect(refs).toEqual(['e74', 'e74', 'e74', 'f7e74'])
+  })
+
+  it('full and ref are mutually exclusive — rejected at the entry, nothing sent', async () => {
+    const { facade, sent } = facadeWithSent()
+    const tab = await facade.agent.browsers.open('https://a.com/')
+    await expect(tab.domSnapshot({ full: true, ref: 12 })).rejects.toThrow(/二选一/)
+    expect(sent.some((c) => c.method === 'snapshot')).toBe(false)
+  })
+
+  it('a junk ref names the fix in the model vocabulary before reaching the host', async () => {
+    const { facade, sent } = facadeWithSent()
+    const tab = await facade.agent.browsers.open('https://a.com/')
+    await expect(tab.domSnapshot({ ref: 'button.submit' })).rejects.toThrow(/原样复制/)
+    await expect(tab.domSnapshot({ ref: 0 })).rejects.toThrow(/正整数/)
+    await expect(tab.domSnapshot({ ref: -3 })).rejects.toThrow(/正整数/)
+    expect(sent.some((c) => c.method === 'snapshot')).toBe(false)
+  })
+})

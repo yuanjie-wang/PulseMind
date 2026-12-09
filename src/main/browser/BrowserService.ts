@@ -44,6 +44,7 @@ import { resolveRealTarget } from '../sandbox/real-path'
 import { normalizeUserPath } from '../sandbox/guard'
 import { DATA_DIR, WORKSPACE_DIR } from '../storage'
 import { resolveScreenshotSave, writeScreenshotFile } from './screenshot-save'
+import { prepareInlineScreenshot } from './screenshot-emit'
 import { captureAppViewScreenshot } from './app-view-screenshot'
 import { auditStore } from '../storage/audit-store'
 import { browserHistoryStore } from '../storage/browser-history-store'
@@ -926,7 +927,9 @@ export class BrowserService {
         return browserOk()
       case 'snapshot': {
         const prev = entry.lastSnapshot ?? null
-        const snap = await takeDomSnapshot(page, prev, { full: (cmd as { full?: boolean }).full })
+        // A scoped call (`ref`) still stores the FULL tree: the pull is one
+        // whole-page observation either way, so the next diff anchors on it.
+        const snap = await takeDomSnapshot(page, prev, { full: (cmd as { full?: boolean }).full, ref: (cmd as { ref?: string }).ref })
         entry.lastSnapshot = { url: page.url(), tree: snap.tree }
         return browserOk(snap.text)
       }
@@ -953,10 +956,10 @@ export class BrowserService {
             ? await page.locator(cmd.selector).screenshot()
             : await page.screenshot({ fullPage: cmd.fullPage })
         }
-        const shot: { mime: string; base64: string; path?: string } = {
-          mime: 'image/png',
-          base64: buffer.toString('base64'),
-        }
+        // The INLINE copy is the token-cost channel (model + transcript): fit
+        // inside 1024/4096 and re-encode JPEG q75 (screenshot-emit.ts). The
+        // `save` file below still writes the untouched PNG the user asked for.
+        const shot: { mime: string; base64: string; path?: string } = await prepareInlineScreenshot(buffer, cmd.fullPage === true)
         // `save` writes a real file so the user can get the screenshot out of
         // the app (the inline image is display-only). ANY destination is
         // accepted: `~/…` and absolute paths go where they say, relative

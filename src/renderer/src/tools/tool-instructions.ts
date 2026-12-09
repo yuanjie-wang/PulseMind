@@ -595,7 +595,7 @@ Run JavaScript in the current page and get the value back — the escape hatch f
 
   browser: `## browser
 
-The FULL calling convention is the built-in skill \`browser\` — pick_skill(name='browser') before the first browser call of a session (snapshot ref addressing, diff snapshots, one action per observation, favorites, canvas real-input). Until then the shape is: \`const tabs = await browsers.tabs.list()\` → \`browsers.tabs.get(id)\` → \`tab.domSnapshot()\` → address elements ONLY by the snapshot's \`[ref=eN]\` (or frame-prefixed \`[ref=f7e74]\`, verbatim). NEVER guess labels/selectors/URLs.
+The FULL calling convention is the built-in skill \`browser\` — pick_skill(name='browser') before the first browser call of a session (snapshot ref addressing, diff snapshots, action chains gated by waitFor, favorites, canvas real-input). Until then the shape is: \`const tabs = await browsers.tabs.list()\` → \`browsers.tabs.get(id)\` → \`tab.domSnapshot()\` → address elements ONLY by the snapshot's \`[ref=eN]\` (or frame-prefixed \`[ref=f7e74]\`, verbatim). NEVER guess labels/selectors/URLs.
 `,
 
   // 2026-11-29（刀2，发现路径修复）：这条从「瘦指针 + 先 pick_skill」改成

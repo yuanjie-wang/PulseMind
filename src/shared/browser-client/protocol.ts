@@ -52,7 +52,10 @@ export type BrowserCommand =
   | { method: 'forward'; tabId: string }
   | { method: 'reload'; tabId: string }
   | { method: 'close'; tabId: string }
-  | { method: 'snapshot'; tabId: string; full?: boolean }
+  /** `full` prints the whole page; `ref` (a snapshot ref token — `e74`,
+   *  `f7e74`) prints ONE subtree with its numbering intact. The two are
+   *  mutually exclusive; default is the diff against the tab's last snapshot. */
+  | { method: 'snapshot'; tabId: string; full?: boolean; ref?: string }
   /** Plain-text READING channel (read-text.ts): no selector → auto-detected
    *  main content; selector → one container. budget/offset page through. */
   | { method: 'readText'; tabId: string; selector?: string; budget?: number; offset?: number }

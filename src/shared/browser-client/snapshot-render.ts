@@ -95,7 +95,35 @@ export function renderAriaTree(roots: AriaNode[]): string {
   for (const root of roots) walk(root, 0)
 
   if (truncated) {
-    lines.push(`（页面过大：仅渲染前 ${MAX_REF_NODES} 个带编号节点——缩小范围、用页面内检索，或对局部元素 ariaSnapshot 后再 domSnapshot）`)
+    lines.push(`（页面过大：仅渲染前 ${MAX_REF_NODES} 个带编号节点——从上面已渲染的元素里挑一个覆盖目标区域的祖先容器，用 domSnapshot({ ref: '它的ref' }) 取那一枝的完整子树；纯文本读取用 readText）`)
   }
   return lines.join('\n')
+}
+
+export interface SubtreeHit {
+  node: AriaNode
+  /** The node's ancestors, root-first, each as `role "name"` — the 位置
+   *  breadcrumb of the scoped snapshot header. Refs ride the rendered node
+   *  lines themselves, so they are not repeated here. */
+  path: string[]
+}
+
+/** Find the node carrying `ref` (exact token — `e74` / `f7e74` are different
+ *  addresses) in the FULL pulled tree, with its ancestor chain. The scoped
+ *  snapshot renders this subtree; the tree is the same one pull produced for
+ *  the whole page, so numbering stays globally consistent. */
+export function findSubtree(roots: AriaNode[], ref: string): SubtreeHit | null {
+  let hit: SubtreeHit | null = null
+  const walk = (node: AriaNode | string, path: string[]): void => {
+    if (hit || typeof node === 'string') return
+    const label = `${node.role}${clean(node.name) ? ` "${clean(node.name)}"` : ''}`
+    const nextPath = node.ref ? [...path, label] : path
+    if (node.ref === ref) {
+      hit = { node, path }
+      return
+    }
+    for (const child of node.children ?? []) walk(child, nextPath)
+  }
+  for (const root of roots) walk(root, [])
+  return hit
 }

@@ -167,13 +167,14 @@ export const BROWSER_API_MANIFEST: BrowserApiManifest = {
         reload: { signature: 'reload(): Promise<void>', summary: 'Reload (domcontentloaded)' },
         close: { signature: 'close(): Promise<void>', summary: 'Close the tab; after this the id is dead' },
         domSnapshot: {
-          signature: 'domSnapshot(): Promise<string>',
-          summary: 'Numbered interactive elements ([N]) first, then the AI/ARIA tree — the default and primary observation',
+          signature: 'domSnapshot({ full?, ref? }?): Promise<string>',
+          summary:
+            'The ARIA tree with persistent [ref=eN] numbering — the primary observation. Default: the DIFF since the last snapshot; {full: true} = whole page; {ref: "e74"} = one subtree (over-cap escape, numbering unchanged)',
         },
         readText: {
           signature: 'readText({ selector?, budget?, offset? }?): Promise<{text, totalChars, truncated, strategy}>',
           summary:
-            'PLAIN TEXT reading channel — the cheap complement to domSnapshot (which is for ADDRESSING actions): no argument reads the auto-detected MAIN content (article/[role=main] → largest text block → body); {selector} reads one container\u2019s text (a result list: \'.b_results\'); budget/offset page through long text. Read with this, act with domSnapshot',
+            'PLAIN TEXT reading channel — the cheap complement to domSnapshot (the ADDRESSING channel): no argument reads the auto-detected MAIN content; {selector} reads one container\u2019s text (a result list: \'.b_results\'); budget/offset page through long text. Read with this, act with domSnapshot',
         },
         screenshot: {
           signature: 'screenshot({ fullPage?, selector?, save? }?): Promise<{emitted, path?}>',

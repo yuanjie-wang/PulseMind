@@ -212,7 +212,7 @@ The \`install\` tool registers an MCP server straight from a config object — n
     // SKILL.md from disk on every call, so there is still exactly one copy).
     name: 'browser',
     description:
-      'The full calling convention for the browser tool: snapshot ref addressing (incl. frame-prefixed refs), diff snapshots, one action per observation, tab rebinding, favorites, and the real-input playbook for canvas apps. Pick it before the first browser call of a session.',
+      'The full calling convention for the browser tool: snapshot ref addressing (incl. frame-prefixed refs), diff snapshots, action chains between observations, tab rebinding, favorites, and the real-input playbook for canvas apps. Pick it before the first browser call of a session.',
     category: 'browser',
     builtIn: true,
     triggers: ['浏览器', '网页', '网址', '网站', 'browser'],

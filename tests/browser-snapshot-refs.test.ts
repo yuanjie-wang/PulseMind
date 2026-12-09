@@ -5,11 +5,11 @@
 // and the fast-fail wiring of runPlaywrightOp against a fake page.
 
 import { describe, expect, it } from 'vitest'
-import { pmRefSelector, isRefLiteral, resolveSelectorArg, isPmRefSelector, pmRefOf, PM_REF_RECOVERY_HINT } from '../src/shared/browser-client/pm-refs'
-import { renderAriaTree, MAX_REF_NODES, type AriaNode } from '../src/shared/browser-client/snapshot-render'
+import { pmRefSelector, isRefLiteral, resolveSelectorArg, isPmRefSelector, pmRefOf, PM_REF_RECOVERY_HINT, snapshotRefToken } from '../src/shared/browser-client/pm-refs'
+import { renderAriaTree, findSubtree, MAX_REF_NODES, type AriaNode } from '../src/shared/browser-client/snapshot-render'
 import { diffTrees, renderDiff } from '../src/shared/browser-client/snapshot-diff'
 import { runPlaywrightOp, ROLE_SET_TABLES, IMPLICIT_ROLE_SETS, INPUT_TYPE_ROLE_SETS, INPUT_TYPE_WITH_LIST_ROLE_SETS, TEXTLIKE_INPUT_LIST_ROLE_SET } from '../src/main/browser/PlaywrightCommands'
-import { sameDocumentUrl } from '../src/main/browser/snapshot-refs'
+import { sameDocumentUrl, takeDomSnapshot, type StoredSnapshot } from '../src/main/browser/snapshot-refs'
 import { playwrightSugar } from '../src/shared/browser-client/playwright-sugar'
 
 describe('pm-refs — the aria-ref selector shape', () => {
@@ -87,6 +87,8 @@ describe('renderAriaTree — trimming and shape', () => {
     expect(text).toContain(`[ref=e${MAX_REF_NODES}]`)
     expect(text).not.toContain(`[ref=e${MAX_REF_NODES + 1}]`)
     expect(text).toContain('仅渲染前')
+    // The declaration names the scoped-snapshot escape (快照分页), not a dead end
+    expect(text).toContain("domSnapshot({ ref: '它的ref' })")
     // A tree under the cap says nothing about truncation
     const small = renderAriaTree(tree)
     expect(small).not.toContain('仅渲染前')
@@ -399,5 +401,83 @@ describe('sameDocumentUrl — the hash-route diff gate', () => {
   it('a trailing fragment never leaves a dangling candidate', () => {
     expect(sameDocumentUrl('https://a.com/x', 'https://a.com/x#')).toBe(true)
     expect(sameDocumentUrl('https://a.com/x#y', 'https://a.com/x')).toBe(true)
+  })
+})
+
+describe('snapshotRefToken — the domSnapshot({ref}) normalization', () => {
+  it('numbers and digit strings become eN; ref tokens pass verbatim (frame prefix included)', () => {
+    expect(snapshotRefToken(74)).toBe('e74')
+    expect(snapshotRefToken('74')).toBe('e74')
+    expect(snapshotRefToken('e74')).toBe('e74')
+    expect(snapshotRefToken('f7e74')).toBe('f7e74') // the prefix is part of the address
+    expect(snapshotRefToken(' f7e74 ')).toBe('f7e74') // copied with whitespace still resolves
+  })
+  it('junk fails at the entry naming the fix, never reaching the tree walk', () => {
+    expect(() => snapshotRefToken(0)).toThrow(/正整数/)
+    expect(() => snapshotRefToken(-3)).toThrow(/正整数/)
+    expect(() => snapshotRefToken(1.5)).toThrow(/正整数/)
+    expect(() => snapshotRefToken('button.submit')).toThrow(/原样复制/)
+    expect(() => snapshotRefToken('')).toThrow(/原样复制/)
+  })
+})
+
+describe('findSubtree — the scoped-snapshot slice', () => {
+  const tree: AriaNode[] = [
+    {
+      role: 'document', ref: 'e1', children: [
+        { role: 'navigation', name: '主菜单', ref: 'e5', children: [
+          { role: 'list', ref: 'e12', children: ['行内文本', { role: 'listitem', name: '收件箱', ref: 'e20' }, { role: 'button', name: '刷新', ref: 'e21' }] },
+        ] },
+        { role: 'main', ref: 'e9' },
+      ],
+    },
+  ]
+
+  it('finds the node by exact token and reports the ref-bearing ancestor breadcrumb', () => {
+    const hit = findSubtree(tree, 'e12')!
+    expect(hit.node.ref).toBe('e12')
+    expect(hit.path).toEqual(['document', 'navigation "主菜单"'])
+    expect(findSubtree(tree, 'e20')!.path).toEqual(['document', 'navigation "主菜单"', 'list'])
+  })
+
+  it('a frame-prefixed ref is its own address; a miss returns null', () => {
+    expect(findSubtree([{ role: 'button', name: '登录', ref: 'f7e74' }], 'f7e74')!.node.name).toBe('登录')
+    expect(findSubtree(tree, 'f7e74')).toBeNull()
+    expect(findSubtree(tree, 'e999')).toBeNull()
+  })
+})
+
+describe('takeDomSnapshot — the ref arm', () => {
+  const TREE: AriaNode[] = [
+    { role: 'document', ref: 'e1', children: [
+      { role: 'navigation', name: '主菜单', ref: 'e5', children: [{ role: 'list', ref: 'e12', children: [{ role: 'listitem', name: '收件箱', ref: 'e20' }] }] },
+      { role: 'main', ref: 'e9' },
+    ] },
+  ]
+  const fakePage = (url = 'https://a.com/inbox') =>
+    ({
+      locator: (_sel: string) => ({ ariaSnapshotJSON: async () => TREE }),
+      url: () => url,
+    }) as never as Parameters<typeof takeDomSnapshot>[0]
+
+  it('renders ONLY the subtree, with a header naming the ref and the breadcrumb path', async () => {
+    const { text, tree } = await takeDomSnapshot(fakePage(), null, { ref: 'e12' })
+    expect(text).toContain('── 局部快照：[ref=e12] 的子树')
+    expect(text).toContain('位置：document > navigation "主菜单"')
+    expect(text).toContain('- list [ref=e12]')
+    expect(text).toContain('- listitem "收件箱" [ref=e20]')
+    expect(text).not.toContain('- main [ref=e9]') // the sibling branch stays out
+    expect(tree).toBe(TREE) // the FULL tree rides back for the caller to store
+  })
+
+  it('a scoped call never diff-againsts prev — it answers "what does this branch hold NOW"', async () => {
+    const prev: StoredSnapshot = { url: 'https://a.com/inbox', tree: [{ role: 'document', ref: 'e1' }] }
+    const { text } = await takeDomSnapshot(fakePage(), prev, { ref: 'e12' })
+    expect(text).not.toContain('与上次快照的差异')
+    expect(text).toContain('局部快照')
+  })
+
+  it('an unknown ref fails loudly (a stale token must never render as "nothing here")', async () => {
+    await expect(takeDomSnapshot(fakePage(), null, { ref: 'e999' })).rejects.toThrow(/\[ref=e999\] 不在当前页面的快照树里/)
   })
 })
