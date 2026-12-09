@@ -9,7 +9,8 @@
  *    AskUserBlock   ← components/terminal/CommandCard `AskUserChoices`
  *    ActionRow      ← components/chat/MessageGroup bottom button row
  *    ErrorCard      ← components/chat/ErrorDisplay
- *    CursorRow      ← components/chat/StreamingCursor
+ *    TurnElapsedLine← components/chat/TurnElapsedLine（主对话徽章的宿主无关版；
+ *                     面板的尾随光标已随桌面 StreamingCursor 一起退役）
  *
  *  The class names carry the values (ui/styles.css) and the zh strings are the
  *  renderer's own (i18n/locales/zh.ts) — the panel has no i18n layer, so they
@@ -18,6 +19,8 @@
 import { memo, useEffect, useRef, useMemo, useState } from 'react'
 import type { ThinkingBlock as ThinkingBlockType, ToolUseBlock } from '../../shared/types/agent'
 import { isImageUnsupportedError } from '../../shared/image-errors'
+import { parseQuotaError } from '../../shared/quota-errors'
+import { formatDurationHms } from '../../shared/ui/message-stats'
 import { Icon } from './icons'
 import { describeSentAt, formatTokenCount, cacheHitRate, thinkingPreview, toolDetailSummary, toolDisplayName, toolObjectSummary } from './format'
 import type { TurnMessageStats } from '../../shared/agent-session/message-stats'
@@ -747,16 +750,26 @@ function downloadText(text: string, filename: string): void {
   }
 }
 
-// ── error / cursor ───────────────────────────────────────────────────
+// ── error / 「执行中，已运行 X」行 ──────────────────────────────────────
 
 export function ErrorCard({ message, onDismiss }: { message: string; onDismiss: () => void }): React.JSX.Element {
   // 拒图引导（PLAN-0.5.3 二）：与桌面 ErrorDisplay 同一判据（shared/image-errors），
   // 面板没有 i18n 层所以文案直接写中文。设置入口在桌面窗口，这里只说去哪调。
   const imageUnsupported = isImageUnsupportedError(message)
+  // 额度终态（2026-12-07 桌面 ErrorDisplay 同刀）：「5 小时用量上限/余额不足」
+  // 不是抖动——主进程的 api-proxy 已按同一判据停掉退避，面板若只给通用「错误」
+  // 卡，`HTTP 429 · code 1308: …` 读起来还是一次可重试的失败。判据与重试门
+  // 同源（shared/quota-errors），「不重试」与「这张卡」永远一个说法。
+  const quota = parseQuotaError(message)
   return (
     <div className="pm-error">
-      <div className="pm-error-title">错误</div>
-      <div>{message}</div>
+      <div className="pm-error-title">{quota ? '供应商额度已用尽' : '错误'}</div>
+      <div>{quota?.providerMessage ?? message}</div>
+      {quota && (
+        <div className="pm-error-hint">
+          自动重试已停止——额度限制不会因重试而恢复。请等待额度重置后再试，或切换到其他模型/供应商。
+        </div>
+      )}
       {imageUnsupported && (
         <div className="pm-error-hint">
           当前模型（或网关）不接受图片输入：可在桌面端 设置 → 模型 里关闭该模型的「视觉」开关后重试，或切换到支持图片的模型。
@@ -769,10 +782,70 @@ export function ErrorCard({ message, onDismiss }: { message: string; onDismiss: 
   )
 }
 
-export function CursorRow(): React.JSX.Element {
+/** 面板的运行指示行（2026-12-09，与桌面同刀）：尾随光标已随桌面
+ *  StreamingCursor 一起退役（2026-11-21 user ruling「流式光标退役」），运行
+ *  态由这一行承担——面板正是 TurnElapsedLine 注释里「没有 composer 秒表的
+ *  转写宿主」。读数 = 镜像里回合已累计的 turnMs + 自 turnMsAt（事件到达的
+ *  墙钟）起的墙钟外推：切回正在跑的会话时锚点回到事件时刻，不会从旧读数
+ *  重新起算（2026-12-09 桌面 turnMsAt 同病同修）。秒表只在引擎真的在跑时
+ *  旋转；等用户拍板（审批/ask_user/续跑/暂停）即停表换「已暂停」口径，
+ *  与桌面 ChatBody 徽章同一语义。turnMs/turnMsAt 缺席（旧版 worker 快照）
+ *  → 不画行，诚实缺席好过从 0 虚跑。
+ *
+ *  面板没有 i18n 层，文案取 i18n/locales/zh.ts 的 chatView.turnElapsed*
+ *  字面量。Date.now 只活在 tick 回调里（render 期取当前时间是 react-hooks
+ *  判定的不纯渲染），首拍 0ms 立即对表——不修首拍的话挂载后读数停在
+ *  turnMs 原值最长 1s，看起来像重新计时。 */
+export function TurnElapsedLine({ turnMs, turnMsAt, waiting }: {
+  turnMs?: number
+  turnMsAt?: number
+  waiting: boolean
+}): React.JSX.Element | null {
+  const [lastTick, setLastTick] = useState<number | null>(null)
+  const armed = turnMs !== undefined && turnMsAt !== undefined && !waiting
+  useEffect(() => {
+    if (!armed) return
+    const tick = () => setLastTick(Date.now())
+    const first = window.setTimeout(tick, 0)
+    const timer = window.setInterval(tick, 1000)
+    return () => {
+      window.clearTimeout(first)
+      window.clearInterval(timer)
+    }
+  }, [armed, turnMsAt])
+  if (turnMs === undefined || turnMsAt === undefined) return null
+  // lastTick null（挂载首帧）→ 读数恰为事件时刻的 turnMs；停表（waiting）
+  // → interval 已拆，lastTick 不再前进，读数自然冻结。
+  const elapsed = turnMs + Math.max(0, (lastTick ?? turnMsAt) - turnMsAt)
+  const ticks = [0, 90, 180, 270].map((deg) => {
+    const a = (deg * Math.PI) / 180
+    return (
+      <line
+        key={deg}
+        x1={50 + 34 * Math.sin(a)}
+        y1={55 - 34 * Math.cos(a)}
+        x2={50 + 40 * Math.sin(a)}
+        y2={55 - 40 * Math.cos(a)}
+        stroke="var(--pm-muted)"
+        strokeWidth={5}
+        strokeLinecap="round"
+      />
+    )
+  })
   return (
-    <div className="pm-cursor-row">
-      <span className="pm-cursor" />
+    <div className="pm-turn-elapsed" data-pm-turn-status>
+      <svg width={14} height={14} viewBox="0 0 100 100" aria-hidden style={{ flexShrink: 0, marginRight: 6 }}>
+        <rect x={43} y={2} width={14} height={11} rx={3} fill="var(--pm-muted)" />
+        <circle cx={50} cy={55} r={42} fill="none" stroke="var(--pm-muted)" strokeWidth={8} />
+        {ticks}
+        <g style={{ transformOrigin: '50px 55px', animation: armed ? 'pm-spin 10s linear infinite' : undefined, willChange: 'transform' }}>
+          <line x1={50} y1={55} x2={50} y2={19} stroke="var(--pm-muted)" strokeWidth={8} strokeLinecap="round" />
+        </g>
+        <circle cx={50} cy={55} r={7} fill="var(--pm-muted)" />
+      </svg>
+      <span data-pm-turn-elapsed>
+        {waiting ? `已暂停，已运行 ${formatDurationHms(elapsed, 'zh')}` : `执行中，已运行 ${formatDurationHms(elapsed, 'zh')}`}
+      </span>
     </div>
   )
 }

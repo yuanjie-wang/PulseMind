@@ -83,6 +83,11 @@ export function usePanel(): PanelApi {
     if (snapshot.plan !== undefined) next.plan = (snapshot.plan as SessionState['plan']) ?? null
     if (snapshot.fileChanges !== undefined) next.fileChanges = snapshot.fileChanges as SessionState['fileChanges']
     if (snapshot.lastCompaction !== undefined) next.lastCompaction = (snapshot.lastCompaction as SessionState['lastCompaction']) ?? null
+    // 回合计时载体（2026-12-09）：同写同清是镜像自己的纪律——快照带着的
+    // 一对写入、idle 快照的两字段缺席把旧值一并清掉。缺席即不画运行行，
+    // 旧版 worker 的快照自然落进这条诚实缺席。
+    next.turnMs = snapshot.turnMs
+    next.turnMsAt = snapshot.turnMsAt
     // The retry carriers ride the snapshot since 2026-10-31 (the history
     // fallback omits them): the same pair discipline mirroredStatus applies to
     // the live event — only attempt AND maxRetries together rebuild the count.

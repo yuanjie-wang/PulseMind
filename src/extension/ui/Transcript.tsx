@@ -30,7 +30,10 @@ import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '..
 import type { SessionState } from '../../shared/agent-session/mirror'
 import { collectTurnMessageStats, type TurnMessageStats } from '../../shared/agent-session/message-stats'
 import { stripImageFileRefs } from '../../shared/image-refs'
-import { ActionRow, AskUserBatchBlock, CursorRow, ErrorCard, MarkdownBlock, ThinkingBlock, ToolBlock } from './MessageBlocks'
+// 等用户拍板的状态集（审批/ask_user/续跑/暂停）与桌面同一张表——turn-clock
+// 是纯模块（仅类型 import），面板引运行时导出不再抄一份会漂移的集合。
+import { isWaitingOnUserStatus } from '../../renderer/src/agent/engine/turn-clock'
+import { ActionRow, AskUserBatchBlock, ErrorCard, MarkdownBlock, ThinkingBlock, ToolBlock, TurnElapsedLine } from './MessageBlocks'
 
 type Message = SessionState['messages'][number]
 
@@ -336,7 +339,9 @@ export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClea
           <Message key={message.id} message={message} handlers={handlers} showRow={rowIds.has(message.id)} turnStats={statsById.get(message.id)} />
         ))}
         <StreamingBlocks blocks={session.streamingBlocks} handlers={handlers} />
-        {busy ? <CursorRow /> : null}
+        {/* 运行指示行（2026-12-09 桌面同刀）：尾随光标退役，秒表行接班。
+            等用户拍板的状态秒表停摆、文案换「已暂停」——桌面徽章同一语义。 */}
+        {busy ? <TurnElapsedLine turnMs={session.turnMs} turnMsAt={session.turnMsAt} waiting={isWaitingOnUserStatus(status.status)} /> : null}
       </div>
       {status.status === 'error' && (
         <div className="pm-column">

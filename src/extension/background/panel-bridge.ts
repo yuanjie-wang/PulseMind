@@ -481,6 +481,11 @@ export class PanelBridge {
       // session sits in `error` (worker restart, panel re-opened) has no other
       // carrier for the reason and would show 未知错误.
       statusError: 'error' in state.agentStatus ? state.agentStatus.error : undefined,
+      // 回合计时载体（2026-12-09）：worker 镜像已按事件/冷快照折叠出 turnMs/
+      // turnMsAt，转发给面板让「执行中，已运行 X」行在冷附着当下就有锚点，
+      // 而不是干等下一个 status 事件。idle 时两字段一起缺席（同写同清）。
+      turnMs: state.turnMs,
+      turnMsAt: state.turnMsAt,
       // Retry carriers (2026-10-31): present only mid-backoff, exactly like the
       // live status event — an honest absence, the banner hides its (n/max).
       attempt: 'attempt' in state.agentStatus ? state.agentStatus.attempt : undefined,

@@ -133,7 +133,13 @@ function FileChangesStrip({ changes }: { changes: SessionFileChange[] }): React.
 // ── 已压缩 ───────────────────────────────────────────────────────────
 
 function CompactionChip({ event }: { event: CompactionEvent }): React.JSX.Element {
-  const freed = Math.max(0, event.tokensBefore - event.tokensAfter)
+  // 会话级累计（2026-12-05 桌面同刀，contextRing.stats 同一口径）：passCount/
+  // totalFreedTokens 由引擎唯一的发射漏斗写入并随 last_compaction 落库，冷附着
+  // 快照带回的就是它们。旧版落库事件缺席字段 → 回落「1 次 / 本次差值」；旧
+  // droppedMessages 不再上牌面——nano 是 1:1 改写不丢消息，light/hard 才丢条，
+  // 混合口径下条数本来就不准。
+  const passes = event.passCount ?? 1
+  const freed = event.totalFreedTokens ?? Math.max(0, event.tokensBefore - event.tokensAfter)
   // request = the drop already landed in the outgoing copy; the prewarm shapes
   // (post-turn/manual/tool) warm the summary now and drop on the NEXT request.
   const landed = event.source === 'request'
@@ -141,7 +147,7 @@ function CompactionChip({ event }: { event: CompactionEvent }): React.JSX.Elemen
   return (
     <div className="pm-state-section" data-state-compaction="">
       <span className="pm-compaction-chip" title={title}>
-        已压缩 · 丢弃{event.droppedMessages} · 释放{fmtTokens(freed)}
+        已压缩 · 已执行 {passes} 次 · 共释放 ~{fmtTokens(freed)}
         <span className="pm-compaction-landed">{landed ? '已生效' : '下次请求生效'}</span>
       </span>
     </div>

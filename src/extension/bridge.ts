@@ -42,6 +42,14 @@ export interface PanelSnapshot {
    *  after the failure (worker restart, panel re-opened) has no other carrier
    *  and would show 未知错误 instead of the reason. */
   statusError?: string
+  /** The running turn's clock carriers (2026-12-09): the accumulated turn
+   *  duration plus the wall-clock moment it was read — the pair the live
+   *  status events carry, so a panel attaching MID-RUN (panel re-opened, page
+   *  reload) can anchor the 「执行中，已运行 X」 line immediately instead of
+   *  waiting for the next status event. Absent together (同写同清, the
+   *  mirror's own discipline) when idle or on an older worker build. */
+  turnMs?: number
+  turnMsAt?: number
   /** The retry carriers (2026-10-31): the live event stream folds them into
    *  the mirror, only the re-attach still-life lacked them — the banner hides
    *  its (n/max) rather than rendering `(/)` when they are absent. */

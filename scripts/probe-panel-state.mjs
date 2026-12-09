@@ -113,7 +113,7 @@ chrome.runtime = {
           { path: '/workspace/src/summary.ts', kind: 'created' },
           { path: '/workspace/README.md', kind: 'modified' },
         ],
-        lastCompaction: { ts: ${NOW}, source: 'request', strategies: ['nano', 'light'], droppedMessages: 3, replayedUserMessages: 0, tokensBefore: 20000, tokensAfter: 9000 },
+        lastCompaction: { ts: ${NOW}, source: 'request', strategies: ['nano', 'light'], droppedMessages: 3, replayedUserMessages: 0, tokensBefore: 20000, tokensAfter: 9000, passCount: 2, totalFreedTokens: 32000 },
         sessions: [
           { sessionId: 'ws_1', title: '当前会话', updatedAt: '${iso(60_000)}' },
           { sessionId: 'ws_2', title: '昨天的翻译任务', updatedAt: '${iso(26 * 3600_000)}' },
@@ -175,8 +175,8 @@ check('plan progress bar reads 50%', strip.planBarWidth === '50%', strip.planBar
 check('plan checklist starts collapsed', !strip.planOpen, `open=${strip.planOpen}`)
 check('file header counts 2 files', /本会话改动/.test(strip.filesHead) && /2 个文件/.test(strip.filesHead), strip.filesHead)
 check(
-  'compaction chip reads 已压缩 · 丢弃3 · 释放10.7K with 已生效 (request source)',
-  /已压缩 · 丢弃3 · 释放10\.7K/.test(strip.chipText) && /已生效/.test(strip.chipText) && !/下次请求生效/.test(strip.chipText),
+  'compaction chip reads 已压缩 · 已执行 2 次 · 共释放 ~32.0K with 已生效 (request source, session-cumulative)',
+  /已压缩 · 已执行 2 次 · 共释放 ~32\.0K/.test(strip.chipText) && /已生效/.test(strip.chipText) && !/下次请求生效/.test(strip.chipText) && !/丢弃/.test(strip.chipText),
   strip.chipText.replace(/\s+/g, ' '),
 )
 await shot('strip')

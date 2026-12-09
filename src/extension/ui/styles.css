@@ -466,33 +466,21 @@ button {
   line-height: var(--pm-lh);
 }
 
-/* 流式光标：StreamingCursor —— 6x14 #000，1s step-end 闪烁，paddingLeft 12 */
-.pm-cursor-row {
+/* 「执行中，已运行 X」行（2026-12-09 桌面同刀）：尾随光标（StreamingCursor，
+   6x14 #000 闪烁）已随桌面一起退役，运行态由秒表行承担。字号/行高与桌面
+   徽章同值（13/22 muted），图标是 TurnStopwatchIcon 的面板复制（pm-spin
+   10s 一圈，等用户拍板时组件不挂 animation）。 */
+.pm-turn-elapsed {
   display: flex;
-  justify-content: flex-start;
-  margin-bottom: 12px;
+  align-items: center;
+  margin: 0 0 12px;
   padding-left: 12px;
 }
 
-.pm-cursor {
-  display: inline-block;
-  width: 6px;
-  height: 14px;
-  background: #000;
-  vertical-align: text-bottom;
-  will-change: opacity;
-  animation: pm-blink 1s step-end infinite;
-}
-
-@keyframes pm-blink {
-  0%,
-  50% {
-    opacity: 1;
-  }
-  51%,
-  100% {
-    opacity: 0;
-  }
+.pm-turn-elapsed span[data-pm-turn-elapsed] {
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--pm-muted);
 }
 
 @keyframes pm-spin {
