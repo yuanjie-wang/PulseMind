@@ -33,8 +33,14 @@ export function TurnElapsedLine({
   const [lastTick, setLastTick] = useState<number | null>(null)
   useEffect(() => {
     if (paused || !startedAt) return
-    const timer = window.setInterval(() => setLastTick(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    const tick = () => setLastTick(Date.now())
+    // 首拍立即对表：挂载（进下钻/切子会话）时 lastTick 还是 null，读数按 0 秒
+    // 画——等 interval 的第一个 1s 才跳到真值，进视图的第一秒看起来像「重新
+    // 计时」（2026-12-09，与主对话徽章的激活重播同病同修）。setState 在回调
+    // 里（effect 体同步 setState 是 react-hooks 红牌），0ms 定时器下一帧前落定。
+    const first = window.setTimeout(tick, 0)
+    const timer = window.setInterval(tick, 1000)
+    return () => { window.clearTimeout(first); window.clearInterval(timer) }
   }, [paused, startedAt])
   const startMs = startedAt ? Date.parse(startedAt) : NaN
   if (!Number.isFinite(startMs)) return null

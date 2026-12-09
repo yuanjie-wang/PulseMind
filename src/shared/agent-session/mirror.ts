@@ -33,6 +33,11 @@ export interface SessionState {
    *  没有回合在跑），与 agentStatus 同一事件原子更新；外推读法见
    *  useChatController 的 turnElapsedMs。 */
   turnMs?: number
+  /** turnMs 的产生时刻（status 事件/snapshot 到达的墙钟，2026-12-09）。激活重播
+   *  锚点时外推的起点必须回到事件时刻——把旧读数当「现在」的锚点，切回正在跑
+   *  的会话计时器就会从旧值重新起算（user「刚开始的阶段，切会话回来重新计时」）。
+   *  与 turnMs 同写同清；消费方见 useChatController 的 turnAnchorRef。 */
+  turnMsAt?: number
   /** Current epoch cut target for the ring's nano projection (2026-11-22).
    *  Rides the status event, refreshed every request build. Absent until the
    *  first build or on hosts that don't carry it → ring falls back cold. */
@@ -176,6 +181,7 @@ export function applySessionEvent(state: SessionState, data: AgentEventData): bo
       // 清（键离开 state，持久化/比较语义与 PlanManager.clearCurrentMarker
       // 同一条纪律）。
       state.turnMs = data.turnMs
+      state.turnMsAt = data.turnMs === undefined ? undefined : Date.now()
       // epoch 切深线与状态词同事件到达，但与 agentStatus 引用无关：每请求
       // 都会刷新（status 可能是同一个词），故不能挂在 agentStatus 门后面。
       state.epochTarget = data.epochTarget
@@ -268,6 +274,7 @@ export function seedSessionState(state: SessionState, snapshot: {
   // 快照与事件同一字段（session-manager 的 turnMsOf 两处 spread）：重连进
   // 正在跑的回合，live 时长立刻有锚点。
   state.turnMs = snapshot.status.turnMs
+  state.turnMsAt = snapshot.status.turnMs === undefined ? undefined : Date.now()
   state.epochTarget = snapshot.status.epochTarget
   state.streamingBlocks = snapshot.streamingBlocks as ContentBlock[]
   state.plan = (snapshot.plan as Plan | null) ?? null

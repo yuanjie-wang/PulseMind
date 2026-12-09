@@ -12,7 +12,7 @@ const { AgentSessionManagerImpl } = await import('../src/main/agent/session-mana
 const { AgentEngine } = await import('../src/renderer/src/agent/AgentEngine')
 const { TurnClock, stampTurnDuration } = await import('../src/renderer/src/agent/engine/turn-clock')
 const { setHost } = await import('../src/renderer/src/agent/host')
-const { applySessionEvent, freshSessionState } = await import('../src/shared/agent-session/mirror')
+const { applySessionEvent, freshSessionState, seedSessionState } = await import('../src/shared/agent-session/mirror')
 const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { agentMessagesToConversation } = await import('../src/renderer/src/utils/message-utils')
 const { formatDurationHms } = await import('../src/shared/ui/message-stats')
@@ -363,10 +363,28 @@ describe('turn duration: user send → last output character', () => {
     // 渲染端镜像：status 事件带上 turnMs → 折进 state；缺席 → 清掉。
     // （发射面 session-manager turnMsOf 不独立驱动——真跑要建全会话，wiring 扫描盖住。）
     const state = freshSessionState()
+    const before = Date.now()
     applySessionEvent(state, { type: 'status', status: 'executing', turnMs: 125_000 } as AgentEventData)
     expect(state.turnMs).toBe(125_000)
+    // 产生时刻与读数同写（2026-12-09）：激活重播锚点时外推的 at 要回到事件
+    // 时刻，不是把旧读数当「现在」。
+    expect(state.turnMsAt).toBeGreaterThanOrEqual(before)
+    expect(state.turnMsAt).toBeLessThanOrEqual(Date.now())
     applySessionEvent(state, { type: 'status', status: 'streaming' } as AgentEventData)
     expect(state.turnMs).toBeUndefined() // 缺席 = 时钟停了，键离开 state
+    expect(state.turnMsAt).toBeUndefined() // 与 turnMs 同写同清
+  })
+
+  it('the reconnect snapshot anchors turnMsAt the same way', () => {
+    const state = freshSessionState()
+    const before = Date.now()
+    seedSessionState(state, { messages: [], status: { status: 'streaming', turnMs: 9_000 }, streamingBlocks: [], plan: null })
+    expect(state.turnMs).toBe(9_000)
+    expect(state.turnMsAt).toBeGreaterThanOrEqual(before)
+    // 无回合在跑的快照：两片一起清。
+    seedSessionState(state, { messages: [], status: { status: 'idle' }, streamingBlocks: [], plan: null })
+    expect(state.turnMs).toBeUndefined()
+    expect(state.turnMsAt).toBeUndefined()
   })
 
   it('the persistence snapshot stamps the near-total on the last assistant message', () => {
@@ -467,6 +485,29 @@ describe('turn duration: user send → last output character', () => {
     expect(ctrl).toContain('setTurnMs: engine.setTurnMs')
     expect(ctrl).toContain('setEpochTarget: engine.setEpochTarget')
     expect(ctrl).toContain('setLastCompaction: engine.setLastCompaction')
+  })
+
+  it('switching back to a live conversation never restarts the clock — the replayed anchor carries its production time (2026-12-09)', async () => {
+    // user report「刚开始的阶段，在会话间切换时，会重新计时」：turnMs 只在
+    // status 事件上到达，切回正在跑的会话时 activateEngine/handleSelectConversation
+    // 从镜像重播的是最后一次事件的值；锚点 effect 把 at 盖成 Date.now()，外推
+    // 就从那个旧值重新起算。修法三环缺一不可，逐环钉死：
+    const { readFileSync } = await import('node:fs')
+    const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8')
+    // ① 镜像记产生时刻（事件与快照两路，见上方 fold/snapshot 两例）。
+    const mir = read('../src/shared/agent-session/mirror.ts')
+    expect(mir).toContain('state.turnMsAt = data.turnMs === undefined ? undefined : Date.now()')
+    expect(mir).toContain('state.turnMsAt = snapshot.status.turnMs === undefined ? undefined : Date.now()')
+    // ② 句柄把它递出来；reset 出的空引擎两片一起清（下一次激活没有旧锚点可重播）。
+    const eng = read('../src/renderer/src/hooks/useConversationEngine.ts')
+    expect(eng).toContain('get turnMsAt() { return st.turnMsAt }')
+    expect(eng).toMatch(/st\.turnMs = undefined\s*\n\s*st\.turnMsAt = undefined/)
+    // ③ 锚点的 at 从当前活动会话的镜像取（缺席回落 now——那时 turnMs 也必然
+    //    是 undefined），且首拍立即对表：等 interval 的第一个 1s 会让读数先停在
+    //    旧值再跳，一样像重新计时。
+    const ctl = read('../src/renderer/src/hooks/useChatController.ts')
+    expect(ctl).toContain('engine.enginesRef.current.get(engine.activeEngineIdRef.current)?.turnMsAt ?? Date.now()')
+    expect(ctl).toContain('window.setTimeout(tick, 0)')
   })
 
   it('the live badge is plain scrolled content — pinning lives in tail-follow, not CSS (2026-11-21 jitter)', async () => {

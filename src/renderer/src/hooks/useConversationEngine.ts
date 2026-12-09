@@ -75,6 +75,9 @@ export interface SessionEngineHandle {
   /** 运行中回合的 TurnClock 锚点（2026-11-20）：status 事件捎带、缺席时
    *  undefined。live 显示与存档快照经 useChatController 外推消费。 */
   readonly turnMs?: number
+  /** turnMs 的产生时刻（镜像 turnMsAt，2026-12-09）：激活重播锚点时，外推的
+   *  at 必须回到事件时刻而不是现在——否则切回正在跑的会话就是从旧值重新计时。 */
+  readonly turnMsAt?: number
   readonly epochTarget?: number
   /** 最近一次压缩事件：上下文环的投影基准，与 turnMs/epochTarget 同属
    *  「活动会话」状态，切换路径必须一起重播或清空。 */
@@ -298,6 +301,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     get messages() { return st.messages },
     get agentStatus() { return st.agentStatus },
     get turnMs() { return st.turnMs },
+    get turnMsAt() { return st.turnMsAt },
     get epochTarget() { return st.epochTarget },
     get lastCompaction() { return st.lastCompaction },
     get streamingBlocks() { return st.streamingBlocks },
@@ -312,6 +316,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       st.agentStatus = { status: 'idle' }
       // 空引擎没有在跑的回合：锚点必须一起清，否则下一次激活把它当活值重播。
       st.turnMs = undefined
+      st.turnMsAt = undefined
       // 切深线与压缩基准同理：重置后的引擎没有「会切到 X」也没有压缩事件，
       // 留着就是把上一个会话的读数当这个会话的事实。
       st.epochTarget = undefined

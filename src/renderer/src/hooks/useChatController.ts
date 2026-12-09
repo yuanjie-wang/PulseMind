@@ -784,22 +784,37 @@ export function useChatController(options: UseChatControllerOptions) {
   // 收口后 turnMs 缺席 → 显示 null，数字由消息上的总章（stampTurnDuration）
   // 接替。tick 戳记它基于的 agentStatus 对象：状态换了身份（新事件/新回合）
   // 就回落到引擎锚点——旧回合的数字不会残留进新回合。
+  //
+  // 锚点的 at 是「读数的产生时刻」而不是「现在」（2026-12-09 user「刚开始的
+  // 阶段，切会话回来计时器重新计时」）：turnMs 只在 status 事件上到达，事件
+  // 之间靠 tick 外推；切回正在跑的会话时，activateEngine/handleSelectConversation
+  // 从镜像重播的是最后一次 status 事件的值——把 at 盖成 now，外推就从那个旧值
+  // 重新起算。产生时刻住在镜像的 turnMsAt（事件与快照两路都跟 turnMs 同写同
+  // 清），经 enginesRef 取当前活动会话的镜像；镜像缺席（引擎还没建）回落 now，
+  // 此时 turnMs 也必然是 undefined，外推无从发生。
   const turnAnchorRef = useRef<{ status: AgentStatus; turnMs: number | undefined; at: number }>({ status: { status: 'idle' }, turnMs: undefined, at: 0 })
-  useEffect(() => {
-    turnAnchorRef.current = { status: engine.agentStatus, turnMs: engine.turnMs, at: Date.now() }
-  }, [engine.agentStatus, engine.turnMs])
   const [turnTick, setTurnTick] = useState<{ status: AgentStatus; v: number } | null>(null)
   const turnLive = engine.turnMs != null
   useEffect(() => {
+    turnAnchorRef.current = {
+      status: engine.agentStatus,
+      turnMs: engine.turnMs,
+      at: engine.enginesRef.current.get(engine.activeEngineIdRef.current)?.turnMsAt ?? Date.now(),
+    }
     if (!turnLive) return
-    const timer = window.setInterval(() => {
+    const tick = () => {
       const anchor = turnAnchorRef.current
       if (anchor.turnMs == null) return
       const waiting = isWaitingOnUserStatus(anchor.status.status)
       setTurnTick({ status: anchor.status, v: Math.round(waiting ? anchor.turnMs : anchor.turnMs + (Date.now() - anchor.at)) })
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [turnLive])
+    }
+    // 首拍立即对表：锚点落定的时刻晚于它的产生时刻（事件到达/激活重播都有延
+    // 迟），等 interval 的第一个 1s 会让读数先停在旧值。setState 在回调里
+    // （effect 体同步 setState 是 react-hooks 红牌），0ms 定时器下一帧前落定。
+    const first = window.setTimeout(tick, 0)
+    const timer = window.setInterval(tick, 1000)
+    return () => { window.clearTimeout(first); window.clearInterval(timer) }
+  }, [engine.agentStatus, engine.turnMs, turnLive, engine.enginesRef, engine.activeEngineIdRef])
   const turnElapsedMs = !turnLive || engine.turnMs == null
     ? null
     // tick 读数只在它基于的那次 notify 仍是最新时可信；状态对象换了身份
