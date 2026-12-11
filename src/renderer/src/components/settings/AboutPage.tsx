@@ -292,7 +292,7 @@ Go to Settings → Models and configure your LLM in two layers:
 - **API Key** — stored locally only
 - **Base URL** — custom endpoint for proxies or compatible interfaces
 
-Then hit Test Connection: one click, and it tells you in plain words whether the profile works. Create multiple profiles and switch per task.
+Create as many configurations as you need and switch per task — to verify one, just send it a message.
 
 ### Assistant Settings
 
