@@ -59,3 +59,23 @@ describe('browser tool context budget', () => {
     }
   })
 })
+
+// ── Always-on tool definitions — wire-size budget (2026-12-13 刀 3) ──
+// Adapters project ONLY {name, description, input_schema} onto the wire
+// (OpenAIAdapter.buildTools); `instructions`/`triggers`/`category` never leave
+// the client. The always-on 25 ride EVERY request, so their projected JSON is
+// a fixed per-request prefix cost. 刀 3 compressed it 28,029 → 23,098 chars
+// (descriptions shed what tool-instructions already says); this bound is the
+// measured value +10%. Set at the SUM, not per tool — one tool may need a long
+// protocol line while another stays terse.
+describe('always-on tool definitions — wire-size budget', () => {
+  const wire = (t: (typeof BUILT_IN_TOOLS)[number]): string =>
+    JSON.stringify({ name: t.name, description: t.description, input_schema: t.input_schema })
+
+  it('the always-on set (gated tools excluded) stays under 25.5K characters projected', () => {
+    const alwaysOn = BUILT_IN_TOOLS.filter((t) => t.availability !== 'gated')
+    expect(alwaysOn.length).toBeGreaterThanOrEqual(20)
+    const total = alwaysOn.reduce((sum, t) => sum + wire(t).length, 0)
+    expect(total).toBeLessThan(25_500)
+  })
+})

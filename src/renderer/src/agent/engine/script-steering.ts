@@ -51,14 +51,14 @@ const FAMILY_OF_TOOL: Record<string, ScriptFamily> = {
 
 /** 按工具的转向提示（比按族的具体——模型要的是「下一行代码长什么样」）。 */
 const HINT_BY_TOOL: Record<string, string> = {
-  read: "批量读取收进一个 script：agent.workspace.read 循环/Promise.all（或 agent.recipes.readAll(paths) 一次取回）",
+  read: "批量读取收进一个 script：agent.workspace.read 循环/Promise.all",
   write: "批量写入收进一个 script：agent.workspace.write 循环",
-  edit: "批量编辑收进一个 script：agent.workspace.edit 循环（同改多文件用 agent.recipes.batchReplace）",
+  edit: "批量编辑收进一个 script：agent.workspace.edit 循环",
   list_dir: "目录遍历+逐文件处理收进一个 script：agent.workspace.listDir 循环，只 return 提炼结果",
   search: "搜索后过滤/统计收进一个 script：agent.workspace.searchContent 在脚本内接 JS 过滤",
   find: "文件名批量查找收进一个 script：agent.workspace.findFiles + 循环处理",
-  exec: "多条命令/轮询收进一个 script：agent.shell.exec 串行 await（长任务 background+logs，或 agent.recipes.pollUntil）",
-  exec_logs: "后台任务轮询收进一个 script：agent.shell.logs + agent.sleep 循环（或 agent.recipes.pollUntil）",
+  exec: "多条命令/轮询收进一个 script：agent.shell.exec 串行 await（长任务 background+logs）",
+  exec_logs: "后台任务轮询收进一个 script：agent.shell.logs + agent.sleep 循环",
   git_status: "多个 git 查询收进一个 script：agent.git.status/diff/log 一次拿全，只 return 结论",
   git_diff: "多个 git 查询收进一个 script：agent.git.status/diff/log 一次拿全，只 return 结论",
   git_log: "多个 git 查询收进一个 script：agent.git.status/diff/log 一次拿全，只 return 结论",
@@ -66,7 +66,7 @@ const HINT_BY_TOOL: Record<string, string> = {
 }
 
 const HINT_BY_FAMILY: Record<ScriptFamily, string> = {
-  workspace: "批量文件操作收进一个 script：agent.workspace 循环/Promise.all（配方：agent.recipes.*）",
+  workspace: "批量文件操作收进一个 script：agent.workspace 循环/Promise.all",
   shell: "多条命令/轮询收进一个 script：agent.shell 串行 await（长任务 background+logs）",
   git: "多个 git 查询收进一个 script：agent.git.* 一次拿全",
   browser: "多步页面操作收进一个 script：agent.browsers 在一个调用里串 await",
@@ -117,6 +117,6 @@ export class TurnToolSteer {
     if (this.total < STEER_REVIEW_MIN_CALLS) return null
     const parts = (Object.entries(this.perFamily) as Array<[ScriptFamily, number]>).map(([f, n]) => `${f} ${n}`).join(' / ')
     const script = this.scriptCalls > 0 ? `；script 已用 ${this.scriptCalls} 次` : ''
-    return `## Tool Batching\n- 上一回合发了 ${this.total} 次独立工具调用（${parts}${script}）。下回合遇到批量读写/多命令编排/多查询聚合，优先收进一个 script 调用：串行 await、独立调用 Promise.all、中间数据留在脚本里，只 return 提炼结果（空 code 自检看能力清单；agent.help('domain.method') 查签名；agent.recipes.* 是常用编排的填参形态）。`
+    return `## Tool Batching\n- 上一回合发了 ${this.total} 次独立工具调用（${parts}${script}）。下回合遇到批量读写/多命令编排/多查询聚合，优先收进一个 script 调用：串行 await、独立调用 Promise.all、中间数据留在脚本里，只 return 提炼结果（空 code 自检看能力清单；agent.help('domain.method') 查签名）。`
   }
 }

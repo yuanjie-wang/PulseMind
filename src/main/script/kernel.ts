@@ -82,7 +82,7 @@ export function describeScriptCapabilities(agent: object): string {
     '',
     ...walk(agent, 'agent.', 3),
     '',
-    '各方法签名+示例：`await agent.help(\'workspace.write\')`（一域：help(\'workspace\')，全部：help()）；常用编排配方：`agent.recipes.batchReplace / readAll / pollUntil`（help(\'recipes\')）；分域手册：`await agent.documentation()`。',
+    '各方法签名+示例：`await agent.help(\'workspace.write\')`（一域：help(\'workspace\')，全部：help()）；分域手册：`await agent.documentation()`。',
   ].join('\n')
 }
 

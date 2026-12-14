@@ -13,7 +13,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'read',
     description:
-      'Read a file from the local filesystem. Returns content with a --- File Metadata --- header (path, size, line range); every content line carries its absolute line-number prefix ("N\\t", cat -n style) — a coordinate for referencing, never part of the file. Use offset/limit for large files instead of reading the whole thing, or pattern to jump straight to matching lines with context. Auto-converts PDF/DOCX/XLSX and other document formats to markdown.',
+      'Read a file. Lines carry absolute line-number prefixes ("N\\t", cat -n style) — coordinates for referencing, never part of the file; a --- File Metadata --- header shows path/size/range. Page large files with offset/limit, or jump to a pattern with context. PDF/DOCX/XLSX and other document formats auto-convert to markdown.',
     category: 'file',
     triggers: ['read', 'open', 'cat', 'view'],
     input_schema: {
@@ -29,11 +29,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         limit: {
           type: 'integer',
-          description: 'Max lines to read (default 500, hard cap 1000). In pattern mode: cap on total lines across matched regions.',
+          description: 'Max lines (default 500, hard cap 1000); in pattern mode: total across matches.',
         },
         pattern: {
           type: 'string',
-          description: 'Jump-read: fixed-string, case-insensitive — return every line containing it plus context lines, with absolute line numbers. Use for "find this symbol in this file" without paging; regex belongs to search.',
+          description: 'Jump-read: fixed-string, case-insensitive — matching lines + context with absolute line numbers; avoids paging.',
         },
         context: {
           type: 'integer',
@@ -54,26 +54,26 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'ocr',
     description:
-      'Recognize text in an IMAGE (screenshot / phone photo / scan) with a bundled PP-OCRv4 model — runs fully offline, no network and no API key. Returns the recognized text plus per-line confidence; add include_layout to also get each line\'s bounding box (x0,y0,x1,y1 in image pixels) for table/form/layout work. Lines come in reading order (rows clustered by y, then left→right). crop re-runs a region (small text missed at full size) without changing the coordinate system; det_limit raises the detection resolution when tiny glyphs are missed; files batches up to 10 images in one call. The metadata header shows the size chain (original → decode → det) so internal scaling is visible; kept lines scoring below 0.90 are auto-listed for review. Use this for .png/.jpg/.jpeg/.webp/.bmp/.tif/.tiff on disk — `read` refuses images and points here. Images the user attached to the conversation are already visible to you; OCR them only when exact text, coordinates, or confidence matters. NOT for PDFs: text PDFs go through `read`, and a scanned PDF must be turned into images first.',
+      'Recognize text in an IMAGE (screenshot / photo / scan) with a bundled PP-OCRv4 model — fully offline, no network or API key. Returns text plus per-line confidence in reading order; include_layout adds pixel boxes. Use for image files on disk (`read` refuses images and points here). Images the user attached are already visible — OCR only when exact text/coordinates/confidence matter. NOT for PDFs: text PDFs go through `read`; a scanned PDF must be turned into images first.',
     category: 'file',
     triggers: ['ocr', '图片文字', '文字识别', 'recognize', 'scan'],
     input_schema: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Absolute path to the image file. Exactly one of file_path / files.' },
+        file_path: { type: 'string', description: 'Absolute path to the image. Exactly one of file_path / files.' },
         files: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Batch: up to 10 image paths in one call. Each file gets its own section; a failed file is reported as [FAILED] without affecting the rest.',
+          description: 'Batch: up to 10 image paths, one section each; a failed file is [FAILED] without affecting the rest.',
           maxItems: 10,
         },
         include_layout: {
           type: 'boolean',
-          description: 'Also return every line with its bounding box [x0,y0,x1,y1] in image pixels. Use it for tables, forms, and any layout/geometry question — and when the text looks incomplete: a dropped short cell shares a row with kept lines.',
+          description: 'Also return per-line bounding boxes [x0,y0,x1,y1] in image pixels.',
         },
         crop: {
           type: 'object',
-          description: 'Recognize only this region, in FULL-image pixel coordinates (same coordinate system as include_layout boxes — feed it a line\'s box to re-read exactly that line). x0/y0 = top-left, x1/y1 = bottom-right; clamped into the image. Returned boxes still reference the full image.',
+          description: 'Recognize only this region, in FULL-image pixel coordinates (same system as include_layout boxes — feed a line\'s box to re-read it). Clamped; returned boxes stay full-image.',
           properties: {
             x0: { type: 'number' }, y0: { type: 'number' },
             x1: { type: 'number' }, y1: { type: 'number' },
@@ -82,15 +82,15 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         det_limit: {
           type: 'number',
-          description: 'Detection resolution cap (longest side, default 960, max 2000). Raise to 1280-2000 only for native high-res sources where small/dense text is missed — upscaling an already-compressed screenshot (WeChat/QQ) amplifies artifacts and reads WORSE. Costs time and memory roughly with the square of the size.',
+          description: 'Detection resolution cap (longest side, default 960, max 2000). Raise only for native high-res sources; upscaling a compressed screenshot reads WORSE.',
         },
         tile: {
           type: 'boolean',
-          description: 'Split a tall image into horizontal bands and run detection at ~1:1 scale per band. Use it for LONG screenshots (chat logs / feeds / tall tables) where the whole-image pass downscales to 0.3-0.7x and the same text can read differently at different scales — the metadata header\'s size chain shows when that is happening. Boxes stay in full-image coordinates; no duplicate lines. Costs ~one detection per band. Mutually exclusive with crop.',
+          description: 'Split a tall image into horizontal bands at ~1:1 scale — for LONG screenshots where the whole-image pass downscales text. Boxes stay full-image. Mutually exclusive with crop.',
         },
         include_dropped: {
           type: 'boolean',
-          description: 'Also list the lines filtered out as interface noise — use it when the result looks incomplete and real content may have been dropped.',
+          description: 'Also list lines filtered out as interface noise.',
         },
       },
       required: ['file_path'],
@@ -103,7 +103,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'write',
     description:
-      'Write content to a file on the local filesystem. Overwrites by default — set append:true to append. Content longer than 10KB is auto-split into chunks. Prefer edit for targeted changes to existing files. ALWAYS create files with this tool instead of shell redirection/heredoc — the user\'s app auto-previews files written this way, and shell-written files bypass workspace isolation.',
+      'Write content to a file. Overwrites by default; append:true appends. Content >10KB auto-splits into chunks. Prefer edit for targeted changes. ALWAYS create files with this tool, never shell redirection/heredoc — the app auto-previews files written this way, and shell-written files bypass workspace isolation.',
     category: 'file',
     triggers: ['write', 'save', 'create', 'output'],
     input_schema: {
@@ -141,15 +141,15 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         file_path: {
           type: 'string',
           description:
-            'Absolute path to the file to edit. Required for search/replace and single-file diff mode; omit it to run a multi-file diff (targets then come from the diff headers).',
+            'Absolute path (search/replace and single-file diff); omit to run a multi-file diff (targets come from the diff headers).',
         },
         old_str: {
           type: 'string',
-          description: '(search/replace mode) The exact text to find and replace. Must match uniquely (or set multi: true). Not needed when using diff.',
+          description: '(search/replace mode) Exact text to replace; must match uniquely (or set multi: true). Not needed with diff.',
         },
         new_str: {
           type: 'string',
-          description: '(search/replace mode) The replacement text. Not needed when using diff.',
+          description: '(search/replace mode) Replacement text. Not needed with diff.',
         },
         multi: {
           type: 'boolean',
@@ -158,7 +158,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         diff: {
           type: 'string',
           description:
-            '(diff mode) Unified diff to apply. For a change inside ONE file prefer old_str/new_str — a hunk needs an exact start line AND exact text and is not re-anchored. Include 1-2 context lines. Multi-file form: a git-style diff with one `diff --git a/<path> b/<path>` section per file (no file_path) — applied ATOMICALLY: any failed hunk rejects the whole call and `--- /dev/null` sections create new files. See instructions for format details.',
+            '(diff mode) Unified diff. For a change inside ONE file prefer old_str/new_str — a hunk needs an exact start line AND exact text and is not re-anchored. Include 1-2 context lines. Multi-file: git-style `diff --git a/<path> b/<path>` sections (no file_path), applied ATOMICALLY — any failed hunk rejects the whole call; `--- /dev/null` creates new files.',
         },
       },
     },
@@ -181,11 +181,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         recursive: {
           type: 'boolean',
-          description: 'List recursively (fixed depth 2). To explore deeper, call list_dir again on a subdirectory.',
+          description: 'List recursively (depth 2); call again on a subdirectory to go deeper.',
         },
         limit: {
           type: 'integer',
-          description: 'Max entries to return. Use with offset to paginate. Omit for first 100 entries.',
+          description: 'Max entries (default first 100); use with offset to paginate.',
         },
         offset: {
           type: 'integer',
@@ -209,7 +209,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       properties: {
         query: {
           type: 'string',
-          description: 'The search query or regex pattern.',
+          description: 'Search query or regex pattern.',
         },
         search_dir: {
           type: 'string',
@@ -217,20 +217,20 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         include: {
           type: 'string',
-          description: 'File glob pattern(s) to include. Comma-separated for multiple (e.g. "*.ts" or "*.tsx,*.ts,*.js").',
+          description: 'Glob(s) to include, comma-separated (e.g. "*.ts").',
         },
         exclude: {
           type: 'string',
-          description: 'File glob pattern(s) to exclude. Comma-separated for multiple (e.g. "*.test.ts" or "node_modules,dist").',
+          description: 'Glob(s) to exclude, comma-separated (e.g. "*.test.ts" or "node_modules").',
         },
         output_mode: {
           type: 'string',
           enum: ['content', 'files_with_matches', 'count'],
-          description: 'content (default): matching lines as path:line:text. files_with_matches: only the paths of files that match — the cheap way to learn WHICH files to read. count: path:N matches per file — size a pattern before reading.',
+          description: 'content (default) | files_with_matches: paths only — cheapest way to learn WHICH files to read | count: matches per file.',
         },
         context: {
           type: 'integer',
-          description: 'Lines of context before and after each match (0-5, default 0). Context lines print as path-line-text. Content mode only.',
+          description: 'Context lines around each match (0-5, default 0). Content mode only.',
         },
       },
       required: ['query'],
@@ -250,7 +250,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       properties: {
         pattern: {
           type: 'string',
-          description: 'File name pattern (glob syntax, case-insensitive). Omit to match all files (useful with type filter).',
+          description: 'Glob pattern (case-insensitive). Omit to match all files (useful with type).',
         },
         search_dir: {
           type: 'string',
@@ -314,23 +314,23 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       properties: {
         command: {
           type: 'string',
-          description: 'The shell command to execute. Supports pipes and chaining. Never write files via redirection/heredoc — use the write tool.',
+          description: 'Shell command; pipes and chaining OK. Never write files via redirection/heredoc — use the write tool.',
         },
         cwd: {
           type: 'string',
-          description: 'Working directory for the command.',
+          description: 'Working directory.',
         },
         timeout: {
           type: 'integer',
-          description: 'Idle timeout in seconds. Killed if no output for this duration.',
+          description: 'Idle timeout in seconds; killed if silent that long.',
         },
         background: {
           type: 'boolean',
-          description: 'Run in the background: the result returns IMMEDIATELY with an OS pid; output goes to a log you read with exec_logs(pid), and you stop the process with exec_kill(pid). Use for dev servers, watchers and anything long-lived. Prefer this when the user asks to 放后台/别等 or the command will clearly take minutes (local builds, test suites, training); for REMOTE long operations (GitHub Actions, deploys, long-job APIs) trigger them first, then watch from the background with a LOCAL blocking command (e.g. `gh run watch <id> --exit-status` or a shell poll loop) — its exit code is the remote result.',
+          description: 'Run in the background: returns a pid IMMEDIATELY — watch with exec_logs(pid), stop with exec_kill(pid). Use for dev servers and anything taking minutes.',
         },
         name: {
           type: 'string',
-          description: 'A short human task name (≤20 chars, e.g. "前端构建" / "跑单测") shown on the background-task panel and the completion notice. REQUIRED together with background:true — a nameless task shows as its raw command, which the user cannot read.',
+          description: 'A short human task name (≤20 chars, e.g. "前端构建") shown on the task panel; REQUIRED with background:true.',
         },
         sudo: {
           type: 'boolean',
@@ -346,7 +346,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── background-process channels (PLAN-coding-contract P0-3) ──
   {
     name: 'exec_logs',
-    description: 'Read the output log of a background process you started (exec with background:true). Pass the pid the exec result gave you; call again later to follow progress. The log ends with "[exited code=N]" once the process has ended.',
+    description: 'Read the output log of a background process (exec with background:true). Pass its pid; call again to follow progress. Ends with "[exited code=N]" once the process has ended.',
     category: 'shell',
     input_schema: {
       type: 'object',
@@ -368,7 +368,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
 
   {
     name: 'exec_kill',
-    description: 'Stop a background process you started (exec with background:true) by its pid.',
+    description: 'Stop a background process (exec with background:true) by its pid.',
     category: 'shell',
     input_schema: {
       type: 'object',
@@ -386,7 +386,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
 
   {
     name: 'exec_list',
-    description: 'List the background tasks of this conversation (most recent first): pid, task name, status (running / ended with exit code / killed), start time and the command. Use when you cannot recall which pids you started — after a context compaction, a session restart, or before polling a long build.',
+    description: 'List this conversation\'s background tasks (most recent first): pid, name, status (running / ended with exit code / killed), start time, command. Use after a context compaction or restart, or before polling a long build.',
     category: 'shell',
     triggers: ['exec_list', 'background tasks', '后台任务列表'],
     input_schema: {
@@ -401,7 +401,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'install',
     description:
-      'Install a skill or register an MCP server. Skills: the ~/.pulsemind/skills/ directory is writable with the write/edit tools — revise an existing SKILL.md directly (the next pick_skill serves the new text; no re-registration needed). THIS tool registers: "skill" with "content" (the complete SKILL.md) writes, registers and enables in one step — never overwriting an existing skill; "skill" with only "name" registers and enables an already-written ~/.pulsemind/skills/<name>/SKILL.md. "mcp" with "config" (the server config object) registers and starts the server in one call — mcp-servers.json itself stays protected. Activate the create_skill or create_mcp skill first for the authoring formats.',
+      'Install a skill or register an MCP server. type="skill" with "content" (complete SKILL.md) writes+registers+enables in one step, never overwriting; with only "name", registers an already-written ~/.pulsemind/skills/<name>/SKILL.md. type="mcp" with "config" registers and starts the server. Skills are editable on disk — the next pick_skill serves the new text. Activate the create_skill or create_mcp skill first for the authoring formats.',
     category: 'skills',
     input_schema: {
       type: 'object',
@@ -410,22 +410,22 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
           type: 'string',
           enum: ['skill', 'mcp'],
           description:
-            '"skill" — register a skill from the SKILL.md text passed as "content", or an already-written file via "name". "mcp" — register an MCP server from the config object passed as "config".',
+            '"skill" — register from SKILL.md text in "content", or an existing file via "name". "mcp" — register a server from "config".',
         },
         content: {
           type: 'string',
           description:
-            'type="skill" only: the COMPLETE SKILL.md — YAML frontmatter (name/description/category/triggers) plus the body. The frontmatter "name" becomes the skill\'s directory name. An existing skill is never overwritten — for revisions, edit ~/.pulsemind/skills/<name>/SKILL.md directly instead. Optional "name" must equal the frontmatter name.',
+            'type="skill" only: the COMPLETE SKILL.md — YAML frontmatter (name/description/category/triggers) plus body; frontmatter "name" becomes the directory name. Never overwrites — edit the file directly for revisions. Optional "name" must equal the frontmatter name.',
         },
         config: {
           type: 'object',
           description:
-            'type="mcp" only: the server config — { name, command, args, env } for stdio, { name, url, headers } for sse / streamable-http, optional requireApproval. Optional "name" must equal config.name.',
+            'type="mcp" only: { name, command, args, env } for stdio, { name, url, headers } for sse / streamable-http, optional requireApproval. Optional "name" must equal config.name.',
         },
         name: {
           type: 'string',
           description:
-            'For "skill" without "content": the directory name under ~/.pulsemind/skills/ whose SKILL.md should be registered and enabled (e.g. one you just wrote with the write tool). With "content": optional, must equal the frontmatter name. For "mcp": optional, must equal config.name.',
+            'For "skill" without "content": the directory under ~/.pulsemind/skills/ to register and enable. Otherwise optional and must match the frontmatter name / config.name.',
         },
       },
       required: ['type'],
@@ -448,13 +448,12 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         body: { type: 'string', description: 'Request body for POST requests.' },
         raw: {
           type: 'boolean',
-          description: 'Return the response body exactly as received, with no `--- WebFetch ---` metadata header. Use for JSON and other API payloads you intend to parse. Default false.',
+          description: 'Return the body exactly as received, no header — for JSON/API payloads you will parse. Default false.',
         },
         maxLength: {
           type: 'integer',
-          description: 'Clip the body to this many characters; a trailing note states the original size. Default: no clip (very large results still hit the engine-wide tool-result guardrail, which truncates head+tail and saves the full text under ~/.pulsemind/tmp/trunc/).',
-        },
-      },
+          description: 'Clip the body to this many characters (a trailing note states the original size); default no clip (the engine-wide guardrail still saves oversized results under ~/.pulsemind/tmp/trunc/).',
+        },      },
       required: ['url'],
     },
     instructions: toolInstructions.webfetch,
@@ -468,7 +467,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // 工具的存在理由，不做激活门。
   {
     name: 'recall',
-    description: 'Search EVERYTHING local in one call — memory pages (user preferences, decisions, facts, experiences), past conversation records, and the knowledge base (compiled wiki + raw documents). Nothing is injected into your context; this is the only view. On a task-bearing turn, recall BEFORE acting.',
+    description: 'Search EVERYTHING local in one call — memory pages (preferences, decisions, facts, experiences), past conversation records, and the knowledge base (compiled wiki + raw documents). Nothing is injected automatically; this is the only view — on a task-bearing turn, recall BEFORE acting.',
     category: 'memory',
     triggers: ['memory', 'recall', 'remember', 'search', 'past context', 'knowledge', 'wiki', 'history', '记忆', '记得', '回忆', '上次', '之前', '知识', '文档', '历史', '找过'],
     input_schema: {
@@ -501,7 +500,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     // 器拒绝（无模板覆盖会弄坏磁盘上的 EXPERIENCE.md）。写面语义：title 命中既有
     // 记忆页 → update（content = 完整修订稿，type 沿用旧页）；未命中 → create。
     name: 'memory_save',
-    description: "Save or update a memory page about THE USER. Types (same bar as automatic extraction): preference (how they want things done), decision (a choice they made or ratified), fact (a durable truth about who they are — never tooling/codebase/environment behavior). If `title` matches an existing page it is UPDATED (content = the full revised body; the page's type is kept); otherwise a new page is created. fact/preference: ONE sentence ≤100 chars; decision: full structured content.",
+    description: "Save or update a memory page about THE USER. Types (same bar as automatic extraction): preference (how they want things done), decision (a choice they made or ratified), fact (durable truth about who they are — never tooling/codebase/environment behavior). A matching `title` UPDATES that page (content = full revised body; the page's type is kept); otherwise a new page is created. fact/preference: ONE sentence; decision: full structured content.",
     category: 'memory',
     triggers: ['remember', 'save', 'important', 'note this', '重要', '记一下'],
     input_schema: {
@@ -509,7 +508,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       properties: {
         title: {
           type: 'string',
-          description: 'The page title — a unique topic name. Reusing an existing title updates that page.',
+          description: 'Unique topic name. Reusing an existing title updates that page.',
         },
         content: {
           type: 'string',
@@ -517,17 +516,17 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         type: {
           type: 'string',
-          description: 'The page type. Experiences are NOT a type here — they are distilled automatically by session review.',
+          description: 'Page type. Experiences are NOT a type here — session review distills them automatically.',
           enum: ['fact', 'decision', 'preference'],
         },
         summary: {
           type: 'string',
-          description: 'ONE-sentence conclusion, max 50 chars (recommended for decision pages — the extraction protocol requires it there).',
+          description: 'ONE-sentence conclusion, max 50 chars (required for decision pages).',
         },
         aliases: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Likely search terms for this page (optional, 2-4).',
+          description: 'Likely search terms (optional, 2-4).',
         },
       },
       required: ['title', 'content'],
@@ -577,7 +576,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       properties: {
         intent: {
           type: 'string',
-          description: 'A clear description of what the user wants to accomplish, used to select the most relevant skill or experience. Ignored if "name" is provided.',
+          description: 'What the user wants to accomplish; used to select the most relevant skill or experience. Ignored if "name" is provided.',
         },
         name: {
           type: 'string',
@@ -602,17 +601,17 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         intent: {
           type: 'string',
           description:
-            'A clear description of what you want to accomplish, used to select the most relevant MCP tools. Ignored if "names" or "serverName" is provided.',
+            'What you want to accomplish; used to select the most relevant MCP tools. Ignored if "names" or "serverName" is provided.',
         },
         names: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Exact MCP tool names to activate directly. When provided, intent is ignored.',
+          description: 'Exact MCP tool names to activate. When provided, intent is ignored.',
         },
         serverName: {
           type: 'string',
           description:
-            'Name of an MCP server to activate all its tools. Use this to load every tool from a specific MCP server. Ignored if "names" is provided.',
+            'Name of an MCP server to activate all its tools. Ignored if "names" is provided.',
         },
       },
     },
@@ -820,7 +819,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── spawn_agent ────────────────────────────────────────────────────
   {
     name: 'spawn_agent',
-    description: 'Delegate a task to a sub-agent. Runs independently with isolated context and the same tools as this session. When a plan is active, ALWAYS pass planNode so the delegation links to the plan node it implements.',
+    description: 'Delegate a task to a sub-agent (isolated context, same tools as this session). When a plan is active, ALWAYS pass planNode so the delegation links to the plan node it implements.',
     category: 'plan',
     triggers: ['delegate', 'subtask', 'sub-agent', 'spawn', 'background task'],
     input_schema: {
@@ -829,28 +828,28 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         subAgentId: {
           type: 'string',
           description:
-            'Optional. ID of the expert (from the available expert list) the sub-agent should work as. Omit to delegate to a general-purpose sub-agent.',
+            'Optional expert ID (from the available expert list) the sub-agent should work as. Omit for a general-purpose sub-agent.',
         },
         task: {
           type: 'string',
           description:
-            'Detailed description of the task to delegate. Be specific about what you want the sub-agent to accomplish, what context to use, and what format the results should be in.',
+            'Detailed description: what to accomplish, which context to use, what format the results should take.',
         },
         planNode: {
           type: 'string',
           description:
-            'The plan node this task implements: its 1-based number ("2") or id ("n2"). Pass it whenever the task executes a node of the active plan — only a READY node (pending, all dependencies completed) and never one with a live attempt is accepted. The node settles automatically when the sub-agent delivers; you are consulted only if it fails.',
+            'The plan node this task implements: its 1-based number ("2") or id ("n2"). Pass it whenever the task executes a node of the active plan — only a READY node (pending, all dependencies completed) and never one with a live attempt is accepted. Settling is automatic.',
         },
         preset: {
           type: 'string',
           enum: ['explore'],
           description:
-            "Optional. 'explore' runs this delegation as READ-ONLY reconnaissance: the sub-agent's toolset is restricted to search/find/read/list_dir/office_read/recall and it reports a path:line map (entry points, key facts, gaps) instead of editing anything. Use it to map an unfamiliar area cheaply before planning or coding. Cannot be combined with planNode.",
+            "'explore' = READ-ONLY reconnaissance: toolset restricted to search/find/read/list_dir/office_read/recall; reports a path:line map instead of editing. Cannot combine with planNode.",
         },
         agentId: {
           type: 'string',
           description:
-            "Optional. FOLLOW-UP channel: a previous Sub-Agent Result's agentId (its sub_xxx conversation id). Sends task as a new message to THAT agent — it wakes with its full prior context, so follow-up questions and iterations cost no re-discovery. Omit to spawn a fresh agent. The registry keeps the most recent completed agents per session. Cannot be combined with subAgentId / preset / planNode.",
+            "Optional FOLLOW-UP: a previous Sub-Agent Result's agentId (its sub_xxx conversation id) — that agent wakes with full prior context, so follow-ups cost no re-discovery. Omit to spawn fresh. Cannot combine with subAgentId / preset / planNode.",
         },
       },
       required: ['task'],
@@ -863,7 +862,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'create_plan',
     description:
-      'Create an execution DAG for complex multi-step tasks that will be DELEGATED (to experts or parallel sub-agents via spawn_agent): independent nodes run in PARALLEL, nodes with depends_on wait for their prerequisites. Array order never implies order — a step without depends_on starts immediately, so dependent steps MUST name their prerequisites. Once created, the scheduler runs the plan: READY nodes dispatch automatically, each delivery settles automatically. You are consulted at exactly two points — a node FAILED (decide: re-dispatch to retry, or advance_plan action="fail"/"skip"), and the plan completing (write the final answer for the user). For tracking work you execute YOURSELF (no delegation, no parallel sub-agents), use todo_write instead.',
+      'Create an execution DAG for multi-step tasks that will be DELEGATED (to experts or parallel sub-agents via spawn_agent): independent nodes run in PARALLEL, nodes with depends_on wait for their prerequisites. Array order never implies order — a step without depends_on starts immediately, so dependent steps MUST name their prerequisites. Once created, the scheduler runs the plan: READY nodes dispatch automatically, each delivery settles automatically. You are consulted only when a node FAILED (re-dispatch, or advance_plan fail/skip) and at completion (write the final answer). For work you execute YOURSELF, use todo_write instead.',
     category: 'plan',
     triggers: ['plan', 'strategy', '步骤', '计划'],
     input_schema: {
@@ -885,15 +884,15 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
               depends_on: {
                 type: 'array',
                 items: { type: 'integer' },
-                description: "1-based indexes of nodes that must finish before this one can start (e.g. [1, 3]). Nodes WITHOUT depends_on all start immediately, in parallel — array order never sequences them. If this node consumes another node's output, list that node here.",
+                description: "1-based indexes of nodes that must finish before this one can start (e.g. [1, 3]). Nodes WITHOUT depends_on all start immediately, in parallel — array order never sequences them. List any node whose output this one consumes.",
               },
               assignee: {
                 type: 'string',
-                description: 'Expert id (from the capability center) to delegate this node to via spawn_agent. Omit for a general sub-agent.',
+                description: 'Expert id (from the capability center) to delegate this node to. Omit for a general sub-agent.',
               },
               report_spec: {
                 type: 'string',
-                description: 'Optional extra report-format requirements for this node, injected on top of the standard report skeleton (状态/结论/关键数据/产物清单) its sub-agent must write to the plan exchange area. Use it when downstream nodes need a specific structure or fields.',
+                description: 'Optional extra report-format requirements, injected on top of the standard report skeleton (状态/结论/关键数据/产物清单) its sub-agent writes to the plan exchange area — use when downstream nodes need specific fields.',
               },
             },
             required: ['description'],
@@ -911,7 +910,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'advance_plan',
     description:
-      'The plan\'s decision tool — the scheduler settles successful deliveries and dispatches READY nodes on its own, so do NOT report those. Use it when a node FAILED (action="fail" or "skip"; re-dispatching it yourself retries it), to correct a status by hand, or action="finish" to close the plan early. The final answer after completion is written as your message, not via this tool.',
+      'The plan\'s decision tool — the scheduler settles successful deliveries and dispatches READY nodes on its own, so do NOT report those. Use it when a node FAILED (action="fail" or "skip"; re-dispatching it yourself retries it), to correct a status by hand, or action="finish" to close the plan early. The final answer is written as your message, not via this tool.',
     category: 'plan',
     triggers: ['next step', 'step complete', 'done', '进度', '下一步'],
     input_schema: {
@@ -921,7 +920,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
           type: 'string',
           enum: ['complete', 'fail', 'skip', 'finish'],
           description:
-            '"complete" — the node is done (completing a failed node = retry). "fail" — the node failed; its dependents block until retried or skipped. "skip" — abandon the node. "finish" — force-complete everything and close the plan.',
+            '"complete" — the node is done (completing a failed node = retry). "fail" — dependents block until retried or skipped. "skip" — abandon the node. "finish" — force-complete everything and close the plan.',
         },
         node: {
           type: 'string',
@@ -959,7 +958,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         fresh: {
           type: 'boolean',
-          description: 'Start an UNRELATED list, discarding the current one (numbering restarts at n1). Omit to CONTINUE the existing list — including a settled one, whose next entry keeps counting on from the last number.',
+          description: 'Start an UNRELATED list, discarding the current one (numbering restarts at n1). Omit to CONTINUE the existing list — a settled one keeps counting on.',
         },
         items: {
           type: 'array',
@@ -968,11 +967,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
             properties: {
               id: {
                 type: 'string',
-                description: 'The entry\'s number ("n2" — every snapshot row shows it). REQUIRED to update an existing entry: reword it in place, change its status, or revive a retired one. Omit to append a NEW entry.',
+                description: 'The entry\'s number ("n2" — every snapshot row shows it). REQUIRED to update an existing entry: reword, change status, or revive; omit to append a NEW entry.',
               },
               description: {
                 type: 'string',
-                description: 'One actionable step. When the item carries an id, this wording replaces the entry\'s old one.',
+                description: 'One actionable step; with an id, this replaces the entry\'s wording.',
               },
               status: {
                 type: 'string',
@@ -1159,7 +1158,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'browser',
     description:
-      'Drive a real web browser: open pages, read AI/ARIA snapshots, click/type/fill via locators, take screenshots and run page JS. Everything happens inside one `code` param (JS): observe → decide → act within a single call. Locate elements ONLY from domSnapshot() facts. Full manual: pick_skill(name=\'browser\') — load it before the first browser call of a session. Self-check: omit `code` to dump the live capability manifest of the sandbox.',
+      'Drive a real web browser: open pages, read AI/ARIA snapshots, click/type/fill via locators, take screenshots and run page JS — all inside one `code` param (JS): observe → decide → act in a single call. Locate elements ONLY from domSnapshot() facts. Full manual: pick_skill(name=\'browser\') — load it before the first browser call of a session. Self-check: omit `code` to dump the live capability manifest.',
     category: 'browser',
     input_schema: {
       type: 'object',
@@ -1167,7 +1166,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         code: {
           type: 'string',
           description:
-            'JS to run against `agent.browsers` (tabs, domSnapshot, playwright ops, screenshots via emitImage). Fresh scope per call — rebind tabs every call. Omit or empty: returns the live capability manifest of the sandbox instead of running code.',
+            'JS to run against `agent.browsers` (tabs, domSnapshot, playwright ops, screenshots via emitImage). Fresh scope per call — rebind tabs every call. Omit or empty: returns the live capability manifest instead of running code.',
         },
         timeoutMs: {
           type: 'integer',
@@ -1191,7 +1190,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'script',
     description:
-      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers) in a local sandbox: batch file processing, parallel calls, retry loops and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. The calling convention is in this tool\'s own protocol — no setup call needed; pick_skill(name=\'script\') only for advanced patterns (background polling, retries, browser domain). Signatures on demand: agent.help(\'domain.method\'); fill-in batch helpers: agent.recipes.batchReplace / readAll / pollUntil. Self-check: omit `code` to dump the live capability manifest.',
+      'Run ONE JavaScript program that orchestrates the agent tools (agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers) in a local sandbox: batching, parallel calls, retries and output filtering happen INSIDE the script — only the distilled return value enters the conversation. Use it when a task needs many tool calls; prefer single tools for one small step. Calling convention: this tool\'s own protocol — no setup call. pick_skill(name=\'script\') only for advanced patterns (background polling, browser domain). Signatures on demand: agent.help(\'domain.method\'). Self-check: omit `code` to dump the live capability manifest.',
     category: 'script',
     input_schema: {
       type: 'object',
@@ -1199,7 +1198,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         code: {
           type: 'string',
           description:
-            'JS to run against `agent` (workspace read/write/edit/listDir/stat/searchContent, shell exec/background/logs/kill/list, git status/diff/log/commit/restore, mcp listServers/call, browsers, sleep). Top-level await/return work. Omit or empty: returns the live capability manifest instead of running code.',
+            'JS to run against `agent` — facade: workspace read/write/edit/listDir/stat/searchContent, shell exec/logs/kill/list, git, mcp, browsers, sleep. Top-level await/return work. Omit or empty: returns the live capability manifest instead of running code.',
         },
         timeoutMs: {
           type: 'integer',

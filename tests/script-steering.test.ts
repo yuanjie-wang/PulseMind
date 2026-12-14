@@ -55,7 +55,7 @@ describe('TurnToolSteer：第 2 次同族落转向行（每族一次）', () => 
     const second = t.record('read', false)
     expect(second.line).toContain(`[tool-steer] 本回合第 ${STEER_FAMILY_HINT_AT} 次工具调用`)
     expect(second.line).toContain('agent.workspace.read')
-    expect(second.line).toContain('agent.recipes.readAll')
+    expect(second.line).not.toContain('agent.recipes') // 2026-12-13 摘教学：recipes 只留在 documentation()/help 按需通道
     const third = t.record('search', false)
     expect(third.line).toBe('[tool-steer] 本回合第 3 次工具调用') // 同族已提示，只报计数
     expect(third.line).not.toContain('——')
@@ -92,7 +92,7 @@ describe('TurnToolSteer：第 2 次同族落转向行（每族一次）', () => 
 })
 
 describe('TurnToolSteer：回合小结（state block 一次性通道）', () => {
-  it('低于阈值 → null；达标 → 分族计数 + script 计数 + 指向 help/recipes', () => {
+  it('低于阈值 → null；达标 → 分族计数 + script 计数 + 指向 help（recipes 不再进常驻教学）', () => {
     const t = new TurnToolSteer()
     for (let i = 0; i < STEER_REVIEW_MIN_CALLS - 1; i++) t.record('read', false)
     expect(t.summaryNote()).toBeNull()
@@ -103,7 +103,7 @@ describe('TurnToolSteer：回合小结（state block 一次性通道）', () => 
     expect(note).toContain(`上一回合发了 ${STEER_REVIEW_MIN_CALLS} 次独立工具调用`)
     expect(note).toContain('workspace 4 / shell 1')
     expect(note).toContain("agent.help('domain.method')")
-    expect(note).toContain('agent.recipes.*')
+    expect(note).not.toContain('agent.recipes') // 2026-12-13 摘教学：recipes 只留在 documentation()/help 按需通道
   })
 
   it('阈值边界：恰好达标触发；reset 后归零', () => {

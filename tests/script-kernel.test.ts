@@ -221,6 +221,8 @@ describe('script wiring contract (source scans)', () => {
     expect(manual).toContain("pick_skill(name='script')")
     expect(manual).not.toContain('before the first script call')
     expect(block).not.toContain('before the first script call')
+    // 2026-12-13 刀 3：recipes 教学摘出常驻面（实现仍在，documentation()/help 按需可达）
+    expect(block).not.toContain('agent.recipes')
   })
 
   it('技能：script 手册住内置技能（triggers + systemPrompt + 无尾换行）', () => {
@@ -348,11 +350,11 @@ describe('ROI 脚注（ops → 结果尾部）', () => {
     expect(re.result).not.toContain('[script]')
   }, 10_000)
 
-  it('空 code 活清单点名 help 与 recipes（发现性在第一次自检就给）', async () => {
-    const r = await runScriptCode({ code: '' }, facade(() => ({})))
+  it('空 code 活清单点名 help 与 recipes 成员（真实 facade 的 walk 自动列出；教学句不再常驻，2026-12-13）', async () => {
+    const r = await runScriptCode({ code: '' }, { create: () => createFacadeWithCounts() })
     expect(r.result).toContain('agent.help')
     expect(r.result).toContain('agent.recipes')
-    expect(r.result).toContain("help('recipes')")
+    expect(r.result).not.toContain("help('recipes')") // 按需通道只剩 documentation()/help 本身
   })
 
   it('真 facade 链路：脚本里的每次 agent.* 调用都计数并落 ROI 脚注', async () => {

@@ -615,9 +615,9 @@ Run ONE JavaScript program (\`code\`) instead of a multi-turn tool loop — \`aw
 - \`await agent.shell.background(cmd, { cwd?, name? })\` → \`{ pid }\`, then \`logs(pid)\` / \`kill(pid)\` / \`list()\`; \`await agent.sleep(ms)\` (single call ≤30s) — there is no setTimeout.
 - \`agent.git.*\` (status/diff/log/commit/restore) · \`agent.browsers.*\` (browser domain; manual: \`await agent.browsers.documentation()\`).
 - \`await agent.mcp.listServers()\` → \`[{ id, name, status, requireApproval, tools: [{ name, description }] }]\` · \`await agent.mcp.call(serverId, toolName, args?)\` → the raw MCP result (throws on failure; \`args\` is the JSON object the tool's schema describes). MCP calls ride the SAME single approval card — \`requireApproval\` servers are named on it, so no separate MCP prompts appear inside the script.
-- \`await agent.help('workspace.write')\` → that method's signature + example (\`help()\` lists all) · \`agent.recipes.batchReplace({ include?, from, to })\` / \`readAll(paths|{ dir?, include? })\` / \`pollUntil({ command, pattern })\` — common orchestrations as fill-in calls; per-file failures land in the result, never abort the batch.
+- \`await agent.help('workspace.write')\` → that method's signature + example (\`help()\` lists all).
 
-Shape: enumerate → filter in JS → loop read/write → \`return\` a summary (\`{ count, file }\`), never the raw dump; a big result goes to a file whose path you return. The whole script is ONE exec-tier approval card — no per-call prompts inside it, so keep anything needing user input outside; paths follow the same workspace jail and audit as the write tool; the return is capped at ~256KB.
+Shape: enumerate → filter in JS → loop read/write (try/catch per item — one bad file must not abort the batch) → \`return\` a summary (\`{ count, file }\`), never the raw dump; a big result goes to a file whose path you return. The whole script is ONE exec-tier approval card — no per-call prompts inside it, so keep anything needing user input outside; paths follow the same workspace jail and audit as the write tool; the return is capped at ~256KB.
 
 Self-check: omit \`code\` to dump the live capability manifest. Advanced patterns (background polling, retries, browser domain, safety details): \`pick_skill(name='script')\`.
 `,
