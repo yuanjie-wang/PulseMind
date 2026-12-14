@@ -53,6 +53,9 @@ export interface SegmentViewProps {
    *  hosts with a send channel (ChatView) pass it; everything else renders the
    *  copy button alone. */
   onResendUserMessage?: (text: string, images?: string[]) => void
+  /** 从此分叉 (2026-12-13): see MessageGroup. Optional — hosts without the
+   *  fork channel render exactly as before. */
+  onForkFromMessage?: (messageId: string) => void
   onApproveTool: (toolUseId: string, alwaysAllow?: boolean) => void
   onRejectTool: (toolUseId: string) => void
   onKillTool?: (toolUseId: string) => void
@@ -80,6 +83,7 @@ export function SegmentView({
   awaitingApproval,
   onExtractRoutine,
   onResendUserMessage,
+  onForkFromMessage,
   onApproveTool,
   onRejectTool,
   onKillTool,
@@ -127,6 +131,7 @@ export function SegmentView({
       onOpenSubAgent={onOpenSubAgent}
       onExtractRoutine={onExtractRoutine}
       onResendUserMessage={onResendUserMessage}
+      onForkFromMessage={onForkFromMessage}
       awaitingApproval={awaitingApproval}
     />
   )

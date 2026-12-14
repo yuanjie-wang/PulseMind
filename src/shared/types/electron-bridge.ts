@@ -6,7 +6,7 @@
 // src/renderer/src/types/electron.d.ts re-exports everything here and adds the
 // ambient `Window.electronAPI` declaration.
 
-import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from './conversation'
+import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from './conversation'
 import type { AppSettings } from './settings'
 import type { ToolPreferences } from './tool-types'
 import type { SkillPreferences, SkillPreferencesPatch, SkillDefinition } from './skill-types'
@@ -211,12 +211,21 @@ export interface ElectronAPI {
   saveConversationSync: (conv: Conversation) => void
   appendConversationMessages: (convId: string, title: string, messages: Message[]) => Promise<void>
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }) => Promise<void>
-  /** `deleteWorkspace` rides ONLY the autoCleanup eviction (12h disk bound):
-   *  also remove the conversation's minted workspace folder (guarded main-side
-   *  to per-conversation folders under the global workspace — project jail
-   *  roots and backfill rows pointing at the root itself are never touched).
-   *  A manual delete omits it and keeps the folder. */
-  deleteConversation: (id: string, opts?: { deleteWorkspace?: boolean }) => Promise<void>
+  /** 软删除（2026-12-12 Nielsen 审查 P0-2）：用户面删除只打 deleted_at 标记，
+   *  行与消息保留 30 天（SOFT_DELETE_RETENTION_DAYS），期间删除 toast 带
+   *  「撤销」。返回 false = 行缺席或已在软删态。真删（含 minted 工作区目录）由
+   *  purgeExpiredDeletedConversations 在保留期后收敛执行——用户面的
+   *  `deleteWorkspace` 随撤销窗退役。
+   *  `opts.hard` 仅限生命周期清理（表单助手丢弃槽位）：槽位 id 会被下一次保存
+   *  复用，软删它会让复用后的行带着 deleted_at 隐身、随后被 purge 连活着的
+   *  消息一起硬删。 */
+  deleteConversation: (id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }) => Promise<boolean>
+  /** 撤销软删除。false = 该行已被 purge（渲染端如实报「已超保留期」）。 */
+  restoreConversation: (id: string) => Promise<boolean>
+  /** 消息级分叉（2026-12-13）：把源会话 [0..upToMessageId]（含该消息）复制进
+   *  一条全新会话，源会话不动。`title` 由渲染端按 locale 传入（主进程保持
+   *  语言中立）。null = 源会话/消息不存在（渲染端提示失败，不假装成功）。 */
+  forkConversation: (sourceId: string, upToMessageId: string, title?: string) => Promise<ConversationForkResult | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
   updateConversationSummary: (id: string, summary: string) => Promise<void>
   updateConversationKeywords: (id: string, keywords: string) => Promise<void>
@@ -707,6 +716,10 @@ export interface ElectronAPI {
    *  also parks the frame's own horizontal scroll at the middle of its
    *  overflow. Null = frame not found or the in-frame read failed. */
   measurePreviewFrame: (frameName: string, centerX?: boolean) => Promise<{ width: number; height: number } | null>
+  /** HTML artifact card → JPEG export: the card iframe is opaque-origin, so
+   *  main re-renders the card's tmp html copy in a hidden window, captures
+   *  the composited page and encodes it (white-flattened, 4:4:4). */
+  exportHtmlCardImage: (input: { htmlPath: string; destination: string; width?: number }) => Promise<{ success: boolean; path?: string; width?: number; height?: number; error?: string }>
   saveBase64Image: (data: string) => Promise<{ success: boolean; path: string }>
   /** 图片 → 模型输入（PLAN-0.5.3 二）：base64 + mediaType，超线（长边
    *  >1568px 或 >5MB）时 resize/重编码，命中 tmp/img-out 内容哈希缓存。 */

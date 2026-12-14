@@ -25,6 +25,7 @@ import { blockedNodes, isTodoPlan, planNodeDeclaredLabel, planNodeExecutionLabel
 import { DRAG_THRESHOLD_PX, planTopologySignature, viewScale } from '../../../../shared/plan/view'
 import { expertLabel } from '../../../../shared/expert-context'
 import { getCachedExpertProfiles, subscribeCache } from '../../agent/mcp-cache'
+import { useTranslation } from '../../i18n/useTranslation'
 import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 
 // ── Card vocabulary ──
@@ -196,6 +197,7 @@ interface Props {
 }
 
 export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode, onOpenNodeReport, highlightNodeId }: Props): React.ReactElement {
+  const { t } = useTranslation()
   // The viewport div renders only past the empty-state return, so the observed
   // element arrives (and leaves) with the plan itself. Holding it in state —
   // via the callback ref — is what re-runs the observer effect on that
@@ -290,8 +292,8 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
     return (
       <EmptyState
         icon={<AimOutlined style={{ fontSize: FONT_SIZE.display, color: 'var(--pm-border)' }} />}
-        title="暂无进行中的计划"
-        hint="让 AI 用 create_plan 拆解委派任务、或用 todo_write 记录清单后，会显示在这里"
+        title={t('planGraph.emptyTitle')}
+        hint={t('planGraph.emptyHint')}
       />
     )
   }
@@ -341,7 +343,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
     const lines = wrapDescription(n.description)
     const statusWord = planNodeExecutionLabel(node)
     // The plan stores the expert ID, a person reads the name (expertLabel).
-    const who = n.assignee ? expertLabel(experts, n.assignee) : '通用子代理'
+    const who = n.assignee ? expertLabel(experts, n.assignee) : t('planGraph.genericAssignee')
     // 声明状态可对照（PLAN-plan-exchange 表达面）：declaredStatus 是子代理自己
     // 申报的结果，row 1 右侧的词是主对话的验收裁定——两者可以不一致，卡片只
     // 在这段落差读得出来的地方补一个词：completed/delivered 卡上 partial →
@@ -351,12 +353,12 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
     const declaredChip =
       !node.declaredStatus || node.declaredStatus === 'success' || n.status === 'failed' || n.status === 'skipped'
         ? null
-        : node.declaredStatus === 'failed' ? `声明${declared}` : declared
+        : node.declaredStatus === 'failed' ? t('planGraph.declaredPrefix', { status: declared ?? '' }) : declared
     const tooltip = [
       statusWord,
-      declared ? `声明 ${declared}` : null,
+      declared ? t('planGraph.declaredLine', { status: declared }) : null,
       n.summary,
-      `负责人 ${who}`,
+      t('planGraph.ownerLine', { who }),
     ].filter(Boolean).join(' · ')
     // Click affordance in the tooltip: a node that can be opened names what it
     // opens, so the drill-down is discoverable without a legend — and a node
@@ -366,11 +368,11 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
     // AND a handler names it.
     const reportOpenable = !!node.reportPath && !!onOpenNodeReport
     const hints = [
-      highlighted ? '正在查看该模块的子代理会话' : null,
-      openable ? (onOpenPlanNode || n.subConvId ? '点击查看子代理会话' : '点击定位到对话') : null,
-      reportOpenable ? '点击「查看报告」打开交付报告' : null,
+      highlighted ? t('planGraph.viewingHighlight') : null,
+      openable ? (onOpenPlanNode || n.subConvId ? t('planGraph.openSubagentHint') : t('planGraph.locateHint')) : null,
+      reportOpenable ? t('planGraph.reportHint') : null,
     ].filter(Boolean)
-    const hint = hints.length > 0 ? hints.join('；') : undefined
+    const hint = hints.length > 0 ? hints.join(t('planGraph.hintsJoiner')) : undefined
     const title = [tooltip, hint].filter(Boolean).join('\n')
     return (
       <g key={n.id} data-node={n.id} data-highlighted={highlighted || undefined} onClick={() => {
@@ -436,7 +438,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
               onOpenNodeReport?.(n.id)
             }}
           >
-            查看报告
+            {t('subagentSession.viewReport')}
           </text>
         )}
         {/* Rows 3+: 任务内容, up to two wrapped lines */}
@@ -487,7 +489,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
                 fontSize: 11, lineHeight: `${OBJECTIVE_LINE_H}px`, color: 'var(--pm-graph-ink)',
               }}
             >
-              {objectiveExpanded ? '收起' : '展开'}
+              {objectiveExpanded ? t('commandCard.collapse') : t('planGraph.expand')}
             </button>
           )}
         </div>
@@ -496,7 +498,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
             <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: 'var(--pm-text)', transition: 'width 0.3s' }} />
           </div>
           <span style={{ fontSize: 11, color: 'var(--pm-graph-ink-dim)', flexShrink: 0 }}>
-            {plan.completed ? '已完成' : <AnimatedSettledCount settled={settled} total={plan.nodes.length} />}
+            {plan.completed ? t('commandCard.completed') : <AnimatedSettledCount settled={settled} total={plan.nodes.length} />}
           </span>
         </div>
       </div>
@@ -605,7 +607,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
           <button
             type="button"
             data-graph-reset
-            title="复位视图"
+            title={t('planGraph.resetTitle')}
             onClick={() => {
               swallowClickRef.current = false
               resetView()
@@ -624,7 +626,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
               boxShadow: 'var(--pm-graph-shadow)',
             }}
           >
-            复位
+            {t('planGraph.reset')}
           </button>
         )}
       </div>
@@ -655,6 +657,7 @@ function AnimatedSettledCount({ settled, total }: { settled: number; total: numb
 // the current row reads by its spinner and a quiet background tint — no
 // accent bars or colored edges (用户裁定 2026-10-25: 左侧蓝竖条太 AI 味).
 function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId: string) => void }): React.ReactElement {
+  const { t } = useTranslation()
   const settled = plan.nodes.filter(n => n.status !== 'pending').length
   const pct = plan.nodes.length > 0 ? Math.round((settled / plan.nodes.length) * 100) : 0
   // 用户裁定 2026-11-08（翻转 2026-11-06 的自动折叠臂）: 清单默认恒展开——
@@ -684,7 +687,7 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
             <StatusIcon kind="check" x={0} y={0} color={DONE_GREEN} />
           </svg>
           <span style={{ fontSize: 12, color: 'var(--pm-graph-ink-dim)', flexShrink: 0 }}>
-            {`${plan.nodes.length} 条已完成`}
+            {t('planGraph.doneCount', { count: plan.nodes.length })}
           </span>
           <span style={{
             flex: 1, minWidth: 0, fontSize: 12, color: 'var(--pm-text-muted)',
@@ -692,7 +695,7 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
           }}>
             {plan.objective}
           </span>
-          <span style={{ fontSize: 11, color: 'var(--pm-graph-ink)', flexShrink: 0 }}>展开</span>
+          <span style={{ fontSize: 11, color: 'var(--pm-graph-ink)', flexShrink: 0 }}>{t('planGraph.expand')}</span>
         </button>
       </div>
     )
@@ -733,7 +736,7 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
                 fontSize: 11, color: 'var(--pm-graph-ink)', fontFamily: 'inherit',
               }}
             >
-              已完成 · 收起
+              {t('planGraph.doneCollapse')}
             </button>
           ) : (
             <span style={{ fontSize: 11, color: 'var(--pm-graph-ink-dim)', flexShrink: 0 }}>
@@ -764,9 +767,9 @@ function TodoListView({ plan, onJumpToStep }: { plan: Plan; onJumpToStep: (msgId
               key={node.id}
               data-todo-node={node.id}
               title={[
-                current ? '进行中' : planNodeExecutionLabel(node),
+                current ? t('planGraph.inProgress') : planNodeExecutionLabel(node),
                 node.summary,
-                openable ? '点击定位到对话' : null,
+                openable ? t('planGraph.locateHint') : null,
               ].filter(Boolean).join(' · ')}
               onClick={() => { if (node.msgId) onJumpToStep(node.msgId) }}
               style={{

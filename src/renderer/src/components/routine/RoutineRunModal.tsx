@@ -47,8 +47,8 @@ export function RoutineRunModal({ routine, open, onClose, onRun }: RoutineRunMod
       onCancel={onClose}
       onOk={() => routine && onRun(routine, values)}
       width={440}
-      cancelText="取消"
-      okText="运行"
+      cancelText={t('common.cancel')}
+      okText={t('routine.run')}
       okButtonProps={{ disabled: missing.length > 0 }}
       focusable={{ focusTriggerAfterClose: false }}
     >

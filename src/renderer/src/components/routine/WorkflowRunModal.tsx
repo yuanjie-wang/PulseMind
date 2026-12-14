@@ -13,11 +13,12 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { useSettings } from '../../hooks/SettingsContext'
 import type { WorkflowDefinition } from '../../../../shared/workflow/types'
 
-/** 授权档（RoutineForm 同表、同文案）。 */
+/** 授权档（RoutineForm 同表、同文案）——label 走同一组 routineForm.approval*
+ *  locale 键，渲染时在组件里解析。 */
 export const WORKFLOW_APPROVAL_OPTIONS = [
-  { value: 'always-ask', label: '全部确认' },
-  { value: 'auto', label: '自主模式' },
-  { value: 'no-sandbox', label: '完全访问' },
+  { value: 'always-ask', labelKey: 'routineForm.approvalAlwaysAsk' },
+  { value: 'auto', labelKey: 'routineForm.approvalAuto' },
+  { value: 'no-sandbox', labelKey: 'routineForm.approvalNoSandbox' },
 ]
 
 export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: WorkflowDefinition) => void; runModal: React.ReactNode } {
@@ -92,6 +93,7 @@ export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: W
   // 留空的生效值（launch.ts 同序：运行级覆盖 → 工作流定义 → 缺省）：
   // placeholder 照实显示工作流定义的值，不写死「缺省」误导。
   const pinnedApproval = WORKFLOW_APPROVAL_OPTIONS.find((o) => o.value === runWorkflow?.approvalMode)
+  const approvalOptions = WORKFLOW_APPROVAL_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))
   const pinnedModel = models.find((p) => p.id === runWorkflow?.profileId)
   const workspaceBlank = runWorkspace.trim() === ''
 
@@ -165,9 +167,9 @@ export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: W
               style={{ width: '100%' }}
               value={runApproval}
               allowClear
-              placeholder={pinnedApproval ? t('workflow.approvalPlaceholderWorkflow', { label: pinnedApproval.label }) : t('workflow.approvalDefault')}
+              placeholder={pinnedApproval ? t('workflow.approvalPlaceholderWorkflow', { label: t(pinnedApproval.labelKey) }) : t('workflow.approvalDefault')}
               onChange={(v) => setRunApproval(v)}
-              options={WORKFLOW_APPROVAL_OPTIONS}
+              options={approvalOptions}
             />
           </label>
           <label style={{ flex: 1, display: 'grid', gap: 3, fontSize: 12, color: 'var(--pm-text-secondary)' }}>
@@ -176,9 +178,9 @@ export function useWorkflowRun(onStarted?: () => void): { startRun: (workflow: W
               style={{ width: '100%' }}
               value={runProfileId}
               allowClear
-              placeholder={pinnedModel ? t('workflow.modelPlaceholderWorkflow', { name: pinnedModel.name }) : currentModelName ? `${t('workflow.modelCurrent')}（${currentModelName}）` : t('workflow.modelCurrent')}
+              placeholder={pinnedModel ? t('workflow.modelPlaceholderWorkflow', { name: pinnedModel.name }) : currentModelName ? t('routineForm.modelPlaceholderNamed', { name: currentModelName }) : t('workflow.modelCurrent')}
               onChange={(v) => setRunProfileId(v ?? undefined)}
-              options={models.map((p) => ({ value: p.id, label: p.id === activeModelId ? `${p.name}（当前）` : p.name }))}
+              options={models.map((p) => ({ value: p.id, label: p.id === activeModelId ? t('routineForm.modelCurrentSuffix', { name: p.name }) : p.name }))}
             />
           </label>
         </div>

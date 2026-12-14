@@ -16,6 +16,7 @@ import type { ToolUseBlock } from '../src/renderer/src/types/agent'
 import { createPlanDag, readyNodes, updateNodeExecution, planNodeExecutionLabel } from '../src/shared/plan/graph'
 import type { Plan, PlanNodeExecutionStatus } from '../src/shared/types/plan'
 import { PlanGraphView } from '../src/renderer/src/components/workbench/PlanGraphView'
+import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
 import { resolvePlanNodeTarget } from '../src/renderer/src/agent/plan-node-target'
 import { acquireSubAgentSlot, MAX_PARALLEL_SUBAGENTS, releaseQueuedSubAgents, resetSubAgentLimiter } from '../src/renderer/src/agent/engine/subagent-limiter'
 
@@ -152,7 +153,7 @@ describe('plan presentation and live targets', () => {
     const plan = createPlanDag('UI', [{ description: 'Task' }])
     if (status) plan.nodes[0].execution = { attemptId: 'a', status }
     expect(planNodeExecutionLabel(plan.nodes[0])).toBe(label)
-    const html = renderToStaticMarkup(React.createElement(PlanGraphView, { plan, onJumpToStep: () => {} }))
+    const html = renderToStaticMarkup(React.createElement(TranslationProvider, null, React.createElement(PlanGraphView, { plan, onJumpToStep: () => {} })))
     expect(html).toContain(`>${label}</text>`)
     expect(html.includes('data-icon="spinner"')).toBe(status === 'running')
     plan.nodes[0].subConvId = 'sub_1'
@@ -166,7 +167,7 @@ describe('plan presentation and live targets', () => {
       if (status) node.execution = { attemptId: 'a', status }
       expect(planNodeExecutionLabel(node)).toBe('已完成')
       expect(resolvePlanNodeTarget(node, [])).toMatchObject({ live: false })
-      const html = renderToStaticMarkup(React.createElement(PlanGraphView, { plan, onJumpToStep: () => {} }))
+      const html = renderToStaticMarkup(React.createElement(TranslationProvider, null, React.createElement(PlanGraphView, { plan, onJumpToStep: () => {} })))
       expect(html).toContain('>已完成</text>')
       expect(html).not.toContain('data-icon="spinner"')
     }

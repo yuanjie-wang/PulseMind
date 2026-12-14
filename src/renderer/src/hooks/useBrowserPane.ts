@@ -33,6 +33,7 @@ import {
 } from '../../../shared/browser/pane'
 import { IMMERSIVE_BROWSER_BOTTOM_INSET, IMMERSIVE_BROWSER_RIGHT_INSET, IMMERSIVE_BROWSER_TOP_INSET } from '../popout/ImmersivePanels'
 import { clampPaneWidth, type BrowserPaneAction } from '../../../shared/browser/pane'
+import { notifyFailure } from '../utils/notify'
 
 /** The pane-action/pushWidth pair without the push effect — the immersive
  *  browser panel (ImmersivePanels) needs the same gestures the ChatView-bound
@@ -44,9 +45,9 @@ export function useBrowserPaneActions() {
 
   const action = useCallback((a: BrowserPaneAction) => {
     window.electronAPI.browserPaneAction(a as unknown as Record<string, unknown>).catch((err) => {
-      // Bad input (e.g. an unparseable host) rejects the invoke — keep it out
-      // of the unhandled-rejection channel; the tab simply stays put.
-      console.warn('[browser-pane] action failed:', err instanceof Error ? err.message : err)
+      // 失败要看得见（2026-12-12 Nielsen 审查 P1）：坏域名回车后界面毫无反应，
+      // 用户分不清没网/域名错/被拦。toast 走统一出口，console 留痕由它负责。
+      notifyFailure('browser-pane.action', err)
     })
   }, [])
 

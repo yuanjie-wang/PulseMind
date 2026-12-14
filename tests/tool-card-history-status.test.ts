@@ -19,14 +19,15 @@ function render(id: string) {
 }
 
 describe('historical tool status', () => {
+  // 本文件 mock 了 useTranslation（t 恒等返回 key），渲染产物断言走 key 面。
   it('does not call an unknown historical status instruction generation', () => {
     const html = render('stored-message')
-    expect(html).toContain('执行状态未知')
-    expect(html).not.toContain('指令生成中')
+    expect(html).toContain('messageGroup.statusUnknown')
+    expect(html).not.toContain('messageGroup.generating')
   })
   it('retains the hint for a genuinely streaming tool message', () => {
     const html = render('streaming-exec')
-    expect(html).toContain('指令生成中')
-    expect(html).not.toContain('执行状态未知')
+    expect(html).toContain('messageGroup.generating')
+    expect(html).not.toContain('messageGroup.statusUnknown')
   })
 })

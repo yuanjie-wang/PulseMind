@@ -97,7 +97,7 @@ describe('task center: cards', () => {
 
   it('delete lives behind a ⋯ menu, not beside run/edit', () => {
     expect(center).toContain("data-action=\"task-more\"")
-    expect(center).toContain("{ key: 'delete', label: '删除', danger: true")
+    expect(center).toContain("{ key: 'delete', label: t('common.delete'), danger: true")
     // 负扫：常驻的危险删除钮（与运行/编辑同权的那颗）不再回来。
     expect(center).not.toMatch(/<Button type="text" danger icon=\{<DeleteOutlined/)
     expect(center).not.toContain('DeleteOutlined')

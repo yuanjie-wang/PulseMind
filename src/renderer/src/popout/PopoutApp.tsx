@@ -183,6 +183,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     sendStagedNow,
     abort,
     steer,
+    forkFromMessage,
     agentStatus,
     turnElapsedMs,
     streamingBlocks,
@@ -885,6 +886,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
       onBrowserTaskStart={handleBrowserTaskStart}
       onSendStaged={sendStagedNow}
       onSteer={(text: string, images?: string[]) => steer(text, images) as Promise<SteerOutcome>}
+      onForkFromMessage={forkFromMessage}
       onCancel={abort}
       onApproveTool={approveTool}
       onRejectTool={rejectTool}

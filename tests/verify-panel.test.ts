@@ -100,14 +100,14 @@ describe('verify panel wiring', () => {
   })
 
   it('empty detection renders the honest hint naming the manifests', () => {
-    expect(panel).toContain('未检测到验证命令')
-    expect(panel).toContain('package.json / Cargo.toml / go.mod / pyproject.toml / Makefile')
+    expect(panel).toContain("t('verifyPanel.noneFound')")
+    expect(read('src/renderer/src/i18n/locales/zh.ts')).toContain('noneFound: \'未检测到验证命令（工作区根缺 package.json / Cargo.toml / go.mod / pyproject.toml / Makefile）\'')
   })
 
   it('tree mounts the strip with a toolbar toggle', () => {
     expect(tree).toContain("import { VerifyPanel } from './VerifyPanel'")
     expect(tree).toContain('<VerifyPanel workspaceDir={workspaceDir}')
-    expect(tree).toContain('aria-label="验证"')
+    expect(tree).toContain("aria-label={t('workspaceTree.verifyAria')}")
   })
 
   it('strip and diff panel are mutually exclusive — both directions', () => {

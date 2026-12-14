@@ -11,11 +11,12 @@
  */
 import React, { forwardRef, useEffect, useRef, useState } from 'react'
 import { Sender } from '@ant-design/x'
-import { Button } from 'antd'
-import { ArrowUpOutlined, LoadingOutlined } from '@ant-design/icons'
+import { Button, Tooltip } from 'antd'
+import { ArrowUpOutlined } from '@ant-design/icons'
 import { hsvToCss } from '../../../../shared/hash-color'
 import { PRESS_CLASS } from '../common/press'
 import { MAX_USER_INPUT_CHARS } from '../../agent/engine/engine-constants'
+import { useTranslation } from '../../i18n/useTranslation'
 
 /** The Sender's imperative handle. Derived from the component itself because the
  *  package root exports `SenderProps` but not `SenderRef`. */
@@ -195,6 +196,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const containerRef = useRef<HTMLDivElement>(null)
   const columnRef = useRef<HTMLDivElement>(null)
   const [isWin, setIsWin] = useState(false)
+  const { t } = useTranslation()
 
   // Measure the band the floating card occupies (root bottom → card top) and
   // report it to the host. ResizeObserver on the column catches every growth
@@ -270,6 +272,36 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     if (!value.trim()) return
     onSubmit(value)
   }
+
+  // Esc stops a running turn (2026-12-12 Nielsen audit: the stop button was the
+  // only exit, and it sits at the composer's far corner). An open overlay keeps
+  // the key for itself — closing a dialog/popup must not also kill the turn —
+  // so the handler stands down whenever something modal is on screen. Phase is
+  // bubble (not capture) on purpose: InputArea's own capture handlers (voice
+  // guide) already stopPropagation, and antd's dialogs get first refusal.
+  useEffect(() => {
+    if (!isRequesting) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      const overlays = document.querySelectorAll(
+        '.ant-modal-wrap, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), ' +
+          '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-picker-dropdown:not(.ant-picker-dropdown-hidden), ' +
+          '[data-pm-selection-toolbar]',
+      )
+      for (const el of Array.from(overlays)) {
+        // rc-dialog keeps closed wrappers mounted with `display: none`; every
+        // other matched class is only present while its overlay is visible.
+        if (el.classList.contains('ant-modal-wrap')) {
+          if ((el as HTMLElement).style.display !== 'none') return
+          continue
+        }
+        return
+      }
+      onCancel()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isRequesting, onCancel])
 
   // Voice classes drive the breathing border in the style sheet below:
   // recording breathes (mic live), transcribing holds the warm colour steady
@@ -368,26 +400,34 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   </span>
                 )}
                 {trailing}
-                <Button
-                  size="small"
-                  type="primary"
-                  shape="circle"
-                  className={`${accent ? 'pm-accent-send' : 'pm-send'} ${PRESS_CLASS}`}
-                  icon={isRequesting ? <LoadingOutlined /> : <ArrowUpOutlined className="pm-send-arrow" />}
-                  disabled={sendDisabled}
-                  style={
-                    {
-                      opacity: sendDisabled ? SEND_DISABLED_OPACITY : 1,
-                      // The fill itself cannot ride this style object: antd's own
-                      // primary rules (base, :hover, :disabled) would each fight
-                      // an inline declaration per-state. It travels as a custom
-                      // property instead, consumed by the !important rules below,
-                      // which outrank every one of those states at once.
-                      ...(accent ? { '--pm-send-accent': accent.fill, '--pm-send-accent-hover': accent.hover } : null),
-                    } as React.CSSProperties
-                  }
-                  onClick={send}
-                />
+                <Tooltip title={isRequesting ? t('chatView.sender.stopGenerating') : t('chatView.sender.send')}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    shape="circle"
+                    aria-label={isRequesting ? t('chatView.sender.stopGenerating') : t('chatView.sender.send')}
+                    className={`${accent ? 'pm-accent-send' : 'pm-send'} ${PRESS_CLASS}${isRequesting ? ' pm-send-stopping' : ''}`}
+                    // 生成中 = 中心方块 + 沿按钮边缘转的细环（2026-12-13 user 三连
+                    // 裁定的最终形态：图标盒里环套方块的 14px 三层嵌套被否——丑；
+                    // 环骑在按钮 rim 上、直径吃满按钮，才有浏览器停止钮的呼吸感）。
+                    // 环读「忙」，方块读「按下去 = 停」。Tooltip + aria-label 与
+                    // Esc 停止（下方监听）都不受影响。
+                    icon={isRequesting ? <span className="pm-send-stop-square" aria-hidden="true" /> : <ArrowUpOutlined className="pm-send-arrow" />}
+                    disabled={sendDisabled}
+                    style={
+                      {
+                        opacity: sendDisabled ? SEND_DISABLED_OPACITY : 1,
+                        // The fill itself cannot ride this style object: antd's own
+                        // primary rules (base, :hover, :disabled) would each fight
+                        // an inline declaration per-state. It travels as a custom
+                        // property instead, consumed by the !important rules below,
+                        // which outrank every one of those states at once.
+                        ...(accent ? { '--pm-send-accent': accent.fill, '--pm-send-accent-hover': accent.hover } : null),
+                      } as React.CSSProperties
+                    }
+                    onClick={send}
+                  />
+                </Tooltip>
               </div>
             </div>
           }
@@ -531,6 +571,31 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         @keyframes pm-send-arrow-in { from { opacity: 0; transform: translateY(2px); } }
         .pm-composer-root .ant-btn-primary:not(:disabled) .pm-send-arrow {
           animation: pm-send-arrow-in 0.18s ease-out;
+        }
+        /* 生成中的合成图标（user 2026-12-13 终版 + 环放大调细 + 60% + 四分之一弧）：
+           方块居中（8px，同墨 currentColor），细环**骑在按钮 rim**——::after
+           inset 1px 紧贴按钮缘（环径≈按钮径），1px 线宽、opacity 0.6（环与方块
+           同一不透明度，user 2026-12-14 由 70 降 60）、可见弧 90°（top/right/
+           bottom 三段透明）。reduced-motion 环停转：静止环 + 方块仍是完整的
+           停止钮形。 */
+        .pm-send-stop-square { display: block; width: 8px; height: 8px; background: currentColor; border-radius: 2px; opacity: 0.6; }
+        .pm-send-stopping { position: relative; }
+        .pm-send-stopping::after {
+          content: '';
+          position: absolute;
+          inset: 1px;
+          border-radius: 999px;
+          border: 1px solid currentColor;
+          border-top-color: transparent;
+          border-right-color: transparent;
+          border-bottom-color: transparent;
+          opacity: 0.6;
+          animation: pm-send-stop-spin 1s linear infinite;
+          pointer-events: none;
+        }
+        @keyframes pm-send-stop-spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) {
+          .pm-send-stopping::after { animation: none; }
         }
         @media (prefers-reduced-motion: reduce) {
           .pm-composer-root .ant-sender { transition: none; }

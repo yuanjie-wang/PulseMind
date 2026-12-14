@@ -92,10 +92,15 @@ interface ChatViewProps {
    *  turn; false = the send never left (the row restores itself). Absent (or
    *  no conversationId) = the staged queue is off for this view. */
   onSendStaged?: (text: string, images?: string[]) => Promise<boolean>
-  /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：streaming 相位下提交
+  /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A；M2 2026-12-13 扩到工具期）：
+   *  steering 相位（streaming / executing / retrying，见下方 steerPhase）下提交
    *  语义改为转向；resolve 的 outcome 为 false 时 InputArea 回落暂存/发送。
    *  `images` 随转向消息上送（2026-11-29，引擎侧统一做 vision 门与 6 张帽）。 */
   onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
+  /** 从此分叉（2026-12-13）：消息级入口（用户气泡悬停条 / 末段 ⋯ 菜单）把
+   *  该消息 id 上抛，宿主复制前缀成新会话并切过去。可选：未传的宿主不渲染
+   *  入口，与旧样一致。 */
+  onForkFromMessage?: (messageId: string) => void
   onCancel: () => void
   onApproveTool: (toolUseId: string) => void
   onRejectTool: (toolUseId: string) => void
@@ -234,6 +239,7 @@ function ChatView({
   onSendMessage,
   onSendStaged,
   onSteer,
+  onForkFromMessage,
   onCancel,
   onApproveTool,
   onRejectTool,
@@ -614,12 +620,12 @@ function ChatView({
         >
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--pm-link)', flexShrink: 0 }} />
           <span>
-            {plan?.mode === 'direct' ? '清单进行中' : '计划进行中'} · {planSettled}/{planTotal}
+            {plan?.mode === 'direct' ? t('chatView.planListRunning') : t('chatView.planPlanRunning')} · {planSettled}/{planTotal}
           </span>
-          <span style={{ color: 'var(--pm-link)' }}>查看</span>
+          <span style={{ color: 'var(--pm-link)' }}>{t('chatView.view')}</span>
         </div>
       ) : null,
-    [plan, planTotal, planSettled, workbenchOpen, wbKey, hideWorkbench],
+    [plan, planTotal, planSettled, workbenchOpen, wbKey, hideWorkbench, t],
   )
   // 回到底部：平滑滚回尾部（用户裁定：点击后要有滚动动画）并重新接上跟随。
   // 落点在点击瞬间就固定为当时的 scrollHeight，而流式期间尾部还在长——动画
@@ -725,6 +731,9 @@ function ChatView({
   const isAwaitingContinue = agentStatus.status === 'awaiting_continue'
   const isError = agentStatus.status === 'error'
   const isRetrying = agentStatus.status === 'retrying'
+  // 转向相位（PLAN-mid-stream-steer M2，2026-12-13）：streaming 走 abort 重发，
+  // executing / retrying 走引擎缓冲（工具批/重试链跑着时插话只改方向，不打断）。
+  const steerPhase = isStreaming || agentStatus.status === 'executing' || isRetrying
   const [retryCountdown, setRetryCountdown] = useState(0)
   useEffect(() => {
     // A thin wire (older main, or the pair never arrived) carries no delay:
@@ -1060,6 +1069,7 @@ function ChatView({
         onOpenSubAgent={onOpenSubAgent}
         onExtractRoutine={routineEntryIndex === index ? onExtractRoutine : undefined}
         onResendUserMessage={handleResendUserMessage}
+        onForkFromMessage={onForkFromMessage}
         aboveActions={aboveActions}
       />
       )
@@ -1083,6 +1093,7 @@ function ChatView({
       routineEntryIndex,
       onExtractRoutine,
       handleResendUserMessage,
+      onForkFromMessage,
       onOpenSubAgent,
     ],
   )
@@ -1209,6 +1220,7 @@ function ChatView({
                 staging={staging}
                 isRequesting={isRequesting}
                 isStreaming={isStreaming}
+                steerPhase={steerPhase}
                 isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
                 isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
                 hasMessages={hasMessages}

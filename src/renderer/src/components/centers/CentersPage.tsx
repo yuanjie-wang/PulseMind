@@ -14,6 +14,7 @@ import KnowledgeBaseList from '../knowledge/KnowledgeBaseList'
 import type { KnowledgeManager } from '../../knowledge/KnowledgeManager'
 import { DEFAULT_BASE_ID } from '../../../../shared/types/knowledge'
 import { notify } from '../../utils/notify'
+import { useTranslation } from '../../i18n/useTranslation'
 import type { SkillState } from '../../skills/types'
 import type { ToolState } from '../../tools/types'
 import CapabilityCenter from '../capability/CapabilityCenter'
@@ -39,6 +40,7 @@ export interface CentersPageProps {
  *  rebuild. The old detached「导入到」dropdown (target without view) and the
  * 「管理知识库」dropdown (create/delete without rename) are gone. */
 function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManager }): React.ReactElement {
+  const { t } = useTranslation()
   const knowledgeRef = useRef<KnowledgePanelHandle>(null)
   const [knowledgeState, setKnowledgeState] = useState<KnowledgePanelState | null>(null)
   const view = useNavigationStore((s) => s.view)
@@ -95,15 +97,15 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
             <Dropdown
               menu={{
                 items: [
-                  { key: 'file', icon: <FileTextOutlined />, label: '导入文件', onClick: () => knowledgeRef.current?.handleAddFile(selectedBaseId) },
-                  { key: 'folder', icon: <FolderOpenOutlined />, label: '导入文件夹', onClick: () => knowledgeRef.current?.handleAddFolder(selectedBaseId) },
-                  { key: 'url', icon: <LinkOutlined />, label: '导入链接', onClick: () => knowledgeRef.current?.setShowUrlInput(true) },
+                  { key: 'file', icon: <FileTextOutlined />, label: t('centers.importFile'), onClick: () => knowledgeRef.current?.handleAddFile(selectedBaseId) },
+                  { key: 'folder', icon: <FolderOpenOutlined />, label: t('centers.importFolder'), onClick: () => knowledgeRef.current?.handleAddFolder(selectedBaseId) },
+                  { key: 'url', icon: <LinkOutlined />, label: t('centers.importUrl'), onClick: () => knowledgeRef.current?.setShowUrlInput(true) },
                 ],
               }}
               placement="bottomLeft"
               trigger={['click']}
             >
-              <Tooltip title="导入知识到当前选中的知识库">
+              <Tooltip title={t('centers.importTooltip')}>
                 <Button type="text" icon={<PlusOutlined style={{ fontSize: 16 }} />} />
               </Tooltip>
             </Dropdown>
@@ -113,13 +115,13 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
                   {
                     key: 'compile',
                     icon: <PlayCircleOutlined />,
-                    label: '编译全部（当前库）',
+                    label: t('centers.compileAllCurrent'),
                     onClick: () => { void knowledgeRef.current?.enqueueCompileAll() },
                   },
                   {
                     key: 'dir',
                     icon: <FolderOpenOutlined />,
-                    label: '打开知识库目录',
+                    label: t('centers.openDir'),
                     onClick: async () => {
                       try {
                         const { knowledgeDir } = await window.electronAPI.getDataPaths()
@@ -133,13 +135,13 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
                   {
                     key: 'rebuild',
                     icon: <SyncOutlined />,
-                    label: '重建 Wiki（当前库）',
+                    label: t('centers.rebuildWikiCurrent'),
                     onClick: () => knowledgeRef.current?.handleRebuildWiki(),
                   },
                   {
                     key: 'reset',
                     icon: <ClearOutlined />,
-                    label: '重置知识库',
+                    label: t('centers.resetKb'),
                     danger: true,
                     onClick: () => knowledgeRef.current?.handleReset(),
                   },
@@ -149,7 +151,7 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
               trigger={['click']}
               data-testid="knowledge-more-menu"
             >
-              <Tooltip title="知识库操作">
+              <Tooltip title={t('centers.kbMenu')}>
                 <Button type="text" icon={<MoreOutlined style={{ fontSize: 16 }} />} />
               </Tooltip>
             </Dropdown>
@@ -173,7 +175,7 @@ function KnowledgePane({ knowledgeManager }: { knowledgeManager: KnowledgeManage
                 <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap' }}>{`${displayImport.current}/${displayImport.total}`}</span>
               </div>
             ) : knowledgeState?.stats ? (
-              <Tooltip title={<span style={{ fontSize: 11 }}>当前库的源文件总数 / 已编译文件数 / Wiki页面数</span>}>
+              <Tooltip title={<span style={{ fontSize: 11 }}>{t('centers.statsTooltip')}</span>}>
                 <span data-knowledge-stats style={{ fontSize: 12, color: '#bbb', cursor: 'pointer', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                   {knowledgeState.stats.total}/{knowledgeState.stats.compiled}/{knowledgeState.stats.wikiFileCount}
                 </span>

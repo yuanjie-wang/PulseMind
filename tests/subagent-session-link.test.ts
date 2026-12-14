@@ -60,7 +60,7 @@ describe('the spawn card opens the one sub-agent session view', () => {
     )
     // Non-vacuity: the eye itself is still rendered.
     expect(groupSrc).toContain('data-open-subagent={subConvId}')
-    expect(groupSrc).toContain('title="查看子代理会话"')
+    expect(groupSrc).toContain("title={t('messageGroup.viewSubagent')}")
   })
 
   it('hands off the ID and the card\u2019s own title, without collapsing the card', () => {

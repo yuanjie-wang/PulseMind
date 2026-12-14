@@ -25,7 +25,7 @@ import {
   RightOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { PRESS_ROW_CLASS } from '../common/press'
 import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
 import { useProjectStore } from '../../stores/projectStore'
@@ -176,15 +176,24 @@ function ProjectSidebarList({
   // list (and disposes engines) so the sidebar never shows ghosts.
   const removeProject = (project: Project, convs: ConversationListItem[]): void => {
     modal.confirm({
-      title: `确定要删除「${project.name}」吗？`,
+      // 走 i18n（2026-12-12 Nielsen 审查 P1）：破坏性决策点曾整段硬编码中文，
+      // 英文界面下弹出中文确认框；按钮用语对齐其余删除面（删除/取消）。
+      title: t('appLayout.projectDeleteTitle', { name: project.name }),
       content: convs.length > 0
-        ? `项目内的 ${convs.length} 个会话会一并删除，删除后将无法找回，请谨慎操作。`
-        : '这是一个空项目，删除后将无法恢复。',
-      okText: '确认删除',
+        ? t('appLayout.projectDeleteWithConversations', { count: convs.length })
+        : t('appLayout.projectDeleteEmpty'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '再想想',
+      cancelText: t('common.cancel'),
       onOk: async () => {
-        await window.electronAPI.projectDelete(project.id)
+        // 删除失败要看得见且确认框保持开着（2026-12-12 Nielsen 审查 P2）：原来
+        // 无捕获，用户只看到弹窗关了、列表没变——同文件拖拽排序失败倒有提示。
+        try {
+          await window.electronAPI.projectDelete(project.id)
+        } catch (err) {
+          notifyFailure('project.delete', err)
+          throw err
+        }
         convs.forEach((c) => onDelete(c.key))
         void reload()
       },

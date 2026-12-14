@@ -32,6 +32,8 @@ const KEYS = [
   'memoryPages.deleteConfirm',
   'memoryPages.deleteConfirmExperience',
   'memoryPages.lineage',
+  // 2026-12-12 Nielsen 审查：退役经验页的标签此前渲染字面键路径（两 locale 皆缺）
+  'memoryPages.retired',
   'memoryDrawer.title',
   'memoryDrawer.manualMemories',
   'memoryDrawer.manualMemoriesHelp',

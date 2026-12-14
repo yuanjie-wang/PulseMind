@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Button, Tooltip } from 'antd'
 import { PauseCircleOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
+import { notifyFailure } from '../../utils/notify'
 import { WORKFLOW_TASKS_UI } from '../../feature-flags'
 import { App as AntdApp } from 'antd'
 import { RunStatusIcon, RUN_STATUS_TAG } from './RoutineWorkspace'
@@ -50,6 +51,8 @@ interface UnifiedRunRow {
   triggerText: string
   startedAt: string
   running: boolean
+  /** workflow 行：该行代表一次 CSV 批量（子行共享的 batch_id）。缺席 = 单实例。 */
+  batchId?: string
 }
 
 
@@ -112,13 +115,39 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
       nameMissing: knownName == null,
       status: run.status,
       triggerText: run.batch
-        ? `批量 · 成功 ${run.batchProgress?.success ?? 0}/${run.batch.totalRows}`
+        ? t('routineWorkspace.batchSucceeded', { success: run.batchProgress?.success ?? 0, total: run.batch.totalRows })
         : run.trigger === 'schedule' ? t('routine.triggerSchedule') : t('routine.triggerManual'),
       startedAt: run.startedAt,
       running: run.status === 'running',
     })
   }
+  // 工作流批量（2026-12-12 Nielsen 审查）：同一 batch_id 的 N 个实例行在时间线
+  // 只留一行——此前一批 CSV 会以十几条同名记录淹没「近期运行」，逐行也读不出
+  // 整批进度。进度取主进程按全表算好的 batchProgress（50 行窗口裁不到它）；
+  // 代表行 = 最新的一条子行（点击进它的详情），停止走 pipelineBatchStop。
+  const seenBatches = new Set<string>()
   for (const run of pipelineRuns) {
+    if (run.batchId) {
+      if (seenBatches.has(run.batchId)) continue
+      seenBatches.add(run.batchId)
+      const progress = run.batchProgress
+      const status: RoutineRun['status'] = progress && progress.running > 0
+        ? 'running'
+        : progress && progress.failed > 0 ? 'failed' : 'success'
+      rows.push({
+        key: `workflow:${run.batchId}`,
+        kind: 'workflow',
+        id: run.id,
+        entityId: run.workflowId,
+        name: run.workflowName,
+        status,
+        triggerText: t('routineWorkspace.batchSucceeded', { success: progress?.success ?? 0, total: progress?.total ?? 1 }),
+        startedAt: run.startedAt,
+        running: status === 'running',
+        batchId: run.batchId,
+      })
+      continue
+    }
     rows.push({
       key: `workflow:${run.id}`,
       kind: 'workflow',
@@ -142,10 +171,32 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
   }
 
   const stopRoutine = (run: RoutineRun): void => {
-    modal.confirm({ ...stopRunConfirm(run), okButtonProps: { danger: true }, onOk: () => void stopRoutineRun(run).then(onRoutineChanged).catch(() => {}) })
+    modal.confirm({ ...stopRunConfirm(run, t), okButtonProps: { danger: true }, onOk: () => void stopRoutineRun(run).then(onRoutineChanged).catch((err: unknown) => notifyFailure('runs.stopRoutine', err)) })
   }
-  const stopWorkflow = async (runId: string): Promise<void> => {
-    await window.electronAPI.pipelineStop(runId).catch(() => {})
+  // 工作流行与 routine 行同一条时间线、同一个按钮——停止语义必须一致
+  // （2026-12-12 Nielsen 审查 P1）：原来无确认、失败静默（成功与否都零反馈）。
+  // 批量代表行停的是整批（未启动的撤销 + 在飞的中止），不是代表行那一个实例。
+  const stopWorkflow = (row: UnifiedRunRow): void => {
+    const batchId = row.batchId
+    modal.confirm({
+      title: batchId ? t('routineWorkspace.stopWorkflowBatchTitle') : t('routineWorkspace.stopRunTitle'),
+      content: batchId
+        ? t('routineWorkspace.stopWorkflowBatchContent')
+        : t('routineWorkspace.stopRunContent'),
+      okText: t('routineWorkspace.stop'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: async () => {
+        try {
+          if (batchId) await window.electronAPI.pipelineBatchStop(batchId)
+          else await window.electronAPI.pipelineStop(row.id)
+        } catch (err) {
+          notifyFailure('runs.stopWorkflow', err)
+          throw err // 失败保持弹窗开着
+        }
+        await reload()
+      },
+    })
   }
 
   return (
@@ -203,7 +254,7 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
                             </div>
                           </div>
                           {row.running && (
-                            <Tooltip title={row.kind === 'routine' ? '停止这次运行' : '停止这次运行'}>
+                            <Tooltip title={row.kind === 'routine' ? t('routineWorkspace.stopTooltip') : row.batchId ? t('routineWorkspace.stopWorkflowBatchTooltip') : t('routineWorkspace.stopTooltip')}>
                               <Button
                                 type="text"
                                 size="small"
@@ -214,7 +265,7 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
                                   if (row.kind === 'routine') {
                                     const run = routineRuns.find((r) => r.id === row.id)
                                     if (run) stopRoutine(run)
-                                  } else void stopWorkflow(row.id)
+                                  } else stopWorkflow(row)
                                 }}
                               />
                             </Tooltip>

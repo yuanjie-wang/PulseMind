@@ -46,7 +46,7 @@ describe('ChatView hideWorkbench', () => {
   it('the slim plan strip is hidden with it (its click opens an invisible pane)', () => {
     const src = read()
     expect(src).toContain('planTotal > 0 && !workbenchOpen && !hideWorkbench ? (')
-    expect(src).toContain('workbenchOpen, wbKey, hideWorkbench]')
+    expect(src).toContain('workbenchOpen, wbKey, hideWorkbench, t]')
   })
 
   it('the welcome task switcher is hideable', () => {

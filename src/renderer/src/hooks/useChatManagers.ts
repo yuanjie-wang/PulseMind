@@ -10,6 +10,8 @@ import { SkillKeywordAgent } from '../agent/one-shot-agent'
 import type { LlmConfig } from '../agent/one-shot-agent'
 import type { PlatformInfo } from '../types/electron'
 import type { LlmAdapter } from '../llm/adapter'
+import { useTranslation } from '../i18n/useTranslation'
+import { notifyFailure, reportSilentFailure } from '../utils/notify'
 
 // ── Helpers ──
 
@@ -52,6 +54,7 @@ interface UseChatManagersOptions {
 
 export function useChatManagers(options: UseChatManagersOptions) {
   const { apiKey, baseURL } = options
+  const { t } = useTranslation()
 
   // Stable manager instances
   const memoryManagerRef = useRef<MemoryManager>(new MemoryManager())
@@ -226,21 +229,31 @@ export function useChatManagers(options: UseChatManagersOptions) {
   }, [apiKey, baseURL, options.adapter, options.model])
 
   // ── Delete imported skill ──
+  // 磁盘删除先行（2026-12-12 Nielsen 审查 P1）：旧顺序先 unregister 再
+  // fire-and-forget 删盘——IPC 失败被 `.catch(() => {})` 吞掉，卡片消失但目录
+  // 还在，refreshSkillsFromDisk 下一轮又把它注册回来（删除「成功」的卡复活）。
+  // 现在：真删成功才从注册表摘除；失败 toast 并保留卡片，操作可重试。
   const deleteImportedSkill = useCallback(async (name: string) => {
+    if (!skillManagerRef.current.get(name)) return
+    try {
+      await window.electronAPI.deleteImportedSkill(name)
+    } catch (e) {
+      notifyFailure('deleteImportedSkill', e, t('skills.deleteFailed'))
+      return
+    }
     const ok = skillManagerRef.current.unregister(name)
     if (!ok) return
-
     try {
       // Patch-shaped (PLAN-parallel-experts T10): drop the skill's enabled
-      // entry and keywords in one atomic main-process update.
+      // entry and keywords in one atomic main-process update. 目录已删，这条
+      // 是清扫尾巴——失败留痕不阻断（陈旧 enabled 条目无害，同名重装会被
+      // registerSkill 的 disabled 集粘住与否照旧由它决定）。
       await window.electronAPI.updateSkillPreferences({ removeSkill: name })
     } catch (e) {
-      console.warn('[deleteImportedSkill] Failed to update preferences:', e)
+      reportSilentFailure('deleteImportedSkill.prefs', e)
     }
-
-    window.electronAPI.deleteImportedSkill(name).catch(() => {})
     setSkills(skillManagerRef.current.getAllSkills())
-  }, [])
+  }, [t])
 
   const refreshSkills = useCallback(() => {
     setSkills(skillManagerRef.current.getAllSkills())

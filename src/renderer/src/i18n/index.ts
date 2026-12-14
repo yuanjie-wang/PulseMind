@@ -17,6 +17,21 @@ export function getDict(locale: Locale): TranslationDict {
   return dictMap[locale]
 }
 
+/** The provider's live locale, mirrored for NON-React callers (zustand stores
+ *  and other plain modules that compose user-facing strings — they cannot use
+ *  the hook). TranslationProvider keeps this in sync; before the first provider
+ *  mount it stays at DEFAULT_LOCALE. */
+let currentLocale: Locale = DEFAULT_LOCALE
+
+export function setI18nLocale(locale: Locale): void {
+  currentLocale = locale
+}
+
+/** t() against the live locale — the store-side counterpart of useTranslation. */
+export function tCurrent(path: string, values?: Record<string, string | number>): string {
+  return t(dictMap[currentLocale], path, values)
+}
+
 /**
  * Look up a translation by dot-separated path (e.g. "welcome.title").
  * Supports {{var}} interpolation for dynamic values.

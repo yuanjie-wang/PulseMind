@@ -241,9 +241,10 @@ describe('历史会话 lists only conversations with messages (2026-11-02)', () 
     // Non-vacuous: dropping the EXISTS clause fails the first match; renaming
     // the origin predicate fails the second; the ORDER/LIMIT must survive.
     // The optional tab_key arm (2026-11-03) sits between them, so the pin
-    // spells it out instead of letting `[\s\S]*?` swallow it.
+    // spells it out instead of letting `[\s\S]*?` swallow it. The soft-delete
+    // predicate (2026-12-12) rides between origin and EXISTS.
     expect(CONVERSATION_DB).toMatch(
-      /const scoped = tabKey \? 'AND c\.tab_key = \?' : ''[\s\S]*?WHERE c\.origin = \?\s*AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\$\{scoped\}\s*ORDER BY c\.updated_at DESC LIMIT \?/,
+      /const scoped = tabKey \? 'AND c\.tab_key = \?' : ''[\s\S]*?WHERE c\.origin = \?\s*AND c\.deleted_at IS NULL\s*AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\$\{scoped\}\s*ORDER BY c\.updated_at DESC LIMIT \?/,
     )
   })
 

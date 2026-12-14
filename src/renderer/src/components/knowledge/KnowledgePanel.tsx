@@ -18,7 +18,7 @@ import {
 } from '@ant-design/icons'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { throttleTrailing } from '../../utils/throttle'
 import { compileQueue, enqueueCompileForFile } from './compile-queue'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeImportResult } from '../../../../shared/types/knowledge'
@@ -134,16 +134,16 @@ function splitFrontmatter(content: string): [Record<string, string>, string] {
   return [fields, body]
 }
 
-const FRONTMATTER_LABELS: Record<string, string> = {
-  title: '标题',
-  type: '类型',
-  source_type: '来源类型',
-  source_url: '来源 URL',
-  source_path: '来源路径',
-  source_conv_id: '对话 ID',
-  source_msg_id: '消息 ID',
-  saved: '录入时间',
-  extracted: '提取时间',
+const FRONTMATTER_LABEL_KEYS: Record<string, string> = {
+  title: 'knowledgePanel.fmTitle',
+  type: 'knowledgePanel.fmType',
+  source_type: 'knowledgePanel.fmSourceType',
+  source_url: 'knowledgePanel.fmSourceUrl',
+  source_path: 'knowledgePanel.fmSourcePath',
+  source_conv_id: 'knowledgePanel.fmSourceConvId',
+  source_msg_id: 'knowledgePanel.fmSourceMsgId',
+  saved: 'knowledgePanel.fmSaved',
+  extracted: 'knowledgePanel.fmExtracted',
 }
 
 const FRONTMATTER_COLORS: Record<string, string> = {
@@ -158,6 +158,7 @@ const FRONTMATTER_COLORS: Record<string, string> = {
 }
 
 function CompiledPreview({ content }: { content: string }): React.ReactElement {
+  const { t } = useTranslation()
   const [meta, body] = splitFrontmatter(content)
 
   return (
@@ -167,7 +168,7 @@ function CompiledPreview({ content }: { content: string }): React.ReactElement {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {Object.entries(meta).map(([key, val]) => (
               <span key={key}>
-                <span style={{ color: 'var(--pm-text-muted)', marginRight: 4, whiteSpace: 'nowrap' }}>{FRONTMATTER_LABELS[key] || key}:</span>
+                <span style={{ color: 'var(--pm-text-muted)', marginRight: 4, whiteSpace: 'nowrap' }}>{FRONTMATTER_LABEL_KEYS[key] ? t(FRONTMATTER_LABEL_KEYS[key]) : key}:</span>
                 {key === 'type' || key === 'source_type' ? (
                   <span style={{
                     display: 'inline-block',
@@ -394,16 +395,20 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     try {
       const { fileCount, filePaths } = await knowledgeManager.scanFolder(folderPath)
       if (fileCount === 0) {
-        notify.info('文件夹中没有可导入的文件')
+        notify.info(t('knowledgePanel.folderNoFiles'))
         return
       }
 
       const { existing, new: newFiles } = await knowledgeManager.prepareImport(filePaths, scopedBaseId)
 
       Modal.confirm({
-        title: '导入文件夹',
-        content: `找到 ${filePaths.length} 个文件（${newFiles.length} 个新文件${existing.length > 0 ? `，${existing.length} 个已存在` : ''}），是否开始导入？`,
-        okText: '开始导入',
+        title: t('knowledgePanel.importFolderTitle'),
+        content: t('knowledgePanel.importFolderPrompt', {
+          total: filePaths.length,
+          newCount: newFiles.length,
+          existingPart: existing.length > 0 ? t('knowledgePanel.importFolderExisting', { count: existing.length }) : '',
+        }),
+        okText: t('knowledgePanel.importFolderOk'),
         cancelText: t('common.cancel'),
         onOk: () => {
           if (newFiles.length > 0) enqueueImport(newFiles, importBaseId ?? scopedBaseId)
@@ -411,7 +416,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       })
     } catch (err) {
       console.error('[KnowledgePanel] Folder import failed:', err)
-      notify.error(`导入文件夹失败：${err instanceof Error ? err.message : String(err)}`)
+      notify.error(t('knowledgePanel.importFolderFailed', { message: err instanceof Error ? err.message : String(err) }))
     }
   }
 
@@ -419,7 +424,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     const url = urlInput.trim()
     if (!url) return
     if (!/^https?:\/\/.+/.test(url)) {
-      notify.error('不支持的链接格式，仅支持 http/https 链接')
+      notify.error(t('knowledgePanel.invalidUrl'))
       return
     }
 
@@ -429,10 +434,10 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     const existing = allFiles.find(f => f.baseId === scopedBaseId && f.sourceType === 'url' && f.sourceUrl === url)
     if (existing) {
       Modal.confirm({
-        title: '已导入过该链接',
-        content: `"${url}" 已经导入过当前知识库，是否重新导入？`,
-        okText: '重新导入',
-        cancelText: '取消',
+        title: t('knowledgePanel.urlDuplicateTitle'),
+        content: t('knowledgePanel.urlDuplicateContent', { url }),
+        okText: t('knowledgePanel.reimport'),
+        cancelText: t('common.cancel'),
         onOk: async () => {
           try {
             await knowledgeManager.deleteFile(existing.id)
@@ -529,10 +534,10 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
 
   const handleBatchDelete = () => {
     Modal.confirm({
-      title: '批量删除',
-      content: `确定要删除选中的 ${selectedIds.size} 个文件吗？`,
-      okText: '删除',
-      cancelText: '取消',
+      title: t('knowledgePanel.batchDeleteTitle'),
+      content: t('knowledgePanel.batchDeleteContent', { count: selectedIds.size }),
+      okText: t('common.delete'),
+      cancelText: t('common.cancel'),
       onOk: async () => {
         let failed = 0
         let lastErr = ''
@@ -559,7 +564,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     const { existing, new: newFiles } = await knowledgeManager.prepareImport(filePaths, importBaseId ?? scopedBaseId)
 
     if (newFiles.length === 0) {
-      if (existing.length > 0) notify.info('所有文件均已导入')
+      if (existing.length > 0) notify.info(t('knowledgePanel.allImported'))
       return
     }
 
@@ -618,21 +623,21 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       return
     }
     Modal.confirm({
-      title: '重建 Wiki',
-      content: '将清空当前知识库编译产生的 Wiki 页面，并重新编译它的所有源文件。你在 Wiki 页面上的手工修改会丢失。',
-      okText: '重建',
+      title: t('knowledgePanel.rebuildTitle'),
+      content: t('knowledgePanel.rebuildContent'),
+      okText: t('knowledgePanel.rebuildOk'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           const { clearedPages, resetSources } = await knowledgeManager.rebuildWiki(scopedBaseId)
-          notify.success(`已清空 ${clearedPages} 个 Wiki 页面，${resetSources} 个源待重编`)
+          notify.success(t('knowledgePanel.rebuildDone', { pages: clearedPages, sources: resetSources }))
           await loadFilesRef.current()
           const { items } = await knowledgeManager.listFilesAdvanced({ status: 'raw', baseId: scopedBaseId })
           for (const f of items) enqueueCompileOne(f.id)
         } catch (err) {
           console.error('[KnowledgePanel] Rebuild failed:', err)
-          notify.error('重建失败')
+          notify.error(t('knowledgePanel.rebuildFailed'))
         }
       },
     })
@@ -697,7 +702,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
           if (result.success && result.file) {
             if (autoCompile) enqueueCompileForFile(result.file.id)
           } else {
-            noteFailure(`${head.url}: ${result.error ?? '导入失败'}`)
+            noteFailure(`${head.url}: ${result.error ?? t('knowledgePanel.importFailed')}`)
           }
         } catch (err) {
           noteFailure(`${head.url}: ${err instanceof Error ? err.message : String(err)}`)
@@ -722,7 +727,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       } catch (err) {
         // The whole chunk was already shifted off the queue — account for every
         // path in it or the progress bar never reaches 100%.
-        noteFailure(`${chunk.length} 个文件批量导入失败：${err instanceof Error ? err.message : String(err)}`)
+        noteFailure(t('knowledgePanel.batchImportFailed', { count: chunk.length, message: err instanceof Error ? err.message : String(err) }))
         settle(chunk.length)
         continue
       }
@@ -731,14 +736,14 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
         if (result?.success && result.file) {
           if (autoCompile) enqueueCompileForFile(result.file.id)
         } else {
-          noteFailure(`${nameOf(chunk[i])}: ${result?.error ?? '导入失败'}`)
+          noteFailure(`${nameOf(chunk[i])}: ${result?.error ?? t('knowledgePanel.importFailed')}`)
         }
       }
       settle(chunk.length)
     }
 
     if (failed > 0) {
-      notify.warning(`导入结束：${failed} 个文件失败${firstError ? `（${firstError}）` : ''}`)
+      notify.warning(`${t('knowledgePanel.importEnded', { count: failed })}${firstError ? t('knowledgePanel.importEndedFirst', { message: firstError }) : ''}`)
     }
 
     // Import queue empty — keep progress bar at 100% for 1s, then fade
@@ -791,7 +796,13 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
           lastError = err
         }
       }
-      if (lastError) console.error('[KnowledgePanel] Compile failed:', fileId, lastError)
+      if (lastError) {
+        // 失败不能静默（2026-12-12 Nielsen 审查 P1）：真实原因原来只进
+        // console，状态悄悄翻回 raw——用户只看到「转圈结束、什么都没发生」。
+        console.error('[KnowledgePanel] Compile failed:', fileId, lastError)
+        const detail = typeof lastError === 'string' ? lastError : lastError instanceof Error ? lastError.message : String(lastError)
+        notify.warning(t('knowledgePanel.compileFailedDetail', { message: detail }))
+      }
       // Failure/no-key is raw and retryable, not an eternal loading spinner.
       if (!compiled) compileQueue.sinks.onFileStatusChange?.(fileId, 'raw')
       compileQueue.compilingFileId = null
@@ -826,11 +837,11 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
   /** Reset all knowledge: show confirmation, then clear everything */
   const handleReset = async (): Promise<void> => {
     Modal.confirm({
-      title: '重置知识库',
-      content: '确定要清空所有已导入的知识以及编译后的结果吗？此操作不可恢复。',
-      okText: '确定重置',
+      title: t('knowledgePanel.resetTitle'),
+      content: t('knowledgePanel.resetContent'),
+      okText: t('knowledgePanel.resetOk'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           const { deletedRaw, deletedWiki } = await knowledgeManager.clearAll()
@@ -847,10 +858,10 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
           _importTotal = 0
           compileQueue.running = false
           compileQueue.compilingFileId = null
-          notify.success(`已清空 ${deletedRaw} 个源文件、${deletedWiki} 个编译文件`)
+          notify.success(t('knowledgePanel.resetDone', { raw: deletedRaw, wiki: deletedWiki }))
         } catch (err) {
           console.error('[KnowledgePanel] Reset failed:', err)
-          notify.error('重置失败')
+          notify.error(t('knowledgePanel.resetFailed'))
         }
       }
     })
@@ -911,7 +922,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
         setCompiledPreview({ visible: true, content, title: file.title })
       }
     } catch (err) {
-      console.error('[KnowledgePanel] Failed to read raw content:', err)
+      notifyFailure('knowledge.openRaw', err)
     }
   }
 
@@ -921,7 +932,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       try {
         await window.electronAPI.openExternal(file.sourceUrl)
       } catch (err) {
-        console.error('[KnowledgePanel] Failed to open URL:', err)
+        notifyFailure('knowledge.openSourceUrl', err)
       }
       return
     }
@@ -929,7 +940,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     try {
       await window.electronAPI.openFolder(file.sourcePath)
     } catch (err) {
-      console.error('[KnowledgePanel] Failed to open source file:', err)
+      notifyFailure('knowledge.openSourcePath', err)
     }
   }
 
@@ -975,22 +986,22 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
             {t('knowledgePanel.batchDelete')}
           </Button>
           {/* G3: move the whole selection into a base in one IPC call. */}
-          <Tooltip title={bases.length < 2 ? '只有当前知识库，无其他知识库可移动' : ''}>
+          <Tooltip title={bases.length < 2 ? t('knowledgePanel.moveOnlyBase') : ''}>
             <Select<string>
               size="small"
               style={{ minWidth: 150 }}
-              placeholder="移动到知识库…"
+              placeholder={t('knowledgePanel.movePlaceholder')}
               value={undefined}
               disabled={bases.length < 2}
               onChange={async (baseId) => {
                 try {
                   await knowledgeManager.setFilesBase(Array.from(selectedIds), baseId)
-                  notify.success('已移动到知识库')
+                  notify.success(t('knowledgePanel.moved'))
                   setSelectedIds(new Set())
                   loadFiles()
                 } catch (err) {
                   console.error('[KnowledgePanel] Batch assign failed:', err)
-                  notify.error('分配失败')
+                  notify.error(t('knowledgePanel.assignFailed'))
                 }
               }}
               options={bases.map((b) => ({ value: b.id, label: b.name }))}
@@ -1137,27 +1148,27 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
             render: (_, record) => {
               if (compilingFileIds.has(record.id)) {
                 return (
-                  <Tooltip title="正在编译">
+                  <Tooltip title={t('knowledgePanel.compilingTooltip')}>
                     <LoadingOutlined style={{ fontSize: 15, color: 'var(--pm-success-status)' }} />
                   </Tooltip>
                 )
               }
               if (queuedFileIds.has(record.id)) {
                 return (
-                  <Tooltip title="等待编译">
+                  <Tooltip title={t('knowledgePanel.waitingCompile')}>
                     <ClockCircleOutlined style={{ fontSize: 15, color: 'var(--pm-gold-accent)' }} />
                   </Tooltip>
                 )
               }
               if (record.status === 'compiled') {
                 return (
-                  <Tooltip title="完成编译">
+                  <Tooltip title={t('knowledgePanel.compileDoneTooltip')}>
                     <CheckCircleOutlined style={{ fontSize: 15, color: 'var(--pm-text-soft)' }} />
                   </Tooltip>
                 )
               }
               return (
-                <Tooltip title="开始编译">
+                <Tooltip title={t('knowledgePanel.startCompile')}>
                   {/* Same text-button idiom as the actions column — the bare
                       icon had cursor:pointer but no hover wash, no press, no
                       focus ring; antd supplies all three. The green stays on
@@ -1193,28 +1204,28 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
                           loadFiles()
                         } catch (err) {
                           console.error('[KnowledgePanel] Assign failed:', err)
-                          notify.error('分配失败')
+                          notify.error(t('knowledgePanel.assignFailed'))
                         }
                       },
                     }}
                     trigger={['click']}
                   >
-                    <Tooltip title="移动到知识库">
+                    <Tooltip title={t('knowledgePanel.moveTooltip')}>
                       <Button type="text" size="small" icon={<GroupOutlined />} style={{ color: 'var(--pm-text-soft)' }} />
                     </Tooltip>
                   </Dropdown>
                 ) : (
-                  <Tooltip title="只有当前知识库，无其他知识库可移动">
+                  <Tooltip title={t('knowledgePanel.moveOnlyBase')}>
                     <span style={{ cursor: 'not-allowed' }}>
                       <Button type="text" size="small" icon={<GroupOutlined />} disabled style={{ color: 'var(--pm-text-faint)' }} />
                     </span>
                   </Tooltip>
                 )}
-                <Tooltip title="预览">
+                <Tooltip title={t('knowledgePanel.previewTooltip')}>
                   <Button type="text" size="small" icon={<FileSearchOutlined />} style={{ color: 'var(--pm-text-soft)' }} onClick={() => handleOpenRaw(record)} />
                 </Tooltip>
                 {record.wikiOutputs && record.wikiOutputs.length > 0 && (
-                  <Tooltip title="查看编译结果">
+                  <Tooltip title={t('knowledgePanel.viewCompiled')}>
                     <Button
                       type="text"
                       size="small"
@@ -1228,22 +1239,22 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
                           // renders in the chat view, so from the knowledge
                           // center the click landed in invisible state.
                           const { content } = await knowledgeManager.readWiki(record.wikiOutputs![0], record.baseId)
-                          if (!content) { notify.error('编译结果读取失败'); return }
-                          setCompiledPreview({ visible: true, content, title: `${record.title} · 编译结果` })
+                          if (!content) { notify.error(t('knowledgePanel.readCompiledFailed')); return }
+                          setCompiledPreview({ visible: true, content, title: t('knowledgePanel.compiledTitle', { title: record.title }) })
                         } catch (err) {
                           console.error('[KnowledgePanel] Failed to read wiki output:', err)
-                          notify.error('编译结果读取失败')
+                          notify.error(t('knowledgePanel.readCompiledFailed'))
                         }
                       })()}
                     />
                   </Tooltip>
                 )}
                 {(record.sourcePath || record.sourceUrl) && (
-                  <Tooltip title={record.sourceType === 'url' ? '在浏览器中打开' : '打开原始文件'}>
+                  <Tooltip title={record.sourceType === 'url' ? t('knowledgePanel.openInBrowser') : t('knowledgePanel.openOriginal')}>
                     <Button type="text" size="small" icon={<LinkOutlined />} style={{ color: 'var(--pm-text-soft)' }} onClick={() => handleOpenSource(record)} />
                   </Tooltip>
                 )}
-                <Tooltip title="删除">
+                <Tooltip title={t('common.delete')}>
                   <Button type="text" size="small" icon={<DeleteOutlined />} style={{ color: 'var(--pm-text-soft)' }} onClick={() => handleDelete(record)} />
                 </Tooltip>
               </Space>

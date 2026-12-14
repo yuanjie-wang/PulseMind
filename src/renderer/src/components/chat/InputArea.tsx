@@ -37,7 +37,7 @@ import { isImageFilePath } from '../../../../shared/types/agent'
 import { MAX_TURN_IMAGES } from '../../agent/engine/engine-constants'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { normalizePathInput } from '../../../../shared/path-input'
-import { notifyFailure } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { CHAT_COMMANDS } from '../../agent/chat-commands'
 import { GitBranchButton } from './GitBranchButton'
 import { PRESS_CLASS } from '../common/press'
@@ -122,6 +122,7 @@ const VoiceElapsed = React.memo(function VoiceElapsed(): React.ReactElement {
 function InputAreaImpl({
   isRequesting,
   isStreaming,
+  steerPhase,
   isAwaitingApproval,
   isAwaitingInput,
   hasMessages,
@@ -162,6 +163,11 @@ function InputAreaImpl({
 }: {
   isRequesting: boolean
   isStreaming: boolean
+  /** 转向相位（PLAN-mid-stream-steer M2，2026-12-13）：新鲜 Enter 的转向语义
+   *  在此为 true 时生效——宿主按 `status ∈ {streaming, executing, retrying}`
+   *  计算传入。缺省回落 isStreaming，既有调用方（工具 studio 等无 onSteer 的
+   *  宿主）行为不变。 */
+  steerPhase?: boolean
   isAwaitingApproval: boolean
   isAwaitingInput: boolean
   hasMessages: boolean
@@ -182,7 +188,9 @@ function InputAreaImpl({
    *  onKeyDown 会透传进 textarea），提交钮保持停止钮（2026-09-29 单停止按钮
    *  裁定不破）。resolve false = 引擎拒绝（回合恰好收尾/相位已变），文本
    *  回落暂存/发送，不丢字。images 是随行图片路径（2026-11-29）——引擎侧
-   *  转成 ImageBlock 并与新回合发送共用 vision 门与张数帽。 */
+   *  转成 ImageBlock 并与新回合发送共用 vision 门与张数帽。
+   *  M2（2026-12-13）：steerPhase 还包含 executing/retrying——引擎缓冲受理、
+   *  工具批后生效；ok 的 `buffered` 标记由控制器的 toast 表达。 */
   onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
   onCancel: () => void
   profiles?: LlmProfile[]
@@ -836,12 +844,18 @@ function InputAreaImpl({
     const stats = await Promise.all(targets.map((p) => window.electronAPI.getFileStat(p)))
     const files: string[] = []
     const folders: string[] = []
+    const dropped: string[] = []
     targets.forEach((p, i) => {
       const stat = stats[i]
-      if (!stat) return
+      // stat 失败 = 文件已被移动/删除：静默丢弃会让用户以为附件上去了
+      // （2026-12-12 Nielsen 审查 P2）——收口成一条提示。
+      if (!stat) { dropped.push(getFileName(p)); return }
       if (stat.isDirectory) folders.push(p)
       else files.push(p)
     })
+    if (dropped.length > 0) {
+      notify.warning(t('chatInput.attachDropped', { names: dropped.join(', ') }))
+    }
     if (files.length > 0) setSelectedFiles((prev) => mergeAttachmentsNotified(prev, files))
     if (folders.length > 0) setSelectedFolders((prev) => mergeAttachmentsNotified(prev, folders))
   }
@@ -878,6 +892,7 @@ function InputAreaImpl({
    *  takes raw base64, so the dataURL prefix goes — non-images are skipped. */
   const addQuickFiles = async (files: File[]): Promise<void> => {
     const paths: string[] = []
+    const skipped: string[] = []
     for (const file of files) {
       // `path` is Electron's addition to the DOM File — never in the lib types.
       const resolved = window.electronAPI.getPathForFile(file) || (file as File & { path?: string }).path
@@ -885,17 +900,26 @@ function InputAreaImpl({
         paths.push(resolved)
         continue
       }
-      if (!isImageFile(file)) continue
+      // 无磁盘路径的非图片 blob 无法附件化：原来静默跳过（2026-12-12 Nielsen
+      // 审查 P2）——拖进来什么都没发生，用户不知道是丢了还是没生效。
+      if (!isImageFile(file)) { skipped.push(file.name || t('chatInput.unnamedFile')); continue }
       try {
         const dataUrl = await readAsDataURL(file)
         const saved = await window.electronAPI.saveBase64Image(dataUrl.slice(dataUrl.indexOf(',') + 1))
         if (saved.success && saved.path) paths.push(saved.path)
-        else console.log('[quick-attach] saveBase64Image rejected image', saved)
+        else {
+          console.log('[quick-attach] saveBase64Image rejected image', saved)
+          skipped.push(file.name || t('chatInput.clipboardImage'))
+        }
       } catch (err) {
         console.log('[quick-attach] clipboard image save failed', err)
+        skipped.push(file.name || t('chatInput.clipboardImage'))
       }
     }
     await addAttachments(paths)
+    if (skipped.length > 0) {
+      notify.warning(t('chatInput.attachSkipped', { names: skipped.join(', ') }))
+    }
   }
 
   /** Quick-attach paste: file clipboard content and a bare `file://` URL
@@ -1024,7 +1048,7 @@ function InputAreaImpl({
   // Sender 自己的 Enter 路径之前——暂存条分支正是靠它在 loading 态工作的——
   // 转向分支走同一扇门（见 handleComposerKeyDown）。引擎拒绝时文本回落
   // 暂存/发送，不丢字。
-  const canSteer = Boolean(onSteer) && isStreaming
+  const canSteer = Boolean(onSteer) && (steerPhase ?? isStreaming)
   const submitSteer = async (text: string): Promise<void> => {
     const outgoing = buildMessage(text)
     // 图片随转向走（2026-11-29）：与新回合发送同一份路径口径，引擎侧过
@@ -1111,6 +1135,10 @@ function InputAreaImpl({
     if (
       staging &&
       isRequesting &&
+      // 转向相位里新鲜 Enter 优先转向（PLAN-mid-stream-steer M2，2026-12-13）：
+      // 工具跑着时用户插话的意图是「打断方向」而不是「排队下一条」；暂存条
+      // 保留给恢复行（restored:true，canSteer 为假）与引擎拒绝后的回落。
+      !canSteer &&
       e.key === 'Enter' &&
       !e.shiftKey &&
       !e.ctrlKey &&

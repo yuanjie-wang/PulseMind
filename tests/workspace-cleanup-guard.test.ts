@@ -68,9 +68,17 @@ describe('workspace deletion guard (isDeletableConversationWorkspace)', () => {
 describe('deleteConversationWorkspace (best-effort by contract)', () => {
   const home = mkdtempSync(join(tmpdir(), 'pulsemind-ws-guard-'))
 
-  function stubRow(row: { workspace_dir: string | null; project_id: string | null } | undefined) {
+  function stubRow(
+    row: { workspace_dir: string | null; project_id: string | null } | undefined,
+    shared = false,
+  ) {
+    // The module issues TWO reads now: the row lookup and the fork-shared
+    // reference check (2026-12-13) — a blanket stub would make every folder
+    // read as shared. Only the row query answers with `row`.
     ;(getDb as ReturnType<typeof vi.fn>).mockReturnValue({
-      prepare: () => ({ get: () => row }),
+      prepare: (sql: string) => ({
+        get: () => (sql.includes('workspace_dir = ? AND id <> ?') ? (shared ? { 1: 1 } : undefined) : row),
+      }),
     })
   }
 
@@ -94,6 +102,19 @@ describe('deleteConversationWorkspace (best-effort by contract)', () => {
     expect(existsSync(dir)).toBe(false)
   })
 
+  it('refuses (false, no IO) while another live conversation shares the folder', async () => {
+    // 分叉共享守卫（2026-12-13）：forkConversation 让分叉原样共享源会话的
+    // workspace_dir——只要还有一行未软删的会话指着它，源会话的清理就不许删。
+    const base = join(home, 'ws-root3')
+    const dir = join(base, '20261213120000')
+    mkdirSync(dir, { recursive: true })
+    stubRow({ workspace_dir: dir, project_id: null }, true)
+    const { settingsStore } = await import('../src/main/storage/settings-store')
+    ;(settingsStore.get as ReturnType<typeof vi.fn>).mockResolvedValue({ workspaceDir: base })
+    await expect(deleteConversationWorkspace('conv_3')).resolves.toBe(false)
+    expect(existsSync(dir)).toBe(true)
+  })
+
   it('refuses (false, no IO) for a project-bound row', async () => {
     const base = join(home, 'ws-root2')
     const dir = join(base, 'project-dir')
@@ -115,8 +136,12 @@ describe('deleteConversationWithWorkspace (the auto-delete convergence entry, re
   const home = mkdtempSync(join(tmpdir(), 'pulsemind-ws-guard-'))
 
   function stubRow(row: { workspace_dir: string | null; project_id: string | null } | undefined) {
+    // Row lookup only — the fork-shared reference check reads as "no other
+    // conversation points at this dir" (2026-12-13).
     ;(getDb as ReturnType<typeof vi.fn>).mockReturnValue({
-      prepare: () => ({ get: () => row }),
+      prepare: (sql: string) => ({
+        get: () => (sql.includes('workspace_dir = ? AND id <> ?') ? undefined : row),
+      }),
     })
   }
 
@@ -165,6 +190,13 @@ describe('wiring: every AUTOMATIC delete path rides the guarded entry (review 20
   })
 
   it('form-assist discard rides the IPC deleteWorkspace flag', () => {
-    expect(read('src/renderer/src/components/form-assist/session-lifecycle.ts')).toContain('deleteConversation(convId, { deleteWorkspace: true })')
+    // `hard` joined the call on 2026-12-12 (soft-delete audit P0-2): the
+    // discard path is lifecycle cleanup, and form-assist slot ids get REUSED —
+    // a soft-deleted row would hide the next thread and later purge its live
+    // messages. Automatic cleanup must therefore hard-delete, still through
+    // the guarded main-side entry (workspace removal included).
+    expect(read('src/renderer/src/components/form-assist/session-lifecycle.ts')).toContain(
+      'deleteConversation(convId, { hard: true, deleteWorkspace: true })',
+    )
   })
 })

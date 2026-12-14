@@ -8,6 +8,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Button, theme, Tooltip } from 'antd'
 import { CopyOutlined, DeleteOutlined, ReloadOutlined, EditOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 import { mountToolDocument } from '../../tool-studio/bridge-host'
 import type { UserTool } from '../../../../shared/types/user-tool'
 import { ToolNameEditor } from './ToolNameEditor'
@@ -26,6 +27,7 @@ export interface ToolRunnerProps {
 }
 
 export function ToolRunner({ tool, onEdit, onDuplicate, onDelete, onRenamed }: ToolRunnerProps): React.ReactElement {
+  const { t } = useTranslation()
   const { token } = theme.useToken()
   const [html, setHtml] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
@@ -58,16 +60,16 @@ export function ToolRunner({ tool, onEdit, onDuplicate, onDelete, onRenamed }: T
         <ToolNameEditor tool={tool} onRenamed={onRenamed} nameSuffix={tool.preset ? <PresetBadge /> : undefined} />
         {tool.description && <span style={{ fontSize: 12, color: token.colorTextTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tool.description}</span>}
         <span style={{ marginInlineStart: 'auto' }} />
-        <Tooltip title="复制副本">
+        <Tooltip title={t('toolStudio.duplicate')}>
           <Button type="text" icon={<CopyOutlined />} onClick={() => onDuplicate(tool)} />
         </Tooltip>
-        <Tooltip title="删除">
+        <Tooltip title={t('common.delete')}>
           <Button type="text" danger icon={<DeleteOutlined />} onClick={() => onDelete(tool)} />
         </Tooltip>
-        <Tooltip title="重新加载">
+        <Tooltip title={t('toolStudio.reload')}>
           <Button type="text" icon={<ReloadOutlined />} onClick={() => setNonce((n) => n + 1)} />
         </Tooltip>
-        <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(tool)}>在工作区编辑</Button>
+        <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(tool)}>{t('toolStudio.editInWorkspace')}</Button>
       </div>
       <div style={{ flex: 1, overflow: 'hidden' }}>
         {html ? (
@@ -81,7 +83,7 @@ export function ToolRunner({ tool, onEdit, onDuplicate, onDelete, onRenamed }: T
             style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }}
           />
         ) : (
-          <div style={{ padding: 24, color: token.colorTextTertiary }}>该工具还没有内容，去工作区生成一个。</div>
+          <div style={{ padding: 24, color: token.colorTextTertiary }}>{t('toolStudio.runnerEmpty')}</div>
         )}
       </div>
     </div>

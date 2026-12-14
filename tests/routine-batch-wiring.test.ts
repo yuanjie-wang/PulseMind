@@ -188,7 +188,7 @@ describe('batch B2: concurrency override, resume, xlsx source', () => {
     // slot) or a fully-successful one (the main-side refusal) must not offer it.
     expect(src).toContain('!selectedChild && !running && total > 0 && unfinished > 0')
     // The confirm carries the cost note, same as the start dialog.
-    expect(src).toContain('将为 ${unfinished} 行各创建一个新会话')
+    expect(src).toContain("t('routineWorkspace.resumeContent', { rows: unfinished })")
   })
 
   it('resume re-opens the SAME parent, refusing BEFORE the reopen (six refusals)', () => {
@@ -298,10 +298,10 @@ describe('batch per-row timeout (单次超时)', () => {
     expect(src).toContain('effectiveRunTimeoutMinutes(routine)')
     // Options derive from the shared pick list — a hand-written list could
     // offer values the runner's normalize rejects at the last step.
-    expect(src).toContain('BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: `单次超时 ${m} 分钟` }))')
+    expect(src).toContain("BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: t('batchRun.timeoutMinutes', { minutes: m }) }))")
     // 0 = 永不超时 (2026-11-23) is prepended: a task saved with 0 must have a
     // matching option, otherwise antd renders a bare 「0」 in this picker.
-    expect(src).toContain("{ value: NEVER_TIMEOUT_MINUTES, label: '单次不限时' }")
+    expect(src).toContain("{ value: NEVER_TIMEOUT_MINUTES, label: t('batchRun.timeoutNever') }")
     expect(src).toContain('data-batch-timeout')
   })
 
@@ -351,7 +351,7 @@ describe('batch per-row timeout (单次超时)', () => {
     expect(src).not.toContain('FieldLabel text="单次超时"')
     expect(src).not.toContain('draft.batch.timeoutMinutes ?? DEFAULT_BATCH_TIMEOUT_MINUTES')
     expect(src).toContain('export function TimeoutMinutesSection')
-    expect(src).toContain('BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: `${m} 分钟` }))')
+    expect(src).toContain("BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: t('routineWorkspace.timeoutMinutes', { minutes: m }) }))")
     expect(src).toContain('data-routine-field="timeout"')
   })
 })

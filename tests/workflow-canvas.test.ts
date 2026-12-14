@@ -1195,7 +1195,7 @@ describe('canvas toolbox & simple model', () => {
     const form = read('src/renderer/src/components/routine/RoutineForm.tsx')
     expect(form).toContain('export function VariableSection')
     expect(form).toContain('data-variable-row')
-    expect(form).toContain('添加变量')
+    expect(form).toContain("t('routineForm.addVariable')")
     // 变量编辑器在内容步之前（基本信息步）——内容步只剩 objective + 画布。
     const basicsEditorIdx = wizard.indexOf('wfInputsChange')
     const contentStepIdx = wizard.indexOf("step === 'content' && kind === 'workflow'")
@@ -1203,7 +1203,7 @@ describe('canvas toolbox & simple model', () => {
     expect(basicsEditorIdx).toBeLessThan(contentStepIdx)
     // 默认值列 = routine 变量 default 的同义字段（行在共享编辑器里）；
     // 启动表单预填同源。
-    expect(form).toContain('默认值')
+    expect(form).toContain("t('routineForm.varDefaultPlaceholder')")
     expect(read('src/renderer/src/components/routine/WorkflowRunModal.tsx')).toContain('.filter((i) => i.default)')
     expect(canvas).toContain('STAGE_PLACEHOLDER_GROUPS')
   })

@@ -73,10 +73,10 @@ const CARD_GRID = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, min
  *  `scheduled` 同时决定卡片出不出启用开关——没设定时计划就没有可开关的东西。
  *  停用的定时任务按「手动执行」展示：它此刻确实不会自动跑，停用状态由开关
  *  自身（关）表达，不必再占一个标签。 */
-function planOf(enabled: boolean, cron?: string): { scheduled: boolean; planText: string } {
+function planOf(t: (path: string, values?: Record<string, string | number>) => string, enabled: boolean, cron?: string): { scheduled: boolean; planText: string } {
   const expr = cron?.trim() ?? ''
-  if (!expr || !checkCron(expr).valid) return { scheduled: false, planText: '手动执行' }
-  return { scheduled: true, planText: enabled ? `下次运行：${describeCron(expr) ?? expr}` : '手动执行' }
+  if (!expr || !checkCron(expr).valid) return { scheduled: false, planText: t('routineCenter.planManual') }
+  return { scheduled: true, planText: enabled ? t('routineCenter.planNext', { when: describeCron(expr) ?? expr }) : t('routineCenter.planManual') }
 }
 
 /** One head per section. */
@@ -197,16 +197,16 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
 
   const removeRoutine = (routine: Routine): void => {
     modal.confirm({
-      title: `删除「${routine.name}」？`,
-      content: '运行历史会一并删除。',
-      okText: '删除',
+      title: t('routineCenter.deleteTitle', { name: routine.name }),
+      content: t('routineCenter.deleteContent'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           await window.electronAPI.routineDelete(routine.id)
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : '删除失败')
+          notify.error(err instanceof Error ? err.message : t('routineCenter.deleteFailed'))
           return
         }
         // The assistant thread dies with its routine — dispose the live
@@ -220,13 +220,20 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
 
   const removeWorkflow = (wf: WorkflowDefinition): void => {
     modal.confirm({
-      title: `删除「${wf.name}」？`,
-      content: '运行历史会一并删除。',
-      okText: '删除',
+      title: t('routineCenter.deleteTitle', { name: wf.name }),
+      content: t('routineCenter.deleteContent'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
-        await window.electronAPI.pipelineWorkflows('delete', wf.id).catch(() => {})
+        // 吞错等于谎报删除成功（2026-12-12 Nielsen 审查 P1）：用户以为删了，
+        // 重载后任务还在。失败 toast + 抛出让确认框保持开着，可重试。
+        try {
+          await window.electronAPI.pipelineWorkflows('delete', wf.id)
+        } catch (err) {
+          notify.error(err instanceof Error ? err.message : t('routineCenter.deleteFailed'))
+          throw err
+        }
         void reload()
       },
     })
@@ -234,7 +241,9 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
 
   const exportItem = (kind: 'routine' | 'workflow', id: string): void => {
     void window.electronAPI.shareExport([{ kind, id }]).then((res) => {
-      if (!res.canceled) notify.success(res.path ? `已导出到 ${res.path}` : '已导出')
+      if (!res.canceled) {
+        notify.success(res.path ? t('routineCenter.exportedTo', { path: res.path }) : t('routineCenter.exported'))
+      }
     }).catch((err: unknown) => notify.error(err instanceof Error ? err.message : String(err)))
   }
 
@@ -302,11 +311,11 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
   }
   const cards: TaskCard[] = []
   for (const routine of routines) {
-    const plan = planOf(routine.enabled, routine.schedule?.cron)
+    const plan = planOf(t, routine.enabled, routine.schedule?.cron)
     cards.push({
       key: `routine:${routine.id}`,
       name: routine.name,
-      description: routine.description || (routine.prompt ? `提示词：${routine.prompt}` : ''),
+      description: routine.description || (routine.prompt ? t('routineCenter.descriptionPrompt', { prompt: routine.prompt }) : ''),
       planText: plan.planText,
       batchPill: !!routine.batch?.csvPath,
       scheduled: plan.scheduled,
@@ -315,7 +324,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         window.electronAPI.routineToggle(routine.id, checked)
           .then(() => reload())
           .catch((err: unknown) => {
-            notify.error(err instanceof Error ? err.message : '切换启用状态失败')
+            notify.error(err instanceof Error ? err.message : t('routineCenter.toggleFailed'))
             reload()
           })
       },
@@ -332,11 +341,11 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
   // （只在开发机/0.5.x 预览产生过）因此不可见、不可编辑、不可运行。
   if (WORKFLOW_TASKS_UI) for (const wf of workflows) {
     const enabled = wf.enabled !== false
-    const plan = planOf(enabled, wf.schedule?.cron)
+    const plan = planOf(t, enabled, wf.schedule?.cron)
     cards.push({
       key: `workflow:${wf.id}`,
       name: wf.name,
-      description: wf.description || wf.objective || `${wf.nodes.length} 个环节`,
+      description: wf.description || wf.objective || t('routineCenter.descriptionNodes', { count: wf.nodes.length }),
       planText: plan.planText,
       batchPill: !!wf.batch?.csvPath,
       scheduled: plan.scheduled,
@@ -345,7 +354,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         window.electronAPI.pipelineWorkflows('toggle', { id: wf.id, enabled: checked })
           .then(() => reload())
           .catch((err: unknown) => {
-            notify.error(err instanceof Error ? err.message : '切换启用状态失败')
+            notify.error(err instanceof Error ? err.message : t('routineCenter.toggleFailed'))
             reload()
           })
       },
@@ -476,7 +485,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                       </Tooltip>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
                         <span className="routine-pill" data-pill="plan"><ClockCircleOutlined />{card.planText}</span>
-                        {card.batchPill && <span className="routine-pill" data-pill="batch"><DatabaseOutlined />批量数据</span>}
+                        {card.batchPill && <span className="routine-pill" data-pill="batch"><DatabaseOutlined />{t('routineCenter.batchData')}</span>}
                       </div>
                       <div
                         style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--pm-border-faint)' }}
@@ -486,21 +495,21 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                           <Switch size="small" checked={card.enabled} onChange={card.onToggle} data-action="task-toggle" />
                         )}
                         <span style={{ flex: 1 }} />
-                        <Tooltip title={card.enabled === false ? '已停用' : '立即运行'}>
+                        <Tooltip title={card.enabled === false ? t('routineWorkspace.disabled') : t('routineWorkspace.runNow')}>
                           <Button type="text" disabled={card.enabled === false} icon={<PlayCircleOutlined style={{ fontSize: 18 }} />} onClick={card.onRun} />
                         </Tooltip>
                         {card.onBatch && (
-                          <Tooltip title="批量运行（按 CSV 逐行执行）">
+                          <Tooltip title={t('routineWorkspace.runBatch')}>
                             <Button type="text" icon={<DatabaseOutlined style={{ fontSize: 15 }} />} data-action="batch-run" onClick={card.onBatch} />
                           </Tooltip>
                         )}
-                        <Tooltip title="编辑">
+                        <Tooltip title={t('common.edit')}>
                           <Button type="text" icon={<EditOutlined style={{ fontSize: 15 }} />} onClick={card.onEdit} />
                         </Tooltip>
                         <Tooltip title={t('routine.duplicate')}>
                           <Button type="text" icon={<CopyOutlined style={{ fontSize: 15 }} />} data-action="task-duplicate" onClick={card.onDuplicate} />
                         </Tooltip>
-                        <Tooltip title="导出">
+                        <Tooltip title={t('routineCenter.export')}>
                           <Button type="text" icon={<ExportOutlined style={{ fontSize: 15 }} />} data-action="share-export" onClick={card.onExport} />
                         </Tooltip>
                         {/* 删除降权（user 2026-12-07「删除和其它同权」）：收进 ⋯
@@ -508,7 +517,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                             确认弹窗仍在 card.onDelete（removeRoutine/removeWorkflow）。 */}
                         <Dropdown
                           menu={{
-                            items: [{ key: 'delete', label: '删除', danger: true, 'data-action': 'task-delete' }],
+                            items: [{ key: 'delete', label: t('common.delete'), danger: true, 'data-action': 'task-delete' }],
                             onClick: ({ key }) => { if (key === 'delete') card.onDelete() },
                           }}
                           trigger={['click']}

@@ -303,7 +303,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
     [runStatus, stages],
   )
 
-  const statusText = run ? (RUN_STATUS_TAG[run.status]?.text ?? run.status) : ''
+  const statusText = run ? (RUN_STATUS_TAG[run.status] ? t(RUN_STATUS_TAG[run.status].labelKey) : run.status) : ''
   // 阶段按开始时间排序 = 执行序。「最终结果」回落链：run 行的一等结论 → 最后
   // 完成阶段的摘要 → 成功但两者皆无（conclusion 字段上线前的历史运行，user
   // 2026-11-17 实锤）⇒ 完成态文案 + 末阶段交付物；失败 ⇒ 引擎错误。

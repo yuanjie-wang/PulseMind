@@ -832,7 +832,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
   // 取声明里的 default 值，并明确标注「示例」。
   const previewPrompt = useMemo(() => {
     if (!selectedNode) return ''
-    const handoff = resolveWorkflowHandoff('（工作区）', 'run_preview')
+    const handoff = resolveWorkflowHandoff(t('workflow.previewWorkspaceToken'), 'run_preview')
     const idx = Math.max(0, def.nodes.findIndex((n) => n.id === selectedNode.id))
     const upstreams: EnvelopeUpstream[] = []
     const seenSrc = new Set<string>()
@@ -851,11 +851,11 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
     const vars: RenderVars = {
       workflowObjective: def.objective,
       visit: 1,
-      workspace: '（工作区）',
+      workspace: t('workflow.previewWorkspaceToken'),
       vars: Object.fromEntries((def.inputs ?? []).map((i) => [i.key, i.default ?? ''])),
     }
     const ctx: EnvelopeContext = {
-      workflowName: def.name || '（未命名工作流）',
+      workflowName: def.name || t('workflow.unnamedWorkflow'),
       stageIndex: idx + 1,
       stageTotal: def.nodes.length,
       inputs: def.inputs,
@@ -864,6 +864,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
       envelopeCapChars: def.params?.envelopeCapChars,
     }
     return composeStagePrompt(selectedNode, vars, ctx)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- t 是稳定 useCallback，示例预览随 def/选中节点走
   }, [selectedNode, def])
 
   const previewOpen = previewNodeId !== null && previewNodeId === selectedNode?.id

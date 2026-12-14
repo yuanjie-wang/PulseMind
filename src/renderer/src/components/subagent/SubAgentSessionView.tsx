@@ -17,6 +17,7 @@ import { storedMessagesToAgentMessages } from '../../utils/message-utils'
 import { TranscriptView } from '../chat/TranscriptView'
 import { DECLARED_STATUS_LABEL } from '../../../../shared/plan/graph'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { useTranslation } from '../../i18n/useTranslation'
 
 export interface SubAgentSessionViewProps {
   /** The sub-conversation this session runs in (plan node / spawn block link). */
@@ -78,6 +79,7 @@ const MAX_POLL_MS = 30 * 60_000
 const INITIAL_VISIBLE = 60
 
 export function SubAgentSessionView({ subConvId, title, live, paused = false, reportPath, declaredStatus, onOpenReport, onBack }: SubAgentSessionViewProps): React.ReactElement {
+  const { t } = useTranslation()
   const [messages, setMessages] = useState<AgentMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -107,9 +109,9 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           sigRef.current = sig
           setMessages(msgs)
         }
-        setLoadError(msgs.length === 0 ? '暂无对话内容' : null)
+        setLoadError(msgs.length === 0 ? t('subagentSession.empty') : null)
       } catch (err) {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : '加载子代理会话失败')
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : t('subagentSession.loadFailed'))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -123,7 +125,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
       void load()
     }, POLL_MS)
     return () => { cancelled = true; clearInterval(timer) }
-  }, [subConvId, live])
+  }, [subConvId, live, t])
 
   // 运行中的「执行中，已运行 X」行由 TranscriptView 的 turnIndicator 单源
   // 配方给（2026-12-07 user，12-08 收口）；paused 冻结读数、换「已暂停」
@@ -150,7 +152,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           type="button"
           className={PRESS_CLASS}
           onClick={onBack}
-          title="返回主对话"
+          title={t('subagentSession.back')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -172,7 +174,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
           onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
         >
           <ArrowLeftOutlined style={{ fontSize: 12 }} />
-          <span>返回主对话</span>
+          <span>{t('subagentSession.back')}</span>
         </button>
         <div style={{ width: 1, height: 16, background: 'var(--pm-pop-border)', flexShrink: 0 }} />
         <div
@@ -190,7 +192,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
             type="button"
             data-sub-report
             onClick={onOpenReport}
-            title={`${reportPath}${declaredStatus ? `（声明状态：${DECLARED_STATUS_LABEL[declaredStatus]}）` : ''}`}
+            title={`${reportPath}${declaredStatus ? t('subagentSession.declaredStatus', { status: DECLARED_STATUS_LABEL[declaredStatus] }) : ''}`}
             style={{
               flexShrink: 0,
               background: 'none',
@@ -202,7 +204,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
               cursor: 'pointer',
             }}
           >
-            查看报告
+            {t('subagentSession.viewReport')}
           </button>
         )}
         <span
@@ -215,7 +217,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
             background: paused ? 'var(--pm-warn-bg)' : live ? 'var(--pm-link-bg)' : 'var(--pm-fill)',
           }}
         >
-          {paused ? '已暂停' : live ? '子代理运行中' : '已结束'}
+          {paused ? t('subagentSession.paused') : live ? t('subagentSession.running') : t('subagentSession.ended')}
         </span>
       </div>
 
@@ -248,7 +250,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
             transition: 'background 0.15s, filter 0.09s ease, opacity 0.09s ease',
           }}
         >
-          加载更早的消息（还有 {messages.length - visibleLimit} 条）
+          {t('subagentSession.loadOlder', { count: messages.length - visibleLimit })}
         </div>
       )}
 
@@ -269,7 +271,7 @@ export function SubAgentSessionView({ subConvId, title, live, paused = false, re
         isRequesting={requesting}
         turnIndicator={paused ? { paused: true } : true}
         restoring={loading}
-        emptyHint={loadError ?? '暂无对话内容'}
+        emptyHint={loadError ?? t('subagentSession.empty')}
         actions={live ? 'viewOnly' : 'full'}
         entranceKey={subConvId}
         // 子会话自己的 id：'full' 分支（已结束的子对话回看）的「存到知识库」

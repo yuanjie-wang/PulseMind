@@ -17,7 +17,7 @@ import customParseFormat from 'dayjs/plugin/customParseFormat'
 // TimeInput converts its "HH:mm" draft value — module scope, once.
 dayjs.extend(customParseFormat)
 import { checkCron, nextRun } from '../../../../shared/schedule/cron'
-import { configToCron, WEEKDAY_LABELS } from '../../utils/schedule-builder'
+import { configToCron } from '../../utils/schedule-builder'
 import type { ScheduleConfig } from '../../utils/schedule-builder'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import { analyzeCsvBatch, BATCH_TIMEOUT_MINUTE_OPTIONS, DEFAULT_BATCH_CONCURRENCY, MAX_BATCH_ROWS, MAX_BATCH_CONCURRENCY, mergeHeaderParams } from '../../../../shared/routine/batch'
@@ -34,17 +34,19 @@ import type { TaskKind } from '../../../../shared/task/triggers'
 import { ROUTINE_WEBHOOK_UI } from '../../feature-flags'
 
 /** Schedule kinds in Segmented order; short labels — the block control splits
- *  the row evenly, the friendly detail lives in the row below it. */
+ *  the row evenly, the friendly detail lives in the row below it. Labels are
+ *  locale keys resolved at render (Segmented options are built inside the
+ *  component where `t` lives). */
 const SCHEDULE_KINDS = [
-  { value: 'daily', label: '每天' },
-  { value: 'weekly', label: '每周' },
-  { value: 'monthly', label: '每月' },
-  { value: 'interval', label: '每隔' },
-  { value: 'custom', label: 'Cron' },
+  { value: 'daily', labelKey: 'routineForm.schedDaily' },
+  { value: 'weekly', labelKey: 'routineForm.schedWeekly' },
+  { value: 'monthly', labelKey: 'routineForm.schedMonthly' },
+  { value: 'interval', labelKey: 'routineForm.schedInterval' },
+  { value: 'custom', labelKey: 'routineForm.schedCustom' },
 ]
 
 /** Weekday options in display order (周一 first; cron 0=周日 stays last). */
-const WEEKDAY_OPTIONS = [1, 2, 3, 4, 5, 6, 0].map((d) => ({ value: d, label: WEEKDAY_LABELS[d] }))
+const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 
 const DEFAULT_TIME = '09:00'
 const ROW_LABEL = { fontSize: 12, color: 'var(--pm-text-secondary)' } as const
@@ -65,21 +67,24 @@ const SCHED_PANEL = {
 const SCHED_ROW = { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 } as const
 
 /** Built-in prompt variables (shared/routine/params builtinRoutineVars) — the
- *  runtime half the runner substitutes after the declared params. */
+ *  runtime half the runner substitutes after the declared params. labelKey
+ *  form: the rendered label carries the token (`{{date}}`) verbatim — t() only
+ *  interpolates when values are passed. */
 const BUILTIN_VAR_OPTIONS = [
-  { value: 'date', label: '日期 {{date}}' },
-  { value: 'time', label: '时间 {{time}}' },
-  { value: 'datetime', label: '日期时间 {{datetime}}' },
-  { value: 'weekday', label: '星期 {{weekday}}' },
-  { value: 'workspace', label: '工作区路径 {{workspace}}' },
+  { value: 'date', labelKey: 'routineForm.varDate' },
+  { value: 'time', labelKey: 'routineForm.varTime' },
+  { value: 'datetime', labelKey: 'routineForm.varDatetime' },
+  { value: 'weekday', labelKey: 'routineForm.varWeekday' },
+  { value: 'workspace', labelKey: 'routineForm.varWorkspace' },
 ]
 
 /** Approval ladder — same levels and order as the composer's 授权 button
- *  (chatView.approval.*); undefined = the unattended default. */
+ *  (chatView.approval.*); undefined = the unattended default. WorkflowRunModal
+ *  renders the SAME keys, so both pickers stay one vocabulary. */
 export const APPROVAL_OPTIONS = [
-  { value: 'always-ask', label: '全部确认' },
-  { value: 'auto', label: '自主模式' },
-  { value: 'no-sandbox', label: '完全访问' },
+  { value: 'always-ask', labelKey: 'routineForm.approvalAlwaysAsk' },
+  { value: 'auto', labelKey: 'routineForm.approvalAuto' },
+  { value: 'no-sandbox', labelKey: 'routineForm.approvalNoSandbox' },
 ]
 
 /** Labels carry the structure on their own (the section headings are gone),
@@ -132,13 +137,14 @@ function TimeInput({ value, onChange }: { value: string; onChange: (time: string
  *  the app's solid-ink look; the stored order stays the display order, so a
  *  saved 周三、周一 reads back as 周一、周三. */
 function WeekdayChips({ value, onChange }: { value: number[]; onChange: (weekdays: number[]) => void }): React.ReactElement {
+  const { t } = useTranslation()
   const toggle = (day: number): void => {
     const next = value.includes(day) ? value.filter((d) => d !== day) : [...value, day]
-    onChange(WEEKDAY_OPTIONS.map((o) => o.value).filter((d) => next.includes(d)))
+    onChange(WEEKDAY_ORDER.filter((d) => next.includes(d)))
   }
   return (
     <div style={{ display: 'flex', gap: 6 }}>
-      {WEEKDAY_OPTIONS.map(({ value: day, label }) => {
+      {WEEKDAY_ORDER.map((day) => {
         const active = value.includes(day)
         return (
           <button
@@ -160,7 +166,7 @@ function WeekdayChips({ value, onChange }: { value: number[]; onChange: (weekday
               transition: 'background 0.15s, border-color 0.15s, color 0.15s',
             }}
           >
-            {label.slice(1)}
+            {t(`routineForm.weekday${day}`)}
           </button>
         )
       })}
@@ -171,20 +177,22 @@ function WeekdayChips({ value, onChange }: { value: number[]; onChange: (weekday
 /** One editor row per friendly schedule kind; each receives its already-narrowed
  *  config so the union never leaks into the input callbacks. */
 function DailyScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig, { kind: 'daily' }>; onChange: (sched: ScheduleConfig) => void }): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={SCHED_ROW}>
-      <span style={ROW_LABEL}>每天</span>
+      <span style={ROW_LABEL}>{t('routineForm.schedDaily')}</span>
       <TimeInput value={sched.time} onChange={(time) => onChange({ kind: 'daily', time })} />
     </div>
   )
 }
 
 function WeeklyScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig, { kind: 'weekly' }>; onChange: (sched: ScheduleConfig) => void }): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
       <WeekdayChips value={sched.weekdays} onChange={(weekdays) => onChange({ kind: 'weekly', weekdays, time: sched.time })} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={ROW_LABEL}>时间</span>
+        <span style={ROW_LABEL}>{t('routineForm.schedTime')}</span>
         <TimeInput value={sched.time} onChange={(time) => onChange({ kind: 'weekly', weekdays: sched.weekdays, time })} />
       </div>
     </div>
@@ -192,20 +200,22 @@ function WeeklyScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig,
 }
 
 function MonthlyScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig, { kind: 'monthly' }>; onChange: (sched: ScheduleConfig) => void }): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={SCHED_ROW}>
-      <span style={ROW_LABEL}>每月</span>
+      <span style={ROW_LABEL}>{t('routineForm.schedMonthly')}</span>
       <InputNumber min={1} max={31} style={{ width: 72 }} value={sched.day} onChange={(day) => onChange({ kind: 'monthly', day: day ?? 1, time: sched.time })} />
-      <span style={ROW_LABEL}>日</span>
+      <span style={ROW_LABEL}>{t('routineForm.schedDayUnit')}</span>
       <TimeInput value={sched.time} onChange={(time) => onChange({ kind: 'monthly', day: sched.day, time })} />
     </div>
   )
 }
 
 function IntervalScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig, { kind: 'interval' }>; onChange: (sched: ScheduleConfig) => void }): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={SCHED_ROW}>
-      <span style={ROW_LABEL}>每隔</span>
+      <span style={ROW_LABEL}>{t('routineForm.schedInterval')}</span>
       <InputNumber
         min={1}
         max={sched.unit === 'minute' ? 59 : 23}
@@ -224,19 +234,20 @@ function IntervalScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfi
           const every = Math.min(Math.max(sched.every, 1), max)
           onChange({ kind: 'interval', unit, every })
         }}
-        options={[{ value: 'minute', label: '分钟' }, { value: 'hour', label: '小时' }]}
+        options={[{ value: 'minute', label: t('routineForm.schedMinutes') }, { value: 'hour', label: t('routineForm.schedHours') }]}
       />
     </div>
   )
 }
 
 function CustomScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig, { kind: 'custom' }>; onChange: (sched: ScheduleConfig) => void }): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <Input
       style={{ marginTop: 10 }}
       value={sched.cron}
       onChange={(e) => onChange({ kind: 'custom', cron: e.target.value })}
-      placeholder="0 9 * * 1-5　（分 时 日 月 周）"
+      placeholder={t('routineForm.cronPlaceholder')}
     />
   )
 }
@@ -246,17 +257,18 @@ function CustomScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig,
  *  block reads as one control; split from RoutineForm to keep each component
  *  small. */
 export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState; onChange: (draft: RoutineDraftState) => void }): React.ReactElement {
+  const { t } = useTranslation()
   const cronCheck = draft.sched.kind === 'custom' ? checkCron(draft.sched.cron) : null
   const cronInvalid = !!cronCheck && !cronCheck.valid
   const hint = (): React.ReactNode => {
-    if (!draft.scheduleEnabled) return '不设置定时，只能手动执行。'
+    if (!draft.scheduleEnabled) return t('routineForm.schedOffHint')
     if (draft.sched.kind === 'custom') {
       return cronCheck?.valid
-        ? `下次运行：${new Date(nextRun(draft.sched.cron)!).toLocaleString()}`
-        : `表达式无效：${cronCheck?.error ?? ''}`
+        ? t('routineForm.nextRun', { time: new Date(nextRun(draft.sched.cron)!).toLocaleString() })
+        : t('routineForm.cronInvalid', { error: cronCheck?.error ?? '' })
     }
     const next = nextRun(configToCron(draft.sched))
-    return next ? `下次运行：${new Date(next).toLocaleString()}` : null
+    return next ? t('routineForm.nextRun', { time: new Date(next).toLocaleString() }) : null
   }
   const pickKind = (kind: ScheduleConfig['kind']): void => {
     onChange({
@@ -271,7 +283,7 @@ export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState;
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <ClockCircleOutlined style={{ color: draft.scheduleEnabled ? 'var(--pm-ink)' : 'var(--pm-text-muted)' }} />
-          定时执行
+          {t('routineForm.schedTitle')}
         </span>
         <Switch size="small" checked={draft.scheduleEnabled} onChange={(scheduleEnabled) => onChange({ ...draft, scheduleEnabled })} />
       </div>
@@ -281,7 +293,7 @@ export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState;
             block
             value={draft.sched.kind}
             onChange={(kind) => pickKind(kind as ScheduleConfig['kind'])}
-            options={SCHEDULE_KINDS}
+            options={SCHEDULE_KINDS.map((k) => ({ value: k.value, label: t(k.labelKey) }))}
           />
           {draft.sched.kind === 'daily' && <DailyScheduleRow sched={draft.sched} onChange={(sched) => onChange({ ...draft, sched })} />}
           {draft.sched.kind === 'weekly' && <WeeklyScheduleRow sched={draft.sched} onChange={(sched) => onChange({ ...draft, sched })} />}
@@ -303,15 +315,15 @@ export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState;
             {hint()}
           </div>
           <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--pm-border-hairline)' }}>
-            <FieldLabel text="错过计划时（应用没开着）" />
+            <FieldLabel text={t('routineForm.catchUpLabel')} />
             {/* antd 6 removed Select's `block`; width:100% is the documented equivalent */}
             <Select
               style={{ width: '100%' }}
               value={draft.catchUp}
               onChange={(catchUp) => onChange({ ...draft, catchUp })}
               options={[
-                { value: 'once' as const, label: '打开应用后补跑一次' },
-                { value: 'skip' as const, label: '跳过，等下一个计划点' },
+                { value: 'once' as const, label: t('routineForm.catchUpOnce') },
+                { value: 'skip' as const, label: t('routineForm.catchUpSkip') },
               ]}
             />
           </div>
@@ -357,6 +369,7 @@ export function BatchSection({ draft, onChange, concurrency }: {
    *  不可见，禁用 + 原因才是如实展示（同 no-API-key 浏览器 URL 面板的裁定）。 */
   concurrency?: { locked: boolean; reason?: string }
 }): React.ReactElement {
+  const { t } = useTranslation()
   /** The read result tagged with the path it came from — a mismatch (file
    *  switched, read still in flight) renders as "nothing yet" instead of the
    *  previous file's verdict, which is what lets the effect stay async-only. */
@@ -390,7 +403,7 @@ export function BatchSection({ draft, onChange, concurrency }: {
         setEntry({
           path: csvPath,
           preview: res.ok && res.preview ? res.preview : null,
-          error: res.ok ? null : (res.error ?? '读取批量数据文件失败'),
+          error: res.ok ? null : (res.error ?? t('batchRun.readFailed')),
         })
         if (pendingSyncRef.current) {
           pendingSyncRef.current = false
@@ -406,10 +419,11 @@ export function BatchSection({ draft, onChange, concurrency }: {
       .catch(() => {
         if (!cancelled) {
           pendingSyncRef.current = false
-          setEntry({ path: csvPath, preview: null, error: '读取批量数据文件失败' })
+          setEntry({ path: csvPath, preview: null, error: t('batchRun.readFailed') })
         }
       })
     return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the dep pair is pinned by tests/routine-batch-wiring（nonce 是真实依赖）；t 是稳定 useCallback
   }, [csvPath, readTick])
 
   const current = entry?.path === csvPath ? entry : null
@@ -423,7 +437,7 @@ export function BatchSection({ draft, onChange, concurrency }: {
     try {
       const res = await window.electronAPI.showOpenDialog({
         properties: ['openFile'],
-        filters: [{ name: '批量数据', extensions: ['csv', 'txt', 'xlsx'] }],
+        filters: [{ name: t('routineCenter.batchData'), extensions: ['csv', 'txt', 'xlsx'] }],
       })
       const p = res.filePaths[0]
       if (!res.canceled && p) {
@@ -441,17 +455,17 @@ export function BatchSection({ draft, onChange, concurrency }: {
   return (
     <div data-routine-field="batch">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <FieldLabel text="批量数据（CSV / Excel）" />
+        <FieldLabel text={t('routineForm.batchTitle')} />
         {draft.batch && (
           <Button size="small" type="text" icon={<DeleteOutlined />} onClick={() => onChange({ ...draft, batch: undefined })}>
-            清除
+            {t('routineForm.batchClear')}
           </Button>
         )}
       </div>
       {!draft.batch ? (
         <>
-          <Button type="dashed" block icon={<FileTextOutlined />} onClick={() => void pick()}>选择数据文件</Button>
-          <div style={CAPTION}>选配后可批量执行：选择文件后表头自动识别为变量（可在上方变量中调整），每一行数据都会用独立会话跑一次任务。</div>
+          <Button type="dashed" block icon={<FileTextOutlined />} onClick={() => void pick()}>{t('routineForm.batchPick')}</Button>
+          <div style={CAPTION}>{t('routineForm.batchPickCaption')}</div>
         </>
       ) : (
         <>
@@ -459,7 +473,7 @@ export function BatchSection({ draft, onChange, concurrency }: {
             <Tag style={{ marginInlineEnd: 0, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} icon={<FileTextOutlined />}>
               {draft.batch.csvPath}
             </Tag>
-            <Button size="small" onClick={() => void pick()}>更换…</Button>
+            <Button size="small" onClick={() => void pick()}>{t('routineForm.batchChange')}</Button>
           </div>
           {error && <div style={{ ...CAPTION, color: 'var(--pm-error)', marginTop: 8 }}>{error}</div>}
           {preview && (
@@ -470,12 +484,12 @@ export function BatchSection({ draft, onChange, concurrency }: {
                     const param = draft.params.find((p) => p.key === h)
                     return (
                       <div key={h} style={{ flex: 1, minWidth: 0, padding: '6px 8px', fontSize: 11, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {param ? <span style={{ color: 'var(--pm-success)' }}>{h} · {param.label || param.key}</span> : <span style={{ color: 'var(--pm-text-muted)' }}>{h} · 未使用</span>}
+                        {param ? <span style={{ color: 'var(--pm-success)' }}>{h} · {param.label || param.key}</span> : <span style={{ color: 'var(--pm-text-muted)' }}>{h} · {t('routineForm.batchUnused')}</span>}
                       </div>
                     )
                   })}
                   {(preview.headers.length ?? 0) > shownHeaders.length && (
-                    <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--pm-text-muted)', flexShrink: 0 }}>+{preview.headers.length - shownHeaders.length} 列</div>
+                    <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--pm-text-muted)', flexShrink: 0 }}>{t('routineForm.batchMoreColumns', { count: preview.headers.length - shownHeaders.length })}</div>
                   )}
                 </div>
                 {preview.previewRows.map((row, i) => (
@@ -488,31 +502,31 @@ export function BatchSection({ draft, onChange, concurrency }: {
                   </div>
                 ))}
               </div>
-              <div style={CAPTION}>共 {preview.totalRows} 行数据，预览前 {preview.previewRows.length} 行。</div>
+              <div style={CAPTION}>{t('routineForm.batchPreviewSummary', { total: preview.totalRows, rows: preview.previewRows.length })}</div>
               {liveAnalysis && liveAnalysis.missingRequiredHeaders.length > 0 && (
-                <div style={{ ...CAPTION, color: 'var(--pm-error)' }}>缺少必填变量的列：{liveAnalysis.missingRequiredHeaders.join('、')} —— 运行会被拒绝</div>
+                <div style={{ ...CAPTION, color: 'var(--pm-error)' }}>{t('routineForm.batchMissingRequired', { headers: liveAnalysis.missingRequiredHeaders.join(t('batchRun.listSeparator')) })}</div>
               )}
               {liveAnalysis && liveAnalysis.unmatchedHeaders.length > 0 && (
-                <div style={CAPTION}>未匹配变量的列（将忽略）：{liveAnalysis.unmatchedHeaders.join('、')}</div>
+                <div style={CAPTION}>{t('routineForm.batchUnmatched', { headers: liveAnalysis.unmatchedHeaders.join(t('batchRun.listSeparator')) })}</div>
               )}
               {preview.overRowLimit && (
-                <div style={{ ...CAPTION, color: 'var(--pm-error)' }}>共 {preview.totalRows} 行，超过单批 {MAX_BATCH_ROWS} 行上限，运行会被拒绝，请拆分文件</div>
+                <div style={{ ...CAPTION, color: 'var(--pm-error)' }}>{t('routineForm.batchOverLimit', { total: preview.totalRows, limit: MAX_BATCH_ROWS })}</div>
               )}
             </>
           )}
           <div style={{ marginTop: 12 }}>
-            <FieldLabel text="并发执行" />
+            <FieldLabel text={t('routineForm.batchConcurrency')} />
             <Select
               style={{ width: 200 }}
               disabled={concurrency?.locked}
               value={concurrency?.locked ? 1 : (draft.batch.concurrency ?? DEFAULT_BATCH_CONCURRENCY)}
               onChange={(concurrency) => onChange({ ...draft, batch: { ...draft.batch!, concurrency } })}
-              options={Array.from({ length: MAX_BATCH_CONCURRENCY }, (_, i) => ({ value: i + 1, label: `同时执行 ${i + 1} 行` }))}
+              options={Array.from({ length: MAX_BATCH_CONCURRENCY }, (_, i) => ({ value: i + 1, label: t('batchRun.concurrencyOption', { count: i + 1 }) }))}
             />
             <div style={CAPTION}>
               {concurrency?.locked
-                ? (concurrency.reason ?? '该类型的任务一次只跑一行。')
-                : '每一行都是独立会话；并发越大完成越快，也越占模型额度。'}
+                ? (concurrency.reason ?? t('routineForm.batchConcurrencyLocked'))
+                : t('routineForm.batchConcurrencyCaption')}
             </div>
           </div>
           <div style={{ marginTop: 12 }}>
@@ -522,9 +536,9 @@ export function BatchSection({ draft, onChange, concurrency }: {
                 checked={!!draft.batch.applyToSchedule}
                 onChange={(applyToSchedule) => onChange({ ...draft, batch: { ...draft.batch!, applyToSchedule } })}
               />
-              <span style={ROW_LABEL}>定时触发时也执行批量</span>
+              <span style={ROW_LABEL}>{t('routineForm.batchApplySchedule')}</span>
             </div>
-            <div style={CAPTION}>关闭时定时触发仍按变量默认值单次执行，批量只能手动启动。</div>
+            <div style={CAPTION}>{t('routineForm.batchApplyScheduleCaption')}</div>
           </div>
         </>
       )}
@@ -549,6 +563,7 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
   models: Array<{ id: string; name: string; providerName?: string }>
   activeModelId?: string
 }): React.ReactElement {
+  const { t } = useTranslation()
   const pickWorkspaceDir = async (): Promise<void> => {
     try {
       const res = await window.electronAPI.showOpenDialog({ properties: ['openDirectory'] })
@@ -560,7 +575,7 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
   const modelValue = value.profileId
   const toOption = (p: { id: string; name: string }) => ({
     value: p.id,
-    label: p.id === activeModelId ? `${p.name}（当前）` : p.name,
+    label: p.id === activeModelId ? t('routineForm.modelCurrentSuffix', { name: p.name }) : p.name,
   })
   // Grouped by 供应商 when more than one is in play; a single provider stays
   // flat (a lone group header is noise).
@@ -577,49 +592,50 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
           options: models.filter((p) => (p.providerName ?? '') === name).map(toOption),
         }))
   if (modelValue && !models.some((p) => p.id === modelValue)) {
-    modelOptions.unshift({ value: modelValue, label: `${modelValue}（已删除，将使用当前模型）` })
+    modelOptions.unshift({ value: modelValue, label: t('routineForm.modelDeletedOption', { id: modelValue }) })
   }
+  const activeModel = models.find((p) => p.id === activeModelId)
   return (
     <div>
       <div>
-        <FieldLabel text="工作区" />
+        <FieldLabel text={t('routineForm.workspaceLabel')} />
         <div style={{ display: 'flex', gap: 8 }} data-routine-field="workspace">
           <Input
             style={{ flex: 1 }}
             value={value.workspaceDir ?? ''}
-            placeholder="默认：全局工作区下的会话专用目录"
+            placeholder={t('routineForm.workspacePlaceholder')}
             onChange={(e) => onChange({ workspaceDir: e.target.value })}
             allowClear
           />
-          <Button onClick={() => void pickWorkspaceDir()}>选择…</Button>
+          <Button onClick={() => void pickWorkspaceDir()}>{t('routineForm.choose')}</Button>
         </div>
-        <div style={CAPTION}>不填则在全局工作区下新建本次运行的专用目录，与普通对话一致。</div>
+        <div style={CAPTION}>{t('routineForm.workspaceCaption')}</div>
       </div>
       <div style={{ marginTop: 14 }} data-routine-field="approval">
-        <FieldLabel text="授权方式" />
+        <FieldLabel text={t('routineForm.approvalLabel')} />
         <Select
           style={{ width: 220 }}
           value={value.approvalMode}
-          placeholder="自主模式（默认）"
+          placeholder={t('routineForm.approvalPlaceholder')}
           allowClear
           onChange={(approvalMode) => onChange({ approvalMode: approvalMode as SandboxApprovalMode | undefined })}
-          options={APPROVAL_OPTIONS}
+          options={APPROVAL_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
         />
-        <div style={CAPTION}>无人值守运行时，该等级不允许的操作会被自动跳过，不会卡住等待。</div>
+        <div style={CAPTION}>{t('routineForm.approvalCaption')}</div>
       </div>
       <div style={{ marginTop: 14 }} data-routine-field="model">
-        <FieldLabel text="模型" />
+        <FieldLabel text={t('routineForm.modelLabel')} />
         <Select
           style={{ width: '100%' }}
           value={modelValue}
-          placeholder={models.find((p) => p.id === activeModelId)?.name
-            ? `使用当前模型（${models.find((p) => p.id === activeModelId)?.name}）`
-            : '使用当前模型'}
+          placeholder={activeModel?.name
+            ? t('routineForm.modelPlaceholderNamed', { name: activeModel.name })
+            : t('routineForm.modelPlaceholder')}
           allowClear
           onChange={(profileId) => onChange({ profileId: profileId ?? undefined })}
           options={modelOptions}
         />
-        <div style={CAPTION}>不选则使用运行时的当前模型；所选模型被删除后同样回落到当前模型。</div>
+        <div style={CAPTION}>{t('routineForm.modelCaption')}</div>
       </div>
     </div>
   )
@@ -662,9 +678,10 @@ export function TimeoutMinutesSection({ value, onChange, fallback, label, captio
    *  随之作废）——0 在两条执行链里都是「不武装计时器」。 */
   neverLabel?: string
 }): React.ReactElement {
+  const { t } = useTranslation()
   const options = [
     ...(neverLabel != null ? [{ value: 0, label: neverLabel }] : []),
-    ...BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: `${m} 分钟` })),
+    ...BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: t('routineWorkspace.timeoutMinutes', { minutes: m }) })),
   ]
   return (
     <div style={{ marginTop: 14 }} data-routine-field="timeout">
@@ -697,6 +714,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
    *  同源（shared/task/triggers 的 TASK_TRIGGER_PATH），不在这里手拼前缀。 */
   webhook?: { kind: TaskKind; id?: string }
 }): React.ReactElement {
+  const { t } = useTranslation()
   const fileTrigger = draft.triggers?.find((t): t is Extract<RoutineTrigger, { type: 'file' }> => t.type === 'file')
   const webhookTrigger = draft.triggers?.find((t): t is RoutineWebhookTrigger => t.type === 'webhook')
   const setTriggers = (next: RoutineTrigger[]): void => onChange({ ...draft, triggers: next.length > 0 ? next : undefined })
@@ -741,8 +759,8 @@ export function TriggersSection({ draft, onChange, webhook }: {
 
   return (
     <div data-routine-field="triggers">
-      <FieldLabel text="事件触发" />
-      <div style={CAPTION}>除定时外，以下事件也会自动运行这个任务；应用关闭期间发生的事件不会补跑。</div>
+      <FieldLabel text={t('routineForm.triggersLabel')} />
+      <div style={CAPTION}>{t('routineForm.triggersCaption')}</div>
       <div style={SCHED_ROW}>
         <Switch
           size="small"
@@ -753,7 +771,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
               : (draft.triggers ?? []).filter((t) => t.type !== 'file'))
           }}
         />
-        <span style={ROW_LABEL}>文件变化时运行</span>
+        <span style={ROW_LABEL}>{t('routineForm.triggerFile')}</span>
       </div>
       {fileTrigger && (
         <div style={{ marginTop: 8 }}>
@@ -762,7 +780,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
               <Input
                 style={{ width: 330 }}
                 value={p}
-                placeholder="要监听的文件或文件夹（绝对路径）"
+                placeholder={t('routineForm.triggerFilePlaceholder')}
                 onChange={(e) => {
                   const paths = [...fileTrigger.paths]
                   paths[i] = e.target.value
@@ -773,13 +791,13 @@ export function TriggersSection({ draft, onChange, webhook }: {
                 trigger={['click']}
                 menu={{
                   items: [
-                    { key: 'file', label: '选择文件…' },
-                    { key: 'folder', label: '选择文件夹…' },
+                    { key: 'file', label: t('routineForm.triggerPickFile') },
+                    { key: 'folder', label: t('routineForm.triggerPickFolder') },
                   ],
                   onClick: ({ key }) => void browsePath(key === 'folder' ? 'folder' : 'file'),
                 }}
               >
-                <Button size="small">浏览…</Button>
+                <Button size="small">{t('routineForm.browse')}</Button>
               </Dropdown>
               <Button
                 size="small"
@@ -801,9 +819,9 @@ export function TriggersSection({ draft, onChange, webhook }: {
               icon={<PlusOutlined />}
               onClick={() => patchFile((t) => ({ ...t, paths: [...t.paths, ''] }))}
             >
-              添加路径
+              {t('routineForm.addPath')}
             </Button>
-            <span style={ROW_LABEL}>变化停止</span>
+            <span style={ROW_LABEL}>{t('routineForm.debouncePrefix')}</span>
             <InputNumber
               size="small"
               min={1}
@@ -811,7 +829,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
               value={Math.round((fileTrigger.debounceMs ?? 5000) / 1000)}
               onChange={(v) => patchFile((t) => ({ ...t, debounceMs: Number.isFinite(v) ? Number(v) * 1000 : undefined }))}
             />
-            <span style={ROW_LABEL}>秒后运行</span>
+            <span style={ROW_LABEL}>{t('routineForm.debounceSuffix')}</span>
           </Space>
         </div>
       )}
@@ -827,20 +845,20 @@ export function TriggersSection({ draft, onChange, webhook }: {
                   : (draft.triggers ?? []).filter((t) => t.type !== 'webhook'))
               }}
             />
-            <span style={ROW_LABEL}>Webhook 触发</span>
+            <span style={ROW_LABEL}>{t('routineForm.triggerWebhook')}</span>
           </div>
           {webhookTrigger && (
             <div style={{ marginTop: 8 }}>
-              <div style={CAPTION}>向下面的地址发一个 POST 即运行一次任务（仅本机回环；外部服务的 webhook 请用你自己的桥转发到本机）。</div>
+              <div style={CAPTION}>{t('routineForm.webhookCaption')}</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                 {fireUrl ? (
                   <>
                     <Input size="small" readOnly value={fireUrl} style={{ maxWidth: 430, fontSize: 11 }} />
-                    <Button size="small" onClick={() => { void navigator.clipboard.writeText(fireUrl).catch(() => {}) }}>复制</Button>
+                    <Button size="small" onClick={() => { void navigator.clipboard.writeText(fireUrl).catch(() => {}) }}>{t('common.copy')}</Button>
                   </>
                 ) : (
                   <span style={CAPTION}>
-                    {triggerId ? (port > 0 ? '令牌尚未生成，保存任务后即可复制完整地址。' : '本会话的触发端点未启动。') : '保存任务后此处显示完整的触发地址。'}
+                    {triggerId ? (port > 0 ? t('routineForm.webhookTokenPending') : t('routineForm.webhookPortDown')) : t('routineForm.webhookSaveFirst')}
                   </span>
                 )}
                 <Button
@@ -848,7 +866,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
                   icon={<RedoOutlined />}
                   onClick={() => setTriggers((draft.triggers ?? []).map((t) => (t.type === 'webhook' ? { ...t, token: '' } : t)))}
                 >
-                  重铸令牌
+                  {t('routineForm.recastToken')}
                 </Button>
               </div>
             </div>
@@ -884,6 +902,7 @@ export interface PromptContentSectionProps {
 export function PromptContentSection({ draft, onChange }: PromptContentSectionProps): React.ReactElement {
   // caret 插入的机制（原生 textarea 的 selection 读写 + setSelectionRange 先于
   // focus）在 insert-variable.tsx——工作流属性面板用的是同一份。
+  const { t } = useTranslation()
   const promptAreaRef = React.useRef<React.ComponentRef<typeof Input.TextArea> | null>(null)
   const declaredVars = draft.params
     .filter((p) => p.key.trim())
@@ -893,13 +912,13 @@ export function PromptContentSection({ draft, onChange }: PromptContentSectionPr
     <>
       <div data-routine-field="prompt" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }} data-routine-field="prompt-head">
-          <FieldLabel text="提示词" />
+          <FieldLabel text={t('routineForm.promptLabel')} />
           <InsertVariableSelect
-            placeholder="插入变量"
+            placeholder={t('routineForm.insertVariable')}
             onInsert={insertVar}
             groups={[
-              { label: '内置变量', options: BUILTIN_VAR_OPTIONS },
-              ...(declaredVars.length > 0 ? [{ label: '任务变量', options: declaredVars }] : []),
+              { label: t('routineForm.builtinVarsGroup'), options: BUILTIN_VAR_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) })) },
+              ...(declaredVars.length > 0 ? [{ label: t('routineForm.taskVarsGroup'), options: declaredVars }] : []),
             ]}
           />
         </div>
@@ -933,7 +952,7 @@ export function PromptContentSection({ draft, onChange }: PromptContentSectionPr
           onChange={(e) => onChange({ ...draft, prompt: e.target.value })}
           style={{ resize: 'none' }}
           styles={{ textarea: { flex: 1, minHeight: 160, overscrollBehavior: 'contain' } }}
-          placeholder="独立可执行的指令，例如：检查 {{repo}} 仓库的依赖是否有已知安全漏洞，输出报告。用 {{变量名}} 引用任务变量。"
+          placeholder={t('routineForm.promptPlaceholder')}
         />
       </div>
     </>
@@ -964,32 +983,33 @@ export interface VariableSectionProps {
  *  删除 + 虚线添加钮），workflow 不再自带一套加 {{ }} 前缀的内联行。
  *  锚点 data-variable-row 供探针/测试读取两模式同源。 */
 export function VariableSection({ rows, onChange, showMultiline }: VariableSectionProps): React.ReactElement {
+  const { t } = useTranslation()
   const patch = (i: number, p: Partial<VariableRow>): void => onChange(rows.map((r, j) => (j === i ? { ...r, ...p } : r)))
   return (
     <div data-variable-section>
-      <FieldLabel text="变量" />
+      <FieldLabel text={t('routineForm.varsLabel')} />
       {rows.map((r, i) => (
         <Space key={i} style={{ display: 'flex', marginBottom: 6 }} data-variable-row>
-          <Input style={{ width: 110 }} value={r.key} placeholder="变量名" onChange={(e) => patch(i, { key: e.target.value })} />
-          <Input style={{ width: 120 }} value={r.label} placeholder="显示名" onChange={(e) => patch(i, { label: e.target.value })} />
-          <Input style={{ width: 140 }} value={r.default ?? ''} placeholder="默认值" onChange={(e) => patch(i, { default: e.target.value })} />
+          <Input style={{ width: 110 }} value={r.key} placeholder={t('routineForm.varKeyPlaceholder')} onChange={(e) => patch(i, { key: e.target.value })} />
+          <Input style={{ width: 120 }} value={r.label} placeholder={t('routineForm.varLabelPlaceholder')} onChange={(e) => patch(i, { label: e.target.value })} />
+          <Input style={{ width: 140 }} value={r.default ?? ''} placeholder={t('routineForm.varDefaultPlaceholder')} onChange={(e) => patch(i, { default: e.target.value })} />
           {/* 必填 completes the variable loop on the authoring side: a required
               variable without a value refuses to run (RoutineRunModal enforces
               it on 立即运行, the runner gates every trigger; workflow's start
               form gates the same way). */}
           <Checkbox checked={!!r.required} onChange={(e) => patch(i, { required: e.target.checked })}>
-            必填
+            {t('routineForm.varRequired')}
           </Checkbox>
           {showMultiline && (
             <Checkbox checked={!!r.multiline} onChange={(e) => patch(i, { multiline: e.target.checked })}>
-              多行
+              {t('routineForm.varMultiline')}
             </Checkbox>
           )}
           <Button type="text" danger icon={<DeleteOutlined />} onClick={() => onChange(rows.filter((_, j) => j !== i))} />
         </Space>
       ))}
       <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => onChange([...rows, { key: '', label: '' }])}>
-        添加变量
+        {t('routineForm.addVariable')}
       </Button>
     </div>
   )
@@ -1002,16 +1022,17 @@ export function ParamsSection({ draft, onChange }: { draft: RoutineDraftState; o
 }
 
 export function RoutineForm({ draft, onChange, appliedAssistantPatch, onUndoAssistantPatch, models, activeModelId }: RoutineFormProps): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {appliedAssistantPatch && <RoutineAppliedBar applied={appliedAssistantPatch} onUndo={onUndoAssistantPatch} />}
       <div>
-        <FieldLabel text="任务名称" />
-        <Input value={draft.name} onChange={(e) => onChange({ ...draft, name: e.target.value })} placeholder="例如：每日依赖巡检" autoFocus />
+        <FieldLabel text={t('routineForm.nameLabel')} />
+        <Input value={draft.name} onChange={(e) => onChange({ ...draft, name: e.target.value })} placeholder={t('routineForm.namePlaceholder')} autoFocus />
       </div>
       <div>
-        <FieldLabel text="描述" />
-        <Input value={draft.description} onChange={(e) => onChange({ ...draft, description: e.target.value })} placeholder="可选，一句话说明这个任务做什么" />
+        <FieldLabel text={t('routineForm.descLabel')} />
+        <Input value={draft.description} onChange={(e) => onChange({ ...draft, description: e.target.value })} placeholder={t('routineForm.descPlaceholder')} />
       </div>
       <PromptContentSection draft={draft} onChange={onChange} />
             <BatchSection draft={draft} onChange={onChange} />

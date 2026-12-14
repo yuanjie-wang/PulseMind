@@ -355,9 +355,9 @@ describe('routine file-trigger picker: browse → menu → one dialog per arm', 
   })
 
   it('the browse button opens a two-item menu instead of firing a picker itself', () => {
-    const menuAt = form.indexOf('选择文件…')
+    const menuAt = form.indexOf("t('routineForm.triggerPickFile')")
     expect(menuAt).toBeGreaterThan(-1)
-    const row = form.slice(form.lastIndexOf('<Dropdown', menuAt), form.indexOf('选择文件夹…') + 200)
+    const row = form.slice(form.lastIndexOf('<Dropdown', menuAt), form.indexOf("t('routineForm.triggerPickFolder')") + 200)
     expect(row).toContain("trigger={['click']}")
     expect(row).toContain("key: 'file'")
     expect(row).toContain("key: 'folder'")

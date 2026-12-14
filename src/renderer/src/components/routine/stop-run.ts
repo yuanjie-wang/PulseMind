@@ -9,11 +9,12 @@
 import type { RoutineRun } from '../../../../shared/types/routine'
 
 /** The confirm copy for stopping `run` — shared so the two surfaces cannot
- *  drift into describing different consequences for the same click. */
-export function stopRunConfirm(run: RoutineRun): { title: string; content: string } {
+ *  drift into describing different consequences for the same click. Takes the
+ *  caller's `t` (the copy lives in the routineWorkspace namespace). */
+export function stopRunConfirm(run: RoutineRun, t: (path: string) => string): { title: string; content: string } {
   return run.batch
-    ? { title: '停止这次批量运行？', content: '未开始的行将标记为已跳过，正在运行的行会被中止。' }
-    : { title: '停止这次运行？', content: '正在执行的任务会立即中止，运行记录将保留为失败。' }
+    ? { title: t('routineWorkspace.stopBatchTitle'), content: t('routineWorkspace.stopBatchContent') }
+    : { title: t('routineWorkspace.stopRunTitle'), content: t('routineWorkspace.stopRunContent') }
 }
 
 /** One IPC per shape. A refusal (the run settled between the poll and the

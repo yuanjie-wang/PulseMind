@@ -19,6 +19,7 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { Button, Input, theme } from 'antd'
 import { PlusOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 import type { UserTool } from '../../../../shared/types/user-tool'
 import { PresetBadge, ToolAvatar } from './toolVisual'
 import { PRESS_ROW_CLASS } from '../common/press'
@@ -114,6 +115,7 @@ const ToolRow = React.memo(function ToolRow({
 export function ToolList({
   tools, selectedId, hasDeletedPresets, onOpen, onCreate, onRestorePresets,
 }: ToolListProps): React.ReactElement {
+  const { t } = useTranslation()
   const { token } = theme.useToken()
   const [query, setQuery] = useState('')
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -143,7 +145,7 @@ export function ToolList({
         allowClear
         value={query}
         onChange={(e) => handleQueryChange(e.target.value)}
-        placeholder="搜索工具"
+        placeholder={t('toolStudio.searchPlaceholder')}
         prefix={<SearchOutlined style={{ color: palette.placeholderIcon, fontSize: 12 }} />}
         style={{ borderRadius: 8, marginBottom: 8 }}
       />
@@ -153,7 +155,7 @@ export function ToolList({
         onClick={onCreate}
         style={{ borderRadius: 8, marginBottom: 10 }}
       >
-        新建工具
+        {t('toolStudio.newTool')}
       </Button>
       <div style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
         {shown.map((tool) => (
@@ -169,16 +171,16 @@ export function ToolList({
         ))}
         {tools.length === 0 && (
           <div style={{ padding: '16px 10px', color: palette.empty, fontSize: 12, lineHeight: 1.7 }}>
-            还没有工具。点上方「新建工具」描述需求即可生成；预置工具开箱即用，也可就地改造。
+            {t('toolStudio.emptyList')}
           </div>
         )}
         {tools.length > 0 && shown.length === 0 && (
-          <div style={{ padding: '16px 10px', color: palette.empty, fontSize: 12 }}>没有匹配的工具</div>
+          <div style={{ padding: '16px 10px', color: palette.empty, fontSize: 12 }}>{t('toolStudio.noMatch')}</div>
         )}
       </div>
       {hasDeletedPresets && (
         <Button type="text" size="small" icon={<UndoOutlined />} onClick={onRestorePresets} style={{ marginTop: 6, justifyContent: 'flex-start', flexShrink: 0 }}>
-          恢复预置工具
+          {t('toolStudio.restorePresets')}
         </Button>
       )}
     </div>

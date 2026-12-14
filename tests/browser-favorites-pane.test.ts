@@ -100,7 +100,7 @@ describe('wiring scans (M1 + M3)', () => {
     const pane = read('src/renderer/src/components/browser/BrowserPaneChrome.tsx')
     expect(pane).toContain('mergeSuggestions')
     expect(pane).toContain('toggleStar')
-    expect(pane).toContain('收藏此页')
+    expect(pane).toContain("t('browserPane.favoriteAdd')")
     // 删除入口（review 修正）：下拉行与空态行都要有 hover 显形的取消收藏按钮。
     expect(pane).toContain('data-pm-fav-del')
     expect(pane).toContain('StarOutlined')

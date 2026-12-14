@@ -220,13 +220,13 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
     }
 
     const activityParts: string[] = []
-    if (reads > 0) activityParts.push(`已读取 ${reads} 个文件`)
+    if (reads > 0) activityParts.push(t('executionSegment.readFiles', { count: reads }))
     // The badge rides the 修改 family: only edits with a countable diff move
     // it off zero, so an all-write segment reads exactly as before.
-    const diffBadge = diffAdded > 0 || diffRemoved > 0 ? `（+${diffAdded}/−${diffRemoved}）` : ''
-    if (writes > 0) activityParts.push(`修改 ${writes} 个文件${diffBadge}`)
-    if (execs > 0) activityParts.push(`运行 ${execs} 条命令`)
-    if (rejections > 0) activityParts.push(`拒绝 ${rejections} 次`)
+    const diffBadge = diffAdded > 0 || diffRemoved > 0 ? t('executionSegment.diffBadge', { added: diffAdded, removed: diffRemoved }) : ''
+    if (writes > 0) activityParts.push(t('executionSegment.editedFiles', { count: writes }) + diffBadge)
+    if (execs > 0) activityParts.push(t('executionSegment.runCommands', { count: execs }))
+    if (rejections > 0) activityParts.push(t('executionSegment.rejectedTimes', { count: rejections }))
 
     // The live reasoning tail (the old streaming strip's visibility, now carried
     // by the open group's header): the LAST 'streaming-think' slice's newest
@@ -261,7 +261,7 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
       thinkingCount,
       receivingThinking: props.isReceiving && toolNames.size === 0 && !!liveThinkingTail,
       receivingText: props.isReceiving && toolNames.size > 0
-        ? Array.from(toolNames).map((name) => toolDisplayName(name, t)).join('、') + ' 指令生成中...'
+        ? Array.from(toolNames).map((name) => toolDisplayName(name, t)).join(t('executionSegment.joiner')) + ' ' + t('executionSegment.generating')
         : props.isReceiving && liveThinkingTail
           ? liveThinkingTail
           : ''
@@ -297,11 +297,11 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
   // Done state carries the activity narrative when any family counts up
   // (PLAN-tool-ux T4); families that don't map (MCP, git, page tools) keep
   // the plain call-count form.
-  const doneText = activityText || `工具调用${toolCount}次`
+  const doneText = activityText || t('executionSegment.callsDone', { count: toolCount })
   // 纯思考组提交后即读工具家族口径：已完成 · 深度思考N次（直播接收态走
   // receivingText 的活尾巴分支，到不了这里）。
-  const pureThinkingText = `已完成 · 深度思考${thinkingCount}次`
-  const displayText = isReceiving ? receivingText : anyHeld ? t('commandCard.awaitingApproval') : pureThinking ? pureThinkingText : (showDone ? `已完成 · ${doneText}` : showInitialActive ? '开始执行' : (liveOutput || (texts.length > 0 ? texts[texts.length - 1] : 'Processing...')))
+  const pureThinkingText = t('executionSegment.doneWith', { detail: t('executionSegment.thinkingTimes', { count: thinkingCount }) })
+  const displayText = isReceiving ? receivingText : anyHeld ? t('commandCard.awaitingApproval') : pureThinking ? pureThinkingText : (showDone ? t('executionSegment.doneWith', { detail: doneText }) : showInitialActive ? t('executionSegment.started') : (liveOutput || (texts.length > 0 ? texts[texts.length - 1] : 'Processing...')))
   // The rotating tail's display clock: the raw receivingText changes every
   // 80ms tick; `shown` advances at most every ~700ms (useRotatingTail).
   const rotatingTail = useRotatingTail(isReceiving && receivingThinking ? receivingText : '', LIVE_TAIL_ROTATE_MS)
@@ -348,7 +348,7 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
             // useRotatingTail 限频换文本，key 只在轮动落地时变、轻淡入切换。
             <>
               <span style={{ flexShrink: 0, fontSize: 13, lineHeight: '22px', color: 'var(--pm-text-muted)' }}>
-                深度思考
+                {t('executionSegment.thinkingLabel')}
               </span>
               <span
                 key={rotatingTail}

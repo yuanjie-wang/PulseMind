@@ -173,11 +173,11 @@ describe('地址栏：说当前预览的文件，不再说树选中', () => {
 describe('树行：在系统中打开（文件夹的 Finder 出口）', () => {
   it('第三个 hover 动作接了 openFolder，且不抢选择/展开', () => {
     const tree = src(TREE)
-    expect(tree).toContain('title="在系统中打开"')
+    expect(tree).toContain("t('workspaceTree.openOs')")
     expect(tree).toContain('onOpenOs={openInOs}')
     expect(tree).toContain('window.electronAPI.openFolder(entry.path)')
-    const btn = tree.slice(tree.indexOf('title="在系统中打开"'))
-    expect(btn.slice(0, 400)).toContain('e.stopPropagation()')
+    const btn = tree.slice(tree.indexOf("t('workspaceTree.openOs')"))
+    expect(btn.slice(0, 600)).toContain('e.stopPropagation()')
     // 与 diff 按钮不同：这一颗对每个条目都渲染（文件夹也要有出口）。
     expect(tree).not.toMatch(/onOpenOs\s*&&/)
   })

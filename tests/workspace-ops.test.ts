@@ -61,10 +61,17 @@ describe('svcCreateDirectory', () => {
     expect(res.error).toContain('absolute')
   })
 
-  it('is idempotent on an existing directory', async () => {
+  it('refuses an existing directory (mkdir recursive would falsely report 已创建, 2026-12-12 Nielsen W2)', async () => {
     mkdirSync(join(ws, 'made'))
     const res = await svcCreateDirectory(join(ws, 'made'))
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('同名文件夹已存在')
+  })
+
+  it('still materializes nested parents when the leaf is new', async () => {
+    const res = await svcCreateDirectory(join(ws, 'made', 'nested', 'leaf'))
     expect(res.success).toBe(true)
+    expect(existsSync(join(ws, 'made', 'nested', 'leaf'))).toBe(true)
   })
 })
 
@@ -912,10 +919,10 @@ describe('wiring: WorkspaceTree entry surface', () => {
     // 2026-11-01 用户裁定：只有沉浸模式提供全量的编辑和操作能力，普通模式
     // 保持简洁——新建按钮随 WorkspaceTree 的 immersive prop 门控。
     expect(tree).toMatch(/\{immersive && \(\s*<Dropdown/)
-    expect(tree).toContain("label: '新建文件'")
-    expect(tree).toContain("label: '新建文件夹'")
+    expect(tree).toContain("label: t('workspaceTree.newFile')")
+    expect(tree).toContain("label: t('workspaceTree.newFolder')")
     expect(tree).toContain('onRename={requestRename}')
-    expect(tree).toContain('aria-label={`重命名 ${entry.name}`}')
+    expect(tree).toContain("aria-label={t('workspaceTree.renameAria', { name: entry.name })}")
     expect(tree).toContain('window.electronAPI.createDir(target)')
     expect(tree).toContain("window.electronAPI.writeFile({ filePath: target, content: '' })")
     expect(tree).toContain('window.electronAPI.renamePath(entry.path, name)')
@@ -940,6 +947,6 @@ describe('wiring: SearchPanel run-summarize-jump chain', () => {
 
   it('truncation is surfaced, never passed off as a complete list', () => {
     expect(panel).toContain('shown.truncated &&')
-    expect(panel).toContain('结果过多，仅显示前')
+    expect(panel).toContain("t('searchPanel.truncated', { count: shown.rows.length })")
   })
 })

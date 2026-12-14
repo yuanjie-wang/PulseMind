@@ -19,6 +19,7 @@ import { IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, reconcileActiveTab, sideTabsFor, type WorkbenchTab } from '../../stores/workbenchStore'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { useTranslation } from '../../i18n/useTranslation'
 import { MOTION } from '../../theme/tokens'
 import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
 import { PlanGraphView } from './PlanGraphView'
@@ -131,6 +132,7 @@ export function WorkbenchPane({
   onBrowserWidth,
   chatSlot,
 }: Props): React.ReactElement {
+  const { t } = useTranslation()
   const key = conversationId ?? DRAFT_CONVERSATION_KEY
   // 宽度是会话标量（2026-11-12 二次裁定「切 tab 不改宽」）：拖拽是唯一的写
   // 路径，切 tab 只换 body 不换几何；跨会话互不串（2026-11-12 首条裁定）。
@@ -213,7 +215,7 @@ export function WorkbenchPane({
 
   // Tab set follows the view mode (= 全集减去主视图自己); badges attach per id
   // — the open-file count rides 工作区's badge now that the preview lives there.
-  const labels: Record<WorkbenchTab, string> = { workspace: '工作区', browser: '浏览器', plan: '工作计划', chat: '对话' }
+  const labels: Record<WorkbenchTab, string> = { workspace: t('workbench.tabWorkspace'), browser: t('workbench.tabBrowser'), plan: t('workbench.tabPlan'), chat: t('workbench.tabChat') }
   const badges: Partial<Record<WorkbenchTab, string>> = {
     workspace: fileTabs > 0 ? String(fileTabs) : undefined,
     browser: browserPane.tabs.length > 0 ? String(browserPane.tabs.length) : undefined,
@@ -331,11 +333,11 @@ export function WorkbenchPane({
             )
           })}
         </div>
-        <Tooltip title="收起工作台">
+        <Tooltip title={t('workbench.collapse')}>
           <button
             type="button"
             onClick={() => setOpen(key, false)}
-            aria-label="收起工作台"
+            aria-label={t('workbench.collapse')}
             className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
             style={{
               width: 22,

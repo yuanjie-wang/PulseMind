@@ -290,7 +290,7 @@ describe('wiring — the badge reaches the collapsed header', () => {
     expect(source).toContain('summarizeEditChanges')
     // The badge composes into the 修改 family line — not a separate part, so
     // the narrative stays 「修改 N 个文件（+a/−d）· 运行 M 条命令」.
-    expect(source).toContain('修改 ${writes} 个文件${diffBadge}')
+    expect(source).toContain("t('executionSegment.editedFiles', { count: writes }) + diffBadge")
   })
 
   it('the narrative follows the tool RESULT, not the settled status (sandbox-refused writes)', () => {

@@ -493,6 +493,7 @@ const EditDiffCard = React.memo(function EditDiffCard({ input }: { input: Record
 })
 
 function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const { added, removed } = countChangedLines(model.lines)
   if (model.error) {
@@ -511,14 +512,14 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
   return (
     <div style={{ marginBottom: 8 }}>
       <div style={sectionLabelStyle}>
-        Diff{total > 0 && ` · ${added} 增 / ${removed} 删`}
+        Diff{total > 0 && t('commandCard.diffStat', { added, removed })}
       </div>
       <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {visible.map((line, i) => (
           <EditDiffRow key={i} line={line} />
         ))}
         {total === 0 && (
-          <div style={{ color: '#8a8a8a', fontSize: 11 }}>（无变化）</div>
+          <div style={{ color: '#8a8a8a', fontSize: 11 }}>{t('commandCard.noChanges')}</div>
         )}
       </div>
       {foldable && (
@@ -529,8 +530,8 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
           style={{ color: '#8a8a8a', fontSize: 11, padding: '0 4px' }}
         >
           {expanded
-            ? '收起'
-            : `展开全部 ${total} 行 · 共 ${added + removed} 行变更（+${added} / −${removed}）`}
+            ? t('commandCard.collapse')
+            : t('commandCard.expandAll', { total, lines: added + removed, added, removed })}
         </Button>
       )}
     </div>
@@ -578,10 +579,11 @@ function EditDiffRow({ line }: { line: EditDiffLine }): React.ReactElement {
 const MAX_WRITE_PREVIEW_LINES = 8
 
 function WritePreview({ content }: { content: string }): React.ReactElement {
+  const { t } = useTranslation()
   const lines = content.split('\n')
   return (
     <div style={{ marginBottom: 8 }}>
-      <div style={{ ...sectionLabelStyle, color: '#4ec9b0' }}>{`+${lines.length} 行`}</div>
+      <div style={{ ...sectionLabelStyle, color: '#4ec9b0' }}>{t('commandCard.addedLines', { count: lines.length })}</div>
       <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {lines.slice(0, MAX_WRITE_PREVIEW_LINES).map((l, i) => (
           <div key={i} style={{ color: '#4ec9b0', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
@@ -600,6 +602,7 @@ function WritePreview({ content }: { content: string }): React.ReactElement {
  *  点开走 CodeHighlight 语法高亮——「脚本对用户透明」的落点。输出框照旧走
  *  通用 Result/Console 渲染，不在这里重复。 */
 function ScriptCard({ code }: { code: string }): React.ReactElement {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const lines = code.split('\n')
   const firstLine = (lines.find((l) => l.trim()) ?? '').trim()
@@ -611,9 +614,9 @@ function ScriptCard({ code }: { code: string }): React.ReactElement {
           size="small"
           onClick={() => setOpen((v) => !v)}
           style={{ color: '#8a8a8a', fontSize: 11, padding: '0 4px' }}
-          aria-label={open ? '折叠脚本源码' : '展开脚本源码'}
+          aria-label={open ? t('commandCard.collapseSource') : t('commandCard.expandSource')}
         >
-          {open ? <DownOutlined /> : <RightOutlined />} 脚本源码（{lines.length} 行）
+          {open ? <DownOutlined /> : <RightOutlined />} {t('commandCard.sourceLabel', { count: lines.length })}
         </Button>
         {!open && firstLine && (
           <span style={{ color: '#6a6a6a', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
@@ -827,7 +830,7 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
                 <span>
                   <span
                     className="pm-card-pathlink"
-                    title="在预览中打开"
+                    title={t('commandCard.openInPreview')}
                     onClick={() => openInPreviewPane(clickablePath, cardReveal(block))}
                   >
                     {clickablePath}

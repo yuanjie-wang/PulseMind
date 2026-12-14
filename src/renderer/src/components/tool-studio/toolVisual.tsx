@@ -18,6 +18,7 @@ import {
   QrcodeOutlined,
 } from '@ant-design/icons'
 import type { UserTool } from '../../../../shared/types/user-tool'
+import { useTranslation } from '../../i18n/useTranslation'
 
 type IconComponent = React.ComponentType<{ style?: React.CSSProperties }>
 
@@ -98,6 +99,7 @@ export function ToolAvatar({ tool, size = 28 }: { tool: UserTool; size?: number 
 /** Quiet「预置」label — the tinted avatar already carries the identity, so the
  *  badge stays neutral and small (info, not a call to action). */
 export function PresetBadge(): React.ReactElement {
+  const { t } = useTranslation()
   const { token } = theme.useToken()
   return (
     <span
@@ -112,7 +114,7 @@ export function PresetBadge(): React.ReactElement {
         userSelect: 'none',
       }}
     >
-      预置
+      {t('toolStudio.presetBadge')}
     </span>
   )
 }

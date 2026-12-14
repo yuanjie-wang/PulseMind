@@ -10,6 +10,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Modal, Select, Spin, Tag } from 'antd'
 import { FileTextOutlined } from '@ant-design/icons'
 import { notify } from '../../utils/notify'
+import { useTranslation } from '../../i18n/useTranslation'
 import { analyzeCsvBatch, BATCH_TIMEOUT_MINUTE_OPTIONS, DEFAULT_BATCH_CONCURRENCY, DEFAULT_BATCH_TIMEOUT_MINUTES, effectiveRunTimeoutMinutes, MAX_BATCH_CONCURRENCY, MAX_BATCH_ROWS, NEVER_TIMEOUT_MINUTES } from '../../../../shared/routine/batch'
 import type { CsvPreview } from '../../../../shared/routine/batch'
 import type { Routine } from '../../../../shared/types/routine'
@@ -20,6 +21,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
   onClose: () => void
   onStarted: (routine: Routine) => void
 }): React.ReactElement {
+  const { t } = useTranslation()
   const [preview, setPreview] = useState<CsvPreview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -47,9 +49,9 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
       .then((res) => {
         if (fetchNonceRef.current !== nonce) return
         if (res.ok && res.preview) setPreview(res.preview)
-        else setError(res.error ?? '读取批量数据文件失败')
+        else setError(res.error ?? t('batchRun.readFailed'))
       })
-      .catch(() => { if (fetchNonceRef.current === nonce) setError('读取批量数据文件失败') })
+      .catch(() => { if (fetchNonceRef.current === nonce) setError(t('batchRun.readFailed')) })
   }, [open, routine])
 
   const csvPath = routine?.batch?.csvPath ?? ''
@@ -65,7 +67,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
     setStarting(true)
     void window.electronAPI.routineBatchRun(routine.id, concurrency, timeoutMinutes)
       .then(() => {
-        notify.success(`批量任务已启动：${routine.name}`)
+        notify.success(t('batchRun.started', { name: routine.name }))
         onStarted(routine)
       })
       .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
@@ -75,14 +77,14 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
   const shownHeaders = preview?.headers.slice(0, 6) ?? []
   return (
     <Modal
-      title={routine ? `批量运行「${routine.name}」` : ''}
+      title={routine ? t('batchRun.title', { name: routine.name }) : ''}
       open={open}
       onCancel={onClose}
       onOk={start}
       confirmLoading={starting}
       width={520}
-      cancelText="取消"
-      okText="开始"
+      cancelText={t('common.cancel')}
+      okText={t('batchRun.start')}
       okButtonProps={{ disabled: !preview || blocked, danger: true }}
       focusable={{ focusTriggerAfterClose: false }}
     >
@@ -98,19 +100,19 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
         {/* 在途占位（读本地 CSV，通常一拍）：居中一行，不撑开 reserve。 */}
         {!preview && !error && (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 12, color: 'var(--pm-text-muted)' }} data-batch-loading>
-            <Spin size="small" /> 正在读取数据文件…
+            <Spin size="small" /> {t('batchRun.loading')}
           </div>
         )}
         {preview && analysis && (
           <>
-            <div style={{ fontSize: 12, color: '#999' }}>数据文件的每一行都会用独立会话执行一次任务</div>
+            <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.eachRow')}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Select
                 size="small"
                 style={{ flex: 1, minWidth: 0 }}
                 value={concurrency}
                 onChange={setConcurrency}
-                options={Array.from({ length: MAX_BATCH_CONCURRENCY }, (_, i) => ({ value: i + 1, label: `同时执行 ${i + 1} 行` }))}
+                options={Array.from({ length: MAX_BATCH_CONCURRENCY }, (_, i) => ({ value: i + 1, label: t('batchRun.concurrencyOption', { count: i + 1 }) }))}
                 data-batch-concurrency
               />
               <Select
@@ -122,8 +124,8 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                   // 0 = 永不超时 (2026-11-23)：与任务级「最长执行时长」同词表，
                   // 也保证任务本身设成永不超时时，这颗选择器能如实显示它（否则
                   // 值 0 没有匹配项，antd 会裸显一个「0」）。
-                  { value: NEVER_TIMEOUT_MINUTES, label: '单次不限时' },
-                  ...BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: `单次超时 ${m} 分钟` })),
+                  { value: NEVER_TIMEOUT_MINUTES, label: t('batchRun.timeoutNever') },
+                  ...BATCH_TIMEOUT_MINUTE_OPTIONS.map((m) => ({ value: m, label: t('batchRun.timeoutMinutes', { minutes: m }) })),
                 ]}
                 data-batch-timeout
               />
@@ -134,12 +136,12 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                   const param = routine?.params?.find((p) => p.key === h)
                   return (
                     <div key={h} style={{ flex: 1, minWidth: 0, padding: '6px 8px', fontSize: 11, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {param ? <span style={{ color: '#389e0d' }}>{h} · {param.label || param.key}</span> : <span style={{ color: '#999' }}>{h} · 未使用</span>}
+                      {param ? <span style={{ color: '#389e0d' }}>{h} · {param.label || param.key}</span> : <span style={{ color: '#999' }}>{h} · {t('batchRun.unusedColumn')}</span>}
                     </div>
                   )
                 })}
                 {preview.headers.length > shownHeaders.length && (
-                  <div style={{ padding: '6px 8px', fontSize: 11, color: '#999', flexShrink: 0 }}>+{preview.headers.length - shownHeaders.length} 列</div>
+                  <div style={{ padding: '6px 8px', fontSize: 11, color: '#999', flexShrink: 0 }}>{t('batchRun.extraColumns', { count: preview.headers.length - shownHeaders.length })}</div>
                 )}
               </div>
               {preview.previewRows.map((row, i) => (
@@ -152,15 +154,15 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                 </div>
               ))}
             </div>
-            <div style={{ fontSize: 12, color: '#999' }}>共 {preview.totalRows} 行，预览前 {preview.previewRows.length} 行。</div>
+            <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.totalRows', { total: preview.totalRows, rows: preview.previewRows.length })}</div>
             {analysis.missingRequiredHeaders.length > 0 && (
-              <div style={{ fontSize: 12, color: '#cf1322' }}>缺少必填变量的列：{analysis.missingRequiredHeaders.join('、')}</div>
+              <div style={{ fontSize: 12, color: '#cf1322' }}>{t('batchRun.missingHeaders', { headers: analysis.missingRequiredHeaders.join(t('batchRun.listSeparator')) })}</div>
             )}
             {analysis.unmatchedHeaders.length > 0 && (
-              <div style={{ fontSize: 12, color: '#999' }}>未匹配变量的列（将忽略）：{analysis.unmatchedHeaders.join('、')}</div>
+              <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.unmatchedHeaders', { headers: analysis.unmatchedHeaders.join(t('batchRun.listSeparator')) })}</div>
             )}
             {preview.overRowLimit && (
-              <div style={{ fontSize: 12, color: '#cf1322' }}>共 {preview.totalRows} 行，超过单批 {MAX_BATCH_ROWS} 行上限，请拆分文件</div>
+              <div style={{ fontSize: 12, color: '#cf1322' }}>{t('batchRun.overLimit', { total: preview.totalRows, limit: MAX_BATCH_ROWS })}</div>
             )}
             {/* The cost note is the last line of the body — directly above the
                 footer's 开始, where the user signs it. The count deliberately
@@ -169,7 +171,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                 sentence stretched the primary to 142px against the 64px
                 cancel — the size mismatch this replaced. */}
             <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', fontWeight: 500 }} data-batch-cost-note>
-              将创建 {preview.totalRows} 个独立会话
+              {t('batchRun.costNote', { count: preview.totalRows })}
             </div>
           </>
         )}
@@ -184,6 +186,7 @@ export function useRoutineBatchRun(onStarted?: (routine: Routine) => void): {
   runBatch: (routine: Routine) => void
   modal: React.ReactElement
 } {
+  const { t: tr } = useTranslation()
   const [pending, setPending] = useState<Routine | null>(null)
   const [open, setOpen] = useState(false)
   // 开窗序号：作为 modal 的 key，每次 open 整体重挂（见 BatchRunModal 内注）。
@@ -193,7 +196,7 @@ export function useRoutineBatchRun(onStarted?: (routine: Routine) => void): {
 
   const runBatch = (routine: Routine): void => {
     if (!routine.batch?.csvPath) {
-      notify.error('该任务没有配置批量数据文件')
+      notify.error(tr('batchRun.noBatchFile'))
       return
     }
     setPending(routine)

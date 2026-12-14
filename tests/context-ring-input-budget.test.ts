@@ -201,6 +201,10 @@ describe('ContextRing — 刻度几何', () => {
     // 命中与「仅供参考」仍是两条文案 —— 少样本的数字必须带保留意见。
     expect(ring).toContain('if (tick != null)')
     expect(ring).toContain('chatView.contextRing.lineHint')
+    // 2026-12-11 user：刻度行主值是百分数（「压缩线 86% · 越过 171.0K 开始压缩」），
+    // token 量退到 hint —— 原「171.0K · 越过 86%」的主次反过来，别再倒回去。
+    expect(ring).toContain('value: `${Math.round(tick * 100)}%`')
+    expect(ring).toContain("hint: t('chatView.contextRing.lineHint', { line: inK(fitLine as number) })")
     expect(ring).toContain('cacheHit.requestCount > 0')
     expect(ring).toContain("cacheHit.reliable ? 'chatView.contextRing.cacheDetail' : 'chatView.contextRing.cacheTentative'")
   })
@@ -310,14 +314,17 @@ describe('i18n — 浮窗标签与占位符齐全（两 locale）', () => {
   it.each([
     ['zh', zh],
     ['en', en],
-  ])('%s: lineHint 带 percent，两档缓存文案都带 count', (_name, text) => {
-    // 少一个占位符不会报错，只会在浮窗里原样显示 {{percent}}。
+  ])('%s: lineHint 带 line（压缩线刻度的 K 值），两档缓存文案都带 count', (_name, text) => {
+    // 少一个占位符不会报错，只会在浮窗里原样显示 {{line}}。
+    // 2026-12-11 user：刻度行改读「压缩线 86% · 越过 171.0K 开始压缩」——
+    // 百分数是主值、token 量退到 hint，占位符随换 {{line}}。
     // 捕获限定在 contextRing 块内 —— 全文匹配会撞上 compaction/approval 的
     // 同名键（它们也有 tooltip: / 但语义无关）。
     const block = text.match(/contextRing: \{([\s\S]*?)\n {4}\},/)?.[1]
     expect(block).toBeDefined()
     expect(block!).toContain("lineHint: '")
-    expect(block!.match(/lineHint: '([^']+)'/)?.[1]).toContain('{{percent}}')
+    expect(block!.match(/lineHint: '([^']+)'/)?.[1]).toContain('{{line}}')
+    expect(block!.match(/lineHint: '([^']+)'/)?.[1]).not.toContain('{{percent}}')
     expect(block!.match(/cacheDetail: '([^']+)'/)?.[1]).toContain('{{count}}')
     expect(block!.match(/cacheTentative: '([^']+)'/)?.[1]).toContain('{{count}}')
   })

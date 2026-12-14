@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_LOCALE, getDict, t as translate } from './index'
+import { DEFAULT_LOCALE, getDict, setI18nLocale, t as translate } from './index'
 import type { Locale, TranslationDict } from './index'
 
 interface TranslationContextValue {
@@ -24,6 +24,7 @@ export function TranslationProvider({
     if (next === locale && dictRef.current === getDict(next)) return
     setLocaleState(next)
     dictRef.current = getDict(next)
+    setI18nLocale(next)
   }, [locale])
 
   const tFn = useCallback((path: string, values?: Record<string, string | number>) => {
@@ -34,6 +35,7 @@ export function TranslationProvider({
   // Chromium 按 lang 挑 CJK 回退字形（index.html 的说明），读屏也按它发音。
   // zh 映射到 zh-CN——裸 zh 不是 BCP-47 的简体子标签，部分栈会当 zh-TW 处理。
   useEffect(() => {
+    setI18nLocale(locale)
     document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN'
   }, [locale])
 

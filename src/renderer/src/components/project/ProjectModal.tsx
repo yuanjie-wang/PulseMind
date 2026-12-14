@@ -23,6 +23,7 @@ import { basenameOfPath, checkWorkspacePathFormat } from '../../../../shared/wor
 import { useSettings } from '../../hooks/SettingsContext'
 import { createLlmAdapter } from '../../llm'
 import { ProjectOverviewAgent } from '../../agent/one-shot-agent'
+import { useTranslation } from '../../i18n/useTranslation'
 
 /** ms of typing quiet before the workspace path is probed on the main side. */
 const DIR_PROBE_DELAY_MS = 500
@@ -43,7 +44,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   /** Called after a successful save with the created/updated project (create only). */
   onSaved: (project?: Project) => void
 }): React.ReactElement {
-  
+  const { t } = useTranslation()
   const { settings, activeProfile } = useSettings()
   const [name, setName] = useState('')
   const [overview, setOverview] = useState('')
@@ -100,7 +101,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
     if (!trimmed || formatError) return
     probeTimer.current = setTimeout(async () => {
       const res = await window.electronAPI.projectValidateDir(trimmed)
-      if (latestDirRef.current === trimmed) setDirError(res.ok ? null : res.error ?? '该目录不可用作工作区')
+      if (latestDirRef.current === trimmed) setDirError(res.ok ? null : res.error ?? t('projectModal.invalidDir'))
     }, DIR_PROBE_DELAY_MS)
   }
 
@@ -115,7 +116,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   const summarize = async (): Promise<void> => {
     if (!editing || summarizing) return
     if (!activeProfile?.baseURL || !activeProfile.model) {
-      notify.warning('请先在 设置 → 模型设置 中配置模型')
+      notify.warning(t('projectModal.needModel'))
       return
     }
     setSummarizing(true)
@@ -128,7 +129,9 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
         .slice(0, SUMMARIZE_CONVERSATIONS)
         .map((c) => {
           const tail = (c.lastMessage ?? '').trim().slice(0, SUMMARIZE_MESSAGE_TAIL)
-          return tail ? `「${c.title}」最近提到：${tail}` : `「${c.title}」`
+          return tail
+            ? t('projectModal.convBrief', { title: c.title, tail })
+            : t('projectModal.convBriefTitle', { title: c.title })
         })
       const dir = await window.electronAPI.listDir(editing.workspaceDir).catch(() => null)
       const entries = (dir?.entries ?? [])
@@ -154,10 +157,10 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       )
       if (token !== summarizeTokenRef.current) return // modal closed/reopened mid-flight
       if (text) setOverview(text)
-      else notify.warning('自动总结没有生成结果，请手动填写')
+      else notify.warning(t('projectModal.summaryEmpty'))
     } catch (err) {
       if (token === summarizeTokenRef.current) {
-        notify.warning(`自动总结失败：${err instanceof Error ? err.message : String(err)}`)
+        notify.warning(t('projectModal.summaryFailed', { detail: err instanceof Error ? err.message : String(err) }))
       }
     } finally {
       if (token === summarizeTokenRef.current) setSummarizing(false)
@@ -182,7 +185,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
         const projects = await window.electronAPI.projectList()
         const existing = projects.find((p) => p.id !== 'default' && p.workspaceDir === workspaceDir)
         if (existing) {
-          notify.info(`该目录已被项目「${existing.name}」使用，已为你选中它。`)
+          notify.info(t('projectModal.dirTaken', { name: existing.name }))
           onSaved(existing)
           onClose()
           return
@@ -204,14 +207,14 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
 
   return (
     <Modal
-      title={editing ? '项目设置' : '新建项目'}
+      title={editing ? t('projectModal.editTitle') : t('projectModal.createTitle')}
       open={open}
       onCancel={onClose}
       onOk={save}
       afterOpenChange={afterOpenChange}
       width={480}
-      cancelText="取消"
-      okText={editing ? '保存' : '创建'}
+      cancelText={t('common.cancel')}
+      okText={editing ? t('common.save') : t('projectModal.create')}
       okButtonProps={{ loading: saving, disabled: !canSubmit }}
       // Both create paths land in the new-task state and hand focus to the
       // welcome composer; antd's default would yank it back to the trigger
@@ -222,7 +225,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 4 }}>
         {!editing && (
           <div>
-            <div style={{ marginBottom: 6, fontSize: 13 }}>{REQUIRED_MARK}工作区</div>
+            <div style={{ marginBottom: 6, fontSize: 13 }}>{REQUIRED_MARK}{t('projectModal.workspaceLabel')}</div>
             <Space.Compact style={{ width: '100%' }}>
               <Input
                 value={workspaceDir}
@@ -237,8 +240,8 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
           </div>
         )}
         <div>
-          <div style={{ marginBottom: 6, fontSize: 13 }}>{REQUIRED_MARK}项目名称</div>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：my-app" />
+          <div style={{ marginBottom: 6, fontSize: 13 }}>{REQUIRED_MARK}{t('projectModal.nameLabel')}</div>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('projectModal.namePlaceholder')} />
         </div>
         {/* antd 的 showCount 计数是 position:absolute、bottom:-22px，悬在输入框
             下缘之外而容器不为它留位——右对齐的计数会压到下方右对齐的按钮上
@@ -246,8 +249,8 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
         <div style={{ paddingBottom: 22 }}>
           <div style={{ marginBottom: 6, fontSize: 13, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>
-              项目概述
-              <span style={{ color: 'var(--pm-text-muted)', marginLeft: 4 }}>（选填，{PROJECT_OVERVIEW_MAX_LENGTH} 字以内）</span>
+              {t('projectModal.overviewLabel')}
+              <span style={{ color: 'var(--pm-text-muted)', marginLeft: 4 }}>{t('projectModal.overviewOptional', { max: PROJECT_OVERVIEW_MAX_LENGTH })}</span>
             </span>
             {editing && (
               <Button
@@ -258,7 +261,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
                 onClick={() => { void summarize() }}
                 style={{ padding: 0, height: 22 }}
               >
-                自动总结
+                {t('projectModal.autoSummarize')}
               </Button>
             )}
           </div>
@@ -268,12 +271,12 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
             maxLength={PROJECT_OVERVIEW_MAX_LENGTH}
             showCount
             autoSize={{ minRows: 2, maxRows: 3 }}
-            placeholder="一句话说明这个项目是做什么的，会随对话告知 AI"
+            placeholder={t('projectModal.overviewPlaceholder')}
           />
         </div>
         {editing && (
           <div>
-            <div style={{ marginBottom: 6, fontSize: 13 }}>工作区（创建后不可修改）</div>
+            <div style={{ marginBottom: 6, fontSize: 13 }}>{t('projectModal.workspaceFixed')}</div>
             <code style={{ fontSize: 12, color: 'var(--pm-text-secondary)', wordBreak: 'break-all' }}>{editing.workspaceDir}</code>
           </div>
         )}

@@ -21,6 +21,7 @@ import { CloseOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { Spin, Tooltip } from 'antd'
 import { detectVerifyCommands, parseTestFailures, summarizeTestOutput, type TestFailureLocation } from '../../agent/verify-loop'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { useTranslation } from '../../i18n/useTranslation'
 import { Skeleton } from '../common/Skeleton'
 
 /** Idle cap for a verify run — npm/cargo 首次编译可能长时间静默，30s 的默认
@@ -39,6 +40,7 @@ interface RunResult {
 }
 
 export function VerifyPanel({ workspaceDir, onClose }: Props): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div
       data-ws-verify-panel
@@ -53,16 +55,16 @@ export function VerifyPanel({ workspaceDir, onClose }: Props): React.ReactElemen
       }}
     >
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', borderBottom: '1px solid var(--pm-separator-faint)' }}>
-        <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', flex: 1, minWidth: 0 }}>验证</span>
-        <Tooltip title="关闭验证面板">
-          <button type="button" className="pm-ws-btn" aria-label="关闭验证面板" onClick={onClose}>
+        <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', flex: 1, minWidth: 0 }}>{t('verifyPanel.title')}</span>
+        <Tooltip title={t('verifyPanel.close')}>
+          <button type="button" className="pm-ws-btn" aria-label={t('verifyPanel.closeAria')} onClick={onClose}>
             <CloseOutlined />
           </button>
         </Tooltip>
       </div>
       {workspaceDir == null ? (
         <Body>
-          <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>当前会话暂无工作目录</div>
+          <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>{t('verifyPanel.noWorkspace')}</div>
         </Body>
       ) : (
         // key = workspaceDir: 换目录即重挂载，内层状态（运行中/结果/输出展开）
@@ -82,6 +84,7 @@ function Body({ children }: { children: React.ReactNode }): React.ReactElement {
 }
 
 function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.ReactElement {
+  const { t } = useTranslation()
   const [cmds, setCmds] = useState<string[] | null>(null) // null = detecting
   const [running, setRunning] = useState<string | null>(null)
   const [result, setResult] = useState<RunResult | null>(null)
@@ -121,10 +124,10 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
   return (
     <Body>
       {cmds === null ? (
-        <Skeleton label="正在检测验证命令" lines={2} style={{ padding: '8px 0' }} />
+        <Skeleton label={t('verifyPanel.detecting')} lines={2} style={{ padding: '8px 0' }} />
       ) : cmds.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>
-          未检测到验证命令（工作区根缺 package.json / Cargo.toml / go.mod / pyproject.toml / Makefile）
+          {t('verifyPanel.noneFound')}
         </div>
       ) : (
         <>
@@ -136,7 +139,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                 className="pm-ws-btn"
                 data-ws-verify-run
                 disabled={running != null}
-                title={running != null && running !== c ? '已有验证在运行' : `运行 ${c}`}
+                title={running != null && running !== c ? t('verifyPanel.alreadyRunning') : t('verifyPanel.run', { cmd: c })}
                 style={{
                   fontSize: 11,
                   padding: '2px 8px',
@@ -147,7 +150,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                 }}
                 onClick={() => void run(c)}
               >
-                {running === c ? '运行中…' : <><PlayCircleOutlined style={{ marginRight: 4 }} />{c}</>}
+                {running === c ? t('verifyPanel.runningNow') : <><PlayCircleOutlined style={{ marginRight: 4 }} />{c}</>}
               </button>
             ))}
           </div>
@@ -169,7 +172,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                     background: ok ? 'rgba(82,196,26,0.12)' : 'rgba(255,77,79,0.12)',
                   }}
                 >
-                  {ok ? '通过' : '失败'} · exit {result.code ?? '—'}
+                  {ok ? t('verifyPanel.passed') : t('verifyPanel.failed')} · exit {result.code ?? '—'}
                 </span>
                 {summary && <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>{summary.line}</span>}
                 <button
@@ -178,7 +181,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                   style={{ fontSize: 11, marginLeft: 'auto', color: 'var(--pm-text-quiet)' }}
                   onClick={() => setOutputOpen((v) => !v)}
                 >
-                  {outputOpen ? '收起输出' : '查看输出'}
+                  {outputOpen ? t('verifyPanel.collapseOutput') : t('verifyPanel.viewOutput')}
                 </button>
               </div>
               {failures.length > 0 && (
@@ -189,7 +192,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                       type="button"
                       className="pm-ws-btn"
                       data-ws-verify-failure
-                      title="在预览中打开"
+                      title={t('commandCard.openInPreview')}
                       style={{
                         fontSize: 11,
                         textAlign: 'left',
@@ -223,7 +226,7 @@ function VerifyPanelBody({ workspaceDir }: { workspaceDir: string }): React.Reac
                     padding: '6px 8px',
                   }}
                 >
-                  {result.output || '（无输出）'}
+                  {result.output || t('verifyPanel.noOutput')}
                 </pre>
               )}
             </div>

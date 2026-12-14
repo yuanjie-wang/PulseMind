@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, theme, Tooltip } from 'antd'
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 import { useSettings } from '../../hooks/SettingsContext'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { mountToolDocument } from '../../tool-studio/bridge-host'
@@ -24,8 +25,6 @@ export interface ToolWorkspaceProps {
   toolId: string | null
 }
 
-const START_HINT = '描述你想要的工具，比如：一个支持 GET/POST 的接口调试器，可以保存请求历史。\n\n一次说不清也没关系——生成后随时继续提修改要求。'
-
 export function ToolWorkspace({ toolId }: ToolWorkspaceProps): React.ReactElement | null {
   if (!toolId) return null
   // Keyed per tool: a different tool needs a fresh session mirror, not a
@@ -34,6 +33,7 @@ export function ToolWorkspace({ toolId }: ToolWorkspaceProps): React.ReactElemen
 }
 
 function ToolWorkspaceView({ toolId }: { toolId: string }): React.ReactElement {
+  const { t } = useTranslation()
   const { settings, switchProfile } = useSettings()
   const { token } = theme.useToken()
   const navigate = useNavigationStore((s) => s.navigate)
@@ -43,7 +43,7 @@ function ToolWorkspaceView({ toolId }: { toolId: string }): React.ReactElement {
 
   const toolDir = toolsDir ? `${toolsDir}/${toolId}` : null
 
-  const session = useStudioSession(toolId, tool?.name ?? '工具工作室', toolDir)
+  const session = useStudioSession(toolId, tool?.name ?? t('toolStudio.studioTitle'), toolDir)
   const { html } = session
 
   useEffect(() => {
@@ -91,11 +91,11 @@ function ToolWorkspaceView({ toolId }: { toolId: string }): React.ReactElement {
               <ToolNameEditor tool={tool} onRenamed={setTool} nameSuffix={tool.preset ? <PresetBadge /> : undefined} />
             </>
           )
-          : <span style={{ fontWeight: 600 }}>工具工作室</span>}
-        <span style={{ fontSize: 12, color: token.colorTextTertiary }}>与 Agent 对话，边看预览边改</span>
+          : <span style={{ fontWeight: 600 }}>{t('toolStudio.studioTitle')}</span>}
+        <span style={{ fontSize: 12, color: token.colorTextTertiary }}>{t('toolStudio.studioHint')}</span>
         <span style={{ marginInlineStart: 'auto' }} />
         {html && (
-          <Tooltip title="刷新预览">
+          <Tooltip title={t('toolStudio.refreshPreview')}>
             <Button type="text" icon={<ReloadOutlined />} onClick={session.reloadPreview} />
           </Tooltip>
         )}
@@ -114,7 +114,7 @@ function ToolWorkspaceView({ toolId }: { toolId: string }): React.ReactElement {
             />
           ) : (
             <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <div style={{ color: 'var(--pm-text-faint)', fontSize: 13 }}>描述需求，工具会出现在这里</div>
+              <div style={{ color: 'var(--pm-text-faint)', fontSize: 13 }}>{t('toolStudio.previewEmpty')}</div>
             </div>
           )}
         </div>
@@ -127,7 +127,7 @@ function ToolWorkspaceView({ toolId }: { toolId: string }): React.ReactElement {
             streamingBlocks={session.streamingBlocks}
             isRequesting={session.isRunning}
             restoring={session.restoring}
-            emptyHint={START_HINT}
+            emptyHint={t('toolStudio.startHint')}
             turnIndicator
             onApproveTool={(id, alwaysAllow) => engineCall('approveTool', id, alwaysAllow === true)}
             onRejectTool={(id) => engineCall('rejectTool', id)}

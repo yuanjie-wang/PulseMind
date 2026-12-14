@@ -161,7 +161,7 @@ describe('task kernel wiring', () => {
     // 计时器；2026-11-17「routine 刻意没有它」的裁定随之作废）。
     expect(wizard).toMatch(/def\.params\?\.stageTimeoutMinutes \?\? 30/)
     expect(wizard).toMatch(/mutateWf\(\(d\) => \(\{ \.\.\.d, params: \{ \.\.\.d\.params, stageTimeoutMinutes \} \}\)\)/)
-    expect(wizard).toContain('neverLabel="永不超时"')
+    expect(wizard).toContain("neverLabel={t('task.timeoutNever')}")
     expect(wizard.match(/neverLabel=/g)?.length).toBe(2)
     // 单一编辑面：runctx 步的两个臂共用 TimeoutMinutesSection，批量块里
     // 不再有第二颗超时选择器（两处编辑同一语义必然漂移）。

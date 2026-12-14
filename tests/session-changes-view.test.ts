@@ -72,9 +72,9 @@ describe('wiring 扫描', () => {
     expect(tree).toContain("setDiffState({ kind: 'session', text: seg })")
     // git 兜底原样保留（段缺席的竞态：modified 落回 git 视角）。
     expect(tree).toContain("action: 'diff', cwd: workspaceDir, files: [entry.path]")
-    expect(tree).toContain('非 git 仓库——列表照常可用，但没有 diff 可看')
-    expect(tree).toContain('无未暂存改动（可能已暂存，或文件已还原）')
-    expect(tree).toContain('本会话没有这处改动的 diff 记录（该写入形态产生不了文本 diff）')
+    expect(tree).toContain("t('workspaceTree.diffNoRepo')")
+    expect(tree).toContain("t('workspaceTree.diffEmpty')")
+    expect(tree).toContain("t('workspaceTree.diffNoSession')")
     expect(tree).toContain('onDiff={onlyChanges ? showDiff : undefined}')
     // 按钮挂在有计数的行（= 台账必有段）：created 带计数也有按钮，uncountable 无。
     expect(tree).toContain('onDiff && diffable')
@@ -84,8 +84,8 @@ describe('wiring 扫描', () => {
 
   it('TreeRow diff 按钮不抢选择/展开（stopPropagation 纪律）', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    const diffBtn = tree.slice(tree.indexOf('查看 diff'))
-    expect(diffBtn.slice(0, 300)).toContain('e.stopPropagation()')
+    const diffBtn = tree.slice(tree.indexOf("t('workspaceTree.diffRowTitle')"))
+    expect(diffBtn.slice(0, 500)).toContain('e.stopPropagation()')
   })
 
   it('WorkspaceAddressBar：不带改动标记（2026-10-30 裁定，ink 归树行与页签文字）', () => {

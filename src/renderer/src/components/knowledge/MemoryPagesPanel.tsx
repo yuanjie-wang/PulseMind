@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Typography, Input, Segmented, Tag, Modal, Popconfirm, Button } from 'antd'
 import { DeleteOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import CapabilityCard, { CAPABILITY_GRID, CapabilitySwitch } from '../common/CapabilityCard'
 import { EmptyState } from '../common/EmptyState'
 import { Skeleton } from '../common/Skeleton'
@@ -169,7 +169,14 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
   }, [load])
 
   const handleDelete = async (id: string): Promise<void> => {
-    await window.electronAPI.deleteMemoryPage(id)
+    // 删除失败不能静默（2026-12-12 Nielsen 审查 P2）：同文件的开关切换失败
+    // 都有回滚 + 提示，这里补齐同一形态。
+    try {
+      await window.electronAPI.deleteMemoryPage(id)
+    } catch (err) {
+      notifyFailure('memoryPages.delete', err)
+      return
+    }
     notify.success(t('memoryPages.deleted'))
     await load()
   }

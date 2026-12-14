@@ -22,6 +22,7 @@ import { Dropdown, Tooltip } from 'antd'
 import { EllipsisOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useTranslation } from '../../i18n/useTranslation'
+import { notifyFailure } from '../../utils/notify'
 import { usePreviewFileActions } from './preview-file-actions'
 import { ICON_BTN_CLASS, PRESS_CLASS } from '../common/press'
 
@@ -88,7 +89,7 @@ export function WorkspaceAddressBar({ conversationId }: Props): React.ReactEleme
             read `…/report.docx/`. `unicode-bidi: embed` + LTR on an inner
             span restores the natural order without touching the truncation. */}
         <span style={{ direction: 'ltr', unicodeBidi: 'embed' }} data-ws-address-path>
-          {displayPath ?? '当前会话暂无工作目录'}
+          {displayPath ?? t('verifyPanel.noWorkspace')}
         </span>
       </div>
       <Tooltip title={t('previewPane.openInOs')}>
@@ -98,13 +99,17 @@ export function WorkspaceAddressBar({ conversationId }: Props): React.ReactEleme
           className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
           style={{ ...ICON_BUTTON, opacity: displayPath ? 1 : 0.35, cursor: displayPath ? 'pointer' : 'default' }}
           aria-label={t('previewPane.openInOs')}
-          onClick={() => displayPath && void window.electronAPI.openFolder(displayPath).catch(() => {})}
+          onClick={() => displayPath && void window.electronAPI.openFolder(displayPath).catch((err: unknown) => {
+            // 失败要看得见（2026-12-12 Nielsen 审查 P2）：同一条 IPC 在树行有
+            // toast，这里吞掉会让「点了没反应」与「成功」不可分辨。
+            notifyFailure('workspace.openFolder', err)
+          })}
         >
           <FolderOpenOutlined style={{ fontSize: 13 }} />
         </button>
       </Tooltip>
       <Dropdown menu={{ items }} trigger={['click']}>
-        <button type="button" data-ws-more className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={ICON_BUTTON} title="更多" aria-label="更多">
+        <button type="button" data-ws-more className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={ICON_BUTTON} title={t('workbench.more')} aria-label={t('workbench.more')}>
           <EllipsisOutlined style={{ fontSize: 14 }} />
         </button>
       </Dropdown>

@@ -62,7 +62,7 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
       // A base the user just named is the base they want to look at.
       onSelectBase(created.id)
     } catch (err) {
-      Modal.error({ title: '操作失败', content: err instanceof Error ? err.message : String(err) })
+      Modal.error({ title: t('knowledgePanel.opFailedTitle'), content: err instanceof Error ? err.message : String(err) })
     }
   }
 
@@ -73,7 +73,7 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
       setBaseModal({ open: false, name: '' })
       await loadBases()
     } catch (err) {
-      Modal.error({ title: '操作失败', content: err instanceof Error ? err.message : String(err) })
+      Modal.error({ title: t('knowledgePanel.opFailedTitle'), content: err instanceof Error ? err.message : String(err) })
     }
   }
 
@@ -93,7 +93,7 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
           if (selectedBaseId === base.id) onSelectBase(DEFAULT_BASE_ID)
           await loadBases()
         } catch (err) {
-          Modal.error({ title: '操作失败', content: err instanceof Error ? err.message : String(err) })
+          Modal.error({ title: t('knowledgePanel.opFailedTitle'), content: err instanceof Error ? err.message : String(err) })
         }
       },
     })
@@ -117,7 +117,7 @@ export function KnowledgeBaseList({ knowledgeManager, selectedBaseId, onSelectBa
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
         {bases === undefined ? (
-          <Skeleton variant="rows" rows={4} label="正在加载知识库" style={{ padding: '4px 0' }} />
+          <Skeleton variant="rows" rows={4} label={t('knowledgePanel.loadingBases')} style={{ padding: '4px 0' }} />
         ) : bases.map((b) => {
           const selected = b.id === selectedBaseId
           const deletable = b.id !== DEFAULT_BASE_ID

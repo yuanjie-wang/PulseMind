@@ -209,14 +209,14 @@ describe('wiring: the form exposes the run context', () => {
   const FORM = read('src', 'renderer', 'src', 'components', 'routine', 'RoutineForm.tsx')
 
   it('renders the three pickers and the directory dialog', () => {
-    expect(FORM).toContain('工作区')
-    expect(FORM).toContain('授权方式')
-    expect(FORM).toContain('模型')
+    expect(FORM).toContain("t('routineForm.workspaceLabel')")
+    expect(FORM).toContain("t('routineForm.approvalLabel')")
+    expect(FORM).toContain("t('routineForm.modelLabel')")
     expect(FORM).toContain("properties: ['openDirectory']")
   })
 
   it('renders the insert-variable control fed by the built-ins', () => {
-    expect(FORM).toContain('插入变量')
+    expect(FORM).toContain("t('routineForm.insertVariable')")
     expect(FORM).toContain('BUILTIN_VAR_OPTIONS')
   })
 })

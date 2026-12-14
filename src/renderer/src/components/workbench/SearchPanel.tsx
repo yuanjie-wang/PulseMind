@@ -23,6 +23,7 @@
 import React, { useEffect, useState } from 'react'
 import { Input, Spin, Tooltip } from 'antd'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { useTranslation } from '../../i18n/useTranslation'
 import { parseSearchLine, type WorkspaceSearchRow } from '../../../../shared/workspace-search'
 
 const SEARCH_DEBOUNCE_MS = 400
@@ -64,6 +65,7 @@ const SEARCH_CSS = `
 `
 
 function SearchBody({ workspaceDir }: Props): React.ReactElement {
+  const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
@@ -87,7 +89,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
       .then((res) => {
         if (cancelled) return
         if (!res.ok) {
-          setGen({ rows: [], truncated: false, error: res.error ?? '搜索失败' })
+          setGen({ rows: [], truncated: false, error: res.error ?? t('searchPanel.failed') })
         } else {
           setGen({
             rows: (res.lines ?? []).map(parseSearchLine).filter((r): r is WorkspaceSearchRow => r != null),
@@ -106,7 +108,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
     return () => {
       cancelled = true
     }
-  }, [debounced, workspaceDir, caseSensitive, active])
+  }, [debounced, workspaceDir, caseSensitive, active, t])
 
   const shown = active ? gen : IDLE_GEN
   const runSearch = (): void => setDebounced(query.trim()) // 大小写切换后立即重跑，不等防抖
@@ -140,19 +142,19 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
         <Input
           size="small"
           autoFocus
-          aria-label="搜索内容"
-          placeholder="搜索（固定串）"
+          aria-label={t('searchPanel.inputAria')}
+          placeholder={t('searchPanel.placeholder')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onPressEnter={runSearch}
           allowClear
           style={{ flex: 1, minWidth: 0 }}
         />
-        <Tooltip title={caseSensitive ? '区分大小写' : '忽略大小写'}>
+        <Tooltip title={caseSensitive ? t('searchPanel.caseOn') : t('searchPanel.caseOff')}>
           <button
             type="button"
             className="pm-search-aa"
-            aria-label="区分大小写"
+            aria-label={t('searchPanel.caseAria')}
             aria-pressed={caseSensitive}
             data-on={caseSensitive}
             onClick={() => {
@@ -169,13 +171,13 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
         {shown.error != null ? (
           <div style={{ color: 'var(--pm-error)', padding: '4px 8px', whiteSpace: 'pre-wrap' }}>{shown.error}</div>
         ) : !active ? (
-          <div style={{ color: 'var(--pm-text-faint)', padding: '4px 8px' }}>{`输入至少 ${MIN_QUERY_LEN} 个字符开始搜索`}</div>
+          <div style={{ color: 'var(--pm-text-faint)', padding: '4px 8px' }}>{t('searchPanel.minChars', { min: MIN_QUERY_LEN })}</div>
         ) : shown.rows === null ? null : shown.rows.length === 0 ? (
-          <div style={{ color: 'var(--pm-text-muted)', padding: '4px 8px' }}>无匹配（rg 尊重 .gitignore、跳过隐藏文件）</div>
+          <div style={{ color: 'var(--pm-text-muted)', padding: '4px 8px' }}>{t('searchPanel.noMatch')}</div>
         ) : (
           <>
             {shown.truncated && (
-              <div style={{ color: 'var(--pm-text-faint)', padding: '2px 8px' }}>{`结果过多，仅显示前 ${shown.rows.length} 条——换个更具体的搜索词`}</div>
+              <div style={{ color: 'var(--pm-text-faint)', padding: '2px 8px' }}>{t('searchPanel.truncated', { count: shown.rows.length })}</div>
             )}
             {shown.rows.map((r, i) => (
               <button
@@ -183,7 +185,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
                 type="button"
                 className="pm-search-hit"
                 data-ws-search-hit
-                title="在预览中打开"
+                title={t('commandCard.openInPreview')}
                 onClick={() => openInPreviewPane(r.path, { mode: 'line', line: r.line })}
               >
                 <span className="pm-search-hit-head">

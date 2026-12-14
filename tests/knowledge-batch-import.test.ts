@@ -194,10 +194,10 @@ describe('D. one worker fork per chunk, one settings read per run', () => {
     // Pre-fix: `catch { // Import failed — skip }` — a run where every file
     // died still showed a full green bar.
     expect(body).toMatch(/const noteFailure = /)
-    expect(body).toMatch(/notify\.warning\(`导入结束：\$\{failed\} 个文件失败/)
+    expect(body).toMatch(/notify\.warning\(`\$\{t\('knowledgePanel\.importEnded', \{ count: failed \}\)\}/)
     // A chunk that throws wholesale still settles its accounting (shifted items
     // must reach 100% or the bar hangs).
-    expect(body).toMatch(/noteFailure\(`\$\{chunk\.length\} 个文件批量导入失败/)
+    expect(body).toMatch(/noteFailure\(t\('knowledgePanel\.batchImportFailed', \{ count: chunk\.length, message:/)
     expect(body).toMatch(/settle\(chunk\.length\)/)
   })
 })

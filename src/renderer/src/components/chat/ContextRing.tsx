@@ -83,8 +83,8 @@ export function ContextRing({
   if (tick != null) {
     rows.push({
       label: t('chatView.contextRing.line'),
-      value: inK(fitLine as number),
-      hint: t('chatView.contextRing.lineHint', { percent: Math.round(tick * 100) }),
+      value: `${Math.round(tick * 100)}%`,
+      hint: t('chatView.contextRing.lineHint', { line: inK(fitLine as number) }),
     })
   }
   // 缓存行缺席语义保持原样：没有计数 ≠ 0% 命中 —— sidecar-only 历史或不报

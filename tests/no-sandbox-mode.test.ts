@@ -98,10 +98,10 @@ describe('no-sandbox — every enumerator carries the level', () => {
 
   it('routine and workflow run forms', () => {
     expect(source('src/renderer/src/components/routine/RoutineForm.tsx')).toContain(
-      "{ value: 'no-sandbox', label: '完全访问' }",
+      "{ value: 'no-sandbox', labelKey: 'routineForm.approvalNoSandbox' }",
     )
     expect(source('src/renderer/src/components/routine/WorkflowRunModal.tsx')).toContain(
-      "{ value: 'no-sandbox', label: '完全访问' }",
+      "{ value: 'no-sandbox', labelKey: 'routineForm.approvalNoSandbox' }",
     )
   })
 
@@ -214,7 +214,7 @@ describe('no-sandbox — the three-step ladder and its one-line explanations', (
       'src/renderer/src/components/routine/WorkflowRunModal.tsx',
     ]) {
       const src = source(rel)
-      const positions = orderIn(src, ["'全部确认'", "'自主模式'", "'完全访问'"])
+      const positions = orderIn(src, ["'routineForm.approvalAlwaysAsk'", "'routineForm.approvalAuto'", "'routineForm.approvalNoSandbox'"])
       expect(positions, rel).toEqual([...positions].sort((a, b) => a - b))
     }
     expect(source('src/renderer/src/components/settings/AboutPage.tsx')).toContain(

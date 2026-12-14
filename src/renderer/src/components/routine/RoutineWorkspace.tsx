@@ -20,12 +20,12 @@ import {
   ExclamationCircleFilled,
   LoadingOutlined,
   MinusCircleOutlined,
-  PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
+  PauseCircleOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { useSettings } from '../../hooks/SettingsContext'
 import { retentionOptions } from '../settings/retention-options'
 import { useHostedAgentSession } from '../../hooks/useHostedAgentSession'
@@ -47,14 +47,14 @@ const RUNS_POLL_MS = 3000
 
 // Retention choices are shared with conversation management and the settings page's 数据清理.
 
-export const RUN_STATUS_TAG: Record<RoutineRun['status'], { color?: string; text: string }> = {
-  running: { color: 'processing', text: '运行中' },
-  success: { color: 'success', text: '成功' },
-  failed: { color: 'error', text: '失败' },
-  skipped: { text: '已跳过' },
+export const RUN_STATUS_TAG: Record<RoutineRun['status'], { color?: string; labelKey: string }> = {
+  running: { color: 'processing', labelKey: 'routineWorkspace.statusRunning' },
+  success: { color: 'success', labelKey: 'routineWorkspace.statusSuccess' },
+  failed: { color: 'error', labelKey: 'routineWorkspace.statusFailed' },
+  skipped: { labelKey: 'routineWorkspace.statusSkipped' },
   // Batch parents only: some rows succeeded, some failed — neither 全绿 nor
   // 全红 is honest about that.
-  partial: { color: 'warning', text: '部分成功' },
+  partial: { color: 'warning', labelKey: 'routineWorkspace.statusPartial' },
 }
 
 /** Status as a glyph — a run list scans better as a column of icons than as
@@ -74,8 +74,9 @@ export const RUN_STATUS_ICONS: Record<RoutineRun['status'], React.ReactNode> = {
 }
 
 export function RunStatusIcon({ status }: { status: RoutineRun['status'] }): React.ReactElement {
+  const { t } = useTranslation()
   return (
-    <Tooltip title={RUN_STATUS_TAG[status].text}>
+    <Tooltip title={t(RUN_STATUS_TAG[status].labelKey)}>
       <span style={{ fontSize: 15, lineHeight: 1, display: 'inline-flex', cursor: 'default' }}>
         {RUN_STATUS_ICONS[status]}
       </span>
@@ -179,13 +180,13 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
    *  matters: the settle happens main-side, so the middle pane would otherwise
    *  keep reading 运行中 until the next 3s poll, and the header's button with it. */
   const stopRun = (run: RoutineRun): void => {
-    const { title, content } = stopRunConfirm(run)
+    const { title, content } = stopRunConfirm(run, t)
     modal.confirm({
       title,
       content,
-      okText: '停止',
+      okText: t('routineWorkspace.stop'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           await stopRoutineRun(run)
@@ -202,13 +203,20 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
 
   const removeRun = (run: RoutineRun): void => {
     modal.confirm({
-      title: '删除这条运行记录？',
-      content: '该次运行产生的对话也会一并删除。',
-      okText: '删除',
+      title: t('routineWorkspace.deleteRunTitle'),
+      content: t('routineWorkspace.deleteRunContent'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
-        await window.electronAPI.routineRunDelete(run.id)
+        // 失败要看得见且确认框保持开着（2026-12-12 Nielsen 审查 P1）：原来
+        // 只有控制台一行，用户以为删掉了。
+        try {
+          await window.electronAPI.routineRunDelete(run.id)
+        } catch (err) {
+          notifyFailure('routine.removeRun', err)
+          throw err
+        }
         await refreshKeeping(run.id)
       },
     })
@@ -216,14 +224,20 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
 
   const clearRuns = (): void => {
     modal.confirm({
-      title: `清空「${routine?.name ?? '当前任务'}」的运行历史？`,
-      content: '已结束的运行记录和它们的对话都会被删除；进行中的运行会保留（批量则连同其全部行）。',
-      okText: '清空',
+      title: t('routineWorkspace.clearRunsTitle', { name: routine?.name ?? t('routineWorkspace.clearRunsCurrentTask') }),
+      content: t('routineWorkspace.clearRunsContent'),
+      okText: t('routineWorkspace.clearRunsOk'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
-        const removed = await window.electronAPI.routineRunsClear(routineId)
-        notify.success(`已清理 ${removed} 条运行记录`)
+        let removed: number
+        try {
+          removed = await window.electronAPI.routineRunsClear(routineId)
+        } catch (err) {
+          notifyFailure('routine.clearRuns', err)
+          throw err
+        }
+        notify.success(t('routineWorkspace.clearRunsDone', { count: removed }))
         await openRuns(routineId)
       },
     })
@@ -235,15 +249,23 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
     if (days === retentionDays) return
     try {
       await saveSettings({ ...settings, routineRunRetentionDays: days })
-      notify.success(days === 0 ? '已改为永久保留运行记录' : `启动时自动清理 ${days} 天前的运行记录`)
+      notify.success(days === 0 ? t('routineWorkspace.retentionKeepForever') : t('routineWorkspace.retentionAutoCleanup', { days }))
     } catch (err) {
       notify.error(err instanceof Error ? err.message : String(err))
     }
   }
 
   const pruneNow = async (): Promise<void> => {
-    const removed = await window.electronAPI.routineRunsPrune().catch(() => 0)
-    notify.success(removed > 0 ? `已清理 ${removed} 条过期记录` : '没有需要清理的过期记录')
+    // 失败与「无事可清」必须可分辨（2026-12-12 Nielsen 审查 P1）：原来
+    // `.catch(() => 0)` 把失败也报成「没有需要清理的过期记录」。
+    let removed: number
+    try {
+      removed = await window.electronAPI.routineRunsPrune()
+    } catch (err) {
+      notifyFailure('routine.pruneNow', err)
+      return
+    }
+    notify.success(removed > 0 ? t('routineWorkspace.pruneDone', { count: removed }) : t('routineWorkspace.pruneNothing'))
     await refreshKeeping()
   }
 
@@ -252,15 +274,15 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
       {
         key: 'retention',
         type: 'group',
-        label: '自动清理（全部任务）',
+        label: t('routineWorkspace.retentionGroup'),
         children: retentionOptions(t).map((o) => ({
           key: `retention:${o.days}`,
           label: o.days === retentionDays ? <><CheckOutlined style={{ marginRight: 4 }} />{o.label}</> : o.label,
         })),
       },
       { type: 'divider' },
-      { key: 'prune', label: '立即清理过期记录', icon: <ClearOutlined />, disabled: retentionDays === 0 },
-      { key: 'clear', label: '清空当前任务的记录', icon: <DeleteOutlined />, danger: true },
+      { key: 'prune', label: t('routineWorkspace.pruneNow'), icon: <ClearOutlined />, disabled: retentionDays === 0 },
+      { key: 'clear', label: t('routineWorkspace.clearCurrent'), icon: <DeleteOutlined />, danger: true },
     ],
     onClick: ({ key }) => {
       if (key.startsWith('retention:')) void setRetention(Number(key.slice('retention:'.length)))
@@ -270,7 +292,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
   }
 
   const scheduleText = (r: Routine): string =>
-    r.enabled ? (r.schedule ? '定时' : '手动') : '已停用'
+    r.enabled ? (r.schedule ? t('routine.triggerSchedule') : t('routine.triggerManual')) : t('routineWorkspace.disabled')
 
   return (
     <div style={{ height: '100%', display: 'flex', background: 'var(--pm-bg)', overflow: 'hidden' }}>
@@ -278,10 +300,10 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
       {/* Left — task list */}
       <div style={{ width: 232, borderRight: '1px solid var(--pm-border-hairline)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '12px 12px 8px' }}>
-          <Tooltip title="返回任务卡片">
+          <Tooltip title={t('routineWorkspace.backToCards')}>
             <Button type="text" size="small" icon={<ArrowLeftOutlined />} onClick={onBack} />
           </Tooltip>
-          <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>任务中心</span>
+          <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{t('routineWorkspace.taskCenter')}</span>
         </div>
         {/* 运行/批量/编辑在每一行内（悬停显示），按钮作用于它所在的那一行，
             不再放在列表头部作用于「当前选中」而引起误解。 */}
@@ -303,7 +325,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                   }}>
                     {r.name}
                   </div>
-                  <Tooltip title="立即运行">
+                  <Tooltip title={t('routineWorkspace.runNow')}>
                     <Button
                       className="pane-row-action"
                       type="text"
@@ -313,7 +335,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                     />
                   </Tooltip>
                   {!!r.batch?.csvPath && (
-                    <Tooltip title="批量运行（按 CSV 逐行执行）">
+                    <Tooltip title={t('routineWorkspace.runBatch')}>
                       <Button
                         className="pane-row-action"
                         type="text"
@@ -323,7 +345,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                       />
                     </Tooltip>
                   )}
-                  <Tooltip title="编辑">
+                  <Tooltip title={t('common.edit')}>
                     <Button
                       className="pane-row-action"
                       type="text"
@@ -343,19 +365,19 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
       {/* Middle — run history of the selected task */}
       <div style={{ width: 300, borderRight: '1px solid var(--pm-border-hairline)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '12px 14px 8px' }}>
-          <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>运行历史</span>
-          <Tooltip title="刷新运行记录">
+          <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{t('routineWorkspace.runHistory')}</span>
+          <Tooltip title={t('routineWorkspace.refreshRuns')}>
             <Button type="text" size="small" icon={refreshing ? <Spin size="small" /> : <ReloadOutlined />} onClick={refresh} />
           </Tooltip>
           <Dropdown menu={cleanupMenu} trigger={['click']} placement="bottomRight">
-            <Button type="text" size="small" title="清理运行历史与保留策略" icon={<ClearOutlined />} />
+            <Button type="text" size="small" title={t('routineWorkspace.cleanupMenuTitle')} icon={<ClearOutlined />} />
           </Dropdown>
         </div>
         <div style={{ flex: 1, overflow: 'auto', padding: '0 10px 12px' }}>
           {!runsLoaded ? (
             <Skeleton variant="rows" rows={4} label={t('common.loading')} style={{ padding: '4px 0' }} />
           ) : runs.length === 0 ? (
-            <EmptyState compact title="还没有运行记录。" />
+            <EmptyState compact title={t('routineWorkspace.noRuns')} />
           ) : null}
           {runs.map((run) => {
             const active = run.id === selectedRunId
@@ -369,7 +391,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <RunStatusIcon status={run.status} />
                   <span style={{ fontSize: 13, color: 'var(--pm-ink)' }}>
-                    {run.batch ? `批量 · ${run.batch.totalRows} 行` : run.trigger === 'schedule' ? '定时' : '手动'}
+                    {run.batch ? t('routineWorkspace.batchRows', { rows: run.batch.totalRows }) : run.trigger === 'schedule' ? t('routine.triggerSchedule') : t('routine.triggerManual')}
                   </span>
                   {/* When a run started is information, not decoration: muted ink
                       (the faintest rung it wore was #bbb on white, 1.9:1). */}
@@ -381,7 +403,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                       started from anywhere (card, schedule, retry row) can be
                       stopped where it is listed, not only from its pane. */}
                   {run.status === 'running' && (
-                    <Tooltip title={run.batch ? '停止这次批量运行' : '停止这次运行'}>
+                    <Tooltip title={run.batch ? t('routineWorkspace.stopBatchTooltip') : t('routineWorkspace.stopTooltip')}>
                       <Button
                         className="pane-row-action"
                         type="text"
@@ -391,7 +413,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                       />
                     </Tooltip>
                   )}
-                  <Tooltip title={run.status === 'running' ? '运行中，结束后可删除' : '删除这条记录'}>
+                  <Tooltip title={run.status === 'running' ? t('routineWorkspace.deleteRunningTooltip') : t('routineWorkspace.deleteTooltip')}>
                     <Button
                       className="pane-row-action"
                       type="text"
@@ -435,7 +457,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
               {selectedRun ? (
                 <>
                   <RunStatusIcon status={selectedRun.status} />
-                  <span style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }}>{selectedRun.trigger === 'schedule' ? '定时触发' : '手动触发'}</span>
+                  <span style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }}>{selectedRun.trigger === 'schedule' ? t('routineWorkspace.triggeredSchedule') : t('routineWorkspace.triggeredManual')}</span>
                   <span style={{ fontSize: 12, color: 'var(--pm-text-faint)' }}>{new Date(selectedRun.startedAt).toLocaleString()}</span>
                   <span style={{ flex: 1 }} />
                   {/* A single run's 停止 — the batch parent's counterpart lives
@@ -443,11 +465,11 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                       owns the loop, which is exactly while the row is
                       'running' (a settled run has no handle to interrupt). */}
                   {selectedRun.status === 'running' && (
-                    <Button size="small" icon={<PauseCircleOutlined />} onClick={() => stopRun(selectedRun)}>停止</Button>
+                    <Button size="small" icon={<PauseCircleOutlined />} onClick={() => stopRun(selectedRun)}>{t('routineWorkspace.stop')}</Button>
                   )}
                 </>
               ) : (
-                <span style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>选择一次运行记录查看对话</span>
+                <span style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('routineWorkspace.selectRunHint')}</span>
               )}
             </div>
             <RunTranscript
@@ -479,8 +501,9 @@ interface RunTranscriptProps {
  *  shared useHostedAgentSession; this component only adds the run-specific
  *  view (unattended parking, empty hints). */
 function RunTranscript({ convId, routine, unattended }: RunTranscriptProps): React.ReactElement {
+  const { t } = useTranslation()
   const { settings } = useSettings()
-  const title = routine ? `[任务] ${routine.name}` : '[任务]'
+  const title = routine ? t('routineWorkspace.sessionTitle', { name: routine.name }) : t('routineWorkspace.sessionTitleFallback')
   const session = useHostedAgentSession({
     convId: convId ?? null,
     title,
@@ -536,8 +559,8 @@ function RunTranscript({ convId, routine, unattended }: RunTranscriptProps): Rea
   const emptyHint = session.restoring
     ? ''
     : unattended && session.messages.length === 0
-      ? '任务已启动，等待模型输出…'
-      : convId ? '该记录没有保存对话内容。' : '该记录没有可回看的对话。'
+      ? t('routineWorkspace.waitingOutput')
+      : convId ? t('routineWorkspace.noConversationContent') : t('routineWorkspace.noConversation')
 
   return (
     <>
@@ -560,7 +583,7 @@ function RunTranscript({ convId, routine, unattended }: RunTranscriptProps): Rea
         unattended ? (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '8px 24px 20px', fontSize: 12, color: 'var(--pm-text-muted)' }}>
             <Spin size="small" />
-            任务执行中，结束后可以继续追问
+            {t('routineWorkspace.runningContinuable')}
           </div>
         ) : (
           <div style={{ padding: '8px 24px 20px' }}>
@@ -651,17 +674,17 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
   const neverRun = Math.max(0, total - (progress?.success ?? 0) - (progress?.failed ?? 0) - (progress?.skipped ?? 0) - (progress?.running ?? 0))
   const unfinished = (progress?.failed ?? 0) + (progress?.skipped ?? 0) + neverRun
   const resumeLabel = (progress?.skipped ?? 0) === 0 && neverRun === 0
-    ? `重试失败 ${progress?.failed ?? 0} 行`
-    : `续跑剩余 ${unfinished} 行`
+    ? t('routineWorkspace.resumeRetry', { rows: progress?.failed ?? 0 })
+    : t('routineWorkspace.resumeContinue', { rows: unfinished })
 
   const stop = (): void => {
-    const { title, content } = stopRunConfirm(run)
+    const { title, content } = stopRunConfirm(run, t)
     modal.confirm({
       title,
       content,
-      okText: '停止',
+      okText: t('routineWorkspace.stop'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           await stopRoutineRun(run)
@@ -681,14 +704,14 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
   const resumeBatch = (): void => {
     if (running || unfinished === 0) return
     modal.confirm({
-      title: '继续这次批量运行？',
-      content: `将为 ${unfinished} 行各创建一个新会话，只重跑未成功的行；已成功的行保持原状。`,
-      okText: '继续',
-      cancelText: '取消',
+      title: t('routineWorkspace.resumeTitle'),
+      content: t('routineWorkspace.resumeContent', { rows: unfinished }),
+      okText: t('routineWorkspace.resumeOk'),
+      cancelText: t('common.cancel'),
       onOk: async () => {
         try {
           await window.electronAPI.routineBatchResume(run.id)
-          notify.success('批量运行已继续')
+          notify.success(t('routineWorkspace.resumed'))
           await openItems(run.id)
           onResumed?.()
         } catch (err) {
@@ -705,14 +728,16 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
   const retryRow = (item: RoutineRun): void => {
     if (!routine) return
     void window.electronAPI.routineRun(routine.id, item.paramsSnapshot)
-      .then(() => notify.success(`已重新运行第 ${(item.rowIndex ?? 0) + 1} 行，可在运行历史中查看`))
+      .then(() => notify.success(t('routineWorkspace.retried', { row: (item.rowIndex ?? 0) + 1 })))
       .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
   }
 
   const durationText = (item: RoutineRun): string => {
     if (!item.finishedAt) return '—'
     const seconds = Math.round((Date.parse(item.finishedAt) - Date.parse(item.startedAt)) / 1000)
-    return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`
+    return seconds >= 60
+      ? t('routineWorkspace.durationMinutesSeconds', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+      : t('routineWorkspace.durationSeconds', { seconds })
   }
 
   const summaryOf = (item: RoutineRun): string => {
@@ -731,7 +756,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
       {/* Header — status, batch meta, live progress, and 停止 while running */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 20px', borderBottom: '1px solid var(--pm-border-hairline)' }} data-batch-header>
         {selectedChild ? (
-          <Tooltip title="返回行列表">
+          <Tooltip title={t('routineWorkspace.backToRows')}>
             <Button type="text" size="small" icon={<ArrowLeftOutlined />} onClick={() => setSelection(null)} />
           </Tooltip>
         ) : (
@@ -739,28 +764,31 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
         )}
         <span style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }}>
           {selectedChild
-            ? `第 ${(selectedChild.rowIndex ?? 0) + 1} 行 · ${run.batch?.csvName ?? ''}`
-            : `批量运行 · ${run.batch?.csvName ?? ''} · 并发 ${run.batch?.concurrency ?? '—'} · 单次超时 ${
-              // 0 = 永不超时 (2026-11-23)：「0 分钟」会读成反义。
-              (run.batch?.timeoutMinutes ?? DEFAULT_BATCH_TIMEOUT_MINUTES) === 0
-                ? '永不超时'
-                : `${run.batch?.timeoutMinutes ?? DEFAULT_BATCH_TIMEOUT_MINUTES} 分钟`
-            }`}
+            ? t('routineWorkspace.rowOfCsv', { row: (selectedChild.rowIndex ?? 0) + 1, csv: run.batch?.csvName ?? '' })
+            : t('routineWorkspace.batchHeader', {
+              csv: run.batch?.csvName ?? '',
+              concurrency: run.batch?.concurrency ?? '—',
+              timeout:
+                // 0 = 永不超时 (2026-11-23)：「0 分钟」会读成反义。
+                (run.batch?.timeoutMinutes ?? DEFAULT_BATCH_TIMEOUT_MINUTES) === 0
+                  ? t('routineWorkspace.timeoutNever')
+                  : t('routineWorkspace.timeoutMinutes', { minutes: run.batch?.timeoutMinutes ?? DEFAULT_BATCH_TIMEOUT_MINUTES }),
+            })}
         </span>
         {!selectedChild && total > 0 && (
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }} data-batch-progress>
             <Progress percent={percent} size="small" showInfo={false} style={{ width: 140, margin: 0 }} />
             <span style={{ fontSize: 12, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap' }}>
-              成功 {progress?.success ?? 0} / 失败 {progress?.failed ?? 0}
-              {(progress?.skipped ?? 0) > 0 ? ` / 跳过 ${progress!.skipped}` : ''}
-              {' · 共 '}{total}{' 行'}
+              {t('routineWorkspace.progressSuccessFailed', { success: progress?.success ?? 0, failed: progress?.failed ?? 0 })}
+              {(progress?.skipped ?? 0) > 0 ? t('routineWorkspace.progressSkipped', { skipped: progress!.skipped ?? 0 }) : ''}
+              {t('routineWorkspace.progressTotal', { total })}
             </span>
           </span>
         )}
         {!selectedChild && <span style={{ flex: 1 }} />}
         {selectedChild && <span style={{ flex: 1 }} />}
         {!selectedChild && running && (
-          <Button size="small" icon={<PauseCircleOutlined />} onClick={stop}>停止批量</Button>
+          <Button size="small" icon={<PauseCircleOutlined />} onClick={stop}>{t('routineWorkspace.stopBatchButton')}</Button>
         )}
         {/* 继续 is the stop button's counterpart: same slot, opposite half of
             the lifecycle — shown only once the batch has settled with rows
@@ -784,7 +812,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '10px 20px 16px' }} data-batch-items>
           {items.length === 0 && (
             <div style={{ color: 'var(--pm-text-muted)', fontSize: 12, padding: '8px 4px' }}>
-              {running ? '正在派发…' : '没有行记录。'}
+              {running ? t('routineWorkspace.dispatching') : t('routineWorkspace.noRows')}
             </div>
           )}
           {items.map((item) => {
@@ -799,14 +827,14 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <RunStatusIcon status={item.status} />
-                  <span style={{ fontSize: 13, color: 'var(--pm-ink)', flexShrink: 0 }}>第 {rowNo} 行</span>
+                  <span style={{ fontSize: 13, color: 'var(--pm-ink)', flexShrink: 0 }}>{t('routineWorkspace.rowNumber', { row: rowNo })}</span>
                   <span style={{ fontSize: 12, color: 'var(--pm-text-soft)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                     {summaryOf(item)}
                   </span>
                   {(item.attempts ?? 0) > 1 && (
-                    <Tooltip title="该行在本批量中的累计执行次数（续跑会追加尝试）">
+                    <Tooltip title={t('routineWorkspace.attemptsTooltip')}>
                       <span style={{ fontSize: 11, color: 'var(--pm-text-faint)', flexShrink: 0 }} data-batch-attempts={item.attempts}>
-                        已执行 {item.attempts} 次
+                        {t('routineWorkspace.attempts', { count: item.attempts ?? 0 })}
                       </span>
                     </Tooltip>
                   )}
@@ -815,7 +843,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--pm-text-faint)', flexShrink: 0 }}>{durationText(item)}</span>
                   {item.status === 'failed' && (
-                    <Tooltip title="用该行变量重新运行（单次运行）">
+                    <Tooltip title={t('routineWorkspace.retryRowTooltip')}>
                       <Button
                         className="pane-row-action"
                         type="text"

@@ -42,7 +42,7 @@ describe('todo panel — 恒展开，收起只留手动出口（B，2026-11-08 �
 
   it('手动收起按钮仍在，折叠行报真实条数与 objective，不是写死的文案', () => {
     expect(todoView).toContain('data-todo-collapse-toggle')
-    expect(todoView).toContain('`${plan.nodes.length} 条已完成`')
+    expect(todoView).toContain("t('planGraph.doneCount', { count: plan.nodes.length })")
     expect(todoView).toContain('{plan.objective}')
   })
 

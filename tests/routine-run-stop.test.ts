@@ -135,8 +135,10 @@ describe('the configured 最长执行时长 reaches a single run', () => {
   })
 
   it('the editor says the value bounds a single run too', () => {
-    const src = source('src/renderer/src/components/routine/RoutineForm.tsx')
-    expect(src).toContain('单笔运行')
+    const src = source('src/renderer/src/components/routine/TaskWizardPage.tsx')
+    expect(src).toContain("caption={t('task.timeoutRoutineCaption')}")
+    expect(source('src/renderer/src/i18n/locales/zh.ts')).toContain('timeoutRoutineCaption:')
+    expect(source('src/renderer/src/i18n/locales/en.ts')).toContain('timeoutRoutineCaption:')
   })
 
   it('the run dialog shows the ceiling it will run under', () => {

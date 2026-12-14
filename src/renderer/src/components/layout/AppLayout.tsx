@@ -536,7 +536,9 @@ function AppLayout({
     conversations: conversations.map((c) => ({ key: String(c.key), label: c.label })),
     projects: projects.map((p) => ({ id: p.id, name: p.name })),
     settingsSections: [
-      { key: 'environment', label: t('palette.sectionEnvironment') },
+      // 标签与分区标题同源（2026-12-12 Nielsen 审查 P1）：⌘K 曾把「常规」标成
+      // 「环境变量」，而那是另一个真实概念的名字——两处各写一份就会再漂。
+      { key: 'environment', label: t('environmentDrawer.title') },
       { key: 'settings', label: t('palette.sectionModel') },
       { key: 'extension', label: t('palette.sectionExtension') },
       { key: 'shortcuts', label: t('palette.sectionShortcuts') },
@@ -611,7 +613,7 @@ function AppLayout({
   // sidebar is open or shut. It must never be a *sibling* of a drag region: there the
   // no-drag opt-out is ignored and the click is swallowed as a window drag.
   const sidebarToggle = (
-    <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'}>
+    <Tooltip title={collapsed ? t('appLayout.expandSidebar') : t('appLayout.collapseSidebar')}>
       <Button
         type="text"
         icon={collapsed ? <MenuUnfoldOutlined style={{ fontSize: 18 }} /> : <MenuFoldOutlined style={{ fontSize: 18 }} />}

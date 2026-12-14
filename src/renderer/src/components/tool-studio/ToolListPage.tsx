@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { App as AntdApp, Button, Input, Modal, theme } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { studioConversationId } from '../../tool-studio/tool-prompt'
 import { notify } from '../../utils/notify'
@@ -14,6 +15,7 @@ import { ToolList } from './ToolList'
 import { ToolRunner } from './ToolRunner'
 
 export function ToolListPage({ selectedId }: { selectedId: string | null }): React.ReactElement {
+  const { t } = useTranslation()
   const { modal } = AntdApp.useApp()
   const { token } = theme.useToken()
   const navigate = useNavigationStore((s) => s.navigate)
@@ -56,7 +58,7 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
   const confirmCreate = useCallback(async () => {
     const name = newName.trim()
     if (!name) {
-      notify.warning('请输入工具名')
+      notify.warning(t('toolStudio.nameRequired'))
       return
     }
     setCreating(true)
@@ -66,41 +68,41 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
       await load()
       navigate({ kind: 'tools', toolId: tool.id, toolEditing: true })
     } catch (err) {
-      notify.error(`创建失败：${err instanceof Error ? err.message : String(err)}`)
+      notify.error(t('toolStudio.createFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       setCreating(false)
     }
-  }, [newName, notify, load, navigate])
+  }, [newName, notify, load, navigate, t])
 
   const duplicateTool = useCallback(async (tool: UserTool) => {
     try {
       const copy = await window.electronAPI.toolDuplicate(tool.id)
       await load()
       if (copy) {
-        notify.success(`已创建副本「${copy.name}」`)
+        notify.success(t('toolStudio.duplicated', { name: copy.name }))
         openTool(copy.id)
       }
     } catch (err) {
-      notify.error(`复制失败：${err instanceof Error ? err.message : String(err)}`)
+      notify.error(t('toolStudio.duplicateFailed', { message: err instanceof Error ? err.message : String(err) }))
     }
-  }, [notify, openTool, load])
+  }, [notify, openTool, load, t])
 
   const removeTool = useCallback((tool: UserTool) => {
     modal.confirm({
-      title: `删除「${tool.name}」？`,
+      title: t('toolStudio.deleteTitle', { name: tool.name }),
       content: tool.preset
-        ? '预置工具也可删除；之后可在列表底部「恢复预置工具」找回当前分发版本（编辑内容不可找回）。'
-        : '工具文件与会话记录会一并删除，不可恢复。',
-      okText: '删除',
+        ? t('toolStudio.deletePresetContent')
+        : t('toolStudio.deleteContent'),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: async () => {
         // 删除失败给 toast（full_20261011 M3-P2-3/X5）：无 try/catch 时失败
         // 只是 console 里一行 unhandled rejection，界面无反应。
         try {
           await window.electronAPI.toolDelete(tool.id)
         } catch (err) {
-          notify.error(`删除失败：${err instanceof Error ? err.message : String(err)}`)
+          notify.error(t('toolStudio.deleteFailed', { message: err instanceof Error ? err.message : String(err) }))
           return
         }
         // Drop the tool's build session with it — the conversation row is gone,
@@ -112,17 +114,17 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
         await load()
       },
     })
-  }, [modal, navigate, load, selectedId])
+  }, [modal, navigate, load, selectedId, t])
 
   const restorePresets = useCallback(async () => {
     try {
       const restored = await window.electronAPI.toolRestorePresets()
       await load()
-      notify.success(restored.length > 0 ? `已恢复 ${restored.length} 个预置工具` : '预置工具已是最新，没有需要恢复的')
+      notify.success(restored.length > 0 ? t('toolStudio.restored', { count: restored.length }) : t('toolStudio.restoreNothing'))
     } catch (err) {
-      notify.error(`恢复失败：${err instanceof Error ? err.message : String(err)}`)
+      notify.error(t('toolStudio.restoreFailed', { message: err instanceof Error ? err.message : String(err) }))
     }
-  }, [notify, load])
+  }, [notify, load, t])
 
   const selected = tools.find((t) => t.id === selectedId) ?? null
 
@@ -148,21 +150,20 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
           />
         ) : (
           <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>创造你的个人专属工具</div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>{t('toolStudio.heroTitle')}</div>
             <div style={{ fontSize: 13, color: token.colorTextTertiary, maxWidth: 380, textAlign: 'center', lineHeight: 1.8 }}>
-              先给工具起个名字，再用一句话描述需求，工作室对话会生成一个可直接使用的小工具。
-              预置工具开箱即用，也可以就地编辑或复制一份改造。
+              {t('toolStudio.heroBody')}
             </div>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新建工具</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>{t('toolStudio.newTool')}</Button>
           </div>
         )}
       </div>
 
       <Modal
-        title="新建工具"
+        title={t('toolStudio.newTool')}
         open={nameModalOpen}
-        okText="创建"
-        cancelText="取消"
+        okText={t('toolStudio.createOk')}
+        cancelText={t('common.cancel')}
         confirmLoading={creating}
         onOk={() => void confirmCreate()}
         onCancel={() => setNameModalOpen(false)}
@@ -173,7 +174,7 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
           onPressEnter={() => void confirmCreate()}
-          placeholder="工具名，例如：接口调试器"
+          placeholder={t('toolStudio.namePlaceholder')}
           maxLength={40}
         />
       </Modal>

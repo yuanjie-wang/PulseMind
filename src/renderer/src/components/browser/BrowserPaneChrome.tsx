@@ -37,6 +37,7 @@ import {
   StarOutlined,
 } from '@ant-design/icons'
 import { Tooltip } from 'antd'
+import { useTranslation } from '../../i18n/useTranslation'
 import { StripEdgeFades, useStripFades } from '../common/StripEdgeFades'
 import { ICON_BTN_CLASS, PRESS_CLASS } from '../common/press'
 import {
@@ -78,8 +79,13 @@ const ICON_BUTTON: React.CSSProperties = {
   cursor: 'pointer',
 }
 
-/** 设备档的中文标签（工具条触发钮与菜单行共用）。 */
-const DEVICE_LABELS: Record<PaneDeviceType, string> = { phone: '手机', tablet: '平板', desktop: '桌面', slide: '幻灯片' }
+/** 设备档的标签键（工具条触发钮与菜单行共用；文案在 browserPane 命名空间）。 */
+const DEVICE_LABEL_KEYS: Record<PaneDeviceType, string> = {
+  phone: 'browserPane.devicePhone',
+  tablet: 'browserPane.deviceTablet',
+  desktop: 'browserPane.deviceDesktop',
+  slide: 'browserPane.deviceSlide',
+}
 
 /** 工具条下拉菜单（body portal，fixed 定位）的固定宽度。 */
 const PANE_TOOLBAR_MENU_WIDTH = 200
@@ -101,6 +107,7 @@ const dimInputStyle = (invalid: boolean): React.CSSProperties => ({
 })
 
 export function BrowserPaneChrome({ pane, onAction }: Props) {
+  const { t } = useTranslation()
   const active = pane.tabs.find((t) => t.active) ?? null
   // 乐观激活（PLAN-browser-pane-ux T1.1）：点击当帧生效，主进程快照到达即清
   // （main 是事实源）。目标页签的 url/title 从 pane.tabs 按 id 直接取，乐观 id
@@ -573,13 +580,13 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
             the WorkspaceTabStrip's far-left affordance. Greyed but 22px-kept
             with nothing open — the row's geometry must not shift when the
             first tab opens (the file strip's ruling, mirrored). */}
-        <Tooltip title="全部标签页">
+        <Tooltip title={t('browserPane.allTabs')}>
           <button
             type="button"
             ref={tabButtonRef}
             className="pm-pane-tab-menu"
             data-pane-tabstrip-menu
-            aria-label="全部标签页"
+            aria-label={t('browserPane.allTabs')}
             onClick={() => {
               if (pane.tabs.length === 0) return
               if (menuVisible) setTabMenuOpen(false)
@@ -626,11 +633,11 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   overflow: 'hidden',
                 }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tab.title || tab.url || '新标签页'}</span>
-                <Tooltip title="关闭标签页" mouseEnterDelay={0.4}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tab.title || tab.url || t('browserPane.newTabPlaceholder')}</span>
+                <Tooltip title={t('browserPane.closeTab')} mouseEnterDelay={0.4}>
                   <button
                     type="button"
-                    aria-label="关闭标签页"
+                    aria-label={t('browserPane.closeTab')}
                     onClick={(e) => {
                       e.stopPropagation()
                       if (tab.id === activeId) setOptimisticActive(null)
@@ -647,8 +654,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           </div>
           <StripEdgeFades fades={fades} />
         </div>
-        <Tooltip title="新建标签页">
-          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON }} aria-label="新建标签页" onClick={() => onAction({ op: 'newTab' })}>
+        <Tooltip title={t('browserPane.newTab')}>
+          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON }} aria-label={t('browserPane.newTab')} onClick={() => onAction({ op: 'newTab' })}>
             <PlusOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
@@ -669,17 +676,17 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           background: 'var(--pm-bg)',
         }}
       >
-        <Tooltip title="后退">
-          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }} aria-label="后退" onClick={() => activeTab && onAction({ op: 'back', tabId: activeTab.id })}>
+        <Tooltip title={t('browserPane.back')}>
+          <button type="button" className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`} style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }} aria-label={t('browserPane.back')} onClick={() => activeTab && onAction({ op: 'back', tabId: activeTab.id })}>
             <ArrowLeftOutlined style={{ fontSize: 13 }} />
           </button>
         </Tooltip>
-        <Tooltip title="前进">
+        <Tooltip title={t('browserPane.forward')}>
           <button
             type="button"
             className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
             style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
-            aria-label="前进"
+            aria-label={t('browserPane.forward')}
             onClick={() => activeTab && onAction({ op: 'forward', tabId: activeTab.id })}
           >
             <ArrowRightOutlined style={{ fontSize: 13 }} />
@@ -690,24 +697,24 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           // "favourite marker" rung. It used to read a ghost token (--pm-accent,
           // never in the sheet) and fell through to a foreign blue that ignored
           // dark mode.
-          <Tooltip title={starred ? '取消收藏' : '收藏此页'}>
+          <Tooltip title={starred ? t('browserPane.favoriteRemove') : t('browserPane.favoriteAdd')}>
             <button
               type="button"
               className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
               style={{ ...ICON_BUTTON, color: starred ? 'var(--pm-gold-accent)' : undefined }}
-              aria-label={starred ? '取消收藏' : '收藏此页'}
+              aria-label={starred ? t('browserPane.favoriteRemove') : t('browserPane.favoriteAdd')}
               onClick={toggleStar}
             >
               {starred ? <StarFilled style={{ fontSize: 12 }} /> : <StarOutlined style={{ fontSize: 12 }} />}
             </button>
           </Tooltip>
         )}
-        <Tooltip title="刷新">
+        <Tooltip title={t('browserPane.reload')}>
           <button
             type="button"
             className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
             style={{ ...ICON_BUTTON, opacity: activeTab ? 1 : 0.35 }}
-            aria-label="刷新"
+            aria-label={t('browserPane.reload')}
             onClick={() => activeTab && onAction({ op: 'reload', tabId: activeTab.id })}
           >
             <ReloadOutlined style={{ fontSize: 12 }} />
@@ -716,7 +723,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
         <div ref={inputWrapRef} style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', alignSelf: 'stretch' }}>
           <input
             value={shownUrl}
-            placeholder="输入网址，回车打开"
+            placeholder={t('browserPane.addressPlaceholder')}
             onChange={(e) => {
               setDraft({ tabId: activeId, text: e.target.value })
               refreshSuggestions(e.target.value, true)
@@ -821,7 +828,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                     {s.favorite && i === selectedIdx && (
                       <div
                         data-pm-fav-del
-                        title="取消收藏"
+                        title={t('browserPane.favoriteRemove')}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation()
@@ -850,15 +857,15 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                 }}
               >
                 <DeleteOutlined style={{ fontSize: 12 }} />
-                {confirmingClear ? '确认清除全部浏览记录？' : '清除浏览记录'}
+                {confirmingClear ? t('browserPane.clearHistoryConfirm') : t('browserPane.clearHistory')}
               </div>
             </div>
           )}
         </div>
-        <Tooltip title="在系统浏览器打开">
+        <Tooltip title={t('browserPane.openExternal')}>
           <div
             role="button"
-            aria-label="在系统浏览器打开"
+            aria-label={t('browserPane.openExternal')}
             style={{ ...ICON_BUTTON, opacity: activeTab?.url ? 1 : 0.35 }}
             onClick={() => activeTab?.url && onAction({ op: 'openExternal', url: activeTab.url })}
           >
@@ -899,8 +906,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               <GlobalOutlined style={{ fontSize: 24, color: 'var(--pm-text-muted)' }} />
             </div>
             <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--pm-text-strong)' }}>打开一个网页，或让 AI 帮你查资料</div>
-              <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', marginTop: 4 }}>在上方输入网址回车，也可以在对话里直接吩咐</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--pm-text-strong)' }}>{t('browserPane.emptyTitle')}</div>
+              <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', marginTop: 4 }}>{t('browserPane.emptyHint')}</div>
             </div>
             {recents.length > 0 && (
               <div
@@ -919,7 +926,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               >
                 {favorites.length > 0 && (
                   <>
-                    <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', margin: '2px 0 6px 10px' }}>收藏</div>
+                    <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', margin: '2px 0 6px 10px' }}>{t('browserPane.favorites')}</div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }} onMouseLeave={() => setHoverFav(null)}>
                       {favorites.slice(0, 4).map((f) => (
                         <div
@@ -948,11 +955,11 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                             </div>
                             {/* 常驻占位 + opacity 显形（.pm-user-tools 惯例）：条件挂载会把
                                 ellipsis 标题列压窄再放开——hover 引发布局抖动。 */}
-                            <Tooltip title="取消收藏">
+                            <Tooltip title={t('browserPane.favoriteRemove')}>
                               <button
                                 type="button"
                                 data-pm-fav-del
-                                aria-label="取消收藏"
+                                aria-label={t('browserPane.favoriteRemove')}
                                 tabIndex={hoverFav === f.url ? 0 : -1}
                                 onClick={(e) => {
                                   e.stopPropagation()
@@ -985,7 +992,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   </>
                 )}
                 {/* 11px + 10px 缩进 = 行内文字左沿（6 + 10），标签与列表共一条左边线。 */}
-                <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', margin: '2px 0 6px 10px' }}>最近访问</div>
+                <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', margin: '2px 0 6px 10px' }}>{t('browserPane.recents')}</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   {recents.slice(0, 6).map((r) => (
                     <div
@@ -1038,17 +1045,17 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               type="button"
               className="pm-pane-toolbar-btn"
               data-pm-device-trigger
-              title="设备预设"
+              title={t('browserPane.devicePresets')}
               onClick={() => (deviceMenuOpen ? closeMenus() : openMenu('device'))}
             >
-              <span>{activeDevice === 'custom' ? '自定义' : DEVICE_LABELS[activeDevice]}</span>
+              <span>{activeDevice === 'custom' ? t('browserPane.deviceCustom') : t(DEVICE_LABEL_KEYS[activeDevice])}</span>
               <DownOutlined style={{ fontSize: 11 }} />
             </button>
             {/* 宽 × 高（自定义尺寸恒可见；Enter/失焦应用、Esc 还原、非法红框）。 */}
             <input
               data-pm-custom-w
-              aria-label="浏览器视口宽度"
-              title="浏览器视口宽度"
+              aria-label={t('browserPane.viewportWidth')}
+              title={t('browserPane.viewportWidth')}
               value={dimWShown}
               inputMode="numeric"
               spellCheck={false}
@@ -1072,8 +1079,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
             </span>
             <input
               data-pm-custom-h
-              aria-label="浏览器视口高度"
-              title="浏览器视口高度"
+              aria-label={t('browserPane.viewportHeight')}
+              title={t('browserPane.viewportHeight')}
               value={dimHShown}
               inputMode="numeric"
               spellCheck={false}
@@ -1098,10 +1105,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
               type="button"
               className="pm-pane-toolbar-btn"
               data-pm-zoom-trigger
-              title="缩放比例"
+              title={t('browserPane.zoomRatio')}
               onClick={() => (zoomMenuOpen ? closeMenus() : openMenu('zoom'))}
             >
-              <span>{curZoom === null ? '自适应' : `${Math.round(curZoom * 100)}%`}</span>
+              <span>{curZoom === null ? t('browserPane.zoomFit') : `${Math.round(curZoom * 100)}%`}</span>
               <DownOutlined style={{ fontSize: 11 }} />
             </button>
           </div>
@@ -1173,7 +1180,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      {tab.title || tab.url || '新标签页'}
+                      {tab.title || tab.url || t('browserPane.newTabPlaceholder')}
                     </div>
                     {hasPage && (
                       <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -1232,7 +1239,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                         color: on ? 'var(--pm-text-strong)' : 'var(--pm-text-secondary)',
                       }}
                     >
-                      {DEVICE_LABELS[p.type]}
+                      {t(DEVICE_LABEL_KEYS[p.type])}
                     </span>
                     <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
                       {p.w}×{p.h}
@@ -1260,7 +1267,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                       color: curZoom === null ? 'var(--pm-text-strong)' : 'var(--pm-text-secondary)',
                     }}
                   >
-                    自适应
+                    {t('browserPane.zoomFit')}
                   </span>
                   {curZoom === null && <CheckOutlined style={{ flexShrink: 0, fontSize: 12, color: 'var(--pm-ink)' }} />}
                 </div>

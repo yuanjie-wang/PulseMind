@@ -16,6 +16,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from '../../i18n/useTranslation'
+import { notifyFailure } from '../../utils/notify'
 
 /** 选区在视口坐标系里的包围盒（range.getBoundingClientRect 的四条边）。 */
 interface SelectionBox {
@@ -148,9 +149,11 @@ export function SelectionToolbar({ containerRef, onAsk }: SelectionToolbarProps)
         setSnapshot(null)
       }, COPIED_MS)
     } catch (err) {
-      console.warn('[SelectionToolbar] Copy failed:', err)
+      // 复制失败要看得见（2026-12-12 Nielsen 审查 P2）：静默时用户以为选区已
+      // 进剪贴板，粘贴出来是空的。
+      notifyFailure('selection.copy', err, t('common.copyFailed'))
     }
-  }, [snapshot])
+  }, [snapshot, t])
 
   const handleAsk = useCallback((): void => {
     if (!snapshot || !onAsk) return

@@ -12,6 +12,7 @@ import { message } from 'antd'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { LIGHTBOX_IN_ANIM, VEIL_IN_ANIM } from './motion'
 import { PRESS_CLASS } from '../common/press'
+import { useTranslation } from '../../i18n/useTranslation'
 
 const MIME_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }
 
@@ -67,6 +68,7 @@ export function ImageViewer({
   src: string
   onClose: () => void
 }): React.ReactElement {
+  const { t } = useTranslation()
   const [scale, setScale] = useState(1)
   const [rotation, setRotation] = useState(0)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
@@ -154,10 +156,10 @@ export function ImageViewer({
       // visible: silently warn left the user with a dialog that did nothing.
       const result = await window.electronAPI.copyFile({ sourceUrl: src, destination: filePath })
       if (!result.success) {
-        message.error(`保存失败：${result.error || '未知错误'}`)
+        message.error(t('imageViewer.saveFailed', { detail: result.error || t('imageViewer.unknownError') }))
       }
     } catch (err) {
-      message.error(`保存失败：${err instanceof Error ? err.message : String(err)}`)
+      message.error(t('imageViewer.saveFailed', { detail: err instanceof Error ? err.message : String(err) }))
     }
   }
 
@@ -217,12 +219,12 @@ export function ImageViewer({
         }}
       >
         {[
-          { icon: <ZoomInOutlined />, title: '放大 (+)', onClick: () => setScale((s) => Math.min(s + 0.25, 5)) },
-          { icon: <ZoomOutOutlined />, title: '缩小 (-)', onClick: () => setScale((s) => Math.max(s - 0.25, 0.25)) },
-          { icon: <ReloadOutlined />, title: '重置', onClick: () => { setScale(1); setRotation(0); setOffset({ x: 0, y: 0 }) } },
-          { icon: <RotateLeftOutlined />, title: '左旋 (r)', onClick: () => setRotation((r) => r - 90) },
-          { icon: <RotateRightOutlined />, title: '右旋 (r)', onClick: () => setRotation((r) => r + 90) },
-          { icon: <DownloadOutlined />, title: '下载', onClick: handleDownload },
+          { icon: <ZoomInOutlined />, title: t('imageViewer.zoomIn'), onClick: () => setScale((s) => Math.min(s + 0.25, 5)) },
+          { icon: <ZoomOutOutlined />, title: t('imageViewer.zoomOut'), onClick: () => setScale((s) => Math.max(s - 0.25, 0.25)) },
+          { icon: <ReloadOutlined />, title: t('imageViewer.reset'), onClick: () => { setScale(1); setRotation(0); setOffset({ x: 0, y: 0 }) } },
+          { icon: <RotateLeftOutlined />, title: t('imageViewer.rotateLeft'), onClick: () => setRotation((r) => r - 90) },
+          { icon: <RotateRightOutlined />, title: t('imageViewer.rotateRight'), onClick: () => setRotation((r) => r + 90) },
+          { icon: <DownloadOutlined />, title: t('imageViewer.download'), onClick: handleDownload },
         ].map(({ icon, title, onClick }, i) => (
           <button
             key={i}

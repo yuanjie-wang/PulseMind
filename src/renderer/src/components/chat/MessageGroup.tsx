@@ -21,13 +21,14 @@ import {
   EllipsisOutlined,
   LoadingOutlined,
   ReloadOutlined,
+  BranchesOutlined,
   BellOutlined
 } from '@ant-design/icons'
 import { Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 import { isBackgroundNoticeText, backgroundNoticeBody } from '../../../../shared/background-notice'
@@ -289,7 +290,7 @@ function CollapsibleToolBlock({
         {/* Receiving hint for streaming tool blocks */}
         {block.status === undefined && !completedFromResult && (
           <span style={{ color: 'var(--pm-text-muted)', fontSize: 11, flexShrink: 0, fontWeight: 500 }}>
-            {receiving ? '指令生成中...' : '执行状态未知'}
+            {receiving ? t('messageGroup.generating') : t('messageGroup.statusUnknown')}
           </span>
         )}
         {/* File preview button */}
@@ -302,7 +303,7 @@ function CollapsibleToolBlock({
             }}
             style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
           >
-            <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title="预览文件" />
+            <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title={t('messageGroup.previewFile')} />
           </span>
         )}
         {/* Sub-agent session link — hands the ID to the host, which opens the
@@ -317,7 +318,7 @@ function CollapsibleToolBlock({
             }}
             style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
           >
-            <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title="查看子代理会话" />
+            <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title={t('messageGroup.viewSubagent')} />
           </span>
         )}
         {/* Expand/collapse icon */}
@@ -394,6 +395,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onOpenSubAgent,
   onExtractRoutine,
   onResendUserMessage,
+  onForkFromMessage,
   awaitingApproval = true,
   live
 }: {
@@ -440,6 +442,10 @@ export const MessageGroup = React.memo(function MessageGroup({
    *  an engine primitive — session-manager's whitelist only offers
    *  retryLastTurn, which covers the last turn alone. */
   onResendUserMessage?: (text: string, images?: string[]) => void
+  /** 从此分叉（2026-12-13）：把这条消息（含）之前的转写复制成一条新会话并切
+   *  过去。用户气泡悬停工具条与末段 assistant 的 ⋯ 菜单各挂一个入口；只有
+   *  ChatView（及其宿主）传这个 prop，其它宿主按旧样渲染。 */
+  onForkFromMessage?: (messageId: string) => void
   /** 流式尾段 (2026-11-13, step 2): the round is still streaming this text, so
    *  the block body renders through AssistantMarkdown's live path. The point of
    *  routing the tail through THIS component instead of giving it its own
@@ -531,7 +537,9 @@ export const MessageGroup = React.memo(function MessageGroup({
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch (err) {
-      console.warn('[MessageGroup] Copy failed:', err)
+      // 复制失败要看得见（2026-12-12 Nielsen 审查 P2）：只进 console 时用户
+      // 以为复制成功，粘贴出来是空的。
+      notifyFailure('message.copy', err, t('common.copyFailed'))
     }
   }
 
@@ -550,7 +558,7 @@ export const MessageGroup = React.memo(function MessageGroup({
         content: assistantText
       })
     } catch (err) {
-      console.warn('[MessageGroup] Download failed:', err)
+      notifyFailure('message.download', err, t('common.downloadFailed'))
     }
   }
 
@@ -635,6 +643,13 @@ export const MessageGroup = React.memo(function MessageGroup({
           label: extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine'),
           disabled: extractingRoutine,
           onClick: () => { void handleExtractRoutine() }
+        }]
+      : []),
+    ...(onForkFromMessage
+      ? [{
+          key: 'fork',
+          label: t('chatView.forkFromHere'),
+          onClick: () => onForkFromMessage(persistedMsgId)
         }]
       : [])
   ]
@@ -887,6 +902,21 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
               >
                 <ReloadOutlined />
+              </button>
+            </Tooltip>
+          )}
+          {onForkFromMessage && (
+            <Tooltip title={t('chatView.forkFromHere')}>
+              <button
+                className={PRESS_CLASS}
+                data-testid="user-msg-fork"
+                style={userToolBtnStyle}
+                onClick={() => onForkFromMessage(persistedMsgId)}
+                aria-label={t('chatView.forkFromHere')}
+                onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+              >
+                <BranchesOutlined />
               </button>
             </Tooltip>
           )}

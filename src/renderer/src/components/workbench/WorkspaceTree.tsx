@@ -53,6 +53,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons'
 import { usePreviewPaneStore, openInPreviewPane, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
+import { useTranslation } from '../../i18n/useTranslation'
 import { isDirty } from '../../stores/preview-edit'
 import { useWorkspaceTreeStore, NO_EXPANDED_KEYS } from '../../stores/workspaceTreeStore'
 import { loadedAncestor, parentDir, removeNode } from '../../stores/workspace-tree'
@@ -333,6 +334,7 @@ function noFocusSteal(e: React.MouseEvent): void {
  *  `titleRender` so the handlers are always the current ones while the tree
  *  data stays plain data. */
 function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff, diffable }: RowProps): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <span className="pm-ws-row" data-ws-path={entry.path}>
       <span className={mark ? `pm-ws-name pm-ws-${mark}` : 'pm-ws-name'} data-ws-mark={mark}>
@@ -340,11 +342,11 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
       </span>
       <span className="pm-ws-actions">
         {onDiff && diffable && (
-          <Tooltip title="查看本次改动 diff">
+          <Tooltip title={t('workspaceTree.diffRowTitle')}>
             <button
               type="button"
               className="pm-ws-btn"
-              aria-label={`查看 diff ${entry.name}`}
+              aria-label={t('workspaceTree.diffRowAria', { name: entry.name })}
               onMouseDown={noFocusSteal}
               onClick={(e) => {
                 e.stopPropagation()
@@ -355,11 +357,11 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
             </button>
           </Tooltip>
         )}
-        <Tooltip title="在系统中打开">
+        <Tooltip title={t('workspaceTree.openOs')}>
           <button
             type="button"
             className="pm-ws-btn"
-            aria-label={`在系统中打开 ${entry.name}`}
+            aria-label={t('workspaceTree.openOsAria', { name: entry.name })}
             onMouseDown={noFocusSteal}
             onClick={(e) => {
               e.stopPropagation()
@@ -369,11 +371,11 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
             <FolderOpenOutlined />
           </button>
         </Tooltip>
-        <Tooltip title="重命名">
+        <Tooltip title={t('workspaceTree.rename')}>
           <button
             type="button"
             className="pm-ws-btn"
-            aria-label={`重命名 ${entry.name}`}
+            aria-label={t('workspaceTree.renameAria', { name: entry.name })}
             onMouseDown={noFocusSteal}
             onClick={(e) => {
               e.stopPropagation()
@@ -383,11 +385,11 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
             <EditOutlined />
           </button>
         </Tooltip>
-        <Tooltip title="删除">
+        <Tooltip title={t('workspaceTree.delete')}>
           <button
             type="button"
             className="pm-ws-btn pm-ws-btn-danger"
-            aria-label={`删除 ${entry.name}`}
+            aria-label={t('workspaceTree.deleteAria', { name: entry.name })}
             onMouseDown={noFocusSteal}
             onClick={(e) => {
               e.stopPropagation()
@@ -427,6 +429,7 @@ const SEARCH_DEBOUNCE_MS = 250
 const LIVE_RELIST_DEBOUNCE_MS = 300
 
 export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, immersive }: Props): React.ReactElement {
+  const { t } = useTranslation()
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
   const setWorkspaceExpanded = useWorkspaceTreeStore((s) => s.setExpanded)
   // Cached expansion for THIS root; NO_EXPANDED_KEYS is one shared array so the
@@ -591,7 +594,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     try {
       const res = await window.electronAPI.gitInvoke({ action: 'diff', cwd: workspaceDir, files: [entry.path] })
       if (!res.ok) {
-        setDiffState({ kind: 'error', text: res.error?.message ?? 'git diff 执行失败' })
+        setDiffState({ kind: 'error', text: res.error?.message ?? t('workspaceTree.diffFailed') })
         return
       }
       const data = res.data as { isRepo?: boolean; diff?: string } | undefined
@@ -695,7 +698,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
    *  only ever opens the previewed file now — a folder needs this row action. */
   const openInOs = (entry: WorkspaceEntry): void => {
     void window.electronAPI.openFolder(entry.path).catch((err: unknown) => {
-      void message.error(err instanceof Error ? err.message : '无法在系统中打开')
+      void message.error(err instanceof Error ? err.message : t('workspaceTree.openFailed'))
     })
   }
 
@@ -703,7 +706,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     try {
       const res = await window.electronAPI.deletePath(entry.path)
       if (res && res.success === false) {
-        void message.error(res.error || '删除失败')
+        void message.error(res.error || t('workspaceTree.deleteFailed'))
         return
       }
       // Take the row out of the loaded tree by hand instead of re-listing the
@@ -725,19 +728,21 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         const activePath = usePreviewPaneStore.getState().activeByConversation[key] ?? null
         if (activePath !== entry.path) onSelectPath(null)
       }
-      void message.success(`已删除「${entry.name}」`)
+      void message.success(t('workspaceTree.deleted', { name: entry.name }))
     } catch (err) {
-      void message.error(err instanceof Error ? err.message : '删除失败')
+      void message.error(err instanceof Error ? err.message : t('workspaceTree.deleteFailed'))
     }
   }
 
   const requestDelete = (entry: WorkspaceEntry): void => {
     Modal.confirm({
-      title: entry.isDir ? '删除文件夹' : '删除文件',
-      content: entry.isDir ? `文件夹「${entry.name}」及其中的全部内容将被删除。` : `文件「${entry.name}」将被删除。`,
-      okText: '删除',
+      title: entry.isDir ? t('workspaceTree.deleteFolderTitle') : t('workspaceTree.deleteFileTitle'),
+      content: entry.isDir
+        ? t('workspaceTree.deleteFolderContent', { name: entry.name })
+        : t('workspaceTree.deleteFileContent', { name: entry.name }),
+      okText: t('common.delete'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: t('common.cancel'),
       onOk: () => deleteEntry(entry),
     })
   }
@@ -785,34 +790,47 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     const name = createName.trim()
     if (!kind || !name) return
     if (name.includes('/') || name.includes('\\')) {
-      void message.error('名称不能包含路径分隔符')
+      void message.error(t('workspaceTree.invalidName'))
       return
     }
     const dir = createTargetDir()
     const target = `${dir}/${name}`
+    // 同名预检（2026-12-12 Nielsen 审查 P0-1）：writeFile 不带 expectContent 时
+    // 主进程是无条件覆盖——输入一个已存在的文件名会把原文件清零还报「已创建」，
+    // mkdir recursive 对已存在目录同样谎报成功。先 stat 拒掉，与 svcRenamePath
+    // 的同名拒绝同一语义（想覆盖：删掉再建，两步都有确认）。
+    const existing = await window.electronAPI.getFileStat(target)
+    if (existing) {
+      void message.error(
+        existing.isDirectory
+          ? t('workspaceTree.existsFolder', { name })
+          : t('workspaceTree.existsFile', { name }),
+      )
+      return
+    }
     try {
       if (kind === 'dir') {
         const res = await window.electronAPI.createDir(target)
         if (!res.success) {
-          void message.error(res.error || '创建失败')
+          void message.error(res.error || t('workspaceTree.createFailed'))
           return
         }
-        void message.success(`已创建文件夹「${name}」`)
+        void message.success(t('workspaceTree.createdFolder', { name }))
       } else {
         // An empty-file create rides the preview-save write path: same guard,
         // and it materializes nested parents for free.
         const res = await window.electronAPI.writeFile({ filePath: target, content: '' })
         if (!res.success) {
-          void message.error(res.error || '创建失败')
+          void message.error(res.error || t('workspaceTree.createFailed'))
           return
         }
         openInPreviewPane(target)
-        void message.success(`已创建「${name}」`)
+        void message.success(t('workspaceTree.createdFile', { name }))
       }
       setCreateKind(null)
       await relistDir(dir)
     } catch (err) {
-      void message.error(err instanceof Error ? err.message : '创建失败')
+      void message.error(err instanceof Error ? err.message : t('workspaceTree.createFailed'))
     }
   }
 
@@ -830,13 +848,13 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       return
     }
     if (name.includes('/') || name.includes('\\')) {
-      void message.error('名称不能包含路径分隔符')
+      void message.error(t('workspaceTree.invalidName'))
       return
     }
     try {
       const res = await window.electronAPI.renamePath(entry.path, name)
       if (!res.success) {
-        void message.error(res.error || '重命名失败')
+        void message.error(res.error || t('workspaceTree.renameFailed'))
         return
       }
       const parent = parentDir(entry.path)
@@ -849,9 +867,9 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       dropPreviewTab(conversationId, entry.path)
       if (selectedPath === entry.path) onSelectPath(`${parent}/${name}`)
       await relistDir(parent)
-      void message.success(`已重命名为「${name}」`)
+      void message.success(t('workspaceTree.renamed', { name }))
     } catch (err) {
-      void message.error(err instanceof Error ? err.message : '重命名失败')
+      void message.error(err instanceof Error ? err.message : t('workspaceTree.renameFailed'))
     }
   }
 
@@ -900,8 +918,8 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         {!onlyChanges && (
           <Input
             size="small"
-            aria-label="搜索文件"
-            placeholder="搜索"
+            aria-label={t('workspaceTree.searchAria')}
+            placeholder={t('workspaceTree.searchPlaceholder')}
             prefix={<SearchOutlined style={{ fontSize: 11, color: 'var(--pm-text-quiet)' }} />}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -917,19 +935,19 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
             <Tooltip
               title={
                 totals.unknown > 0
-                  ? `${totals.unknown} 个文件计不了行数（整文件覆盖 / 文档导出 / 脚本写入），合计只含其余 ${totals.counted} 个`
+                  ? t('workspaceTree.changesTotalsUnknown', { count: totals.unknown, counted: totals.counted })
                   : undefined
               }
             >
-              <span data-pm-change-totals>{`本会话改动 · ${totals.files} 个文件${totals.counted > 0 ? ` · +${totals.added} −${totals.removed}` : ''}${totals.unknown > 0 ? ' *' : ''}`}</span>
+              <span data-pm-change-totals>{`${t('workspaceTree.changesTotals', { files: totals.files })}${totals.counted > 0 ? ` · +${totals.added} −${totals.removed}` : ''}${totals.unknown > 0 ? ' *' : ''}`}</span>
             </Tooltip>
           </div>
         )}
-        <Tooltip title={changes.length > 0 ? `只看本会话改动（${changes.length} 个文件）` : '本会话暂无文件改动'}>
+        <Tooltip title={changes.length > 0 ? t('workspaceTree.onlyChangesOn', { count: changes.length }) : t('workspaceTree.onlyChangesOff')}>
           <Button
             type="text"
             size="small"
-            aria-label="只看本会话改动"
+            aria-label={t('workspaceTree.onlyChangesAria')}
             icon={<FilterOutlined style={{ fontSize: 12, color: onlyChanges ? 'var(--pm-link)' : 'var(--pm-text-quiet)' }} />}
             disabled={!workspaceDir || changes.length === 0}
             onClick={() => {
@@ -948,11 +966,11 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
           />
         </Tooltip>
         {VERIFY_ENTRY_ENABLED && (
-          <Tooltip title="验证（运行工作区自带的 test/lint 命令）">
+          <Tooltip title={t('workspaceTree.verifyTitle')}>
             <Button
               type="text"
               size="small"
-              aria-label="验证"
+              aria-label={t('workspaceTree.verifyAria')}
               icon={<CheckCircleOutlined style={{ fontSize: 12, color: verifyOpen ? 'var(--pm-link)' : 'var(--pm-text-quiet)' }} />}
               disabled={!workspaceDir}
               onClick={() => {
@@ -970,17 +988,17 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
             disabled={!workspaceDir}
             menu={{
               items: [
-                { key: 'file', icon: <FileOutlined />, label: '新建文件' },
-                { key: 'dir', icon: <FolderOutlined />, label: '新建文件夹' },
+                { key: 'file', icon: <FileOutlined />, label: t('workspaceTree.newFile') },
+                { key: 'dir', icon: <FolderOutlined />, label: t('workspaceTree.newFolder') },
               ],
               onClick: ({ key }) => openCreate(key === 'dir' ? 'dir' : 'file'),
             }}
           >
-            <Tooltip title="新建（在选中目录或根目录）">
+            <Tooltip title={t('workspaceTree.newTitle')}>
               <Button
                 type="text"
                 size="small"
-                aria-label="新建"
+                aria-label={t('workspaceTree.newAria')}
                 icon={<PlusOutlined style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }} />}
                 disabled={!workspaceDir}
                 style={{ width: 22, height: 22, minWidth: 22, padding: 0 }}
@@ -988,11 +1006,11 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
             </Tooltip>
           </Dropdown>
         )}
-        <Tooltip title="刷新">
+        <Tooltip title={t('workspaceTree.refresh')}>
           <Button
             type="text"
             size="small"
-            aria-label="刷新"
+            aria-label={t('workspaceTree.refresh')}
             icon={<ReloadOutlined style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }} />}
             disabled={!workspaceDir}
             onClick={refresh}
@@ -1002,10 +1020,10 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       </div>
 
       {!workspaceDir ? (
-        <Hint text="当前会话暂无工作目录" />
+        <Hint text={t('workspaceTree.emptyNoWorkspace')} />
       ) : onlyChanges ? (
         changed.nodes.length === 0 ? (
-          <Hint text="本会话暂无文件改动" />
+          <Hint text={t('workspaceTree.emptyNoChanges')} />
         ) : (
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="auto-hide-scroll" style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
@@ -1059,7 +1077,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
                         padding: '0 4px',
                       }}
                     >
-                      会话改动
+                      {t('workspaceTree.diffSessionBadge')}
                     </span>
                   )}
                   <span
@@ -1077,11 +1095,11 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
                   >
                     <span style={{ direction: 'ltr', unicodeBidi: 'embed' }}>{diffTarget}</span>
                   </span>
-                  <Tooltip title="关闭 diff">
+                  <Tooltip title={t('workspaceTree.diffClose')}>
                     <button
                       type="button"
                       className="pm-ws-btn"
-                      aria-label="关闭 diff"
+                      aria-label={t('workspaceTree.diffClose')}
                       onClick={() => {
                         setDiffTarget(null)
                         setDiffState(null)
@@ -1093,13 +1111,13 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
                 </div>
                 <div className="auto-hide-scroll" style={{ overflow: 'auto', minHeight: 0, padding: '6px 10px' }}>
                   {!diffState || diffState.kind === 'loading' ? (
-                    <Skeleton lines={6} label="正在读取 diff" />
+                    <Skeleton lines={6} label={t('workspaceTree.diffLoading')} />
                   ) : diffState.kind === 'norepo' ? (
-                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>非 git 仓库——列表照常可用，但没有 diff 可看</div>
+                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>{t('workspaceTree.diffNoRepo')}</div>
                   ) : diffState.kind === 'empty' ? (
-                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>无未暂存改动（可能已暂存，或文件已还原）</div>
+                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>{t('workspaceTree.diffEmpty')}</div>
                   ) : diffState.kind === 'nosession' ? (
-                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>本会话没有这处改动的 diff 记录（该写入形态产生不了文本 diff）</div>
+                    <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', padding: '4px 0' }}>{t('workspaceTree.diffNoSession')}</div>
                   ) : diffState.kind === 'error' ? (
                     <div style={{ fontSize: 12, color: 'var(--pm-error)', padding: '4px 0', whiteSpace: 'pre-wrap' }}>{diffState.text}</div>
                   ) : (
@@ -1112,9 +1130,9 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         )
       ) : searching ? (
         !searchCurrent ? (
-          <Skeleton variant="rows" rows={8} label="正在加载" style={{ padding: '6px 4px' }} />
+          <Skeleton variant="rows" rows={8} label={t('workspaceTree.searchLoading')} style={{ padding: '6px 4px' }} />
         ) : searchCurrent.nodes.length === 0 ? (
-          <Hint text="无匹配文件" />
+          <Hint text={t('workspaceTree.searchNoMatch')} />
         ) : (
           <div className="auto-hide-scroll" style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: '6px 4px' }}>
             <DirectoryTree
@@ -1128,16 +1146,16 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
               style={{ fontSize: 12 }}
             />
             {searchCurrent.truncated && (
-              <div style={{ padding: '4px 12px', fontSize: 11, color: 'var(--pm-text-faint)' }}>结果过多，仅显示前 {MAX_MATCHES} 条</div>
+              <div style={{ padding: '4px 12px', fontSize: 11, color: 'var(--pm-text-faint)' }}>{t('workspaceTree.searchTruncated', { count: MAX_MATCHES })}</div>
             )}
           </div>
         )
       ) : !current ? (
-        <Skeleton variant="rows" rows={8} label="正在加载" style={{ padding: '6px 4px' }} />
+        <Skeleton variant="rows" rows={8} label={t('workspaceTree.searchLoading')} style={{ padding: '6px 4px' }} />
       ) : current.failed ? (
-        <Hint text="无法读取该目录" />
+        <Hint text={t('workspaceTree.loadFailed')} />
       ) : current.entries.length === 0 ? (
-        <Hint text="工作目录为空" />
+        <Hint text={t('workspaceTree.emptyDir')} />
       ) : (
         <TreeScrollShell>
           {(viewportH) =>
@@ -1167,35 +1185,35 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
 
       {/* 新建 / 重命名 Modals（PLAN-project-ide 刀三） */}
       <Modal
-        title={createKind === 'dir' ? '新建文件夹' : '新建文件'}
+        title={createKind === 'dir' ? t('workspaceTree.createTitleFolder') : t('workspaceTree.createTitleFile')}
         open={createKind != null}
-        okText="创建"
-        cancelText="取消"
+        okText={t('workspaceTree.createOk')}
+        cancelText={t('common.cancel')}
         onCancel={() => setCreateKind(null)}
         onOk={() => void confirmCreate()}
         destroyOnClose
       >
         <Input
-          aria-label="新建名称"
-          placeholder="名称"
+          aria-label={t('workspaceTree.createNameAria')}
+          placeholder={t('workspaceTree.namePlaceholder')}
           value={createName}
           autoFocus
           onChange={(e) => setCreateName(e.target.value)}
           onPressEnter={() => void confirmCreate()}
         />
-        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--pm-text-muted)' }}>{`位置：${createTargetDir()}`}</div>
+        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('workspaceTree.location', { path: createTargetDir() })}</div>
       </Modal>
       <Modal
-        title="重命名"
+        title={t('workspaceTree.renameTitle')}
         open={renameTarget != null}
-        okText="重命名"
-        cancelText="取消"
+        okText={t('workspaceTree.renameOk')}
+        cancelText={t('common.cancel')}
         onCancel={() => setRenameTarget(null)}
         onOk={() => void confirmRename()}
         destroyOnClose
       >
         <Input
-          aria-label="新名称"
+          aria-label={t('workspaceTree.renameNameAria')}
           value={renameTarget ? renameName : ''}
           autoFocus
           onChange={(e) => setRenameName(e.target.value)}

@@ -24,7 +24,7 @@ describe('查看编译结果 stays inside the knowledge center', () => {
     // Non-vacuity: the modal is the surface 预览 already uses.
     expect(panel).toContain('setCompiledPreview({ visible: true, content, title: file.title })')
     expect(panel).toMatch(/readWiki\(record\.wikiOutputs!\[0\], record\.baseId\)/)
-    expect(panel).toMatch(/setCompiledPreview\(\{ visible: true, content, title: `\$\{record\.title\} · 编译结果` \}\)/)
+    expect(panel).toMatch(/setCompiledPreview\(\{ visible: true, content, title: t\('knowledgePanel\.compiledTitle', \{ title: record\.title \}\) \}\)/)
   })
 
   it('never routes wiki output to the workbench preview pane', () => {
@@ -39,7 +39,7 @@ describe('查看编译结果 stays inside the knowledge center', () => {
 describe('move affordances with a single base', () => {
   it('the row button renders disabled with an explanatory tooltip when no other base exists', () => {
     expect(panel).toMatch(/bases\.filter\(\(b\) => b\.id !== record\.baseId\)\.length > 0 \?/)
-    expect(panel).toContain('只有当前知识库，无其他知识库可移动')
+    expect(panel).toContain("t('knowledgePanel.moveOnlyBase')")
     expect(panel).toMatch(/<Button type="text" size="small" icon=\{<GroupOutlined \/>\} disabled/)
   })
 

@@ -12,9 +12,6 @@ export type ScheduleConfig =
   | { kind: 'interval'; unit: 'minute' | 'hour'; every: number }
   | { kind: 'custom'; cron: string }
 
-/** Display labels indexed by cron weekday number. */
-export const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-
 function parseTime(hour: string, minute: string): string | null {
   const h = Number(hour)
   const m = Number(minute)

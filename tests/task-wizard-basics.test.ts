@@ -34,8 +34,9 @@ function basicsBlock(): string {
 describe('基本信息步 · 任务类型在编辑态可见但不可改', () => {
   it('标签行常驻：不再被 !updateId && !wfUpdateId 门掉', () => {
     const block = basicsBlock()
-    // 一处且仅一处标签（注释里提到这个词不算；别在别处再长一个副本）
-    expect(block.split('>任务类型<').length - 1).toBe(1)
+    // 一处且仅一处标签（注释里提到这个词不算；别在别处再长一个副本）——
+    // i18n 迁移后标签走 task.kindLabel 键。
+    expect(block.split(">{t('task.kindLabel')}<").length - 1).toBe(1)
     expect(block).not.toMatch(/\{!updateId && !wfUpdateId &&/)
   })
 

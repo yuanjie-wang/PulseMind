@@ -90,7 +90,7 @@ describe('WorkspaceTree 过滤开关 wiring', () => {
     // 0.5.3 阶段 C：徽标 = 「文件数 + 可计文件的 +/- 合计」，数字来自会话台账
     // （sessionChangeTotals），不再是合成树的顶层节点数——后者在有目录时会把
     // 一整棵子树数成 1 个文件，与「N 个文件」的文案自相矛盾。
-    expect(tree).toContain('本会话改动 · ${totals.files} 个文件')
+    expect(tree).toContain("t('workspaceTree.changesTotals', { files: totals.files })")
     expect(tree).toContain('data-pm-change-totals')
   })
 

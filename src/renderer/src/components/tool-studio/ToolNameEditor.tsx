@@ -8,6 +8,7 @@
 import React, { useRef, useState } from 'react'
 import { Button, Input, Tooltip } from 'antd'
 import { EditOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 import type { UserTool } from '../../../../shared/types/user-tool'
 import { notify } from '../../utils/notify'
 
@@ -22,7 +23,7 @@ export interface ToolNameEditorProps {
 }
 
 export function ToolNameEditor({ tool, onRenamed, nameStyle, nameSuffix }: ToolNameEditorProps): React.ReactElement {
-  
+  const { t } = useTranslation()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   // Enter commits and the unmount-triggered blur would commit again; Esc must
@@ -53,7 +54,7 @@ export function ToolNameEditor({ tool, onRenamed, nameStyle, nameSuffix }: ToolN
       const updated = await window.electronAPI.toolUpdate(tool.id, { name })
       if (updated) onRenamed(updated)
     } catch (err) {
-      notify.error(`改名失败：${err instanceof Error ? err.message : String(err)}`)
+      notify.error(t('toolStudio.renameFailed', { message: err instanceof Error ? err.message : String(err) }))
     } finally {
       busyRef.current = false
     }
@@ -86,7 +87,7 @@ export function ToolNameEditor({ tool, onRenamed, nameStyle, nameSuffix }: ToolN
         {tool.name}
         {nameSuffix}
       </span>
-      <Tooltip title="重命名">
+      <Tooltip title={t('toolStudio.renameTooltip')}>
         <Button type="text" size="small" style={{ background: 'transparent' }} icon={<EditOutlined style={{ fontSize: 12 }} />} onClick={start} />
       </Tooltip>
     </>

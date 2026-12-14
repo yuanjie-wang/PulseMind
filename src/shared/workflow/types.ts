@@ -143,6 +143,17 @@ import type { RoutineBatchConfig, RoutineTrigger } from '../types/routine'
 
 export type PipelineRunStatus = 'running' | 'success' | 'failed'
 
+/** Progress of one CSV batch, derived main-side from ALL child rows sharing the
+ *  batch_id (2026-12-12): the timeline fetches a 50-row window, so a renderer
+ *  that counted only what it received would under-report a large batch. Every
+ *  child row carries the full numbers; the timeline shows one row per batch. */
+export interface PipelineBatchProgress {
+  total: number
+  running: number
+  success: number
+  failed: number
+}
+
 export interface PipelineRun {
   id: string
   workflowId: string
@@ -164,6 +175,9 @@ export interface PipelineRun {
   trigger?: 'manual' | 'schedule' | 'file' | 'webhook'
   /** 批量归属 id（P2：同一次 CSV 批量铸的实例行共享，运行记录归组/停止面）。 */
   batchId?: string
+  /** Child rows of a batch only: progress across the whole batch (see
+   *  PipelineBatchProgress). Absent on single runs. */
+  batchProgress?: PipelineBatchProgress
   /** 当前/最后停留的节点 id（展开行的定位面）。 */
   currentNode?: string
   startedAt: string

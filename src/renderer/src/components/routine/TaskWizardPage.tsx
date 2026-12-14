@@ -259,7 +259,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
         const loaded = (await window.electronAPI.pipelineWorkflows('get', workflowId)) as WorkflowDefinition | null
         if (!alive) return
         if (!loaded) {
-          notify.warning('该工作流已不存在，已切换到新建')
+          notify.warning(t('task.wfMissingNew'))
           setWfUpdateId(null)
           setWfBoundId(null)
           return
@@ -298,7 +298,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
         const tpl = (await window.electronAPI.pipelineWorkflows('get', templateId)) as WorkflowDefinition | null
         if (!alive) return
         if (!tpl) {
-          notify.warning('该模板已不存在（可能已被删除），已切换到空白工作流')
+          notify.warning(t('task.templateMissingNew'))
           return
         }
         // IPC 已结构化克隆，拿到的是自己的树；换 id 是为了保存时新建而不是覆盖模板。
@@ -330,7 +330,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
         if (!routine) {
           setUpdateId(null)
           setBoundId(null)
-          notify.warning('该任务已不存在，已切换到新建')
+          notify.warning(t('task.routineMissingNew'))
           return
         }
         setDraft(routineToDraft(routine))
@@ -400,7 +400,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
 
   const routineAssist = useFormAssistSession({
     convId: kind === 'routine' ? assistConvId : null,
-    title: `[任务助手] ${draft.name.trim() || '新建任务'}`,
+    title: t('task.assistTitleRoutine', { name: draft.name.trim() || t('task.newRoutine') }),
     spec: ROUTINE_ASSIST_SPEC,
     systemPrompt: buildFormAssistSystemPrompt(ROUTINE_ASSIST_SPEC, settings.locale === 'en' ? 'en' : 'zh'),
     allowedTools: ROUTINE_ASSIST_ALLOWED_TOOLS,
@@ -418,7 +418,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
   // 撤销条按帧数门控，不会假装有东西可撤。
   const workflowAssist = useFormAssistSession({
     convId: kind === 'workflow' ? wfAssistConvId : null,
-    title: `[任务助手] ${def.name.trim() || '新建工作流'}`,
+    title: t('task.assistTitleWorkflow', { name: def.name.trim() || t('task.newWorkflow') }),
     spec: WORKFLOW_ASSIST_SPEC,
     systemPrompt: buildFormAssistSystemPrompt(WORKFLOW_ASSIST_SPEC, settings.locale === 'en' ? 'en' : 'zh'),
     allowedTools: WORKFLOW_ASSIST_ALLOWED_TOOLS,
@@ -492,11 +492,11 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
       return
     }
     modal.confirm({
-      title: '当前修改尚未保存',
-      content: '离开将丢失未保存的修改。',
-      okText: '丢弃修改',
+      title: t('task.unsavedTitle'),
+      content: t('task.unsavedLeaveContent'),
+      okText: t('task.discardEdits'),
       okButtonProps: { danger: true },
-      cancelText: '继续编辑',
+      cancelText: t('task.keepEditing'),
       onOk: action,
     })
   }
@@ -513,7 +513,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
       const input = draftToRoutineInput(draft)
       const updated = updateId ? await window.electronAPI.routineUpdate(updateId, input) : null
       if (updateId && updated) {
-        notify.success('已保存')
+        notify.success(t('task.saved'))
       } else {
         const created = await window.electronAPI.routineCreate(input)
         setUpdateId(created.id)
@@ -522,16 +522,16 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
           ROUTINE_ASSIST_SPEC.conversationPrefix,
           assistConvId,
           created.id,
-          `[任务助手] ${draft.name.trim() || '新建任务'}`,
+          t('task.assistTitleRoutine', { name: draft.name.trim() || t('task.newRoutine') }),
         )
         setBoundId(created.id)
-        if (updateId) notify.warning('原任务已不存在，已另存为新任务')
-        else notify.success('已创建')
+        if (updateId) notify.warning(t('task.savedAsNew'))
+        else notify.success(t('task.created'))
       }
       setDirty(false)
     } catch (err) {
       console.warn('[TaskWizard] routine save failed:', err)
-      notify.error('保存失败')
+      notify.error(t('task.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -570,7 +570,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
           WORKFLOW_ASSIST_SPEC.conversationPrefix,
           wfAssistConvId,
           normalized.id,
-          `[任务助手] ${normalized.name.trim() || '新建工作流'}`,
+          t('task.assistTitleWorkflow', { name: normalized.name.trim() || t('task.newWorkflow') }),
         )
         setWfBoundId(normalized.id)
       }
@@ -638,7 +638,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     try {
       const profile = settings.profiles.find((p) => p.id === settings.activeProfileId)
       if (!profile?.apiKey) {
-        notify.error('请先在设置中配置 API Key')
+        notify.error(t('task.needApiKey'))
         return
       }
       const result = await extractRoutineFromConversation(
@@ -653,14 +653,14 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
         settings.locale === 'en' ? 'en' : 'zh',
       )
       if (!result) {
-        notify.warning('未能从该对话中提取出任务，试试另一个对话')
+        notify.warning(t('task.extractEmpty'))
         return
       }
       setExtractOpen(false)
       applyExtractedDraft(result)
     } catch (err) {
       console.error('[TaskWizard] extract failed:', err)
-      notify.error('提取失败')
+      notify.error(t('task.extractFailed'))
     } finally {
       setExtracting(false)
     }
@@ -692,11 +692,11 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     if (next === kind) return
     if (dirty) {
       modal.confirm({
-        title: '当前修改尚未保存',
-        content: '切换类型将丢失未保存的修改。',
-        okText: '切换',
+        title: t('task.unsavedTitle'),
+        content: t('task.switchTypeContent'),
+        okText: t('task.switch'),
         okButtonProps: { danger: true },
-        cancelText: '继续编辑',
+        cancelText: t('task.keepEditing'),
         onOk: () => {
           setKind(next)
           resetForKind(next)
@@ -783,15 +783,15 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
       {/* ── 顶栏：返回 / 标题 / 保存 ── */}
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, padding: '12px 0 8px' }}>
         <Button size="small" type="text" icon={<ArrowLeftOutlined />} onClick={goBack} style={{ marginLeft: -4 }}>
-          返回
+          {t('task.back')}
         </Button>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <FormOutlined />
           <span>{editingTask ? t('task.wizardEdit') : t('task.wizardCreate')}</span>
-          {dirty && <span style={{ color: '#faad14', fontWeight: 400 }}>· 未保存</span>}
+          {dirty && <span style={{ color: '#faad14', fontWeight: 400 }}>{t('task.unsavedBadge')}</span>}
         </span>
         {kind === 'routine' && !updateId && (
-          <Tooltip title="从对话提取任务">
+          <Tooltip title={t('task.extractTooltip')}>
             <Button size="small" type="text" icon={<ImportOutlined />} onClick={openExtract} />
           </Tooltip>
         )}
@@ -824,7 +824,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                 {/* 顺序（user 2026-11-08）：任务名称 → 描述 → 任务类型——先给
                   任务起名，类型放最后（编辑态类型已定：只读展示，不可切）。 */}
                 <div>
-                  <div style={{ marginBottom: 6, fontWeight: 600 }}>任务名称</div>
+                  <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('routineForm.nameLabel')}</div>
                   <Input
                     value={kind === 'routine' ? draft.name : def.name}
                     onChange={(e) => {
@@ -832,12 +832,12 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                       if (kind === 'routine') editDraft({ ...draft, name })
                       else mutateWf((d) => ({ ...d, name }), 'wf:name')
                     }}
-                    placeholder={kind === 'routine' ? '例如：每日依赖巡检' : t('workflow.canvasNamePlaceholder')}
+                    placeholder={kind === 'routine' ? t('routineForm.namePlaceholder') : t('workflow.canvasNamePlaceholder')}
                     autoFocus
                   />
                 </div>
                 <div>
-                  <div style={{ marginBottom: 6, fontWeight: 600 }}>描述</div>
+                  <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('routineForm.descLabel')}</div>
                   <Input
                     value={kind === 'routine' ? draft.description : (def.description ?? '')}
                     onChange={(e) => {
@@ -845,7 +845,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                       if (kind === 'routine') editDraft({ ...draft, description })
                       else mutateWf((d) => ({ ...d, description }), 'wf:description')
                     }}
-                    placeholder="可选，一句话说明这个任务做什么"
+                    placeholder={t('routineForm.descPlaceholder')}
                   />
                 </div>
                 {/* 变量声明从「任务内容」步迁入（user 2026-11-08）——变量属于
@@ -868,7 +868,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                   保留——编辑态必须如实显示类型（用户 2026-11-09 裁定），而创建
                   分支不该成为隐藏功能的入口。 */}
                 <div data-pm-task-kind>
-                  <div style={{ marginBottom: 6, fontWeight: 600 }}>任务类型</div>
+                  <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('task.kindLabel')}</div>
                   <Radio.Group
                     value={kind}
                     disabled={editingTask}
@@ -948,18 +948,18 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                   <TimeoutMinutesSection
                     value={draft.timeoutMinutes ?? 15}
                     fallback={15}
-                    label="最长执行时长"
-                    caption="单笔运行与批量的每一行，超过该时长未结束都会被停止并记为失败；默认 15 分钟。选「永不超时」则不设上限，运行只由完成或「停止」结束（挂起的运行不会被自动停止，可在运行记录里手动停止）。"
-                    neverLabel="永不超时"
+                    label={t('task.timeoutRoutineLabel')}
+                    caption={t('task.timeoutRoutineCaption')}
+                    neverLabel={t('task.timeoutNever')}
                     onChange={(timeoutMinutes) => editDraft({ ...draft, timeoutMinutes })}
                   />
                 ) : (
                   <TimeoutMinutesSection
                     value={def.params?.stageTimeoutMinutes ?? 30}
                     fallback={30}
-                    label="单环节超时"
-                    caption="工作流的每个环节超过该时长未结束都会被停止并记为失败，整个流程可以长于该时长；默认 30 分钟，选「永不超时」则环节不限时长。"
-                    neverLabel="永不超时"
+                    label={t('task.timeoutStageLabel')}
+                    caption={t('task.timeoutStageCaption')}
+                    neverLabel={t('task.timeoutNever')}
                     onChange={(stageTimeoutMinutes) => mutateWf((d) => ({ ...d, params: { ...d.params, stageTimeoutMinutes } }))}
                   />
                 )}
@@ -982,7 +982,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                   onChange={wfTriggerChange}
                   concurrency={{
                     locked: true,
-                    reason: '工作流一次只跑一行：每个阶段都会提交工作区，多实例并发会撞在一起。',
+                    reason: t('task.wfConcurrencyLocked'),
                   }}
                 />
                 <TriggersSection draft={wfTriggerDraft} onChange={wfTriggerChange} webhook={{ kind: 'workflow', id: def.id }} />
@@ -1044,16 +1044,16 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
 
       {/* 从对话提取（routine） */}
       <Modal
-        title="从对话提取任务"
+        title={t('task.extractTooltip')}
         open={extractOpen}
         onCancel={() => setExtractOpen(false)}
         onOk={() => void extractFromConversation()}
-        okText={extracting ? '提取中…' : '提取'}
+        okText={extracting ? t('task.extracting') : t('task.extract')}
         okButtonProps={{ disabled: !extractTarget, icon: extracting ? <LoadingOutlined /> : undefined }}
-        cancelText="取消"
+        cancelText={t('common.cancel')}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflow: 'auto' }}>
-          {conversations.length === 0 && <div style={{ color: '#999' }}>没有可提取的对话。</div>}
+          {conversations.length === 0 && <div style={{ color: '#999' }}>{t('task.noConversations')}</div>}
           {conversations.map((conv) => (
             <div
               key={conv.id}

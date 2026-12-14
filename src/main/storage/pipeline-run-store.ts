@@ -158,10 +158,39 @@ export const pipelineRunStore = {
     return res.changes
   },
 
-  /** 运行记录列表（RoutineCenter 3s 轮询）：行 = plan 实例，展开 = 节点行。 */
+  /** 运行记录列表（RoutineCenter 3s 轮询）：行 = plan 实例，展开 = 节点行。
+   *  2026-12-12（Nielsen 审查）：每条批次子行带上整批进度——时间线只取 50 行
+   *  窗口，渲染端自己数会少算大批次；这里按全表 GROUP BY batch_id 一次算好。 */
   listRuns(limit = 50): PipelineRun[] {
     const rows = getDb().prepare('SELECT * FROM pipeline_runs ORDER BY started_at DESC LIMIT ?').all(limit) as PipelineRunRow[]
-    return rows.map(rowToRun)
+    const runs = rows.map(rowToRun)
+    const batchIds = [...new Set(runs.map((r) => r.batchId).filter((b): b is string => Boolean(b)))]
+    if (batchIds.length === 0) return runs
+    try {
+      const placeholders = batchIds.map(() => '?').join(', ')
+      const progressRows = getDb()
+        .prepare(
+          `SELECT batch_id,
+             COUNT(*) AS total,
+             SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+             SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success,
+             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+           FROM pipeline_runs WHERE batch_id IN (${placeholders}) GROUP BY batch_id`,
+        )
+        .all(...batchIds) as Array<{ batch_id: string; total: number; running: number; success: number; failed: number }>
+      const byBatch = new Map(
+        progressRows.map((p) => [p.batch_id, { total: p.total, running: p.running, success: p.success, failed: p.failed }]),
+      )
+      for (const run of runs) {
+        if (!run.batchId) continue
+        const progress = byBatch.get(run.batchId)
+        if (progress) run.batchProgress = progress
+      }
+    } catch (err) {
+      // 进度是展示面：查询失败不该拖垮整张运行列表（行本身照常返回）。
+      console.warn('[pipeline-run-store] batch progress query failed:', err)
+    }
+    return runs
   },
 
   /** 定时触发的 overlap 门：该工作流是否还有 running 实例（decideScheduleFire
