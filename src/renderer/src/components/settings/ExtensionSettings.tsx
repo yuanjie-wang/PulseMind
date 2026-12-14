@@ -8,7 +8,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { Drawer, Input, Button, Typography, Space, Switch } from 'antd'
 import { ApiOutlined, DownloadOutlined, FolderOpenOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import type { ServiceStatus } from '../../types/electron'
 import { SectionTitle } from './SectionTitle'
 
@@ -49,8 +49,9 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
       .serviceGetStatus()
       .then(setService)
       // Not silent on purpose: a failing status fetch is exactly what makes
-      // the toggle "not change" (state stays stale), so leave a trace.
-      .catch((err) => console.warn('[ExtensionSettings] service status refresh failed:', err))
+      // the toggle "not change" (state stays stale) — 打包版 GUI 没有
+      // devtools，只留 console 等于零反馈（2026-12-12 Nielsen 审查 P2）。
+      .catch((err) => notifyFailure('extension.serviceStatus', err))
   }, [])
 
   useEffect(() => {

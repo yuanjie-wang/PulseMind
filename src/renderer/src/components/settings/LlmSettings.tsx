@@ -234,27 +234,25 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
   }
 
   const switchEditingProvider = (providerId: string) => {
-    // Same discard confirm as every other exit path — asks only when dirty.
-    void confirmDiscard().then((leave) => {
-      if (!leave) return
-      const next = draftProviders.find((p) => p.id === providerId)
-      setEditingProviderId(providerId)
-      setEditingModelId(next?.models[0]?.id ?? '')
-    })
+    // 分区内切换不问「放弃」（2026-12-12 Nielsen 审查 P1「假放弃」）：草稿是
+    // 整个 providers 数组，切换只改编辑目标——已编辑的字段都还在草稿里，底部
+    // 的「未保存」横幅与保存契约原样。旧确认弹「放弃未保存的更改？」后却只
+    // 切目标、不回滚草稿，之后点保存把「已放弃」的改动照常落盘，等于说谎。
+    const next = draftProviders.find((p) => p.id === providerId)
+    setEditingProviderId(providerId)
+    setEditingModelId(next?.models[0]?.id ?? '')
   }
 
   const switchEditingModel = (modelId: string) => {
-    void confirmDiscard().then((leave) => {
-      if (!leave) return
-      setEditingModelId(modelId)
-    })
+    setEditingModelId(modelId)
   }
 
   // ── Leaving with unsaved edits ──
   // One discard confirm shared by every exit path: drawer close, (inline)
-  // the settings page's tab switch via the leave guard, and the editing
-  // target switch. Resolves true = leave. A clean draft (nothing edited)
-  // leaves without asking — the dialog is about discarding EDITS.
+  // the settings page's tab switch via the leave guard. Resolves true = leave.
+  // A clean draft (nothing edited) leaves without asking — the dialog is about
+  // discarding EDITS. The editing-target switch deliberately does NOT ride it:
+  // those edits live in the draft and survive the switch (see above).
   const confirmDiscard = (): Promise<boolean> => new Promise((resolve) => {
     if (!isDirty) {
       resolve(true)
@@ -362,14 +360,14 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                 <Button
                   icon={<DeleteOutlined />}
                   danger
-                  aria-label="Delete provider"
+                  aria-label={t('settingsDrawer.deleteProviderAria')}
                 />
               </Popconfirm>
             </Space.Compact>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 12 }}>
               <Field label={t('settingsDrawer.providerName')}>
                 <Input
-                  placeholder="e.g. DeepSeek"
+                  placeholder={t('settingsDrawer.providerNamePlaceholder')}
                   aria-label={t('settingsDrawer.providerName')}
                   value={draftProvider.name}
                   onChange={(e) => updateDraftProvider(draftProvider.id, { name: e.target.value })}
@@ -421,6 +419,22 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                   </div>
                 </Field>
               )}
+
+              {/* 缓存会话亲和（连接层，2026-12-13）：给同会话请求带 x-session-id，
+                  支持粘性路由的网关（腾讯云 GLM / OpenRouter 等）把请求固定到同一
+                  推理实例，提升供应商侧 KV 缓存命中。opt-in——未知供应商多半忽略
+                  该头，缺省关；两种规范都渲染（头对两者无害）。 */}
+              <Field label={t('settingsDrawer.sessionAffinity')}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Switch
+                    size="small"
+                    checked={draftProvider.sessionAffinity === true}
+                    onChange={(v) => updateDraftProvider(draftProvider.id, { sessionAffinity: v ? true : undefined })}
+                    aria-label={t('settingsDrawer.sessionAffinity')}
+                  />
+                  <Text type="secondary" style={{ fontSize: 12 }}>{t('settingsDrawer.sessionAffinityHint')}</Text>
+                </div>
+              </Field>
 
               {/* Custom headers — advanced (default collapsed) */}
               <Collapse
@@ -501,7 +515,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                   icon={<DeleteOutlined />}
                   danger
                   disabled={!draftModel}
-                  aria-label="Delete model"
+                  aria-label={t('settingsDrawer.deleteModelAria')}
                 />
               </Popconfirm>
             </Space.Compact>
@@ -509,7 +523,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 12 }}>
                 <Field label={t('settingsDrawer.modelName')}>
                   <Input
-                    placeholder={draftProvider.apiFormat === 'anthropic' ? 'e.g. claude-sonnet-4-20250514' : 'e.g. gpt-4o'}
+                    placeholder={t(draftProvider.apiFormat === 'anthropic' ? 'settingsDrawer.modelPlaceholderAnthropic' : 'settingsDrawer.modelPlaceholderOpenai')}
                     aria-label={t('settingsDrawer.modelName')}
                     value={draftModel.model}
                     onChange={(e) => updateDraftModel(draftProvider.id, draftModel.id, { model: e.target.value })}
@@ -690,7 +704,7 @@ function NewProviderModal({
       <div style={{ marginTop: 8 }}>
         <Text style={{ display: 'block', marginBottom: 8 }}>{t('settingsDrawer.newProvider.name')}</Text>
         <Input
-          placeholder="e.g. Anthropic, DeepSeek, OpenRouter"
+          placeholder={t('settingsDrawer.newProviderNamePlaceholder')}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onPressEnter={onSubmit}

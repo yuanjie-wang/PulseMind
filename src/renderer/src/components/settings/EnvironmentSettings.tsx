@@ -15,6 +15,7 @@ import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
 import { retentionOptions } from './retention-options'
 import { SectionTitle } from './SectionTitle'
+import { useSettingsDraft } from './useSettingsDraft'
 
 const { Text } = Typography
 
@@ -39,6 +40,26 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
   const [localParallelLimit, setLocalParallelLimit] = useState(settings.maxParallelSubAgents ?? 5)
   const [busy, setBusy] = useState(false)
   const disabled = loading || saving || busy
+
+  // 草稿族的脏保护（2026-12-12 Nielsen 审查 批次③）：三个文本/数值字段走
+  // 「草稿 + 保存钮」——脏时给提示、切分区/关抽屉先问；开关类仍是即时保存，
+  // 两族各守各的规矩。
+  const confirmDiscard = (): Promise<boolean> => new Promise((resolve) => {
+    modal.confirm({
+      title: t('common.discardTitle'),
+      content: t('common.discardContent'),
+      okText: t('common.discard'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+  const { isDirty, confirmLeave } = useSettingsDraft(
+    { workspaceDir: localWorkspaceDir, maxLoopIterations: localLoopLimit, maxParallelSubAgents: localParallelLimit },
+    { workspaceDir: settings.workspaceDir || '', maxLoopIterations: settings.maxLoopIterations ?? 200, maxParallelSubAgents: settings.maxParallelSubAgents ?? 5 },
+    confirmDiscard,
+  )
 
   // Sync the draft fields and load the data paths on open
   useEffect(() => {
@@ -100,9 +121,17 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
     }
   }
 
+  // 即时写入的开关/选择（语言、主题）：失败要看得见（2026-12-12 Nielsen 审查
+  // P2）——原来直接调 saveSettings 不接 catch，写盘失败时控件视觉已翻、零提示。
+  const saveLive = (patch: Partial<AppSettings>): void => {
+    void saveSettings({ ...settings, ...patch }).catch((err) => {
+      notify.error(err instanceof Error ? err.message : t('environmentDrawer.saveFailed'))
+    })
+  }
+
   const handleLocaleChange = (newLocale: 'zh' | 'en') => {
     setLocale(newLocale)
-    saveSettings({ ...settings, locale: newLocale })
+    saveLive({ locale: newLocale })
   }
 
   // PLAN-dark-mode M1: the theme preference saves immediately, like the
@@ -110,7 +139,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
   // flips html[data-theme]; main re-resolves it for the title-bar overlay on
   // the SETTINGS_SET this triggers.
   const handleThemeChange = (next: 'light' | 'dark' | 'system') => {
-    void saveSettings({ ...settings, theme: next })
+    saveLive({ theme: next })
   }
 
   const heading = (key: string) => (
@@ -255,8 +284,11 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           </Space.Compact>
         </div>
 
-        {/* Save Button */}
-        <Button type="primary" block icon={<SaveOutlined />} loading={saving} onClick={handleSave}>
+        {/* Save Button + 未保存提示（脏保护） */}
+        <Text type="secondary" style={{ display: 'block', fontSize: 12, visibility: isDirty ? 'visible' : 'hidden' }}>
+          {t('common.unsavedHint')}
+        </Text>
+        <Button type="primary" block icon={<SaveOutlined />} loading={saving} disabled={!isDirty || disabled} onClick={handleSave}>
           {t('environmentDrawer.save')}
         </Button>
       </Space>
@@ -274,7 +306,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
 
   return (
     <>
-      <Drawer title={t('environmentDrawer.title')} open={open} onClose={onClose} size={400}>
+      <Drawer title={t('environmentDrawer.title')} open={open} onClose={() => { void confirmLeave().then((leave) => { if (leave) onClose() }) }} size={400}>
         {body}
       </Drawer>
     </>

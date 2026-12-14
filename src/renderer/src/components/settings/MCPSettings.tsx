@@ -21,21 +21,21 @@ import CapabilityCard, {
 import { EmptyState } from '../common/EmptyState'
 import { Skeleton } from '../common/Skeleton'
 import { notifyFailure } from '../../utils/notify'
+import { useTranslation } from '../../i18n/useTranslation'
 
 /** A dot, not a filled Tag: on a ~260px card a colored status pill competes with
  *  the server name for the eye, which is exactly the crowding we're removing. */
-const STATUS: Record<MCPManagedServer['status'], { color: string; label: string; pulse?: boolean }> = {
+const STATUS: Record<MCPManagedServer['status'], { color: string; labelKey: string; pulse?: boolean }> = {
 // The connected/error dot hues stay literals on purpose (the same judgment as
 // the run-status icons): antd's green-6/red-5 carry enough contrast on a dark
 // ground as-is, and a connection state must not shift hue with the theme.
-  connected: { color: '#52c41a', label: '已连接' },
-  connecting: { color: 'var(--pm-link)', label: '连接中', pulse: true },
-  stopped: { color: 'var(--pm-border)', label: '已停止' },
-  error: { color: '#ff4d4f', label: '错误' },
+  connected: { color: '#52c41a', labelKey: 'mcpSettings.statusConnected' },
+  connecting: { color: 'var(--pm-link)', labelKey: 'mcpSettings.statusConnecting', pulse: true },
+  stopped: { color: 'var(--pm-border)', labelKey: 'mcpSettings.statusStopped' },
+  error: { color: '#ff4d4f', labelKey: 'mcpSettings.statusError' },
 }
 
 const TRANSPORT_LABEL: Record<string, string> = {
-  stdio: '本地',
   sse: 'SSE',
   'streamable-http': 'HTTP',
 }
@@ -63,6 +63,7 @@ const CARD_CSS = `
 `
 
 function ServerStatusLine({ status }: { status: MCPManagedServer['status'] }): React.ReactElement {
+  const { t } = useTranslation()
   const cfg = STATUS[status] ?? STATUS.stopped
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
@@ -76,7 +77,7 @@ function ServerStatusLine({ status }: { status: MCPManagedServer['status'] }): R
           animation: cfg.pulse ? 'mcp-dot-pulse 1.2s ease-in-out infinite' : undefined,
         }}
       />
-      {cfg.label}
+      {t(cfg.labelKey)}
     </span>
   )
 }
@@ -104,6 +105,7 @@ function McpServerCard({
   onRestart,
   onDelete
 }: McpServerCardProps): React.ReactElement {
+  const { t } = useTranslation()
   const transport = server.config.transportType || 'stdio'
   const isRemote = transport === 'sse' || transport === 'streamable-http'
   const connected = server.status === 'connected'
@@ -114,8 +116,8 @@ function McpServerCard({
     : [server.config.command, ...(server.config.args ?? [])].filter(Boolean).join(' ')
 
   // One muted line carries what used to be serverInfo + status + a separate row.
-  const meta: string[] = [TRANSPORT_LABEL[transport] ?? transport]
-  if (server.tools.length > 0) meta.push(`${server.tools.length} 个工具`)
+  const meta: string[] = [transport === 'stdio' ? t('mcpSettings.transportStdio') : (TRANSPORT_LABEL[transport] ?? transport)]
+  if (server.tools.length > 0) meta.push(t('mcpSettings.toolsCount', { count: server.tools.length }))
   if (server.serverInfo?.version) meta.push(`v${server.serverInfo.version}`)
 
   return (
@@ -130,11 +132,11 @@ function McpServerCard({
             loading={busy}
             disabled={server.status === 'connecting'}
             onToggle={() => (active ? onStop() : onStart())}
-            onLabel="启动"
-            offLabel="停止"
+            onLabel={t('mcpSettings.start')}
+            offLabel={t('mcpSettings.stop')}
           />
           {connected && (
-            <Tooltip title="重启">
+            <Tooltip title={t('mcpSettings.restart')}>
               <Button type="text" size="small" icon={<ReloadOutlined />} disabled={busy} onClick={onRestart} />
             </Tooltip>
           )}
@@ -155,7 +157,7 @@ function McpServerCard({
           }}
         >
           <ToolOutlined style={{ fontSize: 12 }} />
-          {`工具 · ${server.tools.length}`}
+          {t('mcpSettings.toolsFooter', { count: server.tools.length })}
         </span>
       }
     >
@@ -247,6 +249,7 @@ export interface MCPSettingsHandle {
 }
 
 const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_props, ref) {
+  const { t } = useTranslation()
   // 三态（手感批次 C）：undefined = 首载未落定（mcpListServers IPC 在途）→
   // 骨架卡；[] = 确认空 → EmptyState；数组 = 就绪。原来 [] 起步会让打开
   // 设置的头几百 ms 闪「还没有连接器」的误导性空态。
@@ -293,10 +296,10 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
     setLoading((prev) => ({ ...prev, [id]: true }))
     try {
       const r = await window.electronAPI.mcpStartServer(id)
-      if (!r.success) notifyFailure('mcp-start', r.error ?? 'start failed', r.error || '连接器启动失败')
+      if (!r.success) notifyFailure('mcp-start', r.error ?? 'start failed', r.error || t('mcpSettings.startFailed'))
       await refresh()
     } catch (err) {
-      notifyFailure('mcp-start', err, '连接器启动失败')
+      notifyFailure('mcp-start', err, t('mcpSettings.startFailed'))
     } finally {
       setLoading((prev) => ({ ...prev, [id]: false }))
     }
@@ -306,10 +309,10 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
     setLoading((prev) => ({ ...prev, [id]: true }))
     try {
       const r = await window.electronAPI.mcpStopServer(id)
-      if (!r.success) notifyFailure('mcp-stop', r.error ?? 'stop failed', r.error || '连接器停止失败')
+      if (!r.success) notifyFailure('mcp-stop', r.error ?? 'stop failed', r.error || t('mcpSettings.stopFailed'))
       await refresh()
     } catch (err) {
-      notifyFailure('mcp-stop', err, '连接器停止失败')
+      notifyFailure('mcp-stop', err, t('mcpSettings.stopFailed'))
     } finally {
       setLoading((prev) => ({ ...prev, [id]: false }))
     }
@@ -319,10 +322,10 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
     setLoading((prev) => ({ ...prev, [id]: true }))
     try {
       const r = await window.electronAPI.mcpRestartServer(id)
-      if (!r.success) notifyFailure('mcp-restart', r.error ?? 'restart failed', r.error || '连接器重启失败')
+      if (!r.success) notifyFailure('mcp-restart', r.error ?? 'restart failed', r.error || t('mcpSettings.restartFailed'))
       await refresh()
     } catch (err) {
-      notifyFailure('mcp-restart', err, '连接器重启失败')
+      notifyFailure('mcp-restart', err, t('mcpSettings.restartFailed'))
     } finally {
       setLoading((prev) => ({ ...prev, [id]: false }))
     }
@@ -354,11 +357,14 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
 
   const handleDelete = async (server: MCPManagedServer) => {
     Modal.confirm({
-      title: '确认删除',
-      content: `确定要删除连接器 "${server.name}" 吗？`,
+      title: t('mcpSettings.deleteTitle'),
+      content: t('mcpSettings.deleteContent', { name: server.name }),
+      okText: t('common.delete'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
       onOk: async () => {
         const r = await window.electronAPI.mcpUnregisterServer(server.id)
-        if (!r.success) notifyFailure('mcp-unregister', r.error ?? 'unregister failed', r.error || '连接器删除失败')
+        if (!r.success) notifyFailure('mcp-unregister', r.error ?? 'unregister failed', r.error || t('mcpSettings.deleteFailed'))
         await refresh()
       }
     })
@@ -389,7 +395,7 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
         ? await window.electronAPI.mcpUpdateServer(editingServer.id, config)
         : await window.electronAPI.mcpRegisterServer(config)
       if (!r.success) {
-        notifyFailure(editingServer ? 'mcp-update' : 'mcp-register', r.error ?? 'save failed', r.error || '连接器保存失败')
+        notifyFailure(editingServer ? 'mcp-update' : 'mcp-register', r.error ?? 'save failed', r.error || t('mcpSettings.saveFailed'))
         return
       }
       setFormOpen(false)
@@ -418,9 +424,9 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
       <style>{CARD_CSS}</style>
       {servers === undefined ? (
         // 骨架卡与真卡同栅格（CAPABILITY_GRID）、同圆角——数据落地时网格不跳。
-        <Skeleton variant="cards" count={3} label="正在加载连接器" cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
+        <Skeleton variant="cards" count={3} label={t('mcpSettings.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
       ) : servers.length === 0 ? (
-        <EmptyState title="还没有连接器" hint="点右上角「添加连接器」新建，或用「重新加载」读取配置文件" />
+        <EmptyState title={t('mcpSettings.emptyTitle')} hint={t('mcpSettings.emptyHint')} />
       ) : (
         <div style={CAPABILITY_GRID}>
           {servers.map((server) => (
@@ -440,7 +446,7 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
 
       {/* Add / Edit dialog — one surface for both the header button and a card click */}
       <Modal
-        title={editingServer ? '编辑连接器' : '添加连接器'}
+        title={editingServer ? t('mcpSettings.editTitle') : t('mcpSettings.addTitle')}
         open={formOpen}
         onCancel={() => setFormOpen(false)}
         width={520}
@@ -448,19 +454,19 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
         styles={{ body: { maxHeight: '62vh', overflowY: 'auto', paddingTop: 4 } }}
         footer={[
           <Button key="cancel" onClick={() => setFormOpen(false)}>
-            取消
+            {t('common.cancel')}
           </Button>,
           <Button key="submit" type="primary" onClick={handleSubmit} style={{ background: 'var(--pm-ink)', borderColor: 'var(--pm-ink)' }}>
-            {editingServer ? '保存' : '添加'}
+            {editingServer ? t('mcpSettings.save') : t('mcpSettings.add')}
           </Button>
         ]}
       >
         <Form form={form} layout="vertical" autoComplete="off">
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入服务器名称' }]}>
-            <Input placeholder="例如: My MCP Server" />
+          <Form.Item name="name" label={t('mcpSettings.nameLabel')} rules={[{ required: true, message: t('mcpSettings.nameRequired') }]}>
+            <Input placeholder={t('mcpSettings.namePlaceholder')} />
           </Form.Item>
           <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 14, color: 'var(--pm-text-strong)', marginBottom: 8, fontWeight: 500 }}>传输方式</div>
+            <div style={{ fontSize: 14, color: 'var(--pm-text-strong)', marginBottom: 8, fontWeight: 500 }}>{t('mcpSettings.transportHeading')}</div>
             <Segmented
               block
               value={transportCategory}
@@ -469,18 +475,18 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
                 form.setFieldsValue({ transportType: val === 'local' ? 'stdio' : 'streamable-http' })
               }}
               options={[
-                { label: '本地进程', value: 'local' },
-                { label: 'HTTP 远程', value: 'http' },
+                { label: t('mcpSettings.transportLocal'), value: 'local' },
+                { label: t('mcpSettings.transportHttp'), value: 'http' },
               ]}
             />
           </div>
 
           {transportCategory === 'local' && (
             <div style={{ border: '1px solid var(--pm-border-soft)', borderRadius: 8, padding: '16px 16px 0', marginBottom: 8, background: 'var(--pm-wash)' }}>
-              <Form.Item name="command" label="命令" rules={[{ required: true, message: '请输入启动命令' }]}>
-                <Input placeholder="例如: npx" />
+              <Form.Item name="command" label={t('mcpSettings.commandLabel')} rules={[{ required: true, message: t('mcpSettings.commandRequired') }]}>
+                <Input placeholder={t('mcpSettings.commandPlaceholder')} />
               </Form.Item>
-              <Form.Item name="args" label="参数（每行一个）">
+              <Form.Item name="args" label={t('mcpSettings.argsLabel')}>
                 <Input.TextArea rows={4} placeholder={"-y\nmy-mcp-server@latest\n--flag"} />
               </Form.Item>
             </div>
@@ -488,29 +494,29 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
 
           {transportCategory === 'http' && (
             <div style={{ border: '1px solid var(--pm-border-soft)', borderRadius: 8, padding: '16px 16px 0', marginBottom: 8, background: 'var(--pm-wash)' }}>
-              <Form.Item label="协议类型" name="transportType">
+              <Form.Item label={t('mcpSettings.protocolLabel')} name="transportType">
                 <Radio.Group>
-                  <Radio value="sse">SSE（传统流式）</Radio>
+                  <Radio value="sse">{t('mcpSettings.sseLegacy')}</Radio>
                   <Radio value="streamable-http">
                     Streamable HTTP
-                    <Tag color="blue" style={{ marginLeft: 6, fontSize: 11, lineHeight: '18px' }}>推荐</Tag>
+                    <Tag color="blue" style={{ marginLeft: 6, fontSize: 11, lineHeight: '18px' }}>{t('mcpSettings.recommended')}</Tag>
                   </Radio>
                 </Radio.Group>
               </Form.Item>
-              <Form.Item name="url" label="URL 地址" rules={[{ required: true, message: '请输入 URL' }]}>
-                <Input placeholder="例如: https://mcp.amap.com/mcp?key=xxx" />
+              <Form.Item name="url" label={t('mcpSettings.urlLabel')} rules={[{ required: true, message: t('mcpSettings.urlRequired') }]}>
+                <Input placeholder={t('mcpSettings.urlPlaceholder')} />
               </Form.Item>
               <Form.List name="headers">
                 {(fields, { add, remove }) => (
-                  <Form.Item label="自定义请求头">
+                  <Form.Item label={t('mcpSettings.headersLabel')}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {fields.map(({ key, name }) => (
                         <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <Form.Item name={[name, 'key']} noStyle>
-                            <Input placeholder="名称，如 Authorization" />
+                            <Input placeholder={t('mcpSettings.headerKeyPlaceholder')} />
                           </Form.Item>
                           <Form.Item name={[name, 'value']} noStyle>
-                            <Input placeholder="值，如 Bearer xxx" />
+                            <Input placeholder={t('mcpSettings.headerValuePlaceholder')} />
                           </Form.Item>
                           <Button
                             type="text"
@@ -521,7 +527,7 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
                         </div>
                       ))}
                       <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add({ key: '', value: '' })}>
-                        添加请求头
+                        {t('mcpSettings.addHeader')}
                       </Button>
                     </div>
                   </Form.Item>

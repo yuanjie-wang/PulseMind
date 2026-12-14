@@ -2,12 +2,13 @@
 // Edits the persona fields of settings.json via SettingsContext; supports
 // drawer and inline (settings page section) mounting.
 import React, { useState, useEffect } from 'react'
-import {Drawer, Input, Button, Typography, Space } from 'antd'
+import { App as AntdApp, Drawer, Input, Button, Typography, Space } from 'antd'
 import { SaveOutlined } from '@ant-design/icons'
 import { useSettings } from '../../hooks/SettingsContext'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import { SectionTitle } from './SectionTitle'
+import { useSettingsDraft } from './useSettingsDraft'
 
 const { TextArea } = Input
 const { Text } = Typography
@@ -21,7 +22,23 @@ interface AgentSettingsProps {
 function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.ReactElement {
   const { settings, saving, saveSettings } = useSettings()
   const { t } = useTranslation()
+  const { modal } = AntdApp.useApp()
   const [localSettings, setLocalSettings] = useState(settings)
+
+  // 草稿族的脏保护（2026-12-12 Nielsen 审查 批次③）：原来切分区/关抽屉即静默
+  // 丢弃称呼与人设的未保存编辑。
+  const confirmDiscard = (): Promise<boolean> => new Promise((resolve) => {
+    modal.confirm({
+      title: t('common.discardTitle'),
+      content: t('common.discardContent'),
+      okText: t('common.discard'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+  const { isDirty, confirmLeave } = useSettingsDraft(localSettings, settings, confirmDiscard)
 
   useEffect(() => {
     if (open) {
@@ -89,12 +106,16 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
         />
       </div>
 
-      {/* Save Button */}
+      {/* Save Button + 未保存提示（脏保护） */}
+      <Text type="secondary" style={{ display: 'block', fontSize: 12, visibility: isDirty ? 'visible' : 'hidden' }}>
+        {t('common.unsavedHint')}
+      </Text>
       <Button
         type="primary"
         block
         icon={<SaveOutlined />}
         loading={saving}
+        disabled={!isDirty}
         onClick={handleSave}
       >
         {t('agentDrawer.save')}
@@ -109,7 +130,7 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
 
   return (
     <>
-      <Drawer title={t('agentDrawer.title')} open={open} onClose={onClose} size={400}>
+      <Drawer title={t('agentDrawer.title')} open={open} onClose={() => { void confirmLeave().then((leave) => { if (leave) onClose() }) }} size={400}>
         {formContent}
       </Drawer>
     </>

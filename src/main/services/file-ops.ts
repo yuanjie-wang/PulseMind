@@ -1122,6 +1122,11 @@ export async function svcCreateDirectory(dirPath: string): Promise<DeletePathRes
     const guard = await guardFsTarget(dirPath, 'write')
     if (!guard.ok) return { success: false, error: guard.reason }
     const safePath = await resolveWritablePath(dirPath)
+    // mkdir recursive 对已存在目录返回成功——前端会把「目录已存在」谎报成
+    // 「已创建文件夹」。与 svcRenamePath 的同名拒绝同一道门（2026-12-12
+    // Nielsen 审查 W2）；`recursive` 仍负责物化嵌套父路径。
+    const existing = await stat(safePath).catch(() => null)
+    if (existing) return { success: false, error: `同名文件夹已存在：${path.basename(safePath)}` }
     await mkdir(safePath, { recursive: true })
     return { success: true }
   } catch (err) {

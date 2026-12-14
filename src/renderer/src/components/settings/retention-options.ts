@@ -1,12 +1,12 @@
 /** Shared retention presets; 0 = keep forever. Single home for the choices —
  *  对话管理 / 日常任务 / 常规·数据清理 all render from this one list (the two old
  *  copies had already drifted: 「7 天」 vs 「保留 7 天」). */
-export const RETENTION_OPTIONS: Array<{ days: number; label: string }> = [
-  { days: 0, label: '永久保留' },
-  { days: 7, label: '保留 7 天' },
-  { days: 30, label: '保留 30 天' },
-  { days: 90, label: '保留 90 天' },
-  { days: 180, label: '保留 180 天' },
+export const RETENTION_OPTIONS: Array<{ days: number }> = [
+  { days: 0 },
+  { days: 7 },
+  { days: 30 },
+  { days: 90 },
+  { days: 180 },
 ]
 
 /** Localize the labels without duplicating the choices across settings surfaces. */

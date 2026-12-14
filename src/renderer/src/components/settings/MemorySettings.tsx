@@ -4,16 +4,18 @@
 // 经验归技能中心）。2026-11-12 用户裁定恢复「清空」按钮：只清自动提取的三类
 // （preference/decision/fact，含退役与被取代的历史行），经验与手写 MEMORY.md 不动。
 import React, { useState, useEffect, useCallback } from 'react'
-import { Drawer, Typography, Button, Input, InputNumber, Space, Popconfirm } from 'antd'
+import { App as AntdApp, Drawer, Typography, Button, Input, InputNumber, Space, Popconfirm } from 'antd'
 import { BookOutlined, ThunderboltOutlined, DeleteOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify, notifyFailure } from '../../utils/notify'
 import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
 import { useSettings } from '../../hooks/SettingsContext'
+import type { AppSettings } from '../../types/settings'
 import { MemoryManager } from '../../memory/MemoryManager'
 import FeatureSwitch, { SettingCard } from './FeatureSwitch'
 import MemoryPagesBrowser from '../knowledge/MemoryPagesPanel'
 import { SectionTitle } from './SectionTitle'
+import { useSettingsDraft } from './useSettingsDraft'
 
 const { Text } = Typography
 
@@ -26,6 +28,11 @@ interface MemorySettingsProps {
 
 function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettingsProps): React.ReactElement {
   const [mdContent, setMdContent] = useState('')
+  // MEMORY.md 的磁盘基线（脏判定的权威值）：loadMd 时与草稿同写，保存成功后
+  // 草稿转正。2026-12-12 Nielsen 审查 P1：原来没有脏保护——关面板/切分区即
+  // 丢掉未保存的手写记忆。
+  const [mdBaseline, setMdBaseline] = useState('')
+  const { modal } = AntdApp.useApp()
   const [sweeping, setSweeping] = useState(false)
   const [clearing, setClearing] = useState(false)
   // 清空后重挂载浏览件：面板的 load 只依赖 fixedType/typeFilter/submitted，
@@ -43,11 +50,26 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
 
   const loadMd = useCallback(async () => {
     try {
-      setMdContent(await memoryManager.getMemoryMd())
+      const text = await memoryManager.getMemoryMd()
+      setMdContent(text)
+      setMdBaseline(text)
     } catch (err) {
       notifyFailure('memory.loadMd', err, t('memoryDrawer.loadFailed'))
     }
   }, [memoryManager, t])
+
+  const confirmDiscard = (): Promise<boolean> => new Promise((resolve) => {
+    modal.confirm({
+      title: t('common.discardTitle'),
+      content: t('common.discardContent'),
+      okText: t('common.discard'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+  const { isDirty, confirmLeave } = useSettingsDraft(mdContent, mdBaseline, confirmDiscard)
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async data load, no cascading renders
@@ -72,8 +94,25 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
   }, [open, loadLastSweep])
 
   const handleSaveMd = async () => {
-    await memoryManager.saveMemoryMd(mdContent)
+    // 保存失败必须可见（2026-12-12 Nielsen 审查 P1）：原来无 try/catch，失败
+    // 是 unhandled rejection，用户以为存上了。
+    try {
+      await memoryManager.saveMemoryMd(mdContent)
+    } catch (err) {
+      notifyFailure('memory.saveMd', err)
+      return
+    }
+    // 草稿转正：基线跟上，脏态归零。
+    setMdBaseline(mdContent)
     notify.success(t('memoryDrawer.manualMemoriesSaved'))
+  }
+
+  /** 即时开关/数值：写盘失败要看得见（2026-12-12 Nielsen 审查 P2）——原来
+   *  直接调 saveSettings 不接 catch，开关视觉回弹、零提示。 */
+  const saveLive = (patch: Partial<AppSettings>): void => {
+    void saveSettings({ ...settings, ...patch }).catch((err) => {
+      notifyFailure('memory.liveSave', err)
+    })
   }
 
   const handleSweepNow = async () => {
@@ -115,7 +154,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
       <SettingCard
         title={t('memoryDrawer.manualMemories')}
         help={t('memoryDrawer.manualMemoriesHelp')}
-        extra={<Button type="primary" size="small" onClick={handleSaveMd}>{t('memoryDrawer.save')}</Button>}
+        extra={<Button type="primary" size="small" disabled={!isDirty} onClick={handleSaveMd}>{t('memoryDrawer.save')}</Button>}
       >
         <Input.TextArea
           value={mdContent}
@@ -123,6 +162,9 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
           rows={6}
           style={{ fontFamily: 'monospace', fontSize: 12 }}
         />
+        <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 4, visibility: isDirty ? 'visible' : 'hidden' }}>
+          {t('common.unsavedHint')}
+        </Text>
       </SettingCard>
 
       {/* ── 自动记忆：总开关 + 提取频率（PLAN-memory-wiki M2c：主时机 = 定时清扫）── */}
@@ -130,7 +172,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
         label={t('memoryDrawer.masterSwitch')}
         help={t('memoryDrawer.masterSwitchHelp')}
         checked={memoryOn}
-        onChange={(checked) => saveSettings({ ...settings, memoryEnabled: checked })}
+        onChange={(checked) => saveLive({ memoryEnabled: checked })}
       >
         <Space wrap align="center" size={[8, 8]}>
           <Text style={{ fontSize: 13 }}>{t('memoryDrawer.extractInterval')}</Text>
@@ -139,7 +181,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
             max={168}
             step={1}
             value={intervalHours}
-            onChange={(v) => saveSettings({ ...settings, memoryExtractIntervalHours: typeof v === 'number' ? v : 0 })}
+            onChange={(v) => saveLive({ memoryExtractIntervalHours: typeof v === 'number' ? v : 0 })}
             style={{ width: 90 }}
             addonAfter={t('memoryDrawer.hoursUnit')}
           />
@@ -194,7 +236,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
         </span>
       }
       open={open}
-      onClose={onClose}
+      onClose={() => { void confirmLeave().then((leave) => { if (leave) onClose() }) }}
       size={500}
     >
       {body}

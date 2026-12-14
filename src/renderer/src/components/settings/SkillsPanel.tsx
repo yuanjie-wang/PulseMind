@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Tag, Typography, Alert } from 'antd'
+import { App as AntdApp, Tag, Typography, Alert } from 'antd'
 
 const { Text } = Typography
 import {
@@ -147,6 +147,10 @@ interface SkillCardProps {
 
 function SkillCard({ skill, use, onToggle, onDeleteSkill, onOpen }: SkillCardProps): React.ReactElement {
   const { t } = useTranslation()
+  // 删除确认收口到卡内（2026-12-12 Nielsen 审查 P1）：技能删除是全站唯一
+  // 零确认的破坏性动作——红色删除钮紧贴启用开关，误触即删掉整个技能包。
+  // 与连接器/专家的 useApp().modal.confirm + danger 同一形态。
+  const { modal } = AntdApp.useApp()
   const { definition, enabled } = skill
   // 安装时间：内置技能是随应用来的，没有「安装」这回事——用户裁定显示 `--`；
   // 已安装技能取目录创建时间（frontmatter createdAt 优先，它更接近「做出来的时间」）。
@@ -181,7 +185,18 @@ function SkillCard({ skill, use, onToggle, onDeleteSkill, onOpen }: SkillCardPro
             onToggle={() => onToggle(definition.name)}
           />
           {!definition.builtIn && onDeleteSkill && (
-            <CapabilityDeleteButton onClick={() => onDeleteSkill(definition.name)} />
+            <CapabilityDeleteButton
+              onClick={() => {
+                modal.confirm({
+                  title: t('skills.deleteConfirmTitle', { name: definition.name }),
+                  content: t('skills.deleteConfirmContent'),
+                  okText: t('common.delete'),
+                  okButtonProps: { danger: true },
+                  cancelText: t('common.cancel'),
+                  onOk: () => onDeleteSkill(definition.name),
+                })
+              }}
+            />
           )}
         </>
       }
