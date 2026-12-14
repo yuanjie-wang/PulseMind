@@ -198,7 +198,9 @@ describe('the funnel call sites keep passing url to applyProfileHeaders', () => 
 
   it('performLlmStream passes url (the api_ loop AND the openai one-shot funnel)', () => {
     const proxy = src('src/main/ipc/api-proxy.handler.ts')
-    expect(proxy).toContain('applyProfileHeaders(options.headers, { profileId: options.profileId, url })')
+    // sessionId joined the bag in 2026-12-13 (sessionAffinity's x-session-id) —
+    // url stays the resolver's anchor.
+    expect(proxy).toMatch(/applyProfileHeaders\(options\.headers, \{ profileId: options\.profileId, url, sessionId: options\.sessionId \}\)/)
   })
 
   it('performSimpleFetch passes url (the anthropic one-shot funnel)', () => {

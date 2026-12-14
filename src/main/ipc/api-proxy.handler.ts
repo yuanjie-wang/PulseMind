@@ -45,6 +45,10 @@ interface ApplyProfileHeadersOptions {
    * the provider actually being posted to.
    */
   url?: string
+  /** 会话 id（2026-12-13，缓存会话亲和）：存在且解析出的供应商显式开启
+   *  sessionAffinity 时，注入 `x-session-id` 头做粘性路由。一次性调用
+   *  （performSimpleFetch）不传——它没有会话归属。 */
+  sessionId?: string
 }
 
 /** True when the request URL lives under the profile's baseURL (path-boundary
@@ -77,6 +81,10 @@ export async function applyProfileHeaders(
   await ensureLaunchHooks()
   const base: Record<string, string> = headers ? Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, resolveEnvVarsInString(v)])) : {}
   let result: Record<string, string> | undefined
+  // 缓存会话亲和（2026-12-13，Pi 对标第三刀）：连接层 opt-in，只有显式 true
+  // 才注入（方向与 promptCache 的缺省开相反）。先按与 custom header 相同的
+  // 解析顺序找出请求实际落到的供应商。
+  let sessionAffinityOn = false
   if (opts.mergeProfileHeaders === false) {
     result = Object.keys(base).length ? base : headers
   } else {
@@ -95,6 +103,7 @@ export async function applyProfileHeaders(
       (opts.profileId ? settings.profiles.find((p) => p.id === opts.profileId) : undefined) ??
       urlMatched ??
       settings.profiles.find((p) => p.id === settings.activeProfileId)
+    sessionAffinityOn = profile?.sessionAffinity === true
     if (!profile?.headers) {
       result = Object.keys(base).length ? base : headers
     } else {
@@ -112,6 +121,13 @@ export async function applyProfileHeaders(
       }
       result = base
     }
+  }
+  // 注入粘性路由头：用户手写的 x-session-id（供应商 custom headers 里）优先，
+  // 不覆盖；每次 attempt 都从同一份 base 重建，值在重试链上稳定。
+  if (sessionAffinityOn && opts.sessionId) {
+    if (!result) result = {}
+    const hasSessionHeader = Object.keys(result).some((k) => k.toLowerCase() === 'x-session-id')
+    if (!hasSessionHeader) result['x-session-id'] = opts.sessionId
   }
   // A placeholder that survived resolution means its env var is unset. Sending
   // it as-is would leak `${VAR}` to the API as broken credentials — fail fast
@@ -327,10 +343,12 @@ export interface LlmStreamOptions {
   headers?: Record<string, string>
   body?: string | object
   profileId?: string
-  /** Session identity (2026-11-20) — rides ONLY into the llm-request hook's
-   *  context, never into headers/body (prefix-cache bytes are sensitive).
-   *  Present on agent-loop requests; the renderer's non-streaming one-shots
-   *  (ns_) omit it. */
+  /** Session identity (2026-11-20) — rides into the llm-request hook's context.
+   *  NOT into headers/body (prefix-cache bytes are sensitive) — the one
+   *  exception is the provider's opt-in `sessionAffinity` (2026-12-13), which
+   *  injects `x-session-id` so sticky-routing gateways pin the conversation to
+   *  one inference instance. Present on agent-loop requests; the renderer's
+   *  non-streaming one-shots (ns_) omit it. */
   sessionId?: string
   taskId?: string
   turnIndex?: number
@@ -385,7 +403,7 @@ export async function performLlmStream(
   try {
     // Stringify body in main process so the renderer isn't blocked on large JSON.
     const body = typeof options.body === 'object' ? JSON.stringify(options.body) : options.body
-    const baseHeaders = await applyProfileHeaders(options.headers, { profileId: options.profileId, url })
+    const baseHeaders = await applyProfileHeaders(options.headers, { profileId: options.profileId, url, sessionId: options.sessionId })
     // 附加重试码表按请求读取（mtime 缓存的 store）——改完设置对下一次请求生效，
     // 与 dump 门同款语义；缓存命中时这是一次纯内存读。
     const extraRetryCodes = (await settingsStore.get()).llmRetryStatusCodes

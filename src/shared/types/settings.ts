@@ -54,6 +54,13 @@ export interface LlmProviderConfig {
    *  给拒绝未知字段的严格 Anthropic 兼容网关。只在 anthropic 规范下有意义
    *  （OpenAI 系是自动前缀缓存，适配器本就不消费该参数）。 */
   promptCache?: boolean
+  /** 缓存会话亲和（2026-12-13，Pi 对标第三刀）：给同会话请求带
+   *  `x-session-id: <conversationId>` 头，让支持粘性路由的网关（腾讯云 GLM
+   *  接入指南的 X-Session-ID、OpenRouter 等）把同会话请求路由到同一推理实例，
+   *  提升供应商侧 KV / 前缀缓存命中。缺省/undefined = 关（opt-in——未知供应商
+   *  多半忽略该头，但用户显式开启才注入，与 promptCache 的缺省开方向相反）；
+   *  显式 true 才注入。两种 apiFormat 都下发（头对两者都无害）。 */
+  sessionAffinity?: boolean
   models: LlmModelConfig[]
 }
 
@@ -83,6 +90,8 @@ export interface LlmProfile {
   vision?: boolean
   /** 物化自所属供应商的 promptCache（连接层字段；缺席 = Anthropic 系打缓存断点）。 */
   promptCache?: boolean
+  /** 物化自所属供应商的 sessionAffinity（连接层字段；缺席 = 不注入 x-session-id）。 */
+  sessionAffinity?: boolean
   apiKey?: string
   headers?: Record<string, string>
 }
