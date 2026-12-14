@@ -429,9 +429,17 @@ function ConversationRows({
   }
 
   const confirmDelete = (conv: ConversationListItem): void => {
+    // 运行灯亮着就把后果点名（2026-12-12 Nielsen P2）：删除会立即中止运行中的
+    // 任务——这个代价不该只靠用户自己把灯和确认框对上号。
+    const running = lights[conv.key] === 'running'
     modal.confirm({
       title: t('conversationSidebar.deleteTitle'),
-      content: t('conversationSidebar.deleteContent', { label: conv.label }),
+      content: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span>{t('conversationSidebar.deleteContent', { label: conv.label })}</span>
+          {running && <span>{t('conversationSidebar.deleteRunningContent')}</span>}
+        </div>
+      ),
       okText: t('conversationSidebar.delete'),
       okButtonProps: { danger: true },
       cancelText: t('common.cancel'),

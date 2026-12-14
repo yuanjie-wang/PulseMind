@@ -7,7 +7,7 @@ import { registerIpcHandlers } from './ipc'
 import { ensureDataDir, getBundlePresetsDir, DATA_DIR } from './storage'
 import { safeExternalUrl } from './utils/external-url'
 import { initializeDatabase, ensureDbHealthy, runDeferredDbMaintenance, runDbMaintenance } from './storage/database'
-import { backfillConversationWorkspaces } from './storage/conversation-workspace'
+import { backfillConversationWorkspaces, purgeExpiredDeletedConversations } from './storage/conversation-workspace'
 import { repairSwappedProjectBindings } from './storage/conversation.db'
 import { backfillProjectColors } from './storage/project-store'
 import { cleanupExpiredConversations } from './services/conversation-retention'
@@ -1023,6 +1023,9 @@ if (gotTheLock) {
     try { expireOldBackups() } catch (err) { writeLog('WARN', `startup: backup retention failed: ${err}`) }
     try { cleanupAsrTmpInstalls() } catch (err) { writeLog('WARN', `startup: asr tmp cleanup failed: ${err}`) }
     try { runDeferredDbMaintenance() } catch (err) { writeLog('WARN', `startup: deferred db maintenance failed: ${err}`) }
+    // 软删除保留期回收（2026-12-12）：过保留期的软删会话在这里真删（含 minted
+    // 工作区目录）。长驻进程由 resume 臂补刀。
+    void purgeExpiredDeletedConversations().catch((err) => writeLog('WARN', `startup: soft-delete purge failed: ${err}`))
   }, 0)
 
   // Tmp cleanup runs in the background (async fs, fire-and-forget) so it never
@@ -1068,6 +1071,10 @@ if (gotTheLock) {
       } catch (err) {
         writeLog('ERROR', `power: DB reinit failed: ${err}`)
       }
+
+      // 2b. 软删除保留期回收（长驻进程的补刀，2026-12-12）：启动那次 sweep
+      //     之外，唤醒后再跑一遍，不然一次休眠跨过保留期也不会回收。
+      void purgeExpiredDeletedConversations().catch((err) => writeLog('WARN', `power: soft-delete purge failed: ${err}`))
 
       // 3. Notify renderer to recover gracefully (GPU context, WebGL, timers).
       const win = mainWindow

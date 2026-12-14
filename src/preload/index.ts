@@ -160,7 +160,10 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES, convId, title, messages),
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA, msgId, data),
-  deleteConversation: (id: string, opts?: { deleteWorkspace?: boolean }): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_DELETE, id, opts),
+  deleteConversation: (id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_DELETE, id, opts),
+  restoreConversation: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_RESTORE, id),
+  forkConversation: (sourceId: string, upToMessageId: string, title?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_FORK, sourceId, upToMessageId, title),
   updateConversationTitle: (id: string, title: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_TITLE, id, title),
   updateConversationSummary: (id: string, summary: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_SUMMARY, id, summary),
   updateConversationKeywords: (id: string, keywords: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_KEYWORDS, id, keywords),
@@ -540,6 +543,8 @@ const electronAPI = {
   registerPreviewNonce: (input: { filePath: string; nonce: string }): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_REGISTER_PREVIEW_NONCE, input),
   measurePreviewFrame: (frameName: string, centerX?: boolean): Promise<{ width: number; height: number } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_MEASURE_PREVIEW_FRAME, frameName, centerX === true),
+  exportHtmlCardImage: (input: { htmlPath: string; destination: string; width?: number }): Promise<{ success: boolean; path?: string; width?: number; height?: number; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.UTIL_EXPORT_HTML_CARD_IMAGE, input),
   saveBase64Image: (data: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SAVE_BASE64_IMAGE, data),
   prepareImageForModel: (sourcePath: string): Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, sourcePath),

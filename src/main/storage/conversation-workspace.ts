@@ -166,7 +166,12 @@ export function isDeletableConversationWorkspace(
 /** Delete a conversation's minted workspace folder (autoCleanup eviction).
  *  Best-effort by contract: false on any refusal or IO failure — a leftover
  *  folder is the status quo the feature improves on, never a reason to fail
- *  the conversation delete that follows. */
+ *  the conversation delete that follows.
+ *
+ *  分叉共享守卫（2026-12-13）：forkConversation 让分叉会话原样共享源会话的
+ *  workspace_dir（文件语境跟随）。因此 minted 目录还可能被别的活会话引用——
+ *  只要存在另一行未软删的会话指向同一目录，这里就不删（一条查询，不引入
+ *  引用计数表）。分叉全部删除后，源会话的清理路径自然恢复可删。 */
 export async function deleteConversationWorkspace(convId: string): Promise<boolean> {
   try {
     const row = getDb()
@@ -177,6 +182,10 @@ export async function deleteConversationWorkspace(convId: string): Promise<boole
     if (!dir) return false
     const base = await globalWorkspaceDir()
     if (!isDeletableConversationWorkspace(dir, row.project_id, base)) return false
+    const shared = getDb()
+      .prepare('SELECT 1 FROM conversations WHERE workspace_dir = ? AND id <> ? AND deleted_at IS NULL LIMIT 1')
+      .get(dir, convId)
+    if (shared) return false
     await rm(dir, { recursive: true, force: true })
     return true
   } catch (err) {
@@ -198,4 +207,40 @@ export async function deleteConversationWorkspace(convId: string): Promise<boole
 export async function deleteConversationWithWorkspace(convId: string): Promise<void> {
   await deleteConversationWorkspace(convId)
   deleteConversation(convId)
+}
+
+// ── 软删除保留期（2026-12-12 Nielsen 审查 P0-2）──
+// CONVERSATION_DELETE 现在只打 deleted_at 标记（conversation.db.ts）；真删收敛
+// 到这里：过了保留期的软删行先删 minted 工作区目录（守卫照旧：项目绑定行、
+// 全局根本身、基址漂移过的目录永不触碰），再删行。这把 autoCleanup 逐出的
+// 「逐出即删目录」退后了一个 30 天宽限期——撤销窗与磁盘回收各得其所。
+// 启动（runDeferredDbMaintenance 的同一段 setTimeout）与系统唤醒各跑一次。
+export const SOFT_DELETE_RETENTION_DAYS = 30
+
+/** Purge soft-deleted conversations past the retention window. Returns the
+ *  number of rows really deleted (a per-row best-effort failure skips that
+ *  row — it retries on the next sweep). */
+export async function purgeExpiredDeletedConversations(retentionDays: number = SOFT_DELETE_RETENTION_DAYS): Promise<number> {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) return 0
+  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString()
+  let rows: Array<{ id: string }>
+  try {
+    rows = getDb()
+      .prepare('SELECT id FROM conversations WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 200')
+      .all(cutoff) as Array<{ id: string }>
+  } catch (err) {
+    console.warn('[workspace] purge query failed (deleted_at column missing on old db?):', err)
+    return 0
+  }
+  let purged = 0
+  for (const row of rows) {
+    try {
+      await deleteConversationWorkspace(row.id)
+      deleteConversation(row.id)
+      purged++
+    } catch (err) {
+      console.warn(`[workspace] purge of ${row.id} failed, will retry next sweep:`, err)
+    }
+  }
+  return purged
 }

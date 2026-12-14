@@ -27,6 +27,19 @@ export interface ConversationIndexEntry {
   profileId?: string
 }
 
+/** Fork result (2026-12-13): the list entry of the brand-new conversation the
+ *  prefix was copied into. Shaped like what the sidebar's optimistic add needs
+ *  (key/label/updatedAt/projectId) plus the storage facts a caller may log. */
+export interface ConversationForkResult {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  messageCount: number
+  projectId?: string
+  workspaceDir?: string
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant'

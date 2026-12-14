@@ -1,4 +1,4 @@
-import type { Conversation, ConversationIndexEntry, Message } from '../../shared/types/conversation'
+import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message } from '../../shared/types/conversation'
 import type { ContentBlock, ImageBlock, ToolResultBlock } from '../../shared/types/agent'
 import type { CompactionEvent } from '../../shared/agent-protocol/payloads'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
@@ -195,6 +195,7 @@ export function listConversationsByOrigin(
     .prepare(
       `SELECT c.id, c.title, c.updated_at, c.approval_mode FROM conversations c
        WHERE c.origin = ?
+         AND c.deleted_at IS NULL
          AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
          ${scoped}
        ORDER BY c.updated_at DESC LIMIT ?`
@@ -334,6 +335,7 @@ export function listConversations(): ConversationIndexEntry[] {
         COALESCE(c.message_count, 0) AS message_count
       FROM conversations c
       WHERE c.type = 'normal'
+        AND c.deleted_at IS NULL
         AND ${hostedOriginExclusion('c')}
         -- 零消息行不是历史会话（2026-11-04 用户裁定「走克制版」）。任何 binding
         -- 写入（workspace mint / 授权 / 模型 / 项目 / 专家）都会经
@@ -423,7 +425,12 @@ function saveConversationInner(conversation: Conversation): void {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET title = excluded.title,
        updated_at = MAX(conversations.updated_at, excluded.updated_at),
-       history_summary = excluded.history_summary, history_summary_frontier = excluded.history_summary_frontier`
+       history_summary = excluded.history_summary, history_summary_frontier = excluded.history_summary_frontier,
+       -- 写即复活（软删除 2026-12-12）：仍有人写这个 id 说明会话还活着（撤销
+       -- 前的滞留写、hosted 会话续写），行必须回到可见态，否则 purge 会把一条
+       -- 活着的会话连消息一起硬删。渲染端的 teardown 契约（forget + dispose）
+       -- 才是「删除后不许再写」的那道门，这里只保证真写了就不算已删。
+       deleted_at = NULL`
   )
   const upsertMsg = database.prepare(
     `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens)
@@ -513,7 +520,9 @@ export function appendConversationMessages(
     `INSERT INTO conversations (id, title, created_at, updated_at, type, rect_id)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET title = excluded.title,
-       updated_at = MAX(conversations.updated_at, excluded.updated_at)`
+       updated_at = MAX(conversations.updated_at, excluded.updated_at),
+       -- 写即复活（同 saveConversationInner）：追加写同样证明会话活着。
+       deleted_at = NULL`
   )
   const upsertMsg = database.prepare(
     `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens)
@@ -776,6 +785,166 @@ export function deleteConversation(id: string): void {
   })()
 }
 
+// ── 软删除（2026-12-12 Nielsen 审查 P0-2）──
+// 删除不再立即毁掉数据：CONVERSATION_DELETE 打 deleted_at 标记，行与消息原地
+// 保留——所有面向用户的列表/搜索按 deleted_at IS NULL 过滤（见各查询），
+// 撤销 = 清回 NULL；行与 minted 工作区目录的真删收敛到
+// purgeExpiredDeletedConversations（conversation-workspace.ts，启动+唤醒各一次）。
+// 主进程内部删除（项目删除、表单助手生命周期）保持硬删：它们有自己的确认契约，
+// 且这些行不该在保留期里被搜索/恢复通道捞回来。
+
+/** Soft delete: stamp deleted_at. False = row absent or ALREADY soft-deleted
+ *  (a double delete must not refresh the stamp — the undo window counts from
+ *  the first delete, not the last click). */
+export function softDeleteConversation(id: string): boolean {
+  const r = getDb()
+    .prepare('UPDATE conversations SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+    .run(new Date().toISOString(), id)
+  return r.changes > 0
+}
+
+/** Undo the soft delete. False = no soft-deleted row with this id (already
+ *  purged — the caller reports 「已超保留期」 honestly). */
+export function restoreConversation(id: string): boolean {
+  const r = getDb()
+    .prepare('UPDATE conversations SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL')
+    .run(id)
+  return r.changes > 0
+}
+
+// ── Fork（消息级分叉，2026-12-13）──
+// 「从这条消息继续」的最小实现：把 [0..upToMessageId] 复制进一条全新的会话，
+// 源会话一个字节都不动。三条硬约束：
+//   1. messages.id 是全局 PK，tool_results.ref_id 又由消息 id 派生——两者都必须
+//      重铸，并同步重写 content_blocks 里 tool_result 块的 tool_result_id 引用，
+//      否则分叉要么撞主键，要么让工具结果永远指向源会话的行；
+//   2. workspace_dir 原样共享（文件语境跟随就是分叉的意义）——删除守卫见
+//      conversation-workspace.ts 的共享引用检查；
+//   3. 只复制前缀消息。last_compaction / plan / token_usage 不带（新会话的引擎
+//      水位与计费从零开始）；history_summary 仅当 frontier 也在前缀内才带，且
+//      frontier 必须重映射到新消息 id——带一份指错的摘要比没有更糟。
+export function forkConversation(
+  sourceId: string,
+  upToMessageId: string,
+  title?: string
+): ConversationForkResult | null {
+  const database = getDb()
+  const source = database.prepare(
+    `SELECT title, type, project_id, workspace_dir, expert_id, approval_mode, profile_id,
+            summary, keywords, history_summary, history_summary_frontier
+       FROM conversations WHERE id = ? AND deleted_at IS NULL`
+  ).get(sourceId) as {
+    title: string; type: string; project_id: string | null; workspace_dir: string | null
+    expert_id: string | null; approval_mode: string | null; profile_id: string | null
+    summary: string | null; keywords: string | null
+    history_summary: string | null; history_summary_frontier: string | null
+  } | undefined
+  if (!source) return null
+
+  const rows = database.prepare(
+    `SELECT id, role, content, content_blocks, created_at, liked, favorited, processing_ms,
+            input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids
+       FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`
+  ).all(sourceId) as Array<{
+    id: string; role: string; content: string; content_blocks: string | null
+    created_at: string; liked: number | null; favorited: number | null; processing_ms: number | null
+    input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null
+    auto_summary: number | null; compressed_ids: string | null
+  }>
+  const cut = rows.findIndex((r) => r.id === upToMessageId)
+  if (cut === -1) return null
+  const kept = rows.slice(0, cut + 1)
+
+  const now = new Date().toISOString()
+  // conv_<yyyyMMddHHmmss>，同秒再分叉加 -2/-3 —— 形态与渲染端铸造的会话 id
+  // 同族（deriveConvType 认前缀，type='normal' 仍进聊天列表）。
+  const ts = now.replace(/[-:.TZ]/g, '').slice(0, 14)
+  let newId = `conv_${ts}`
+  for (let n = 2; database.prepare('SELECT 1 FROM conversations WHERE id = ?').get(newId) && n < 100; n++) {
+    newId = `conv_${ts}-${n}`
+  }
+  const finalTitle = title || source.title
+
+  // Message ids are minted per message (global PK). The frontier remap reads the
+  // SAME map the inserts use, so the summary can never reference an id that was
+  // not copied.
+  const newIdOf = new Map<string, string>()
+  for (const m of kept) {
+    newIdOf.set(m.id, `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`)
+  }
+  const mappedFrontier = source.history_summary_frontier
+    ? newIdOf.get(source.history_summary_frontier) ?? null
+    : null
+  const keepSummary = Boolean(source.history_summary && mappedFrontier)
+
+  const readToolResult = database.prepare('SELECT content, is_error FROM tool_results WHERE ref_id = ?')
+  const insertToolResult = database.prepare(
+    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  )
+  const insertMsg = database.prepare(
+    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+
+  database.transaction(() => {
+    database.prepare(
+      `INSERT INTO conversations
+         (id, title, type, project_id, workspace_dir, expert_id, approval_mode, profile_id,
+          summary, keywords, history_summary, history_summary_frontier, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      newId, finalTitle, source.type, source.project_id, source.workspace_dir,
+      source.expert_id, source.approval_mode, source.profile_id,
+      source.summary, source.keywords,
+      keepSummary ? source.history_summary : null,
+      keepSummary ? mappedFrontier : null,
+      now, now
+    )
+
+    for (const m of kept) {
+      const newMsgId = newIdOf.get(m.id)!
+      let blocksJson = m.content_blocks
+      if (m.content_blocks) {
+        try {
+          const blocks = JSON.parse(m.content_blocks) as ContentBlock[]
+          let rewritten = false
+          const nextBlocks = blocks.map((b, idx) => {
+            if (b.type !== 'tool_result') return b
+            const tr = b as ToolResultBlock
+            const oldRef = tr.tool_result_id
+            const newRef = `${newMsgId}_${tr.tool_use_id}`
+            const data = oldRef ? readToolResult.get(oldRef) as { content: string; is_error: number } | undefined : undefined
+            if (data) insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, data.content, data.is_error)
+            // Dangling reference (no result row): repoint anyway — the inline copy
+            // is already '' in stored rows, so the old ref names nothing usable.
+            rewritten = true
+            return { ...tr, tool_result_id: newRef }
+          })
+          if (rewritten) blocksJson = JSON.stringify(nextBlocks)
+        } catch {
+          // Malformed JSON in a stored row: copy verbatim (the renderer tolerates
+          // it; no such row is produced by any writer).
+        }
+      }
+      insertMsg.run(
+        newMsgId, newId, m.role, m.content, blocksJson, m.created_at,
+        m.liked, m.favorited, m.processing_ms, m.input_tokens, m.output_tokens, m.cached_tokens,
+        m.auto_summary, m.compressed_ids
+      )
+    }
+  })()
+
+  return {
+    id: newId,
+    title: finalTitle,
+    createdAt: now,
+    updatedAt: now,
+    messageCount: kept.length,
+    projectId: source.project_id || undefined,
+    workspaceDir: source.workspace_dir || undefined,
+  }
+}
+
 /** Ids of unpinned conversations last updated before the retention window —
  *  the candidates for 对话管理's 最长保留时长 cleanup. Pinned conversations are
  *  never expired; callers decide which of these are safe to delete (a live
@@ -784,7 +953,7 @@ export function listExpiredConversationIds(retentionDays: number, limit = 500): 
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) return []
   const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString()
   const rows = getDb()
-    .prepare("SELECT id FROM conversations WHERE type = 'normal' AND (pinned IS NULL OR pinned = 0) AND updated_at < ? ORDER BY updated_at ASC LIMIT ?")
+    .prepare("SELECT id FROM conversations WHERE type = 'normal' AND (pinned IS NULL OR pinned = 0) AND deleted_at IS NULL AND updated_at < ? ORDER BY updated_at ASC LIMIT ?")
     .all(cutoff, limit) as Array<{ id: string }>
   return rows.map((r) => r.id)
 }
@@ -977,6 +1146,7 @@ export function listMemorySweepCandidates(beforeIso: string, limit: number): Arr
       (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msgCount
     FROM conversations c
     WHERE c.type = 'normal'
+      AND c.deleted_at IS NULL
       AND c.updated_at <= ?
       AND c.extracted_msg_count < (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id)
     ORDER BY c.updated_at DESC
@@ -995,6 +1165,9 @@ export function listConversationsForMemory(opts: {
   if (opts.beforeTime) { conditions.push('updated_at < ?'); params.push(opts.beforeTime) }
 
   conditions.push("type = 'normal'")
+  // 软删除的行对记忆提取管线也不存在（2026-12-12）：撤销窗里的会话不该被
+  // 后台 sweep 捞走增量。
+  conditions.push('deleted_at IS NULL')
   const where = 'WHERE ' + conditions.join(' AND ')
   const order = opts.beforeTime && !opts.afterTime ? 'DESC' : 'ASC'
   const limit = opts.limit ? `LIMIT ${opts.limit}` : ''
@@ -1028,7 +1201,7 @@ export function searchConversationsByKeyword(
   // 排序沉底。逐项收口成严格 0/1，WHERE 侧语义不变（NULL 本就不通过）。
   const likeTerm = `COALESCE(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\', 0)`
   const terms = needles.map(() => likeTerm)
-  const conditions: string[] = [`type = 'normal' AND (${terms.join(' OR ')})`, hostedOriginExclusion(),
+  const conditions: string[] = [`type = 'normal' AND (${terms.join(' OR ')})`, 'deleted_at IS NULL', hostedOriginExclusion(),
     // Same zero-message rule as the list (2026-11-04): a 新对话 stub has nothing
     // to open, so a keyword hit on it must not reintroduce it through 搜索中心.
     'EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id)']
@@ -1077,7 +1250,7 @@ export function searchMessagesByKeyword(
             m.role, m.content, m.created_at AS createdAt
      FROM messages m
      JOIN conversations c ON c.id = m.conversation_id
-     WHERE c.type = 'normal' AND ${hostedOriginExclusion('c')} AND m.content LIKE ?
+     WHERE c.type = 'normal' AND c.deleted_at IS NULL AND ${hostedOriginExclusion('c')} AND m.content LIKE ?
      ORDER BY m.created_at DESC
      LIMIT ?`
   ).all(...HOSTED_ORIGINS, `%${query}%`, limit) as Array<{

@@ -28,14 +28,18 @@ describe('cached_tokens persistence wiring', () => {
   it('conversation.db: both write paths upsert the column and token_usage records it', () => {
     const src = read('src/main/storage/conversation.db.ts')
     const upserts = src.match(/INSERT INTO messages[^;]+/g) ?? []
-    // Two full-message write paths (saveConversation + appendConversationMessages).
-    // The third INSERT (auto-summary injection) writes no tokens by design.
+    // Three full-message write paths now (saveConversation + appendConversationMessages
+    // + the conversation fork's copy, 2026-12-13). The auto-summary injection
+    // writes no tokens by design.
     const tokenUpserts = upserts.filter((s) => s.includes('cached_tokens'))
-    expect(tokenUpserts).toHaveLength(2)
-    for (const upsert of tokenUpserts) {
+    expect(tokenUpserts).toHaveLength(3)
+    for (const upsert of tokenUpserts.filter((s) => s.includes('ON CONFLICT(id) DO UPDATE'))) {
       expect(upsert).toMatch(/\(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/)
       expect(upsert).toContain('cached_tokens = excluded.cached_tokens')
     }
+    // The fork copy carries the column too; billing is excluded from
+    // token_usage, not from the message row it copies verbatim.
+    expect(tokenUpserts.some((s) => s.includes('auto_summary, compressed_ids)'))).toBe(true)
     const tokenUsage = src.match(/INSERT OR REPLACE INTO token_usage[^']+/g) ?? []
     expect(tokenUsage).toHaveLength(2)
     for (const insert of tokenUsage) {

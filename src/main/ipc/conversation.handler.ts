@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { setPopoutTitle } from '../popout-window'
-import type { Conversation, Message, TokenStats } from '../../shared/types/conversation'
+import type { Conversation, ConversationForkResult, Message, TokenStats } from '../../shared/types/conversation'
 import {
   listConversations,
   getConversation,
@@ -11,6 +11,9 @@ import {
   persistToolResults,
   updateMessageMetadata,
   deleteConversation,
+  softDeleteConversation,
+  restoreConversation,
+  forkConversation,
   setConversationProject,
   setConversationExpert,
   setConversationApprovalMode,
@@ -150,18 +153,57 @@ export function registerConversationHandlers(): void {
   })
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET, passThrough(IPC_CHANNELS.CONVERSATION_GET, getConversation, null))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_HYDRATE, passThrough(IPC_CHANNELS.CONVERSATION_HYDRATE, hydrateConversation, null))
-  // The workspace flag rides ONLY the autoCleanup eviction (12h disk bound):
-  // a manual delete keeps today's folder-preserving behavior — outputs the
-  // user may still want stay on disk. Workspace BEFORE the row: the guard
-  // reads the row's project binding and stored dir; deleteConversationWorkspace
-  // is best-effort by contract (false on refusal/failure), so the row delete
-  // always proceeds.
-  ipcMain.handle(IPC_CHANNELS.CONVERSATION_DELETE, async (_event, id: string, opts?: { deleteWorkspace?: boolean }): Promise<void> => {
+  // 消息级分叉（2026-12-13）：新会话行由主进程单事务铸出；标题由渲染端按
+  // locale 传进来（主进程保持语言中立）。标题广播复用 update-title 的 fan-out：
+  // 其它窗口的侧栏在 miss 分支里凭这条推送补一条全新条目（projectId 随行），
+  // 弹窗/沉浸窗因此无需重拉列表就能看见分叉。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_FORK, (_event, sourceId: string, upToMessageId: string, title?: string): ConversationForkResult | null => {
     try {
-      if (opts?.deleteWorkspace) await deleteConversationWorkspace(id)
-      deleteConversation(id)
-    } catch (e) { console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_DELETE}:`, e) }
+      const result = forkConversation(sourceId, upToMessageId, title)
+      if (result) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            try {
+              win.webContents.send(IPC_CHANNELS.CONVERSATION_TITLE_CHANGED, { id: result.id, title: result.title, projectId: result.projectId ?? 'default' })
+            } catch { /* window closing */ }
+          }
+        }
+      }
+      return result
+    } catch (e) {
+      console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_FORK}:`, e)
+      return null
+    }
   })
+  // 软删除（2026-12-12 Nielsen 审查 P0-2）：用户面删除（聊天列表 / 自动清理逐出）
+  // 只打 deleted_at 标记——行与消息原地保留 30 天（侧栏/搜索/清理候选全部按
+  // IS NULL 过滤），删除 toast 带「撤销」；真删（含 minted 工作区目录）收敛到
+  // purgeExpiredDeletedConversations（启动 + 系统唤醒各一次）。旧 deleteWorkspace
+  // 旗标在用户面随撤销窗退役：逐出路径同样只标记，目录删除由 purge 在保留期后
+  // 接管（磁盘回收从「逐出即删」退到「保留期后删」）。
+  // 返回 false = 行缺席或已在软删态（重复删除不刷新撤销窗起点）。
+  //
+  // { hard: true } 只给生命周期清理（表单助手 discardAssistConversation）：那是
+  // 「丢弃这个槽位」，槽位 id 会被下一次保存复用——软删它会让复用后的行带着
+  // deleted_at 隐身、随后被 purge 连活着的消息一起硬删。deleteWorkspace 随之
+  // 只在这个硬路径上有效（守卫照旧：项目绑定行 / 全局根 / 基址漂移过的目录
+  // 永不触碰）。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_DELETE, async (_event, id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }): Promise<boolean> => {
+    try {
+      if (opts?.hard) {
+        if (opts.deleteWorkspace) await deleteConversationWorkspace(id)
+        deleteConversation(id)
+        return true
+      }
+      return softDeleteConversation(id)
+    } catch (e) {
+      console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_DELETE}:`, e)
+      return false
+    }
+  })
+  // 撤销窗内的恢复：只有仍处软删态的行能恢复（purge 过的行返回 false，
+  // 渲染端据此如实报「已超保留期」，绝不假装恢复成功）。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_RESTORE, (_event, id: string): boolean => restoreConversation(id))
   // Title writes fan out: the OS title of a popped-out window follows the DB
   // rename/generation, and every window's in-memory sidebar list gets a push
   // (title generation happens in whichever window drove the turn — without

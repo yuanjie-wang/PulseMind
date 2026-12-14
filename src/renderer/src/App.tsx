@@ -224,6 +224,7 @@ function AppContent(): React.ReactElement {
     sendStagedNow,
     abort,
     steer,
+    forkFromMessage,
     saveCurrentConversation,
     saveAllConversationsSync,
     agentStatus,
@@ -925,6 +926,7 @@ function AppContent(): React.ReactElement {
                     onBrowserTaskStart={handleBrowserTaskStart}
                     onSendStaged={sendStagedNow}
                     onSteer={steer}
+                    onForkFromMessage={forkFromMessage}
                     onCancel={abort}
                     onApproveTool={approveTool}
                     onRejectTool={rejectTool}

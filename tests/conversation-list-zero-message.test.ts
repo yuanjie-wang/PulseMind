@@ -33,8 +33,10 @@ describe('listConversations drops zero-message rows', () => {
     // them); dropping the hosted-origin filter fails the second anchor. The
     // filter itself is the shared helper (2026-11-05: it covers the per-install
     // `base:instanceId` family too) — this test only pins its position.
+    // The soft-delete predicate (2026-12-12) sits between type and the origin
+    // filter: a deleted row is not a history row either, on every surface.
     expect(CONV_DB).toMatch(
-      /WHERE c\.type = 'normal'\s*\n\s*AND \$\{hostedOriginExclusion\('c'\)\}[\s\S]*?AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\n\s*ORDER BY c\.pinned DESC, c\.created_at DESC/,
+      /WHERE c\.type = 'normal'\s*\n\s*AND c\.deleted_at IS NULL\s*\n\s*AND \$\{hostedOriginExclusion\('c'\)\}[\s\S]*?AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\n\s*ORDER BY c\.pinned DESC, c\.created_at DESC/,
     )
   })
 
@@ -44,7 +46,9 @@ describe('listConversations drops zero-message rows', () => {
     // 历史会话 predicate was introduced to stop.
     const pin = /AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)/
     expect(CONV_DB.match(new RegExp(pin, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(2)
-    expect(CONV_DB).toMatch(/WHERE c\.origin = \?\s*\n\s*AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)/)
+    expect(CONV_DB).toMatch(
+      /WHERE c\.origin = \?\s*\n\s*AND c\.deleted_at IS NULL\s*\n\s*AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)/,
+    )
   })
 
   it('leaves the stub writers alone — the filter hides the row, it does not prevent it', () => {
@@ -64,7 +68,7 @@ describe('listConversations drops zero-message rows', () => {
     // that search's `conditions` array (the outer table there is unaliased
     // `conversations`), otherwise the list fix is a one-door fix.
     expect(CONV_DB).toMatch(
-      /const conditions: string\[\] = \[`type = 'normal' AND \(\$\{terms\.join\(' OR '\)\}\)`, hostedOriginExclusion\(\),[\s\S]{0,600}?'EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = conversations\.id\)'\]/,
+      /const conditions: string\[\] = \[`type = 'normal' AND \(\$\{terms\.join\(' OR '\)\}\)`, 'deleted_at IS NULL', hostedOriginExclusion\(\),[\s\S]{0,600}?'EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = conversations\.id\)'\]/,
     )
   })
 

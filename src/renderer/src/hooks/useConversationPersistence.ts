@@ -17,6 +17,8 @@ import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
 import { conversationKeyOf } from '../../../shared/conversation-key'
 import { MAX_CACHED_CONVERSATIONS, TERMINAL_EVICTABLE_STATUSES } from './useConversationEngine'
+import { useTranslation } from '../i18n/useTranslation'
+import { notify, notifyFailure, notifyUndo } from '../utils/notify'
 
 // ── Hook ──
 
@@ -124,6 +126,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     seedSessionSnapshot, seedSessionHistory
   } = options
   const savesEnabled = options.savesEnabled !== false
+  const { t } = useTranslation()
 
   // ── Conversation list management (useXConversations) ──
   const {
@@ -617,14 +620,13 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
       for (const c of oldest) {
         evictedIds.add(String(c.key))
         removeConversation(c.key)
-        // deleteWorkspace: the eviction is the ONE delete that also removes
-        // the conversation's minted workspace folder (12h disk bound — the
-        // folder tree grew to 10GB/302 folders in 5.5 weeks with no other
-        // cleanup). The guard is main-side (project jail roots, backfill rows
-        // pointing at the global root itself, and a moved base are never
-        // touched); a manual delete omits the flag and keeps the folder.
+        // 逐出走同一条软删除（2026-12-12 Nielsen P0-2）：行打 deleted_at 标记
+        // 保留 30 天。旧 deleteWorkspace 旗标（逐出即删 minted 目录，12h 磁盘
+        // bound）随撤销窗退役——目录删除由 purgeExpiredDeletedConversations 在
+        // 保留期后接管：守卫不变（项目绑定行/全局根本身/基址漂移过的目录永不
+        // 触碰），磁盘回收只退后了一个宽限期。
         await teardownConversation(String(c.key), enginesRef.current, saveQueueRef.current,
-          id => window.electronAPI.deleteConversation(id, { deleteWorkspace: true }).catch(() => {}))
+          id => window.electronAPI.deleteConversation(id).catch(() => false))
       }
     }
 
@@ -661,7 +663,27 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
   // shared with the auto-cleanup eviction via teardownConversation: a cached
   // engine left behind was re-saved by the periodic sweep and the beforeunload
   // flush, and both save channels are upserts, so the deleted row came back.
+  // 行删除是软删除（2026-12-12 Nielsen P0-2）：DB 行打 deleted_at 标记保留
+  // 30 天，删除 toast 带「撤销」——撤销把条目插回列表；消息本体仍在 DB，
+  // 选中即照常 hydrate（引擎已随 teardown 释放，不存在复活旧行的写通道）。
+  /** 撤销：DB 行清回 deleted_at NULL + 条目插回列表（同一条本地排序规则恢复
+   *  置顶/时间序）。purge 过的行 restore 返回 false——如实告知，绝不装成功。 */
+  const undoDelete = async (key: string, entry: ConversationData): Promise<void> => {
+    try {
+      const restored = await window.electronAPI.restoreConversation(key)
+      if (!restored) {
+        notify.error(t('conversationSidebar.undoExpired'))
+        return
+      }
+      setConversations(sortConversations([...conversationsRef.current, entry]))
+      notify.success(t('conversationSidebar.restored', { label: entry.label }))
+    } catch (err) {
+      notifyFailure('undoConversation', err, t('conversationSidebar.undoFailed'))
+    }
+  }
   const deleteConversation = useCallback(async (key: string) => {
+    // 条目先摘（撤销要用它插回），teardown 顺序不变。
+    const entry = conversationsRef.current.find((c) => String(c.key) === key)
     removeConversation(key)
     if (key === convIdRef.current) {
       setMessages([])
@@ -672,9 +694,16 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
       setStreamingBlocks([])
       setPlan(null)
     }
+    let deleted = false
     await teardownConversation(key, enginesRef.current, saveQueueRef.current,
-      id => window.electronAPI.deleteConversation(id))
-  }, [removeConversation, enginesRef, setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan])
+      id => window.electronAPI.deleteConversation(id).then((ok) => { deleted = ok }))
+    if (!deleted || !entry) return
+    notifyUndo(
+      t('conversationSidebar.deletedToast', { label: entry.label }),
+      t('conversationSidebar.undo'),
+      () => { void undoDelete(key, entry) },
+    )
+  }, [removeConversation, enginesRef, setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan, setConversations, conversationsRef, t])
 
   // ── Rename conversation ──
   const renameConversation = useCallback((key: string, newLabel: string) => {

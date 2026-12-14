@@ -41,7 +41,12 @@ export const IPC_CHANNELS = {
   CONVERSATION_LIST: 'conversation:list',
   CONVERSATION_GET: 'conversation:get',
   CONVERSATION_SAVE: 'conversation:save',
+  /** 消息级分叉（2026-12-13）：把 [0..upToMessageId] 复制进一条新会话。 */
+  CONVERSATION_FORK: 'conversation:fork',
   CONVERSATION_DELETE: 'conversation:delete',
+  /** 软删除撤销窗内的恢复（2026-12-12 Nielsen 审查 P0-2）：清回 deleted_at
+   *  NULL；purge 过的行返回 false。 */
+  CONVERSATION_RESTORE: 'conversation:restore',
   CONVERSATION_UPDATE_TITLE: 'conversation:updateTitle',
   CONVERSATION_UPDATE_SUMMARY: 'conversation:update-summary',
   CONVERSATION_UPDATE_KEYWORDS: 'conversation:update-keywords',
@@ -240,6 +245,10 @@ export const IPC_CHANNELS = {
   // from the renderer (opaque origin) — the main process reads it over
   // WebFrameMain instead (see main/preview/frame-measure.ts).
   UTIL_MEASURE_PREVIEW_FRAME: 'util:measure-preview-frame',
+  // HTML artifact card → JPEG export: the card iframe is opaque-origin too, so
+  // the export re-renders the card's tmp html copy in a hidden main-process
+  // window and captures it (see main/preview/html-card-capture.ts).
+  UTIL_EXPORT_HTML_CARD_IMAGE: 'util:export-html-card-image',
   FILE_STAT: 'file:stat',
 
   // ── Agent sessions (PLAN-0.3.5 M1.4④): engines hosted in main ──

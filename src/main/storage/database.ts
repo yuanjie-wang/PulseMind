@@ -603,6 +603,11 @@ function createTables(): void {
   try { database.exec('ALTER TABLE conversations ADD COLUMN approval_mode TEXT') } catch {}
   // 会话级模型按会话存储；缺失 = 从未选择（跟随全局默认 activeProfileId）。
   try { database.exec('ALTER TABLE conversations ADD COLUMN profile_id TEXT') } catch {}
+  // 软删除（2026-12-12 Nielsen 审查 P0-2）：CONVERSATION_DELETE 先打 deleted_at
+  // 标记（侧栏/搜索/清理候选全部按 IS NULL 过滤），30 天 purge 才真删行与
+  // minted 工作区目录——删除有了撤销窗，自动清理的目录删除也从「逐出即删」
+  // 退到保留期后（宽限期）。
+  try { database.exec('ALTER TABLE conversations ADD COLUMN deleted_at TEXT') } catch {}
   // ── 专家去内置化：能力收敛交给全局，专家只描述身份 + 私有知识 ──
   // 两个内置基础设施子代理（通用/画布）连同「内置锁定工具」概念一起退场：
   // 画布有自己的硬编码人设与工具白名单，spawn 无档案时走通用子代理人设。

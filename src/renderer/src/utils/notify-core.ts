@@ -11,6 +11,9 @@ export interface NotifySink {
   error(message: string): void
   warning(message: string): void
   info(message: string): void
+  /** Toast with an inline action button — the undo window (2026-12-12 Nielsen
+   *  P0-2, conversation soft delete). Optional: fake sinks in tests omit it. */
+  undo?(message: string, actionLabel: string, onAction: () => void): void
 }
 
 let sink: NotifySink | null = null

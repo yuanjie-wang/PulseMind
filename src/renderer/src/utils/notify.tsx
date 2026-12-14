@@ -20,7 +20,7 @@
 //     NO toast (by design), but the failure leaves the same tagged console
 //     trace instead of `catch(() => {})` erasing it.
 import { useEffect } from 'react'
-import { App as AntdApp, message as antdStaticMessage } from 'antd'
+import { App as AntdApp, Button, message as antdStaticMessage } from 'antd'
 import { setNotifySink, resolveNotifySink, type NotifyKind, type NotifySink } from './notify-core'
 
 // The failure helpers and their contracts are documented in notify-core.ts
@@ -59,12 +59,61 @@ export const notify: Record<NotifyKind, (message: string) => void> = {
   info: (m) => currentSink().info(m),
 }
 
+/** 撤销窗 toast（2026-12-12 Nielsen P0-2，会话软删除）：正文 + 行内动作钮，
+ *  点动作即执行回调并收掉 toast。走绑定的 App 级 sink（主题一致）；无 sink
+ *  时落 antd 静态通道。时长 6s：撤销窗要给足阅读与点击的时间，又不能赖着
+ *  不走。 */
+export function notifyUndo(message: string, actionLabel: string, onAction: () => void): void {
+  const sink = resolveNotifySink()
+  if (sink?.undo) {
+    sink.undo(message, actionLabel, onAction)
+    return
+  }
+  const key = `pm-undo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  antdStaticMessage.open({
+    key,
+    duration: 6,
+    content: undoContent(message, actionLabel, onAction, () => antdStaticMessage.destroy(key)),
+  })
+}
+
+/** 共享的正文排版：消息 + 行内 link 钮。bound sink 与静态回落共用同一形态，
+ *  两条通道不长两张脸。 */
+function undoContent(message: string, actionLabel: string, onAction: () => void, close: () => void): React.ReactNode {
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12 }}>
+      <span>{message}</span>
+      <Button
+        type="link"
+        size="small"
+        style={{ padding: 0, height: 'auto' }}
+        onClick={() => { close(); onAction() }}
+      >
+        {actionLabel}
+      </Button>
+    </span>
+  )
+}
+
 /** Bind the App-scoped message instance. Renders nothing; mount once inside
  *  <AntdApp> (App.tsx). */
 export function NotifyBridge(): null {
   const { message } = AntdApp.useApp()
   useEffect(() => {
-    setNotifySink(message as unknown as NotifySink)
+    setNotifySink({
+      success: (m) => message.success(m),
+      error: (m) => message.error(m),
+      warning: (m) => message.warning(m),
+      info: (m) => message.info(m),
+      undo: (m, actionLabel, onAction) => {
+        const key = `pm-undo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        message.open({
+          key,
+          duration: 6,
+          content: undoContent(m, actionLabel, onAction, () => message.destroy(key)),
+        })
+      },
+    } satisfies NotifySink)
     return () => setNotifySink(null)
   }, [message])
   return null
