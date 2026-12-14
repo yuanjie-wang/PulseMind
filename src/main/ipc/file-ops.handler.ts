@@ -36,6 +36,7 @@ import { svcReadOffice } from '../services/office-read'
 import { svcSearchOffice } from '../services/office-search'
 import { registerPreviewNonce } from '../preview/nonce-registry'
 import { measurePreviewFrame } from '../preview/frame-measure'
+import { exportHtmlCardImage } from '../preview/html-card-capture'
 import type {
   EditFileInput,
   EditFileResult,
@@ -143,6 +144,13 @@ export function registerFileOpsHandlers(): void {
   //    re-centered) — the real logic lives in main/preview/frame-measure.ts ──
   ipcMain.handle(IPC_CHANNELS.UTIL_MEASURE_PREVIEW_FRAME, (event, frameName: string, centerX?: boolean) =>
     measurePreviewFrame(event.sender, String(frameName), centerX === true),
+  )
+
+  // ── HTML artifact card → JPEG export (hidden-window offscreen render) —
+  //    the real logic lives in main/preview/html-card-capture.ts ──
+  ipcMain.handle(
+    IPC_CHANNELS.UTIL_EXPORT_HTML_CARD_IMAGE,
+    (_event, input: { htmlPath: string; destination: string; width?: number }) => exportHtmlCardImage(input),
   )
 
   // ── Write file (direct IPC, bypasses shell heredoc) ──────────────

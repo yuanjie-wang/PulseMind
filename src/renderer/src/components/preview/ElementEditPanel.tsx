@@ -11,7 +11,7 @@ import React, { useState } from 'react'
 import { Input, Select, Modal, message } from 'antd'
 import { DeleteOutlined, RightOutlined, RollbackOutlined, ThunderboltOutlined, UndoOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { useHtmlEditStore, consumeFailure, sendToFrame, STALE_WRITE_TOAST_PREFIX } from '../../stores/htmlEditStore'
+import { useHtmlEditStore, consumeFailure, sendToFrame, staleWriteToastPrefix } from '../../stores/htmlEditStore'
 import { usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { runHtmlAiEdit } from '../../agent/one-shot-agent/HtmlElementEditAgent'
 import { resolveElementSmart } from '../../../../shared/html-edit/resolve'
@@ -243,7 +243,7 @@ export function ElementEditPanel({ path }: { path: string }): React.ReactElement
       // 解析/校验失败）重读会卸载重挂 iframe——紧随其后的 pm:select 会死在
       // 新 frame 的 source 门上，用户刚点中的选区直接丢失（实测 2026-09-18：
       // 点新元素触发旧输入框的 blur 提交被拒 → 重挂 → 选区吞掉）。
-      if (reason?.startsWith(STALE_WRITE_TOAST_PREFIX)) previewStore.bumpReload(path)
+      if (reason?.startsWith(staleWriteToastPrefix())) previewStore.bumpReload(path)
     }
   }
 

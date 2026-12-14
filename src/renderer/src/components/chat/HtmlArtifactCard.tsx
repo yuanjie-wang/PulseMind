@@ -67,13 +67,13 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, Tooltip } from 'antd'
-import { ChromeOutlined, CopyOutlined, ExpandOutlined } from '@ant-design/icons'
+import { ChromeOutlined, CopyOutlined, ExpandOutlined, FileImageOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { createTextThrottle } from './stream-throttle'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
 import { buildCardDocument, HTML_ARTIFACT_SANDBOX } from '../../../../shared/preview/html-inject'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
-import { reportSilentFailure } from '../../utils/notify'
+import { notify, reportSilentFailure } from '../../utils/notify'
 
 // buildCardDocument (with the measure script and the full-document test) moved
 // to shared/preview/html-inject — the extension panel's card builds the same
@@ -199,11 +199,20 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
+/** Save-As default name for the JPEG export — the same stamp shape
+ *  ImageViewer uses for its screenshots (date + time, sortable). */
+function exportDefaultName(): string {
+  const d = new Date()
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `pulsemind-html-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`
+}
+
 export function HtmlArtifactCard({ code, streaming }: { code: string; streaming: boolean }): React.ReactElement {
   const { t } = useTranslation()
   const [view, setView] = useState<'preview' | 'code'>('preview')
   const [bodyHeight, setBodyHeight] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -395,6 +404,42 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     openInPreviewPane(filePath)
   }
 
+  // JPEG export: main re-renders the card's tmp html copy in a hidden window
+  // and captures it (html-card-capture.ts) — the frame itself is opaque-origin
+  // and cannot be snapshotted from here. The FULL settled `code` is what gets
+  // exported (not the throttled streaming snapshot, and unclipped by the
+  // card's height cap); the frame's current width rides along so a fragment's
+  // full-bleed layout exports at the width the user actually saw.
+  const onExportImage = async (): Promise<void> => {
+    const htmlPath = await persistHtmlCopy(code)
+    if (!htmlPath) {
+      reportSilentFailure('html-card-export', new Error('persistHtmlCopy returned null'))
+      return
+    }
+    const { filePath: destination, canceled } = await window.electronAPI.showSaveDialog({
+      defaultName: exportDefaultName(),
+      filters: [{ name: 'JPEG', extensions: ['jpg'] }],
+    })
+    if (canceled || !destination) return
+    setExporting(true)
+    try {
+      const res = await window.electronAPI.exportHtmlCardImage({
+        htmlPath,
+        destination,
+        width: iframeRef.current?.clientWidth ?? undefined,
+      })
+      if (res.success) {
+        notify.success(t('htmlCard.exported'))
+      } else {
+        notify.error(`${t('htmlCard.exportFailed')}: ${res.error ?? ''}`)
+      }
+    } catch (err) {
+      notify.error(`${t('htmlCard.exportFailed')}: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <div
       ref={rootRef}
@@ -442,6 +487,16 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
           </Tooltip>
           <Tooltip title={t('htmlCard.openInPreview')}>
             <Button size="small" type="text" icon={<ExpandOutlined />} aria-label={t('htmlCard.openInPreview')} onClick={() => void onOpenInPreview()} />
+          </Tooltip>
+          <Tooltip title={t('htmlCard.exportImage')}>
+            <Button
+              size="small"
+              type="text"
+              icon={<FileImageOutlined />}
+              aria-label={t('htmlCard.exportImage')}
+              loading={exporting}
+              onClick={() => void onExportImage()}
+            />
           </Tooltip>
         </div>
       </div>

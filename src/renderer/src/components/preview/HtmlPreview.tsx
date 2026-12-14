@@ -34,7 +34,7 @@ import {
   unregisterFrameSender,
   useHtmlEditStore,
   consumeFailure,
-  STALE_WRITE_TOAST_PREFIX,
+  staleWriteToastPrefix,
   type ElementSelection,
 } from '../../stores/htmlEditStore'
 import { usePreviewPaneStore } from '../../stores/previewPaneStore'
@@ -196,7 +196,7 @@ export function HtmlPreview({ path, reloadTick, text, elementMode = false }: Pro
               // over). A plain refusal (unresolvable element) must NOT: the
               // remount would drop the selection the user just made, and an
               // in-place edit typed into the frame is reverted with it.
-              if (reason.startsWith(STALE_WRITE_TOAST_PREFIX)) usePreviewPaneStore.getState().bumpReload(path)
+              if (reason.startsWith(staleWriteToastPrefix())) usePreviewPaneStore.getState().bumpReload(path)
             }
           })
           break

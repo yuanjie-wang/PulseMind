@@ -17,6 +17,7 @@
 // panel to toast — zustand actions stay boolean-simple and React-free.
 
 import { create } from 'zustand'
+import { tCurrent } from '../i18n'
 import type { ParentToFrameMessage, ElementRect, ElementAncestor, ComputedSnapshot } from '../../../shared/html-edit/messages'
 import { resolveElement, resolveElementSmart } from '../../../shared/html-edit/resolve'
 import {
@@ -264,7 +265,7 @@ export const useHtmlEditStore = create<HtmlEditState>()((set, get) => ({
     // was content-matched).
     const parentPath = parentPathOf(smart.sourcePmPath)
     if (resolveElement(patched, parentPath).ok === false) {
-      return fail('删除校验失败：父元素不再可解析，已拒绝写入')
+      return fail(tCurrent('htmlEdit.deleteVerifyFailed'))
     }
     // The undo entry reselects the parent too — the deleted element is back
     // in `before`, and the parent is where the user looks for it.
@@ -284,7 +285,7 @@ export const useHtmlEditStore = create<HtmlEditState>()((set, get) => ({
     if (!session || session.undo.length === 0) return false
     const entry = session.undo[session.undo.length - 1]
     const res = await window.electronAPI.writeFile({ filePath: path, content: entry.before, expectContent: session.fileText })
-    if (res && res.success === false) return failStale(path, res.error || '写入失败')
+    if (res && res.success === false) return failStale(path, res.error || tCurrent('htmlEdit.writeFailed'))
     set((s) => {
       const cur = s.sessions[path]
       if (!cur) return s
@@ -308,7 +309,7 @@ export const useHtmlEditStore = create<HtmlEditState>()((set, get) => ({
     const session = get().sessions[path]
     if (!session) return false
     const res = await window.electronAPI.writeFile({ filePath: path, content: session.originalText, expectContent: session.fileText })
-    if (res && res.success === false) return failStale(path, res.error || '写入失败')
+    if (res && res.success === false) return failStale(path, res.error || tCurrent('htmlEdit.writeFailed'))
     set((s) => {
       const cur = s.sessions[path]
       if (!cur) return s
@@ -352,8 +353,9 @@ export const STALE_WRITE_PREFIX = 'file changed on disk'
  *  components use the prefix to tell a STALE refusal (disk moved — the
  *  reload lets D8 take over) from a plain one (unresolvable element — where
  *  a reload would only remount the frame and swallow the selection the user
- *  just clicked). */
-export const STALE_WRITE_TOAST_PREFIX = '文件已被外部修改'
+ *  just clicked). Locale-resolved via tCurrent — the sentinel travels with
+ *  the toast text, so the components' startsWith check stays in sync. */
+export const staleWriteToastPrefix = (): string => tCurrent('htmlEdit.stalePrefix')
 
 /** A write refused for staleness must not leave the session believing it
  *  still knows the disk: adopt the fresh text (external-change semantics —
@@ -364,7 +366,7 @@ async function failStale(path: string, error: string): Promise<false> {
   if (!error.startsWith(STALE_WRITE_PREFIX)) return fail(error)
   const fresh = await window.electronAPI.readFile(path).catch(() => null)
   if (fresh !== null) useHtmlEditStore.getState().handleExternalChange(path, fresh)
-  return fail(`${STALE_WRITE_TOAST_PREFIX}，本次修改没有写入；已重新读取磁盘内容`)
+  return fail(tCurrent('htmlEdit.staleToast'))
 }
 
 /** Direct edit write path: undo push + fileText adopt; the live DOM is
@@ -384,7 +386,7 @@ async function writeAndRecord(path: string, session: HtmlEditSession, patched: s
   // another process, another session), the main side refuses instead of
   // clobbering, and the fresh text is adopted below.
   const res = await window.electronAPI.writeFile({ filePath: path, content: patched, expectContent: session.fileText })
-  if (res && res.success === false) return failStale(path, res.error || '写入失败')
+  if (res && res.success === false) return failStale(path, res.error || tCurrent('htmlEdit.writeFailed'))
   useHtmlEditStore.setState((s) => {
     const cur = s.sessions[path]
     if (!cur) return s
@@ -411,12 +413,12 @@ async function commitInner(
   const selection = session.selection
   if (!selection) return false
   if (/<script[\s>]/i.test(newInner) || /<style[\s>]/i.test(newInner)) {
-    return fail('内联编辑不允许写入 script/style 节点')
+    return fail(tCurrent('htmlEdit.inlineNoScriptStyle'))
   }
   const smart = resolveElementSmart(session.fileText, selection)
   if (!smart.ok) return fail(smart.reason)
   if (smart.location.hasScriptLikeChildren) {
-    return fail('该元素包含 script/style/template 子节点，不能整体改写内部 HTML')
+    return fail(tCurrent('htmlEdit.childScriptLike'))
   }
   const patched = applyInnerHtml(session.fileText, smart.location, newInner)
   const verified = verifyPatch(patched, {

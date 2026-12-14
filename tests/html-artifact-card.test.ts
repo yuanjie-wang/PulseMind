@@ -151,6 +151,7 @@ describe('HtmlArtifactCard rendering', () => {
     expect(html).toContain('htmlCard.copy')
     expect(html).toContain('htmlCard.openInBrowser')
     expect(html).toContain('htmlCard.openInPreview')
+    expect(html).toContain('htmlCard.exportImage')
   })
 
   it('labels the stream while the fence is unterminated', () => {
@@ -160,7 +161,7 @@ describe('HtmlArtifactCard rendering', () => {
 })
 
 describe('htmlCard i18n keys', () => {
-  const keys = ['title', 'streaming', 'preview', 'code', 'copy', 'copied', 'openInBrowser', 'openInPreview']
+  const keys = ['title', 'streaming', 'preview', 'code', 'copy', 'copied', 'openInBrowser', 'openInPreview', 'exportImage', 'exported', 'exportFailed']
   it('exist in both locale dicts', () => {
     const zhCard = (zh as unknown as Record<string, Record<string, string>>).htmlCard
     const enCard = (en as unknown as Record<string, Record<string, string>>).htmlCard
