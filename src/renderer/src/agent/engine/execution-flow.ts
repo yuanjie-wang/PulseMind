@@ -1091,6 +1091,15 @@ export class ExecutionFlow {
     // gate (a legitimate close), and the quota bound lives in the engine like
     // the nudge above: the second open-ended close closes normally.
     if (this.engine.nudgeTodoIfUnsettled(stopReason)) return
+    // 工具执行期缓冲的转向（PLAN-mid-stream-steer M2，2026-12-13）：模型选择
+    // 收尾时还有未派发的转向 → 回合不关，追加成 user 消息后立刻再进一轮
+    // （同暂存队列的「下一回合」语义）。循环帽已满时 continueLoop 自己停在
+    // awaiting_extension，缓冲原样留给 extendLoop/resume——这里照样 return，
+    // 不上 completed，时钟不收。
+    if (this.engine.drainPendingSteers()) {
+      void this.engine.continueLoop()
+      return
+    }
     // 正常收口也盖 NOW-marker（2026-11-18）：走到这里回合必关——三个续发门
     // （召唤 nudge / 调度器 kick / todo 收口门）任何一个续发都提前 return 了。
     // 模型无视收口指令、或 max_tokens 截断收尾时，currentNodeId 可能还指着

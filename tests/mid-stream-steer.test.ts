@@ -197,14 +197,19 @@ describe('steer: only a live stream can be steered (M1 phase guard)', () => {
     expect(engine.isCancelled).toBe(false)
   })
 
-  it('rejects during the executing phase (committed tools are not steerable)', async () => {
+  it('buffers during the executing phase instead of aborting committed tools (M2)', async () => {
     const host = makeSteerHost()
     setHost(host)
     const { engine } = makeEngine(host)
     engine.agentStatus = { status: 'executing', toolUseId: 't1' }
     const outcome = await engine.steer('转向')
-    expect(outcome).toEqual({ ok: false, reason: 'not_streaming', status: 'executing' })
+    // PLAN-mid-stream-steer M2 (2026-12-13): the tool batch is committed — the
+    // steer queues for the next loop boundary. The full buffer contract lives
+    // in tests/tool-period-steer.test.ts.
+    expect(outcome).toEqual({ ok: true, buffered: true })
     expect(engine.messages).toHaveLength(1)
+    expect(host.aborted).toHaveLength(0)
+    expect(engine.pendingSteers).toEqual([{ text: '转向' }])
   })
 
   it('rejects an empty steer and leaves the stream running', async () => {

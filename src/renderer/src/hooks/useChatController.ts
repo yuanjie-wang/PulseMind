@@ -22,6 +22,7 @@ import type { LlmAdapter } from '../llm/adapter'
 import type { AgentMessage } from '../types/agent'
 import type { AgentStatus } from '../types/agent'
 import type { ImageBlock } from '../types/agent'
+import type { SteerOutcome } from '../types/agent'
 import { isWaitingOnUserStatus } from '../agent/engine/turn-clock'
 import { MAX_TURN_IMAGES } from '../agent/engine/engine-constants'
 import { imageMediaTypeForPath } from '../../../shared/types/agent'
@@ -769,10 +770,51 @@ export function useChatController(options: UseChatControllerOptions) {
 
   /** 流中转向（PLAN-mid-stream-steer M1）：图片随行（2026-11-29）——路径先铸成
    *  ImageBlock，视觉门与张数帽仍在引擎的 gateTurnImages（与新回合发送同源）。
-   *  引擎拒绝（非流式相位）时调用方回落暂存，文本与图片一起进暂存行。 */
+   *  引擎拒绝（非流式相位）时调用方回落暂存，文本与图片一起进暂存行。
+   *  工具执行期的转向（PLAN-mid-stream-steer M2，2026-12-13）走同一条通道：
+   *  引擎缓冲，下一个循环边界生效，outcome.buffered 让这里给一条提示。 */
   const steerWithImages = useCallback(
-    (text: string, images?: string[]) => engine.steer(text, toImageBlocks(images) ?? undefined),
-    [engine],
+    async (text: string, images?: string[]): Promise<SteerOutcome> => {
+      const outcome = await engine.steer(text, toImageBlocks(images) ?? undefined)
+      if (outcome.ok && outcome.buffered) {
+        message.info(t('chatView.sender.steerQueued'))
+      }
+      return outcome
+    },
+    [engine, message, t],
+  )
+
+  /** 消息级分叉（2026-12-13）：把当前会话 [0..messageId]（含该消息）复制成
+   *  一条新会话并切过去。
+   *  - 先冲掉防抖保存：fork 读的是库里的行与消息，刚刚落地的消息可能还没写盘
+   *    （1s 防抖 + 边界保存），漏冲就会「消息不在库里」；
+   *  - 新条目先进侧栏（乐观 add），再走既有的冷开激活路径（引擎先、persistence
+   *    后的两半顺序由 handleSelectConversation 自己守着）；
+   *  - 失败如实提示：不假装分叉成功，也不切走用户当前的会话。 */
+  const forkFromMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      const convId = conversationKeyOf(persistence.activeConversationKey)
+      if (!convId || !messageId) return
+      // Best-effort flush: the MAIN window is the transcript writer, so a popout
+      // (`savesEnabled=false`) cannot flush anything — its fork still reads what
+      // the main window already persisted, and a missing row surfaces honestly
+      // as `null` below instead of a fake failure here.
+      await persistence.saveCurrentConversation()
+      const sourceLabel =
+        persistence.conversations.find((c) => String(c.key) === convId)?.label || ''
+      const title = t('chatView.forkedTitle', { title: sourceLabel })
+      const result = await window.electronAPI.forkConversation(convId, messageId, title)
+      if (!result) {
+        message.warning(t('chatView.forkFailed'))
+        return
+      }
+      persistence.addConversation(
+        { key: result.id, label: result.title, updatedAt: result.updatedAt, projectId: result.projectId },
+        'prepend',
+      )
+      await persistence.handleSelectConversation(result.id)
+    },
+    [message, persistence, t],
   )
 
   // 运行中回合的 live 总时长（2026-11-20「处理时间偏差太大」）。主进程托管的
@@ -908,6 +950,8 @@ export function useChatController(options: UseChatControllerOptions) {
     /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：resolve 引擎的结构化
      *  outcome，false = 调用方回落暂存/发送，文本与图片都不许丢。 */
     steer: steerWithImages,
+    /** 消息级分叉（2026-12-13）：从某条消息复制出新会话并切过去。 */
+    forkFromMessage,
     stopExecution: engine.stopExecution,
     resumeExecution: engine.resumeExecution,
     tools: managers.tools,

@@ -34,9 +34,13 @@ export type AgentStatus =
 
 /** Mid-stream steering outcome (PLAN-mid-stream-steer M1): the engine's answer
  *  to a steer attempt. Rejections are structured so the UI can fall back to
- *  the staging path instead of losing the text. */
+ *  the staging path instead of losing the text.
+ *
+ *  `buffered` (PLAN-mid-stream-steer M2, 2026-12-13): accepted while tools are
+ *  executing — the message is queued and lands at the next loop boundary, so
+ *  the turn keeps running (no abort). The UI may hint 「工具完成后生效」. */
 export type SteerOutcome =
-  | { ok: true }
+  | { ok: true; buffered?: boolean }
   | { ok: false; reason: 'not_streaming' | 'no_active_stream' | 'empty'; status?: AgentStatus['status'] }
 
 // --- Agent Message ---

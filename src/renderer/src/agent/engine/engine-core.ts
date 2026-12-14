@@ -192,11 +192,17 @@ export interface EngineCore {
    *  boundary (f8c4f7d). */
   pauseExecution: () => void
   /** Mid-stream steering (PLAN-mid-stream-steer M1): redirect the LIVE LLM
-   *  stream with a new user instruction. Accepts only in the streaming phase;
-   *  structured rejection otherwise so the UI can fall back to staging.
-   *  `images` ride the steering user message (2026-11-29): the engine applies
-   *  the same vision gate + image cap as prepareTurn (gateTurnImages). */
+   *  stream with a new user instruction. Accepts in the streaming phase (abort
+   *  + re-dispatch) AND — since M2, 2026-12-13 — while tools execute or a retry
+   *  chain waits, where the message buffers instead and lands at the next loop
+   *  boundary. Structured rejection otherwise so the UI can fall back to
+   *  staging. `images` ride the steering user message (2026-11-29): the engine
+   *  applies the same vision gate + image cap as prepareTurn (gateTurnImages). */
   steer: (text: string, images?: ImageBlock[]) => Promise<SteerOutcome>
+  /** 工具执行期转向的排水口（PLAN-mid-stream-steer M2）：把缓冲的转向铸成
+   *  user 消息追加进转录，返回是否排过水。continueLoop 顶部 / 回合自然收口 /
+   *  prepareTurn 三个边界调用；返回 true 时收口路径应再进一轮而不是关回合。 */
+  drainPendingSteers: () => boolean
   /** Post-turn compaction prewarm (fire-and-forget): called from
    *  handleEndTurnResponse once the turn is closed. Skips spawned sub-agents,
    *  in-flight prewarms, and copies below the predictive prewarm line (T − Δ). */

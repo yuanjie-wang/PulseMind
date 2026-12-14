@@ -147,6 +147,8 @@ function makeCore(over: {
     schedulePostTurnCompaction: vi.fn(),
     nudgeSummonIfUnplanned: vi.fn(() => false),
     nudgeTodoIfUnsettled: vi.fn(() => false),
+    // 工具执行期转向缓冲（PLAN-mid-stream-steer M2）：默认空缓冲，收口正常。
+    drainPendingSteers: vi.fn(() => false),
   }
   const execStub: Record<string, (t: ToolUseBlock | ToolUseBlock[], classify?: (names: string[]) => void) => Promise<void>> = {}
   for (const m of EXEC_METHODS) {

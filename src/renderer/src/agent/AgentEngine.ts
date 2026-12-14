@@ -433,6 +433,13 @@ export class AgentEngine implements EngineCore {
    *  合首个请求的 state block，build 时消费清空（continuationNudge 同款一次性）。 */
   /** @internal */
   pendingScriptSteerNote: string | null = null
+  // ── 工具执行期转向缓冲（PLAN-mid-stream-steer M2，2026-12-13）──
+  /** steer() 在 executing/retrying 相位受理的转向：回合不中断，消息排在这里，
+   *  由 drainPendingSteers 在下一个循环边界铸成 user 消息（continueLoop 顶部 /
+   *  回合计时收口兜底 / prepareTurn 新提问之前）。stop/pause 不清——resume 与
+   *  extendLoop 经 continueLoop 排水；reset/loadConversation 才弃。 */
+  /** @internal */
+  pendingSteers: Array<{ text: string; images?: ImageBlock[] }> = []
   /** Provider context-overflow state (0.4.1 fix). The limit is parsed off the
    *  provider's own rejection — the one ground truth the estimates answer to —
    *  and prepareLoopRequest answers it with compactor.emergencyTruncate on the
@@ -1231,6 +1238,10 @@ export class AgentEngine implements EngineCore {
     }
     this.cleanupTerminalListeners()
 
+    // 工具执行期缓冲的转向先于新提问上线（PLAN-mid-stream-steer M2）：用户
+    // 在工具跑着时说的话发生在这次发送之前，顺序必须是「旧转向 → 新提问」，
+    // 否则模型会读到倒置的意图。
+    this.drainPendingSteers()
     // PLAN-0.5.3 二：暂存图片随这条用户消息上线（text 之后），消费即清——
     // 早退（无 key / 空文本）在上方 return，暂存留给下一次真正开回合的发送。
     const stagedImages = this.stagedTurnImages
@@ -1491,6 +1502,11 @@ export class AgentEngine implements EngineCore {
     }
 
     this.requestStartTime = performance.now()
+    // 工具执行期缓冲的转向在这里上线（PLAN-mid-stream-steer M2）：所有「下一轮
+    // 请求」路径（工具批结束、审批放行、ask 恢复、重试链、resume、extendLoop）
+    // 都汇聚到本函数，且 prepareLoopRequest 的装配实时读 live tail——追加即上线、
+    // 前缀缓存不破。放在循环帽检查之后：帽已满时缓冲原样留给 extendLoop/resume。
+    this.drainPendingSteers()
     // The build phase is watchdog-visible in-flight work: prepareLoopRequest's
     // compaction can await the history-summary LLM call, which retries through
     // the main transport (20 attempts) while currentRequestId is still null.
@@ -1999,11 +2015,27 @@ export class AgentEngine implements EngineCore {
    */
   steer = async (text: string, images?: ImageBlock[]): Promise<SteerOutcome> => {
     const trimmed = (text ?? '').trim()
-    // Phase guard: only a live LLM stream can be steered. Every other status
-    // keeps today's semantics — executing tools are committed, awaiting_* has
-    // the composer disabled anyway, and a settled turn is a normal send.
-    if (this.agentStatus.status !== 'streaming') {
-      return { ok: false, reason: 'not_streaming', status: this.agentStatus.status }
+    const phase = this.agentStatus.status
+    // 工具执行期 / 重试等待期的转向（PLAN-mid-stream-steer M2，2026-12-13）：
+    // 不 abort 在飞的工具批或重试链——那样会白烧掉已完成的工作。4K clip 与
+    // gateTurnImages 与流中转向同源，入缓冲后由下一个循环边界铸成 user 消息
+    // （drainPendingSteers）。返回 buffered 让 UI 提示「工具完成后生效」。
+    if (phase === 'executing' || phase === 'retrying') {
+      if (!trimmed) return { ok: false, reason: 'empty' }
+      const queueClipped = trimmed.length > MAX_USER_INPUT_CHARS
+        ? trimmed.slice(0, MAX_USER_INPUT_CHARS)
+        : trimmed
+      const queuedImages = this.gateTurnImages(images, 'steer')
+      this.pendingSteers.push(queuedImages.length > 0
+        ? { text: queueClipped, images: queuedImages }
+        : { text: queueClipped })
+      return { ok: true, buffered: true }
+    }
+    // Phase guard: any other non-streaming status keeps today's semantics —
+    // awaiting_* has the composer disabled anyway, and a settled turn is a
+    // normal send.
+    if (phase !== 'streaming') {
+      return { ok: false, reason: 'not_streaming', status: phase }
     }
     if (!trimmed) return { ok: false, reason: 'empty' }
     const requestId = this.currentRequestId
@@ -2072,6 +2104,28 @@ export class AgentEngine implements EngineCore {
   clearError = (): void => {
     this.agentStatus = { status: 'idle' }
     this.notify()
+  }
+
+  /** 把缓冲的转向铸成 user 消息追加进转录（PLAN-mid-stream-steer M2）。
+   *  连续 user 消息是合法形态（AnthropicAdapter 的相邻 user 合并注记已处理）。
+   *  返回是否排过水——调用方据它决定要不要再进一轮 continueLoop。
+   *  @internal */
+  drainPendingSteers = (): boolean => {
+    if (this.pendingSteers.length === 0) return false
+    const queued = this.pendingSteers
+    this.pendingSteers = []
+    const now = new Date().toISOString()
+    this.messages = [...this.messages, ...queued.map((s): AgentMessage => ({
+      id: generateMsgId(),
+      role: 'user',
+      contentBlocks: [
+        { type: 'text', text: s.text },
+        ...(s.images ?? [])
+      ],
+      createdAt: now
+    }))]
+    this.notify()
+    return true
   }
 
   // ── Tool execution lifecycle delegation (ExecutionFlow, split 4/5) ──
@@ -2167,6 +2221,8 @@ export class AgentEngine implements EngineCore {
     this.cancelLoop()
     this.stopExecution()
     this.messages = []
+    // 新会话不背旧会话的转向（PLAN-mid-stream-steer M2）：缓冲属于开它的回合。
+    this.pendingSteers = []
     this.loopCount = 0
     this.maxLoopCount = getLoopIterationLimit()
     this.isCancelled = false
@@ -2211,6 +2267,9 @@ export class AgentEngine implements EngineCore {
     // 旧会话铸的小结不许骑进新会话的首个 state block。
     this.scriptSteer.reset()
     this.pendingScriptSteerNote = null
+    // 换历史即弃：缓冲的转向挂在旧会话的回合上，不许骑进新历史
+    // （PLAN-mid-stream-steer M2）。
+    this.pendingSteers = []
     // The messages were replaced wholesale — the gated scan's watermark can no
     // longer trust its count, and the overflow re-aim belonged to whatever
     // history just left the engine.
