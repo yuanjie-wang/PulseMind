@@ -43,6 +43,25 @@ function functionBody(source: string, name: string): string {
   throw new Error(`unbalanced braces in ${name}`)
 }
 
+/** 抠出词典顶层 `  <name>: { … }` 子对象的完整文本。i18n 钉子必须限定命名空间：
+ *  整份词典扫 `^\s{4}key:` 会被其它分区的同名键放行（review_20261215 中5——
+ *  skills.deleteConfirm* 缺席时因元素/专家删除的键而假绿）。值内插值占位 {{x}}
+ *  括号配平，深度计数安全；不平衡直接红。 */
+function namespaceBody(source: string, name: string): string {
+  const anchor = source.match(new RegExp(`^  ${name}: \\{$`, 'm'))
+  expect(anchor, `namespace ${name} not found`).toBeTruthy()
+  const open = source.indexOf('{', anchor!.index!)
+  let depth = 0
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') depth++
+    else if (source[i] === '}') {
+      depth--
+      if (depth === 0) return source.slice(open, i + 1)
+    }
+  }
+  throw new Error(`unbalanced braces in namespace ${name}`)
+}
+
 describe('技能删除护栏', () => {
   it('删除钮走 useApp().modal.confirm + danger + 技能名点名', () => {
     expect(skillsPanelSource).toMatch(/const \{ modal \} = AntdApp\.useApp\(\)/)
@@ -65,10 +84,12 @@ describe('技能删除护栏', () => {
     expect(body).toMatch(/reportSilentFailure\('deleteImportedSkill\.prefs', e\)/)
   })
 
-  it('技能删除文案两 locale 同步', () => {
-    for (const key of ['deleteConfirmTitle', 'deleteConfirmContent', 'deleteFailed']) {
-      expect(zhSource).toMatch(new RegExp(`^\\s{4}${key}: `, 'm'))
-      expect(enSource).toMatch(new RegExp(`^\\s{4}${key}: `, 'm'))
+  it('技能删除文案两 locale 同步（限定 skills 命名空间——全词典扫会被其它分区的同名键放行）', () => {
+    for (const [locale, src] of [['zh', zhSource], ['en', enSource]] as const) {
+      const skills = namespaceBody(src, 'skills')
+      for (const key of ['deleteConfirmTitle', 'deleteConfirmContent', 'deleteFailed']) {
+        expect(skills, `${locale}.skills.${key} missing`).toMatch(new RegExp(`^\\s{4}${key}: `, 'm'))
+      }
     }
   })
 })

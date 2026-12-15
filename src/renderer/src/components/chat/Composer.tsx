@@ -276,7 +276,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // Esc stops a running turn (2026-12-12 Nielsen audit: the stop button was the
   // only exit, and it sits at the composer's far corner). An open overlay keeps
   // the key for itself — closing a dialog/popup must not also kill the turn —
-  // so the handler stands down whenever something modal is on screen. Phase is
+  // so the handler stands down whenever something modal is on screen. Hand-rolled
+  // overlays join via the [data-pm-mask] hook (chat's ImageViewer listens on
+  // window with no stopPropagation, so both handlers run — closing the lightbox
+  // must not also kill the turn). Phase is
   // bubble (not capture) on purpose: InputArea's own capture handlers (voice
   // guide) already stopPropagation, and antd's dialogs get first refusal.
   useEffect(() => {
@@ -286,7 +289,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       const overlays = document.querySelectorAll(
         '.ant-modal-wrap, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), ' +
           '.ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-picker-dropdown:not(.ant-picker-dropdown-hidden), ' +
-          '[data-pm-selection-toolbar]',
+          '[data-pm-selection-toolbar], [data-pm-mask]',
       )
       for (const el of Array.from(overlays)) {
         // rc-dialog keeps closed wrappers mounted with `display: none`; every

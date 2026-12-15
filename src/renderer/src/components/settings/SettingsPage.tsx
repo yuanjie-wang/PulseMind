@@ -65,6 +65,10 @@ function SettingsPage({ memoryManager, onReloadConversations }: SettingsPageProp
   // A section holding unsaved edits (e.g. LlmSettings) registers a leave
   // guard; switching away runs it first and stops on a discarded navigation.
   const selectTab = (next: SettingsTab): void => {
+    // Same-section click must not reach the guard: the section never unmounts,
+    // so a confirmed "discard" would lie — the dialog claims the draft is gone
+    // while it (and its dirty banner) survive in place.
+    if (next === tab) return
     void runSettingsLeaveGuard().then((leave) => {
       if (leave) navigate({ kind: 'settings', settingsTab: next })
     })

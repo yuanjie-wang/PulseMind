@@ -794,7 +794,7 @@ function InputAreaImpl({
     const normalized = paths.map((p) => normalizePathInput(p))
     const unsafe = normalized.filter((p) => /\]|\|/.test(p))
     if (unsafe.length > 0) {
-      notifyFailure('attach', new Error(unsafe.join(', ')), t('chat.attachNameUnsafe', { names: unsafe.map(getFileName).join(', ') }))
+      notifyFailure('attach', new Error(unsafe.join(', ')), t('chatInput.attachNameUnsafe', { names: unsafe.map(getFileName).join(', ') }))
     }
     return mergeAttachments(
       prev,

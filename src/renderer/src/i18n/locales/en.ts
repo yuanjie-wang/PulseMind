@@ -562,6 +562,7 @@ const en: TranslationDict = {
     thinkingTimes: 'deep thinking ×{{count}}',
     thinkingLabel: 'Deep thinking',
     started: 'Starting',
+    noOutputYet: 'Running, no output yet',
   },
   autoSummary: {
     label: 'Auto Summary',
@@ -695,6 +696,7 @@ const en: TranslationDict = {
     collapseSource: 'Collapse script source',
     expandSource: 'Expand script source',
     sourceLabel: 'Script source ({{count}} lines)',
+    openInPreview: 'Open in preview pane',
   },
   settingsDrawer: {
     title: 'Model Settings',

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { describe, it, expect, vi } from 'vitest'
 import { App, ConfigProvider } from 'antd'
 import SettingsPage from '../src/renderer/src/components/settings/SettingsPage'
+import { registerSettingsLeaveGuard } from '../src/renderer/src/components/settings/settings-leave-guard'
 import { SettingsProvider } from '../src/renderer/src/hooks/SettingsContext'
 import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
 
@@ -251,6 +252,34 @@ describe('SettingsPage model-settings integration', () => {
       expect(savedBtn).toBeDefined()
       expect(savedBtn!.disabled).toBe(true)
     } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('SettingsPage 同分区行点击短路（review_20261215 中3）', () => {
+  it('分区开着时再点同一菜单行不触发 leave guard（一旦弹「放弃？」，点确认后分区不卸载、草稿原样 = 假放弃）', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const save = vi.fn().mockResolvedValue(undefined)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = await mountSettingsPage(container, save)
+    const guard = vi.fn().mockResolvedValue(true)
+    try {
+      // 先归位到常规分区（前序测试可能给导航 store 留下别的 view），且常规的
+      // fixture 不注册守卫——此刻把探针装进守卫槽，计数从零开始。
+      await openTab(container, '常规')
+      registerSettingsLeaveGuard(guard)
+      // 同分区行再点：selectTab 必须 `next === tab` 短路，守卫槽不被咨询。
+      await openTab(container, '常规')
+      expect(guard).not.toHaveBeenCalled()
+      // 换分区仍先过守卫（真离开路径保留）
+      await openTab(container, '浏览器插件')
+      expect(guard).toHaveBeenCalledTimes(1)
+    } finally {
+      registerSettingsLeaveGuard(null)
       await act(async () => root.unmount())
       container.remove()
       vi.unstubAllGlobals()

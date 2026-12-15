@@ -301,7 +301,9 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
   // 纯思考组提交后即读工具家族口径：已完成 · 深度思考N次（直播接收态走
   // receivingText 的活尾巴分支，到不了这里）。
   const pureThinkingText = t('executionSegment.doneWith', { detail: t('executionSegment.thinkingTimes', { count: thinkingCount }) })
-  const displayText = isReceiving ? receivingText : anyHeld ? t('commandCard.awaitingApproval') : pureThinking ? pureThinkingText : (showDone ? t('executionSegment.doneWith', { detail: doneText }) : showInitialActive ? t('executionSegment.started') : (liveOutput || (texts.length > 0 ? texts[texts.length - 1] : 'Processing...')))
+  // 「暂无输出」占位走 i18n（review_20261215 低10——整行其它文案都已双语，
+  // 唯这个兜底字面量在 zh 界面漏英文）。
+  const displayText = isReceiving ? receivingText : anyHeld ? t('commandCard.awaitingApproval') : pureThinking ? pureThinkingText : (showDone ? t('executionSegment.doneWith', { detail: doneText }) : showInitialActive ? t('executionSegment.started') : (liveOutput || (texts.length > 0 ? texts[texts.length - 1] : t('executionSegment.noOutputYet'))))
   // The rotating tail's display clock: the raw receivingText changes every
   // 80ms tick; `shown` advances at most every ~700ms (useRotatingTail).
   const rotatingTail = useRotatingTail(isReceiving && receivingThinking ? receivingText : '', LIVE_TAIL_ROTATE_MS)

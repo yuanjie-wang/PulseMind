@@ -86,7 +86,7 @@ describe('Esc 停止生成', () => {
     expect(composer).toContain('e.isComposing')
   })
 
-  it('弹层开着时让位（modal / popover / dropdown / select / picker / 选择工具条）', () => {
+  it('弹层开着时让位（modal / popover / dropdown / select / picker / 选择工具条 / 手写遮罩）', () => {
     for (const sel of [
       '.ant-modal-wrap',
       '.ant-popover:not(.ant-popover-hidden)',
@@ -94,6 +94,10 @@ describe('Esc 停止生成', () => {
       '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
       '.ant-picker-dropdown:not(.ant-picker-dropdown-hidden)',
       '[data-pm-selection-toolbar]',
+      // 手写遮罩（ImageViewer 的灯箱）：它自己的 Esc 监听挂 window 且无
+      // stopPropagation，两个处理器都会跑——不进名单就是「关图顺手杀回合」
+      //（review_20261215 中2）。
+      '[data-pm-mask]',
     ]) {
       expect(composer, sel).toContain(sel)
     }
@@ -136,6 +140,42 @@ describe('工作流批量：按 batchId 聚合 + 整批进度', () => {
       expect(get(zhDict, `routineWorkspace.${key}`), `zh:${key}`).toBeTruthy()
       expect(get(enDict, `routineWorkspace.${key}`), `en:${key}`).toBeTruthy()
     }
+  })
+})
+
+describe('路径卡/验证/搜索的「在预览中打开」（review_20261215 中1）', () => {
+  it('三处调用点引用 commandCard.openInPreview，两 locale 的 commandCard 命名空间内有键', () => {
+    for (const file of [
+      'src/renderer/src/components/terminal/CommandCard.tsx',
+      'src/renderer/src/components/workbench/VerifyPanel.tsx',
+      'src/renderer/src/components/workbench/SearchPanel.tsx',
+    ]) {
+      expect(read(file), file).toContain("t('commandCard.openInPreview')")
+    }
+    // 键必须真的挂在 commandCard 分节下：t() 缺键按路径原样返回，气泡会显示
+    // 字面量 `commandCard.openInPreview`（htmlCard 分节的同名键救不了它）。
+    expect(get(zhDict, 'commandCard.openInPreview'), 'zh:commandCard.openInPreview').toBeTruthy()
+    expect(get(enDict, 'commandCard.openInPreview'), 'en:commandCard.openInPreview').toBeTruthy()
+  })
+})
+
+describe('顺车修（review_20261215 低10/低17）：执行段占位与附件警告的 i18n', () => {
+  const executionSegment = read('src/renderer/src/components/chat/ExecutionSegment.tsx')
+  const inputArea = read('src/renderer/src/components/chat/InputArea.tsx')
+
+  it('低10：执行段「暂无输出」兜底不再用英文字面量，引用 executionSegment 命名空间键', () => {
+    expect(executionSegment).not.toContain("'Processing...'")
+    expect(executionSegment).toContain("t('executionSegment.noOutputYet')")
+    // 键真挂在 executionSegment 分节下（命名空间限定，同中1的道理）
+    expect(get(zhDict, 'executionSegment.noOutputYet'), 'zh:executionSegment.noOutputYet').toBeTruthy()
+    expect(get(enDict, 'executionSegment.noOutputYet'), 'en:executionSegment.noOutputYet').toBeTruthy()
+  })
+
+  it('低17：附件文件名警告读 chatInput.attachNameUnsafe（键 2026-10-11 起住在 chatInput 分节）', () => {
+    expect(inputArea).toContain("t('chatInput.attachNameUnsafe'")
+    expect(inputArea).not.toContain("t('chat.attachNameUnsafe'")
+    expect(get(zhDict, 'chatInput.attachNameUnsafe'), 'zh:chatInput.attachNameUnsafe').toBeTruthy()
+    expect(get(enDict, 'chatInput.attachNameUnsafe'), 'en:chatInput.attachNameUnsafe').toBeTruthy()
   })
 })
 

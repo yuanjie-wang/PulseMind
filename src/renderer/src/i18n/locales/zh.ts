@@ -555,6 +555,7 @@ const zh = {
     thinkingTimes: '深度思考{{count}}次',
     thinkingLabel: '深度思考',
     started: '开始执行',
+    noOutputYet: '执行中，暂无输出',
   },
   autoSummary: {
     label: '自动摘要',
@@ -687,6 +688,7 @@ const zh = {
     collapseSource: '折叠脚本源码',
     expandSource: '展开脚本源码',
     sourceLabel: '脚本源码（{{count}} 行）',
+    openInPreview: '在预览中打开',
   },
   settingsDrawer: {
     title: '模型设置',
