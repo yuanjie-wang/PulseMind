@@ -431,7 +431,9 @@ describe('GuestPage adapter', () => {
     expect(opts.postData[0].type).toBe('rawData')
     expect(opts.postData[0].bytes.toString('utf8')).toBe('SAMLResponse=abc')
     expect(opts.extraHeaders).toContain('content-type: application/x-www-form-urlencoded')
-    expect(opts.extraHeaders).toContain('content-length: 16')
+    // Electron rejects a manual content-length on loadURL postData (-4), so
+    // the header must be absent and left to Chromium.
+    expect(opts.extraHeaders).not.toContain('content-length')
     expect(opts.httpReferrer).toBe('https://sp.test/app')
   })
 
@@ -842,6 +844,77 @@ describe('permission audit stays defaultSession-only (wave 2 records, does not c
   })
 })
 
+describe('Wave 3 GuestPage handle caching & disposal', () => {
+  it('reuses one legacy page handle per guest and drops it on destroy/release', async () => {
+    const { backend, ensured } = makeBackend()
+    const { guest } = await startTab(backend, ensured, { tabId: 't-legacy' })
+    const first = await backend.refreshTab('t-legacy')
+    const second = await backend.refreshTab('t-legacy')
+    expect(first.page).toBe(second.page)
+    expect(first.page).toBeInstanceOf(GuestPage)
+    expect((first.page as unknown as { rawDeps?: unknown }).rawDeps).toBeFalsy()
+    const disposeSpy = vi.spyOn(first.page as GuestPage, 'dispose')
+    backend.handleGuestDestroyed('t-legacy', guest.id)
+    expect(disposeSpy).toHaveBeenCalledTimes(1)
+    await expect(backend.refreshTab('t-legacy')).rejects.toThrow('标签页')
+    const fresh = new FakeGuest({ id: 203 })
+    await backend.bindGuest('t-legacy', fresh as never, 1)
+    const third = await backend.refreshTab('t-legacy')
+    expect(third.page).not.toBe(first.page)
+    expect(third.page).toBeInstanceOf(GuestPage)
+    const disposeThird = vi.spyOn(third.page as GuestPage, 'dispose')
+    await third.close()
+    expect(disposeThird).toHaveBeenCalledTimes(1)
+    expect(backend.tabMeta('t-legacy')).toBeNull()
+  })
+
+  it('keys cached raw pages by pool, replaces closed connections and disposes on guest swap', async () => {
+    const { RawCdpBrowser } = await import('../src/main/browser/backends/raw-cdp')
+    const backend = new AppViewBackend()
+    ;(backend as unknown as { start: () => Promise<void> }).start = async () => {}
+    const ensured: Array<Record<string, unknown>> = []
+    backend.onGuestNeeded = (tab) => ensured.push(tab as unknown as Record<string, unknown>)
+    const pending = backend.newTab({ tabId: 't-raw', origin: 'user', scopeId: 'conv1', ownerWindowId: 1 })
+    await waitUntil(() => ensured.some((t) => t.tabId === 't-raw'))
+    const guest = new FakeGuest({ id: 301 })
+    await backend.bindGuest('t-raw', guest as never, 1)
+    await pending
+    const pool = new RawCdpBrowser(12345)
+    ;(backend as unknown as { browser: unknown }).browser = pool
+    const first = await backend.refreshTab('t-raw')
+    const second = await backend.refreshTab('t-raw')
+    expect(first.page).toBe(second.page)
+    const rawPage = first.page as unknown as {
+      rawDeps?: unknown
+      connClosed?: boolean
+      dispose: () => void
+    }
+    expect(rawPage.rawDeps).toBeTruthy()
+    const disposeSpy = vi.spyOn(rawPage, 'dispose')
+    // Connection closed -> cache invalidated and old handle disposed.
+    rawPage.connClosed = true
+    const third = await backend.refreshTab('t-raw')
+    expect(third.page).not.toBe(first.page)
+    expect(disposeSpy).toHaveBeenCalledTimes(1)
+    // Pool swap -> different pagePool, old handle disposed even when open.
+    const disposeThird = vi.spyOn(third.page as unknown as { dispose: () => void }, 'dispose')
+    const pool2 = new RawCdpBrowser(23456)
+    ;(backend as unknown as { browser: unknown }).browser = pool2
+    const fourth = await backend.refreshTab('t-raw')
+    expect(fourth.page).not.toBe(third.page)
+    expect(disposeThird).toHaveBeenCalledTimes(1)
+    // bindGuest swap drops the cached handle for the old guest.
+    const disposeFourth = vi.spyOn(fourth.page as unknown as { dispose: () => void }, 'dispose')
+    const replacement = new FakeGuest({ id: 302 })
+    await backend.bindGuest('t-raw', replacement as never, 1)
+    expect(disposeFourth).toHaveBeenCalledTimes(1)
+    expect(guest.destroyed).toBe(true)
+    // Destroy without a bound guest surfaces the documented unmounted error.
+    backend.handleGuestDestroyed('t-raw', replacement.id)
+    await expect(backend.refreshTab('t-raw')).rejects.toThrow('没有这个标签页')
+  })
+})
+
 describe('Wave 2 renderer wiring scans', () => {
   it('WebviewTabHost is mounted at the renderer root and BrowserPaneChrome reports the DOM slot', () => {
     const { readFileSync } = require('node:fs') as typeof import('node:fs')
@@ -865,5 +938,73 @@ describe('Wave 2 renderer wiring scans', () => {
     expect(service).toContain('guest.hostWebContents')
     expect(service).not.toContain('appViewDock')
     expect(service).toContain('this.paneWindows.values()')
+  })
+})
+
+describe('AppViewBackend defensive lifecycle branches', () => {
+  it('covers stop with browser, idle timer clear, defaults, missing records and throwing guests', async () => {
+    const { backend, ensured } = makeBackend()
+    // stop with a browser whose close throws + active idle timer
+    ;(backend as any).browser = { close: () => { throw new Error('already closed') } }
+    ;(backend as any).armIdleDisconnect()
+    expect((backend as any).idleTimer).toBeTruthy()
+    await backend.stop()
+    expect((backend as any).browser).toBeNull()
+    expect((backend as any).idleTimer).toBeNull()
+
+    // newTab with missing origin/scope uses defaults
+    const pending = backend.newTab({ tabId: 'd1' })
+    await waitUntil(() => ensured.some((t) => t.tabId === 'd1'))
+    expect(ensured.find((t) => t.tabId === 'd1')).toMatchObject({ origin: 'agent', scopeId: 'unscoped' })
+    const guest = new FakeGuest({ id: 201 })
+    expect(await backend.bindGuest('d1', guest as never)).toBe(true)
+    await pending
+
+    // handleGuestDestroyed: missing record and webContentsId mismatch
+    backend.handleGuestDestroyed('missing')
+    backend.handleGuestDestroyed('d1', 999)
+    expect(backend.viewOf('d1')).not.toBeNull()
+
+    // userOpenTabs / guestTabOf when metadata is unavailable
+    backend.tabMeta = () => null
+    expect(await backend.userOpenTabs()).toEqual([{ id: 'd1', url: '', title: '' }])
+    const rec = (backend as any).views.get('d1')
+    expect((backend as any).guestTabOf(rec, false)).toMatchObject({ url: '', title: '' })
+
+    // pageFor without a guest throws
+    expect(() => (backend as any).pageFor({ tabId: 'x', guest: null })).toThrow('尚未挂载')
+
+    // releaseRecord: missing record, pending bind resolution, throwing guest close
+    ;(backend as any).releaseRecord('missing')
+    const pending2 = backend.newTab({ tabId: 'd2' })
+    await waitUntil(() => ensured.some((t) => t.tabId === 'd2'))
+    ;(backend as any).releaseRecord('d2')
+    await expect(pending2).rejects.toThrow('未在超时内')
+    const stubGuest = { id: 5, isDestroyed: () => false, close: () => { throw new Error('gone') } }
+    const rec2 = { tabId: 'd3', origin: 'user', scopeId: 's', token: 't', guest: stubGuest, url: '', title: '', started: false, attached: false }
+    ;(backend as any).views.set('d3', rec2)
+    ;(backend as any).releaseRecord('d3')
+    expect((backend as any).views.has('d3')).toBe(false)
+
+    // dropPage dispose throws is swallowed
+    const rec3 = (backend as any).views.get('d1')
+    rec3.page = { dispose: () => { throw new Error('torn') } }
+    ;(backend as any).dropPage(rec3)
+    expect(rec3.page).toBeUndefined()
+  })
+
+  it('bindGuest tolerates an old guest whose close throws and setupGuest dedupes', async () => {
+    const { backend, ensured } = makeBackend()
+    const pending = backend.newTab({ tabId: 'g1', origin: 'user', scopeId: 'conv1' })
+    await waitUntil(() => ensured.some((t) => t.tabId === 'g1'))
+    const oldGuest = new FakeGuest({ id: 301 })
+    oldGuest.close = () => { throw new Error('already dead') }
+    expect(await backend.bindGuest('g1', oldGuest as never, 1)).toBe(true)
+    await pending
+    const replacement = new FakeGuest({ id: 302 })
+    expect(await backend.bindGuest('g1', replacement as never, 1)).toBe(true)
+    const rec = (backend as any).views.get('g1')
+    ;(backend as any).setupGuest(rec, replacement)
+    expect(backend.viewOf('g1')?.webContents).toBe(replacement)
   })
 })
