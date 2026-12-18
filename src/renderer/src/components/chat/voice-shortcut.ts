@@ -14,7 +14,7 @@
 // 为什么不走 globalShortcut：那是应用级（甚至系统级）注册，会把键从整个窗口
 // 抢走——焦点在搜索框里打字、在网页里输入时也要能正常敲「⌥V」的字符；窗口内
 // 的 keydown 派发天然只作用于本窗。
-import { hasOccludingOverlay } from '../../utils/overlay-occlusion'
+import { hasBlockingOverlay } from '../../utils/title-bar-mask'
 
 /** 一个持有语音能力的输入框。回调都读 ref，因此宿主对象可以长期存活。 */
 export interface VoiceShortcutHost {
@@ -82,7 +82,7 @@ function onVoiceShortcutKey(e: KeyboardEvent): void {
   if (hosts.size === 0) return
   const host = pickVoiceShortcutHost([...hosts], {
     editableFocused: editableFocused(document),
-    occluded: hasOccludingOverlay(),
+    occluded: hasBlockingOverlay(),
   })
   if (!host) return
   // 只有真的响应了才改默认行为：转写中这一下没有可做的事，不该拦（那时

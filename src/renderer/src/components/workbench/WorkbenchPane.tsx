@@ -4,8 +4,8 @@
 // 浏览器 (in-app browser) / 工作计划 (plan DAG). Owns the geometry the views
 // used to each carry separately: absolute right edge, one shared width with a
 // left-edge drag handle, one paddingRight reserve upstream. The browser tab
-// keeps its native-WebView contract — while it is frontmost the renderer
-// reports browserActive=true so the main-process dock shows.
+// reports browserActive=true while it is frontmost so the DOM guest host in
+// WebviewTabHost is shown.
 //
 // 视图模式（PLAN-layout-modes 2026-11-03）：tab 集合按主视图模式走
 // （sideTabsFor）——文件/浏览器优先时对话降级为侧栏 tab，其内容由 ChatView
@@ -33,8 +33,8 @@ const TAB_STRIP_HEIGHT = 32
 // 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
 // `transition: all ${motionDurationMid}`——theme 把 mid 钉在 MOTION.base
 // =0.16s，时序函数取 CSS 缺省 ease）：内容逐步露出、对话列同步挤压。右侧
-// dock 的面板自身不能用宽度（拖拽手柄、对话列预留、原生 webview inset 三方
-// 消费——红线见 AppLayout 的宽度注记），所以取同一套「露出」语言的等价物：
+// dock 的面板自身不能用宽度（拖拽手柄、对话列预留两方消费——红线见
+// AppLayout 的宽度注记），所以取同一套「露出」语言的等价物：
 // clip-path 从右缘向左揭示（内容不动、只揭边界），节奏与曲线逐值对齐 Sider
 // （0.16s ease）；对话列预留的 tween 由 ChatView 同频补齐——两半合成
 // 「右侧一列从窗口边缘长出来、对话列同步让位」。退出用同一时长反向，壳留场
@@ -110,7 +110,7 @@ interface Props {
   browserPane: BrowserPaneUpdate
   onBrowserAction: (action: BrowserPaneAction) => void
   /** While the browser tab is frontmost, width drags must reach the
-   *  main-process dock so the native WebView keeps aligned. */
+   *  main process so the pane width persists and zoom re-stamps. */
   onBrowserWidth: (width: number) => void
   /** 对话 tab 的内容（视图模式 ≠ chat 时由 ChatView 注入的 ChatBody 节点）。
    *  chat-primary 的侧栏集合没有对话 tab，永远不渲染它。 */
@@ -270,7 +270,7 @@ export function WorkbenchPane({
         }}
       />
 
-      {/* Tool-tab strip (32px) — part of PANE_CHROME_HEIGHT on the dock side */}
+      {/* Tool-tab strip (32px) */}
       <div
         style={{
           height: TAB_STRIP_HEIGHT,

@@ -3,34 +3,23 @@
 // conversation: 对话 (kept alive — the main-window precedent of ChatView
 // staying mounted under display:none, so streaming/composer/tail-follow all
 // survive a panel switch), 浏览器 (BrowserPaneChrome over the per-window
-// native view — the same pane contract the main window's workbench uses, with
-// the immersive window's own pane-state push carrying card-geometry insets),
+// DOM webview slot — the same pane contract the main window's workbench uses),
 // 工作计划 (PlanGraphView — the data and every callback already live in
 // PopoutApp, which merely never rendered them).
 //
-// The switcher chips mirror the main-window workbench tab strip's look. The
-// switcher row's height is part of the native view's top inset
-// (IMMERSIVE_BROWSER_TOP_INSET) — change one, the other must follow.
+// The switcher chips mirror the main-window workbench tab strip's look.
 
-import React, { useEffect, useRef } from 'react'
+import React from 'react'
 import { BrowserPaneChrome } from '../components/browser/BrowserPaneChrome'
 import { PlanGraphView } from '../components/workbench/PlanGraphView'
 import { useBrowserPaneActions } from '../hooks/useBrowserPane'
 import { useBrowserPaneStore } from '../stores/browserPaneStore'
 import { useSecondaryLayoutStore, type ImmersiveRightPanel } from '../stores/secondaryLayoutStore'
-import { IMMERSIVE_CARD_GAP } from '../../../shared/ui/layout-widths'
 import type { Plan } from '../types/agent'
 
 /** 面板切换器行高——随卡片化与页签条/地址栏同族的 32px 行。 */
 export const IMMERSIVE_SWITCHER_HEIGHT = 32
 
-/** 原生 view 顶距补偿：窗口边距 5 + 卡上边框 1 + 切换器行 32。 */
-export const IMMERSIVE_BROWSER_TOP_INSET = IMMERSIVE_CARD_GAP + 1 + IMMERSIVE_SWITCHER_HEIGHT
-/** 原生 view 右缘收进：窗口边距 5（卡的 1px 右边框由 webviewBox 自身的
- *  「pane − 3」右缝吸收）。 */
-export const IMMERSIVE_BROWSER_RIGHT_INSET = IMMERSIVE_CARD_GAP
-/** 原生 view 底距收进：窗口边距 5 + 卡下边框 1。 */
-export const IMMERSIVE_BROWSER_BOTTOM_INSET = IMMERSIVE_CARD_GAP + 1
 
 interface Props {
   plan?: Plan | null
@@ -60,23 +49,6 @@ export function ImmersivePanels({
   // same pair ChatView's binding returns (without its push effect).
   const { action } = useBrowserPaneActions()
 
-  // Measure the card's content width → the paneWidth pass-through. The
-  // binding reads this store field and pushes paneWidth = width + 3 (the two
-  // card borders plus webviewBox's own insets — see the binding's comment).
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    const el = rootRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
-      const w = el.clientWidth
-      useBrowserPaneStore.getState().setImmersiveCardWidth(w > 0 ? w : null)
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  // Leave no stale width behind on unmount (conversation-less teardown).
-  useEffect(() => () => useBrowserPaneStore.getState().setImmersiveCardWidth(null), [])
-
   const settled = plan ? plan.nodes.filter((n) => n.status !== 'pending').length : 0
   const total = plan?.nodes.length ?? 0
 
@@ -87,7 +59,7 @@ export function ImmersivePanels({
   ]
 
   return (
-    <div ref={rootRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       {/* 面板切换器：右卡顶行，chips 与主窗工作台页签同款。 */}
       <div
         data-pm-right-panel-switcher
@@ -151,7 +123,7 @@ export function ImmersivePanels({
       >
         {children}
       </div>
-      {/* 浏览器面板：chrome 渲染在 DOM，原生 view 由 per-window dock 叠加
+      {/* 浏览器面板：chrome 渲染在 DOM，webview host 按实测 slot 叠加
           （browserActive = 本面板在前的推送已在 useBrowserPaneBinding）。 */}
       {rightPanel === 'browser' && (
         <div data-pm-panel-browser style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

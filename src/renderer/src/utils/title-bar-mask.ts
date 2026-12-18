@@ -54,12 +54,24 @@ export function combineMaskAlphas(alphas: number[]): number {
  *  hidden behind display:none). checkVisibility() is Chromium's; jsdom has no
  *  layout, so fall back to the element's own display.
  *
- *  导出给 overlay-occlusion 复用：那边要判 antd 的 wrap 是否在屏上，谓词必须是
+ *  导出给 voice-shortcut 复用：那边要判 antd 的 wrap 是否在屏上，谓词必须是
  *  同一个（checkVisibility 走祖先，antd 关弹窗时 display:none 可能落在包装层）。 */
 export function isOnScreen(el: Element): boolean {
   const anyEl = el as HTMLElement
   if (typeof anyEl.checkVisibility === 'function') return anyEl.checkVisibility()
   return getComputedStyle(el).display !== 'none'
+}
+
+/** 无遮罩也算遮挡整窗的容器：Modal 的滚动容器与 Drawer 的滑入面板。 */
+const MASKLESS_OVERLAY_SELECTOR = '.ant-modal-wrap, .ant-drawer-content-wrapper'
+
+/** 当前是否有整窗浮层（Modal/Drawer）在屏上——语音快捷键据此不抢键。 */
+export function hasBlockingOverlay(doc: Document = document): boolean {
+  if (currentMaskAlpha(doc) > 0) return true
+  for (const el of doc.querySelectorAll(MASKLESS_OVERLAY_SELECTOR)) {
+    if (isOnScreen(el)) return true
+  }
+  return false
 }
 
 /** Combined alpha of every mask currently covering the window (0 = none). */

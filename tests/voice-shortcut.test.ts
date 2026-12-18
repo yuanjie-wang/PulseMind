@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// 派发器在判定环境事实时直接调 hasOccludingOverlay()——node 里没有 DOM，替身
+// 派发器在判定环境事实时直接调 hasBlockingOverlay()——node 里没有 DOM，替身
 // 由每个用例自己开关。mock 必须 hoisted，工厂才能引用它。
 const overlay = vi.hoisted(() => ({ occluded: false }))
-vi.mock('../src/renderer/src/utils/overlay-occlusion', () => ({
-  hasOccludingOverlay: () => overlay.occluded,
+vi.mock('../src/renderer/src/utils/title-bar-mask', () => ({
+  hasBlockingOverlay: () => overlay.occluded,
 }))
 
 import {

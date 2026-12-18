@@ -1,7 +1,7 @@
 // ── App-view screenshots (2026-11-11 「截图有问题」) ──
-// App-view pages do NOT live at the pane's CSS size: the dock lays every page
-// out at the 1280px design width and shrinks it with Chromium page zoom
-// (zoomForWidth = paneWidth / 1280, app-view-dock stamps it). Over
+// App-view pages do NOT live at the pane's CSS size: every guest is laid out
+// at the 1280px design width and shrunk with Chromium page zoom (zoomForWidth
+// = paneWidth / 1280, stamped by BrowserService). Over
 // connectOverCDP Playwright sizes the capture canvas from the LAYOUT viewport
 // (346×195) but hands the clip to Chromium as CSS pixels (1280×721), so the
 // returned PNG is a 2560-wide white canvas with the page squeezed into its
@@ -85,7 +85,7 @@ interface CdpLayoutMetrics {
 
 export interface AppViewScreenshotOptions {
   /** Actual page zoom of the view (`webContents.getZoomFactor()`), NOT the
-   *  dock's current width formula — a folded tab can be at another host's
+   *  pane's current width formula — a folded tab can be at another host's
    *  persisted scale until the next restamp. */
   zoom: number
   selector?: string

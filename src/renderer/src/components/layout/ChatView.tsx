@@ -44,8 +44,8 @@ import { MOTION, TABULAR_NUMS } from '../../theme/tokens'
 // 不一样」）──
 // 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
 // `transition: all ${motionDurationMid}` = 0.16s，CSS 缺省 ease），对话列随宽度
-// 平滑挤压。右侧 dock 的面板自身不能用宽度（红线：拖拽手柄/预留/原生 webview
-// inset 三方消费），它的揭示由 WorkbenchPane 的 clip 动画承担；这里补另一半：
+// 平滑挤压。右侧 dock 的面板自身不能用宽度（红线：拖拽手柄/预留两方消费），
+// 它的揭示由 WorkbenchPane 的 clip 动画承担；这里补另一半：
 // 对话列的预留（paddingRight）只在**开合翻转的那一拍**做同频过渡（同 0.16s
 // ease），合成观感就是「右侧一列从窗口边缘长出来、对话列同步让位」。
 // 其余时刻保持 1:1 瞬时——拖拽逐帧写宽度、窗口 resize 的 clamp、切会话换宽都
@@ -182,9 +182,9 @@ interface ChatViewProps {
   onChangeApprovalMode?: (mode: SandboxApprovalMode) => void
   /** Suppress the composer while the host overlays this column (the sub-agent
    *  drill-in): the floating Composer is absolute with zIndex 10 inside this
-   *  root, so it paints ABOVE the host's z-auto overlay and would cover the
-   *  overlay's tail — the streaming cursor. display:none via InputArea, never
-   *  a conditional render: the draft lives inside the component. */
+   *  root, so it would paint above the overlay and cover the overlay's tail —
+   *  the streaming cursor. display:none via InputArea, never a conditional
+   *  render: the draft lives inside the component. */
   hideComposer?: boolean
   /** The project (immersive) window renders the file surface ITSELF (a
    *  WorkspacePane to the left), so this column must not also dock the
@@ -202,9 +202,7 @@ interface ChatViewProps {
    *  各成一张圆角卡（四周 5px 边距、列间 5px gap、圆角 8、1px
    *  separator-faint 边框）。主窗 App.tsx 与「会话弹出窗口」PopoutApp 都传入
    *  （2026-11-04 用户裁定：两个窗口统一）；项目沉浸窗口不传——它有自己的
-   *  ProjectExplorer 三列卡。工作台卡片化把浏览器 dock 的原生 view 顶出卡
-   *  内容盒，所以此形态同时驱动 useBrowserPaneBinding 携带
-   *  WORKBENCH_CARD_*_INSET 三补偿。 */
+   *  ProjectExplorer 三列卡。 */
   card?: boolean
   /** Compact draft surface (project window, 2026-10-30 用户裁定「新建会话不引入
    *  welcome 页面」): replaces the whole WelcomeContent (logo / greeting /
@@ -452,12 +450,10 @@ function ChatView({
 
   const prevConvIdRef = useRef(conversationId)
   // In-app browser pane (A-M5): live state from the host store + the
-  // binding that pushes what is on screen and folds/restores the WebView.
+  // binding that pushes what is on screen and hides/restores the guest host.
   const browserPane = useBrowserPaneStore((s) => s.update)
   const paneRootRef = useRef<HTMLDivElement | null>(null)
-  // card 形态随绑定走：工作台卡片化后浏览器 dock 需要三 inset 才能把原生
-  // view 收进卡的内容盒（hook 的推送 effect 据此携带 WORKBENCH_CARD_*_INSET）。
-  const browserPaneBinding = useBrowserPaneBinding(conversationId, paneRootRef, card)
+  const browserPaneBinding = useBrowserPaneBinding(conversationId, paneRootRef)
 
   // ── Message navigator (定位我的消息, PLAN-message-navigator) ──
   // 用户消息的有序锚点：上/下一条步进按钮的数据源。memo key 是廉价 ids 签名
@@ -525,24 +521,6 @@ function ChatView({
   // 时的 chatSlot 注入。按会话读——DRAFT 无条目恒 'chat'，新建对话天然回
   // 整页 welcome。
   const primary = useConversationPrimary(wbKey)
-  // 浏览器主视图卡的内容盒宽——原生 view 的 paneWidth 直通来源（沉浸卡同款，
-  // useBrowserPane 的 browserPrimary 分支消费）。挂在主卡 wrapper 上，只在
-  // browser 主视图时测量。
-  const primaryCardRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (primary !== 'browser') {
-      useBrowserPaneStore.getState().setPrimaryPaneWidth(null)
-      return
-    }
-    const el = primaryCardRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
-      const w = el.clientWidth
-      useBrowserPaneStore.getState().setPrimaryPaneWidth(w > 0 ? w : null)
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [primary])
   useEffect(() => {
     usePreviewPaneStore.getState().switchConversation(conversationId ?? null)
   }, [conversationId])
@@ -569,9 +547,9 @@ function ChatView({
     }
     prevBrowserTabsRef.current = { convKey: wbKey, count }
   }, [browserPane.tabs.length, browserPane.conversationId, wbKey, conversationId])
-  // While the browser tab is frontmost the dock must track the workbench
-  // width (native WebView alignment); other tabs fold the dock via the
-  // browserActive flag inside useBrowserPaneBinding. The deps are the
+  // While the browser tab is frontmost the chat column reserves the workbench
+  // width; other tabs hide the guest host via the browserActive flag inside
+  // useBrowserPaneBinding. The deps are the
   // primitives actually consumed — the binding object itself is a fresh
   // literal every render, and keying on it re-ran this effect (one
   // browserPaneSetWidth IPC) after every render, whose pane update re-rendered
@@ -1366,10 +1344,6 @@ function ChatView({
           非卡片形态（项目沉浸窗口——它的三列卡在 ProjectExplorer，以及测试
           宿主）结构同形、零额外样式。 */}
       <div
-        ref={primaryCardRef}
-        // 浮窗让位（十三期）的 webview 矩形基准——useFloatOverlayShift 据此
-        // 量浮窗越过 webview 左右缘的 px。
-        data-pm-primary-browser-card=""
         style={
           card
             ? {
@@ -1390,8 +1364,8 @@ function ChatView({
       >
         {/* 主卡内容按视图模式切换：chat = 对话列（ChatBody，与抽取前逐字节
           同构）；files = 目录树+预览（WorkspacePane 工作台形态拉宽，自带
-          DRAFT key 兜底）；browser = 浏览器 chrome 整卡（原生 view 由主进程
-          dock 按 browserPrimary 推送落进卡内容盒——chrome 以下全部留白）。 */}
+          DRAFT key 兜底）；browser = 浏览器 chrome 整卡（webview host 按实测
+          slot 叠在 chrome 以下）。 */}
         {primary === 'chat' ? (
           chatBody
         ) : primary === 'files' ? (

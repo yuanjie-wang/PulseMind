@@ -29,7 +29,6 @@ import { routineScheduler } from './routine/routine-scheduler'
 import { serverManager } from './mcp/MCPServerManager'
 import { browserService } from './browser/BrowserService'
 import { enableAppViewDebugPort } from './browser/cdp-port'
-import { appViewDock } from './browser/app-view-dock'
 import { installWebviewGate, markWebviewHost } from './browser/webview-gate'
 
 // Must run before app ready: the app-view backend (A-M3) drives in-window
@@ -589,7 +588,6 @@ function createWindow(): void {
     }
   })
   markWebviewHost(mainWindow.webContents)
-  appViewDock.attach(mainWindow)
   // Popouts die with the main window (user ruling 2026-10-30): the registry
   // destroy runs on 'closed' — after this, window count reaches 0, so the
   // win/linux quit path and the mac activate-recreate path both behave as if

@@ -435,7 +435,6 @@ export const IPC_CHANNELS = {
   /** 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档的全局显示设置。 */
   BROWSER_PANE_DISPLAY: 'browser:pane-display',
   BROWSER_PANE_ACTION: 'browser:pane-action',
-  BROWSER_PANE_FREEZE: 'browser:pane-freeze',
   BROWSER_PANE_UPDATE: 'browser:pane-update',
   // `<webview>` guest mirror (PLAN-webview-pivot wave 2): renderer owns the
   // elements, main owns tab identity + navigation authority.

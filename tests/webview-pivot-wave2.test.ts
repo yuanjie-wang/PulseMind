@@ -26,7 +26,6 @@ const {
 const { AppViewBackend } = await import('../src/main/browser/backends/AppViewBackend')
 const { GuestPage, isGuestPage } = await import('../src/main/browser/backends/GuestPage')
 const { BrowserService } = await import('../src/main/browser/BrowserService')
-const { appViewDock } = await import('../src/main/browser/app-view-dock')
 const { WORKSPACE_DIR } = await import('../src/main/storage')
 const {
   PANE_SESSION_PARTITION,
@@ -566,7 +565,6 @@ function makeService() {
     conversationId: convId,
     chatAreaWidth: 1000,
     browserActive: true,
-    chromeOverlayHeight: 0,
   })
   return { svc, winBySender, fakeBackend, stateOf }
 }
@@ -581,7 +579,6 @@ const resetService = (svc: InstanceType<typeof BrowserService>) => {
   display.paneViewportW = 1280
   display.paneViewportH = 720
   display.paneZoom = null
-  ;(appViewDock as unknown as { docks: Map<number, unknown> }).docks.clear()
 }
 
 describe('BrowserService guest handshake validation + ownership', () => {
@@ -866,6 +863,7 @@ describe('Wave 2 renderer wiring scans', () => {
     expect(service).toContain('webContents.fromId(webContentsId)')
     expect(service).toContain("guest.getType() !== 'webview'")
     expect(service).toContain('guest.hostWebContents')
-    expect(service).toContain('appViewDock.anyLiveWindow()?.webContents')
+    expect(service).not.toContain('appViewDock')
+    expect(service).toContain('this.paneWindows.values()')
   })
 })

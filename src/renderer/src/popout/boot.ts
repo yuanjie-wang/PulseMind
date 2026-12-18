@@ -11,7 +11,7 @@
 //     instead of the full workbench App, and fetch the donor's side-window
 //     seed (popout/seed.ts) before anything mounts
 //   • useBrowserPane — conversation popouts push their own pane state (the
-//     dock registry is per-window since PLAN-popout-browser-pane 2026-10-31);
+//     window registry is per-window since PLAN-popout-browser-pane 2026-10-31);
 //     project windows stay excluded (IS_PROJECT_WINDOW gate there)
 //
 // Both kinds boot the SAME root component (PopoutApp): a project window is the

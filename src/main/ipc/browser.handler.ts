@@ -16,8 +16,6 @@ export function registerBrowserHandlers(): void {
   // 窗口大小与缩放（2026-11-28）：全局显示设置，不需要 sender 窗口。
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_DISPLAY, (_event, display) => browserService.handlePaneDisplay(display))
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_ACTION, (event, action) => browserService.handlePaneAction(action, event.sender))
-  // 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，渲染端先来要一帧当底图。
-  ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_FREEZE, (event) => browserService.captureFreezeFrame(event.sender))
   // `<webview>` guest mirror (PLAN-webview-pivot wave 2).
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_GUEST_MANIFEST, (event) => browserService.handlePaneGuestManifest(event.sender))
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_GUEST_CREATED, (event, payload) => browserService.handlePaneGuestCreated(payload, event.sender))

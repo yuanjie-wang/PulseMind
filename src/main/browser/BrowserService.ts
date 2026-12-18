@@ -37,7 +37,6 @@ import {
   type BrowserPaneState,
   type BrowserPaneUpdate,
   type PaneDisplayInput,
-  type PaneFreezeFrame,
   type PaneGuestAttachedPayload,
   type PaneGuestCreatedPayload,
   type PaneGuestDestroyedPayload,
@@ -61,7 +60,6 @@ import type { BackendAdapter } from './backends/BackendAdapter'
 import { ManagedBackend } from './backends/ManagedBackend'
 import { AppViewBackend, type AppViewGuestHandle } from './backends/AppViewBackend'
 import { isGuestPage } from './backends/GuestPage'
-import { appViewDock } from './app-view-dock'
 import { readDevToolsPort } from './cdp-port'
 import { runPlaywrightOp, runTabWait } from './PlaywrightCommands'
 import { pulsemindReadText } from '../../shared/browser-client/read-text'
@@ -184,8 +182,8 @@ export class BrowserService {
   /** Persisted pane width (settings.browser.paneWidth); null = never dragged. */
   private paneWidth: number | null = null
   /** 面板页面的虚拟视口 + 缩放档（settings.browser，2026-11-28 窗口大小与
-   *  缩放）：全局显示设置，dock 按它算显示框宽高比与 setZoomFactor；缺省
-   *  1280×720 / 自适应 = 旧几何逐字节不变。 */
+   *  缩放）：全局显示设置，guest host 按它算显示框宽高比与 setZoomFactor；
+   *  缺省 1280×720 / 自适应 = 旧几何逐字节不变。 */
   private paneViewportW = PANE_DEFAULT_VIEWPORT.w
   private paneViewportH = PANE_DEFAULT_VIEWPORT.h
   private paneZoom: number | null = null
@@ -194,7 +192,7 @@ export class BrowserService {
 
   /** ── Per-window pane registry (PLAN-popout-browser-pane 2026-10-31) ──
    *  Every window (main + conversation popouts) drives its own pane: its own
-   *  "what am I showing" state, its own push target, its own dock. One
+   *  "what am I showing" state and its own push target. One
    *  conversation lives in one window (the watch-guard chain), so each
    *  window's pane scopes to a DIFFERENT tab set and two windows' panes can
    *  be up at the same time. Project windows never register (their
@@ -262,7 +260,6 @@ export class BrowserService {
   handlePaneState(state: BrowserPaneState, sender: WebContents): void {
     const win = this.resolveWindow(sender)
     if (!win) return
-    appViewDock.attach(win)
     const key = win.id
     const prev = this.paneWindows.get(key)
     const senderChanged = !prev || prev.sender !== sender
@@ -278,20 +275,6 @@ export class BrowserService {
     // ownership over on the new window's first push).
     const scope = state.viewKind === 'chat' ? state.conversationId : null
     if (scope) this.claimScopeOwner(scope, key)
-    appViewDock.setChromeOverlay(win, state.chromeOverlayHeight ?? 0)
-    // 浏览器主视图（PLAN-layout-modes）：chrome 基础行高随推送（主视图卡
-    // 68，无工作台页签条）；缺省回落 PANE_CHROME_HEIGHT——侧栏/popout 推送
-    // 不带该字段，dock 几何逐字节不变。
-    appViewDock.setChromeBase(win, state.chromeHeight)
-    // 浮窗让位（十三期）：侧边栏/dock 下拉浮窗右侵/左侵浏览器主卡时，渲染端
-    // 量出的左右内收 px；缺省 0——无浮窗时 view 几何逐字节不变。
-    appViewDock.setSideOverlays(win, state.leftOverlay ?? 0, state.rightOverlay ?? 0)
-    // 沉浸窗口（2026-10-31）：三向卡片 inset 随 pane 状态推送更新——主窗与
-    // popout 不带这些字段，全是 0，dock 几何逐字节不变。
-    appViewDock.setInsets(win, state.topInset ?? 0, state.rightInset ?? 0, state.bottomInset ?? 0)
-    // 底部工具条（2026-11-28）：chrome 底部常驻工具条的实测高度，dock 从可用
-    // 区底部预留；缺省 0 = 旧推送者几何逐字节不变。
-    appViewDock.setBottomReserve(win, state.bottomToolbarHeight ?? 0)
     this.syncPaneFor(key)
     if (senderChanged) this.emitGuestManifest(key)
     if (senderChanged || slotChanged) this.restampGuestZoom(key)
@@ -311,18 +294,14 @@ export class BrowserService {
       }
     }
     // One persisted width, clamped per window against THAT window's chat area.
-    // 沉浸窗口的 paneWidth 直通（2026-10-31）——面板占满右卡，不走 chatArea clamp。
-    for (const e of this.paneWindows.values()) {
-      appViewDock.dockFor(e.win).setWidth(e.state.paneWidth ?? this.resolvePaneWidthFor(e.state.chatAreaWidth))
-    }
     this.restampGuestZoom()
     this.pushPaneUpdates(true)
   }
 
   /** 窗口大小与缩放（2026-11-28）：chrome popover 的一个 chip = 一个字段，
-   *  合并到全局显示设置并持久化，随后每个 dock 重排（显示框比例 + zoom
-   *  由 dock 的 setDisplay/layout 消费）并回显。display 是全局偏好，与
-   *  handlePaneWidth 不同——不需要 sender 窗口，也不做 per-window clamp。 */
+   *  合并到全局显示设置并持久化，随后重盖每个 guest 的 zoom 并回显。
+   *  display 是全局偏好，与 handlePaneWidth 不同——不需要 sender 窗口，
+   *  也不做 per-window clamp。 */
   async handlePaneDisplay(display: PaneDisplayInput): Promise<void> {
     if (!display || typeof display !== 'object') return
     const nextViewportW = validViewportDim(display.viewportW, this.paneViewportW)
@@ -341,9 +320,6 @@ export class BrowserService {
       }))
     } catch {
       /* display stays session-only */
-    }
-    for (const e of this.paneWindows.values()) {
-      appViewDock.dockFor(e.win).setDisplay(this.paneViewportW, this.paneViewportH, this.paneZoom)
     }
     this.restampGuestZoom()
     this.pushPaneUpdates(true)
@@ -459,9 +435,7 @@ export class BrowserService {
     for (const tab of this.tabs.values()) {
       if (tab.scopeId === scope && tab.ownerWindowId != null && this.paneWindows.has(tab.ownerWindowId)) return tab.ownerWindowId
     }
-    const live = [...this.paneWindows.keys()][0]
-    if (live != null) return live
-    return appViewDock.anyLiveWindow()?.id
+    return [...this.paneWindows.keys()][0]
   }
 
   /** AppViewBackend.onGuestNeeded: tell the owning renderer to create one
@@ -473,10 +447,7 @@ export class BrowserService {
     if (!target || (target.isDestroyed?.() ?? false)) {
       // Boot race: the owning window may not have pushed its first pane state
       // yet (or the guest was requested by an agent before a pane existed).
-      target =
-        [...this.paneWindows.values()].find((e) => !(e.sender.isDestroyed?.() ?? false))?.sender ??
-        appViewDock.anyLiveWindow()?.webContents ??
-        null
+      target = [...this.paneWindows.values()].find((e) => !(e.sender.isDestroyed?.() ?? false))?.sender ?? null
     }
     if (!target || (target.isDestroyed?.() ?? false)) return
     target.send(IPC_CHANNELS.BROWSER_PANE_GUEST_ENSURE, tab)
@@ -502,8 +473,7 @@ export class BrowserService {
     if (slot && slot.width > 0 && slot.height > 0) {
       return webviewSlotGeometry(slot.width, slot.height, this.paneViewportW, this.paneViewportH, this.paneZoom).zoom
     }
-    const paneWidth =
-      entry != null ? (entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth)) : (this.paneWidth ?? 1000)
+    const paneWidth = entry != null ? this.resolvePaneWidthFor(entry.state.chatAreaWidth) : (this.paneWidth ?? 1000)
     return paneZoomFor(Math.max(0, Math.round(paneWidth) - PANE_BORDER_WIDTH * 3), this.paneViewportW, this.paneZoom)
   }
 
@@ -535,42 +505,6 @@ export class BrowserService {
     }
   }
 
-  /**
-   * 冻结帧（2026-11-21，方案 ③）：整窗浮层要把原生 view 折叠让开，折叠之前先
-   * 抓一帧交给渲染端铺回 DOM——观感是「页面定格」，不是「卡片空白」。
-   *
-   * 三处提前判掉（返回 null = 照旧折叠，只是没有底图）：
-   *   ① 本窗口的面板挂在当前会话上，且确有可见页签（空页签/about:blank 没内容可定格）；
-   *   ② dock 此刻有可用的落位矩形——**抓图必须发生在折叠之前**（折叠后 bounds 全零），
-   *      渲染端的时序正是「先要帧、拿到才折叠」，所以这里回放的是 layout 最后应用
-   *      过的那个盒子，不照公式重算；
-   *   ③ 抓出来的图非空（webContents 在销毁流程或视图隐藏时 capturePage 给空图）。
-   */
-  async captureFreezeFrame(sender: WebContents): Promise<PaneFreezeFrame | null> {
-    const win = this.resolveWindow(sender)
-    if (!win) return null
-    const state = this.paneWindows.get(win.id)?.state
-    if (!state || state.viewKind !== 'chat') return null
-    const scope = state.conversationId
-    if (!scope) return null
-    const active = this.activePaneEntry(scope)
-    const view = active ? this.viewOfTab(active.id) : null
-    if (!view || view.webContents.isDestroyed()) return null
-    if (isFreshTabUrl(view.webContents.getURL() ?? '')) return null
-    // Wave 2: the DOM slot rect is the live box (the native dock is retired in
-    // wave 4; old dock box remains only as a fallback for tests/legacy state).
-    const box = state.webviewSlot && state.webviewSlot.width > 0 && state.webviewSlot.height > 0 ? state.webviewSlot : appViewDock.currentBox(win)
-    if (!box || box.width <= 0 || box.height <= 0) return null
-    try {
-      const image = await view.webContents.capturePage()
-      if (image.isEmpty()) return null
-      return { src: image.toDataURL(), box }
-    } catch {
-      // 抓图失败不当错误：没有底图的折叠仍然比「弹窗被页面吞掉」正确。
-      return null
-    }
-  }
-
   async handlePaneAction(action: BrowserPaneAction, sender: WebContents): Promise<void> {
     const win = this.resolveWindow(sender)
     if (!win) return
@@ -595,7 +529,7 @@ export class BrowserService {
         // address bar's promise ("输入网址，回车打开") is to open one and go
         // there. A tab that appeared in the meantime — a second Enter before
         // the pane update landed, or one the agent opened — is reused rather
-        // than duplicated, so the resolution is the same one the dock uses.
+        // than duplicated, so the resolution is the same one the pane uses.
         const entry = action.tabId ? this.resolveTab(action.tabId, scope) : (this.activePaneEntry(scope) ?? (await this.createUserPaneTab(scope, win.id)))
         await this.ensureLivePage(entry)
         auditStore.record({ scope: 'browser', actor: scope, action: 'browser.paneNavigate', target: url, decision: 'allowed' })
@@ -1135,7 +1069,7 @@ export class BrowserService {
   ): Promise<BrowserCommandResult> {
     const mark = entry.notes.faultSeq
     try {
-      // close 对 app-view 是纯 Electron 侧操作（dock detach + webContents.close），
+      // close 对 app-view 是纯 Electron 侧操作（webContents.close），
       // 不需要活 CDP 句柄——跳过探活，CDP 空闲重连的竞态不再把关闭卡成
       // 「首次报错、重试才成功」（2026-11-13 四轮实测的稳定性抖动就在这层）。
       if (cmd.method !== 'close') await this.ensureLivePage(entry)
@@ -1543,8 +1477,8 @@ export class BrowserService {
     return [...this.tabs.values()].filter((t) => t.scopeId === scope && t.backendId === 'app-view')
   }
 
-  /** The native view behind a tab, or null while the backend is not built yet
-   *  (a scope can be listed before its first tab exists). */
+  /** The guest handle behind a tab, or null while the backend is not built
+   *  yet (a scope can be listed before its first tab exists). */
   private viewOfTab(tabId: string): AppViewGuestHandle | null {
     const backend = this.backends.get('app-view') as AppViewBackend | undefined
     return backend?.viewOf(tabId) ?? null
@@ -1552,7 +1486,7 @@ export class BrowserService {
 
   /** The tab the pane shows for this scope, or null when it has none: the
    *  user's pick, falling back to the newest tab. One rule for every reader —
-   *  the native dock (syncPane), the pushed pane state, and an address typed
+   *  the guest host (syncPane), the pushed pane state, and an address typed
    *  with no tab id, where a tab that appeared in the meantime must be reused
    *  rather than duplicated. */
   private activePaneEntry(scope: string): ServiceTab | null {
@@ -1643,15 +1577,15 @@ export class BrowserService {
     return entry
   }
 
-  /** Apply the pane snapshot to EVERY registered window's dock. Folding (no
-   *  tabs, not on the chat view, or the workbench showing a non-browser tab —
-   *  W3) keeps tabs alive — bounds go zero, nothing is destroyed. */
+  /** Apply the pane snapshot to EVERY registered window's visibility state.
+   *  Folding (no tabs, not on the chat view, or the workbench showing a
+   *  non-browser tab — W3) hides the DOM host; guests stay mounted and alive. */
   private syncPane(): void {
     this.prunePaneWindows()
     for (const key of [...this.paneWindows.keys()]) this.syncPaneFor(key)
   }
 
-  /** The per-window half: dock + fold for ONE window's own scope. */
+  /** The per-window half: visibility for ONE window's own scope. */
   private syncPaneFor(key: number): void {
     const entry = this.paneWindows.get(key)
     if (!entry) return
@@ -1662,23 +1596,13 @@ export class BrowserService {
     const { viewKind, conversationId } = entry.state
     const browserActive = entry.state.browserActive !== false
     const scope = viewKind === 'chat' ? conversationId : null
-    const dock = appViewDock.dockFor(entry.win)
-    dock.setWidth(entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth))
-    // 窗口大小与缩放（2026-11-28）：全局显示设置随每次 pane 推送重盖——新
-    // 窗口首挂 / 服务重载后都能拿到当前值（display 是全局的，无 per-window 形态）。
-    dock.setDisplay(this.paneViewportW, this.paneViewportH, this.paneZoom)
     const active = browserActive && scope ? this.activePaneEntry(scope) : null
-    // T4.3: a never-navigated tab (''/about:blank) shows the renderer's empty
-    // state instead of a white native page — fold exactly like "no tab"; the
-    // tab itself stays alive and listed (折叠保留语义不变).
+    // A never-navigated tab (''/about:blank) shows the renderer's empty state
+    // instead of a white page — the guest host stays hidden just like "no tab";
+    // the tab itself stays alive and listed.
     const fresh = this.freshnessOf(active)
     this.lastShownFresh.set(key, fresh)
-    // Wave 2: the guest is a DOM `<webview>` owned by WebviewTabHost; the
-    // native dock no longer receives a WebContentsView (it is retired in
-    // wave 4, its width/display setters remain for the freeze/layout tests).
-    appViewDock.show(entry.win, null)
     const visible = Boolean(active) && fresh === false
-    dock.setVisible(visible)
     this.lastPaneVisible.set(key, visible)
     this.pushPaneUpdates(true)
   }
@@ -1691,19 +1615,19 @@ export class BrowserService {
     return isFreshTabUrl(url)
   }
 
-  /** Last computed visible-webview flag per window (used by prepareInteraction
+  /** Last computed visible-guest flag per window (used by prepareInteraction
    *  to fail viewport-dependent commands fast while the pane is folded). */
   private lastPaneVisible = new Map<number, boolean>()
 
-  /** Freshness at last syncPane, per window — the fold-flip detector below
-   *  compares against it so only the transition pushes immediately. */
+  /** Freshness at last syncPane, per window — the visibility-flip detector
+   *  below compares against it so only the transition pushes immediately. */
   private lastShownFresh = new Map<number, boolean | null>()
 
   /** AppViewBackend activity hook (wired in backendFor): agent-driven
    *  navigations bypass handlePaneAction (executeCommand never syncs), so the
    *  backend's activity event is the only signal that a folded fresh tab has
-   *  gained a real URL — that transition must lift the fold at once. Every
-   *  other activity stays on the throttled push (T1.3). */
+   *  gained a real URL — that transition must lift the hidden state at once.
+   *  Every other activity stays on the throttled push (T1.3). */
   handleTabActivity(): void {
     this.prunePaneWindows()
     let flipped = false
@@ -1750,29 +1674,9 @@ export class BrowserService {
 
   private doPushPaneUpdates(): void {
     this.prunePaneWindows()
-    if (this.paneWindows.size === 0) {
-      // Boot-race fallback: a tab created before ANY window pushed pane state
-      // still needs a push target (was: the main window's webContents). The
-      // default scope is null — the moment the window's own state push lands,
-      // its scoped snapshot replaces this.
-      const fallback = appViewDock.anyLiveWindow()?.webContents
-      if (!fallback || fallback.isDestroyed()) return
-      const update: BrowserPaneUpdate = {
-        visible: false,
-        width: this.resolvePaneWidthFor(1300),
-        conversationId: null,
-        tabs: [],
-        viewportW: this.paneViewportW,
-        viewportH: this.paneViewportH,
-        zoom: this.paneZoom,
-        webviewVisible: false,
-      }
-      if (!paneUpdateEquals(update, this.lastPanePush.get(-1) ?? null)) {
-        this.lastPanePush.set(-1, update)
-        fallback.send(IPC_CHANNELS.BROWSER_PANE_UPDATE, update)
-      }
-      return
-    }
+    // A tab created before any window has pushed pane state has no delivery
+    // target yet — the window's first state push sends the scoped snapshot.
+    if (this.paneWindows.size === 0) return
     for (const [key, entry] of this.paneWindows) {
       if (entry.sender.isDestroyed?.() ?? false) continue
       const { viewKind, conversationId } = entry.state
@@ -1791,7 +1695,7 @@ export class BrowserService {
         this.freshnessOf(activeEntry) === false
       const update: BrowserPaneUpdate = {
         visible: viewKind === 'chat' && entries.length > 0,
-        width: entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth),
+        width: this.resolvePaneWidthFor(entry.state.chatAreaWidth),
         conversationId: scope,
         tabs,
         viewportW: this.paneViewportW,
@@ -1965,13 +1869,13 @@ export class BrowserService {
     'keyboardUp',
   ])
 
-  /** 后台标签页 0×0（2026-11-13 四轮实测的阻断级问题）：dock 把非活跃视图
-   *  压成 0×0（zero-size 不绘制），innerWidth/innerHeight 与一切元素矩形
-   *  归零——可见性检查必然超时，而报错只说 Timeout，看不出这层原因。所以
+  /** 隐藏态视口不保证可用：宿主层隐藏或后台布局未定稿时，innerWidth/
+   *  innerHeight 与元素矩形可能拿不到刷新后的值——可见性检查可能超时，
+   *  而报错只说 Timeout，看不出这层原因。所以
    *  观察/交互命令先把该标签页切到窗格前台（激活即有视口）；纯信息命令
    *  （getState/evaluate/close/clipboard/list 类）不抢前台——evaluate 是
    *  模型探测「哪个标签页有视口」的通道，保持廉价。折叠兜底：窗格不在
-   *  浏览器视图时连活跃视图也是 0×0——视口依赖命令快速失败并说明原因，
+   *  浏览器视图时宿主不呈现——视口依赖命令快速失败并说明原因，
    *  不让模型拿 8s 超时瞎猜选择器。 */
   private async prepareInteraction(entry: ServiceTab, scopeId: string, cmd: BrowserCommand): Promise<void> {
     if (entry.backendId !== 'app-view') return

@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
-// 整窗浮层 → 折叠浏览器 view（2026-11-21）。判定与观察都是「看不见的开关」：
-// 选择器漏一个、观察器不触发、状态不随关闭回落，在 review 里读起来都是同一段
-// 代码——所以这里驱动真 watcher 跑真 jsdom body，另加一条接线扫描（store →
-// 推送相与 → 两个窗口挂载），缺一环弹窗照样被页面吞掉。
+// Wave 4 (PLAN-webview-pivot): the `<webview>` pivot removes the whole
+// occlusion/freeze/dock tax — a DOM webview layers like any other element, so
+// there is no "native view above DOM" workaround left to regress. This file
+// keeps the one surviving predicate (voice shortcut must not steal keys while
+// a window-covering overlay is open) and pins the layering semantics plus the
+// repo-discipline negative scan that stops dock/bounds/occlusion regrowing.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { MASKLESS_OCCLUDER_SELECTOR, OCCLUSION_WATCH_SELECTOR, hasOccludingOverlay, startOcclusionWatcher } from '../src/renderer/src/utils/overlay-occlusion'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { hasBlockingOverlay } from '../src/renderer/src/utils/title-bar-mask'
+import { WEBVIEW_HOST_Z_INDEX } from '../src/renderer/src/components/browser/WebviewTabHost'
 
 const ROOT = join(__dirname, '..')
 const read = (...p: string[]): string => readFileSync(join(ROOT, ...p), 'utf-8')
-
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 function mask(alpha: number, className = 'ant-modal-mask'): HTMLElement {
   const el = document.createElement('div')
@@ -27,168 +28,163 @@ function wrap(className: string): HTMLElement {
   return el
 }
 
-const reports: boolean[] = []
-const stops: Array<() => void> = []
-const watch = (): void => {
-  stops.push(startOcclusionWatcher(window, (occluded) => reports.push(occluded)))
-}
-
 beforeEach(() => {
   document.body.innerHTML = ''
-  reports.length = 0
 })
 
 afterEach(() => {
-  for (const stop of stops.splice(0)) stop()
   document.body.innerHTML = ''
 })
 
-describe('hasOccludingOverlay — 什么算「整窗浮层」', () => {
+describe('hasBlockingOverlay — 语音快捷键只在无整窗浮层时抢键', () => {
   it('空 body 不算', () => {
-    expect(hasOccludingOverlay()).toBe(false)
+    expect(hasBlockingOverlay()).toBe(false)
   })
 
   it('antd 默认遮罩算（alpha 0.45）', () => {
     document.body.appendChild(mask(0.45))
-    expect(hasOccludingOverlay()).toBe(true)
+    expect(hasBlockingOverlay()).toBe(true)
   })
 
   it('手写 [data-pm-mask]（图片查看器）算', () => {
     const el = mask(0.85, '')
     el.setAttribute('data-pm-mask', '')
     document.body.appendChild(el)
-    expect(hasOccludingOverlay()).toBe(true)
+    expect(hasBlockingOverlay()).toBe(true)
   })
 
   it('Drawer 遮罩算', () => {
     document.body.appendChild(mask(0.45, 'ant-drawer-mask'))
-    expect(hasOccludingOverlay()).toBe(true)
+    expect(hasBlockingOverlay()).toBe(true)
   })
 
   it('在 DOM 里但 display:none 的遮罩不算', () => {
     const hidden = mask(0.45)
     hidden.style.display = 'none'
     document.body.appendChild(hidden)
-    expect(hasOccludingOverlay()).toBe(false)
+    expect(hasBlockingOverlay()).toBe(false)
   })
 
-  it('无遮罩的 Modal 也靠 wrap 兜住（mask={false} 的漏网）', () => {
-    document.body.appendChild(wrap('ant-modal-wrap'))
-    expect(hasOccludingOverlay()).toBe(true)
-    const el = wrap('ant-drawer-content-wrapper')
-    document.body.appendChild(el)
-    expect(hasOccludingOverlay()).toBe(true)
+  it('无遮罩的 Modal / Drawer 也靠 wrap 兜住（mask={false} 的漏网）', () => {
+    const modal = wrap('ant-modal-wrap')
+    document.body.appendChild(modal)
+    expect(hasBlockingOverlay()).toBe(true)
+    modal.remove()
+    document.body.appendChild(wrap('ant-drawer-content-wrapper'))
+    expect(hasBlockingOverlay()).toBe(true)
   })
 
   it('关掉的 wrap（display:none）不算', () => {
     const el = wrap('ant-modal-wrap')
     el.style.display = 'none'
     document.body.appendChild(el)
-    expect(hasOccludingOverlay()).toBe(false)
+    expect(hasBlockingOverlay()).toBe(false)
   })
 
   it('纯背景模糊的遮罩（alpha 0）不计——PulseMind 里没有这种，口径写在这里', () => {
     document.body.appendChild(wrap('ant-modal-mask'))
-    expect(hasOccludingOverlay()).toBe(false)
+    expect(hasBlockingOverlay()).toBe(false)
   })
 })
 
-describe('startOcclusionWatcher — 结论随浮层进出翻转', () => {
-  it('挂载即报一拍 false（没有浮层也要有初始值）', () => {
-    watch()
-    expect(reports).toEqual([false])
+describe('z-index 语义 — webview 是普通 DOM 层，浮层天然盖住', () => {
+  it('宿主层 5 低于地址栏下拉 40 与工具栏菜单 1000，modal 遮罩 1000 也在其上', () => {
+    expect(WEBVIEW_HOST_Z_INDEX).toBe(5)
+    expect(WEBVIEW_HOST_Z_INDEX).toBeLessThan(40)
+    expect(40).toBeLessThan(1000)
+    expect(WEBVIEW_HOST_Z_INDEX).toBeLessThan(1000)
   })
 
-  it('弹窗开→true，关→false', async () => {
-    watch()
-    document.body.appendChild(mask(0.45))
-    await flush()
-    expect(reports).toEqual([false, true])
-
-    document.body.lastElementChild!.remove()
-    await flush()
-    expect(reports).toEqual([false, true, false])
+  it('WebviewTabHost：宿主固定层 z-index 5；活跃 guest 2、后台 guest 1', () => {
+    const src = read('src/renderer/src/components/browser/WebviewTabHost.tsx')
+    expect(src).toContain('export const WEBVIEW_HOST_Z_INDEX = 5')
+    expect(src).toContain("style.zIndex = active ? '2' : '1'")
+    expect(src).toContain('zIndex: WEBVIEW_HOST_Z_INDEX')
   })
 
-  it('先挂空容器、下一拍才填遮罩，也能看见（antd 的提交顺序）', async () => {
-    watch()
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    await flush()
-    expect(reports).toEqual([false])
+  it('BrowserPaneChrome：地址下拉 40、页签/显示菜单 1000（盖过宿主层 5）', () => {
+    const src = read('src/renderer/src/components/browser/BrowserPaneChrome.tsx')
+    expect(src).toContain('zIndex: 40')
+    expect((src.match(/zIndex: 1000/g) ?? []).length).toBeGreaterThanOrEqual(2)
+  })
+})
 
-    root.appendChild(mask(0.45))
-    await flush()
-    expect(reports).toEqual([false, true])
+describe('仓库纪律负扫 — dock / bounds / occlusion 不许长回来', () => {
+  const deletedFiles = [
+    'src/main/browser/app-view-dock.ts',
+    'src/renderer/src/hooks/useFloatOverlayShift.ts',
+    'src/renderer/src/hooks/useBrowserOcclusion.ts',
+    'src/renderer/src/hooks/useBrowserFreeze.ts',
+    'src/renderer/src/components/browser/BrowserFreezeLayer.tsx',
+    'src/renderer/src/utils/overlay-occlusion.ts',
+  ]
+
+  it('已退役的 dock / occlusion / freeze 模块不复存在', () => {
+    for (const rel of deletedFiles) expect(existsSync(join(ROOT, rel)), rel).toBe(false)
   })
 
-  it('wrap 自身翻 display 就能看见（关闭时不删节点的路径）', async () => {
-    watch()
-    const el = wrap('ant-modal-wrap')
-    el.style.display = 'none'
-    document.body.appendChild(el)
-    await flush()
-    expect(reports).toEqual([false])
-
-    el.style.display = ''
-    await flush()
-    expect(reports).toEqual([false, true])
-  })
-
-  it('流式输出的碎片变更不产生推送', async () => {
-    watch()
-    for (let i = 0; i < 20; i++) {
-      const span = document.createElement('span')
-      span.textContent = `chunk ${i}`
-      document.body.appendChild(span)
+  it('生产源码中不再出现已删除符号或旧像素契约常量', () => {
+    const banned =
+      /appViewDock|app-view-dock|useBrowserOcclusion|useFloatOverlayShift|useBrowserFreeze|BrowserFreezeLayer|overlay-occlusion|hasOccludingOverlay|PANE_CHROME_HEIGHT|PRIMARY_PANE_CHROME_HEIGHT|WORKBENCH_CARD_(?:TOP|RIGHT|BOTTOM)_INSET|chromeOverlayHeight|browserPaneFreezeFrame|PaneFreezeFrame|freezeSettled|floatOverlay|primaryPaneWidth|immersiveCardWidth|leftOverlay|rightOverlay/
+    const walk = (dir: string): string[] => {
+      const out: string[] = []
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name)
+        if (statSync(full).isDirectory()) out.push(...walk(full))
+        else if (/\.(?:ts|tsx|js|jsx|css)$/.test(name)) out.push(full)
+      }
+      return out
     }
-    await flush()
-    expect(reports).toEqual([false])
+    const hits: string[] = []
+    for (const full of walk(join(ROOT, 'src'))) {
+      const text = readFileSync(full, 'utf-8')
+      const m = text.match(banned)
+      if (m) hits.push(`${relative(ROOT, full)}: ${m[0]}`)
+    }
+    expect(hits).toEqual([])
   })
 
-  it('disposer 之后不再回调', async () => {
-    watch()
-    for (const stop of stops.splice(0)) stop()
-    document.body.appendChild(mask(0.45))
-    await flush()
-    expect(reports).toEqual([false])
+  it('「原生视图恒盖 DOM」类 workaround 说明清零（源码只谈 DOM 层叠）', () => {
+    const staleClaim = /WebContentsView paints|webview paints above|paints above all DOM|paints above (?:all )?DOM|原生\s*(?:WebView|view|视图)\s*恒盖|原生\s*view\s*画在|画在一切\s*DOM|恒盖\s*DOM|native\s+webview\s+inset|无需预留通道/i
+    const walk = (dir: string): string[] => {
+      const out: string[] = []
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name)
+        if (statSync(full).isDirectory()) out.push(...walk(full))
+        else if (/\.(?:ts|tsx|js|jsx|css)$/.test(name)) out.push(full)
+      }
+      return out
+    }
+    const hits: string[] = []
+    for (const full of walk(join(ROOT, 'src'))) {
+      const text = readFileSync(full, 'utf-8')
+      const m = text.match(staleClaim)
+      if (m) hits.push(`${relative(ROOT, full)}: ${m[0]}`)
+    }
+    expect(hits).toEqual([])
   })
 
-  it('观察口径要比判定口径宽：祖先容器的显隐也要盯（否则关闭后停在 true）', () => {
-    expect(OCCLUSION_WATCH_SELECTOR).toContain('.ant-modal-root')
-    expect(OCCLUSION_WATCH_SELECTOR).toContain('.ant-drawer')
-    // 判定口径自身不含这两个祖先容器——它们在屏上不等于被遮挡。
-    expect(MASKLESS_OCCLUDER_SELECTOR).not.toContain('.ant-modal-root')
-  })
-})
-
-describe('接线扫描 — store → 推送相与 → 两个窗口都挂', () => {
-  it('store 有 occluded（缺省 false）与 setter', () => {
-    const src = read('src/renderer/src/stores/browserPaneStore.ts')
-    expect(src).toContain('occluded: boolean')
-    expect(src).toContain('occluded: false,')
-    expect(src).toContain('setOccluded: (occluded) => set({ occluded }),')
-  })
-
-  it('折叠条件是「浮层在 + 冻结帧有结论」（方案 ③：先抓后折）', () => {
-    const src = read('src/renderer/src/hooks/useBrowserPane.ts')
-    expect(src).toContain('const fold = occluded && freezeSettled')
-    // 三条 browserActive 推送都吃 fold（沉浸卡 / 浏览器主视图 / 侧栏）
-    expect(src).toContain("browserActive: rightPanel === 'browser' && !fold,")
-    expect(src).toContain("browserActive: viewKind === 'chat' && !fold,")
-    expect(src).toContain("browserActive: viewKind === 'chat' ? browserActive && !fold : false,")
-    // 订阅进 deps：少了这一行，浮层开合并不会重新推送。
-    expect(src).toContain('    fold,\n')
+  it('browserPaneStore / useBrowserPane / pane.ts 不再携带 bounds / freeze / occlusion 字段与推送', () => {
+    const store = read('src/renderer/src/stores/browserPaneStore.ts')
+    for (const token of ['occluded', 'freeze', 'floatOverlay', 'primaryPaneWidth', 'immersiveCardWidth']) {
+      expect(store).not.toContain(token)
+    }
+    const binding = read('src/renderer/src/hooks/useBrowserPane.ts')
+    for (const token of ['topInset', 'rightInset', 'bottomInset', 'chromeHeight', 'chromeOverlayHeight', 'paneWidth', 'leftOverlay', 'rightOverlay', 'fold']) {
+      expect(binding).not.toContain(token)
+    }
+    const pane = read('src/shared/browser/pane.ts')
+    for (const token of ['PaneFreezeFrame', 'chromeOverlayHeight', 'PANE_CHROME_HEIGHT', 'leftOverlay', 'rightOverlay']) {
+      expect(pane).not.toContain(token)
+    }
   })
 
-  it('主窗与弹窗/沉浸窗口都挂测量点', () => {
-    expect(read('src/renderer/src/App.tsx')).toContain('useBrowserOcclusion()')
-    expect(read('src/renderer/src/popout/PopoutApp.tsx')).toContain('useBrowserOcclusion()')
-  })
-
-  it('浮窗让位一行未动（几何让位与折叠各管一类，不互相接管）', () => {
-    const src = read('src/renderer/src/hooks/useBrowserPane.ts')
-    expect(src).toContain('leftOverlay: floatOverlay.left,')
-    expect(src).toContain('rightOverlay: floatOverlay.right,')
+  it('App / Popout 不再挂遮挡、冻结或浮窗让位钩子', () => {
+    for (const file of ['src/renderer/src/App.tsx', 'src/renderer/src/popout/PopoutApp.tsx']) {
+      const src = read(file)
+      for (const token of ['useBrowserOcclusion', 'useBrowserFreeze', 'useFloatOverlayShift', 'BrowserFreezeLayer']) {
+        expect(src).not.toContain(token)
+      }
+    }
   })
 })

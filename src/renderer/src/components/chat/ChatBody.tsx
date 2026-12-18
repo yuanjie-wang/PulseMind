@@ -755,7 +755,7 @@ function ChatBody({
         topSlot={navTopSlot}
         onAboveCardReserve={setAboveCardReserve}
         onCardBand={setComposerBand}
-        // No rightInset: the host's reserve already ends the in-flow
+        // No extra right inset: the host's reserve already ends the in-flow
         // wrapper at the pane's left edge, and the composer is absolute
         // INSIDE that wrapper — an inset here would deduct the pane twice.
         onSendMessage={onSendMessage}

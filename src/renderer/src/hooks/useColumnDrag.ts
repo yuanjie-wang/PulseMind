@@ -8,7 +8,7 @@
 // pointerup must not).
 //
 // Deliberately not folded back into WorkbenchPane: its drag also throttles
-// and pushes the width to the main-process dock while the browser tab is
+// and pushes the pane width to BrowserService while the browser tab is
 // frontmost — that IPC contract stays where it is.
 
 import { useEffect, useRef, useState } from 'react'

@@ -117,7 +117,7 @@ export function widthForConversation(s: Pick<WorkbenchState, 'widthByConversatio
 
 /** hook 形态：pane 宽度按该会话取。**五个消费点必须全部走这一个口子**——
  *  面板自身宽、对话列 paddingRight 预留、drill-in 覆盖层（主窗 + 会话弹出
- *  窗）、原生 webview 的 rightInset；任何一处读到别的会话的宽度，reserve 与
+ *  窗）；任何一处读到别的会话的宽度，reserve 与
  *  面板就错位（多一条缝，或覆盖层压到 pane 上）。宽度是会话标量，与 tab 无
  *  关——切 tab 改变的只有 body，不该改变几何。 */
 export function useWorkbenchWidth(convKey: string | undefined): number {

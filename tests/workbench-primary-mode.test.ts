@@ -418,40 +418,29 @@ describe('接线扫描 — welcome 浏览器任务链路（模式跟任务走）
     expect(read(APP)).toContain('useConversationPrimary(wbKey)')
   })
 
-  it('十三期接线：浮窗让位（测量 hook → 推送 → dock 裁剪）', () => {
-    // 字段与透传。
-    expect(read('src/shared/browser/pane.ts')).toContain('leftOverlay?: number')
-    expect(read('src/shared/browser/pane.ts')).toContain('rightOverlay?: number')
+  it('波次 4：浮窗让位 / dock 裁剪 / 冻结盖片全部拆除（负扫）', () => {
+    // 这些字段与 hook 曾为「原生 view 恒盖 DOM」交税；webview 进 DOM 后整体退役。
+    const pane = read('src/shared/browser/pane.ts')
+    expect(pane).not.toContain('leftOverlay')
+    expect(pane).not.toContain('rightOverlay')
     const service = read('src/main/browser/BrowserService.ts')
-    expect(service).toContain('appViewDock.setSideOverlays(win, state.leftOverlay ?? 0, state.rightOverlay ?? 0)')
-    // dock 裁剪：左右缘内收、zoom 仍按 this.width（页面不 reflow 的关键）。
-    const dock = read('src/main/browser/app-view-dock.ts')
-    expect(dock).toContain('box.x += this.leftOverlay')
-    expect(dock).toContain('box.width = Math.max(0, box.width - this.leftOverlay - this.rightOverlay)')
-    // 渲染端：测量 hook（body 级 observer + antd 浮窗选择器 + webview 矩形）
-    // 与 browserPrimary 推送。
-    const hook = read('src/renderer/src/hooks/useFloatOverlayShift.ts')
-    expect(hook).toContain("'.ant-dropdown, .ant-select-dropdown, .ant-popover, .ant-tooltip'")
-    expect(hook).toContain('data-pm-primary-browser-card')
-    expect(hook).toContain('setFloatOverlay')
-    const push = read('src/renderer/src/hooks/useBrowserPane.ts')
-    expect(push).toContain('leftOverlay: floatOverlay.left,')
-    expect(push).toContain('rightOverlay: floatOverlay.right,')
-    // App 挂载（enabled = 浏览器主视图 && chat 视图）+ 卡标记。
-    expect(read(APP)).toMatch(/useFloatOverlayShift\(primary === 'browser' && viewKindForOverlay === 'chat'\)/)
-    expect(read(CHAT_VIEW)).toContain('data-pm-primary-browser-card')
+    expect(service).not.toContain('appViewDock')
+    expect(service).not.toContain('setSideOverlays')
+    const push = read(BROWSER_PANE_HOOK)
+    expect(push).not.toContain('leftOverlay')
+    expect(push).not.toContain('rightOverlay')
+    expect(push).not.toContain('floatOverlay')
+    expect(read(APP)).not.toContain('useFloatOverlayShift')
+    expect(read(CHAT_VIEW)).not.toContain('data-pm-primary-browser-card')
   })
 
-  it('刀二接线沿用：browser-primary 推送、dock chromeBase、主卡浏览器 chrome', () => {
+  it('波次 4 接线：browser-primary 推送 + DOM webviewSlot，主卡浏览器 chrome 不变', () => {
     const hook = read(BROWSER_PANE_HOOK)
     expect(hook).toContain("const browserActive = browserPrimary || (workbenchOpen && workbenchTab === 'browser')")
-    expect(hook).toContain('chromeHeight: PRIMARY_PANE_CHROME_HEIGHT')
-    // 卡片补偿只在 cardMode 生效（2026-11-04：弹出窗口也有浏览器主视图，
-    // 它没有卡片——无卡时必须零 inset，否则原生 view 落位偏 5-6px）。
-    expect(hook).toContain('rightInset: reserve + (cardMode ? WORKBENCH_CARD_MARGIN : 0)')
-    expect(hook).toContain('...(cardMode ? { topInset: WORKBENCH_CARD_TOP_INSET, bottomInset: WORKBENCH_CARD_BOTTOM_INSET } : {})')
-    const dock = read('src/main/browser/app-view-dock.ts')
-    expect(dock).toContain('this.chromeBase + this.chromeOverlay')
+    expect(hook).toContain('webviewSlot')
+    expect(hook).not.toContain('chromeHeight')
+    expect(hook).not.toContain('cardMode')
+    expect(hook).not.toContain('rightInset')
     const chatView = read(CHAT_VIEW)
     expect(chatView).toContain("primary === 'browser' ? (")
     expect(chatView).toContain('<BrowserPaneChrome pane={browserPane}')

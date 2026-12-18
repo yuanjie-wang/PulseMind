@@ -237,13 +237,12 @@ describe('hydrate 净化与恢复期不变量（2026-11-21 重启恢复视图模
   })
 })
 
-describe('五个几何消费点共用同一个读数口子（带会话键）', () => {
+describe('几何消费点共用同一个读数口子（带会话键）', () => {
   const consumers = [
     'src/renderer/src/components/workbench/WorkbenchPane.tsx',
     'src/renderer/src/components/layout/ChatView.tsx',
     'src/renderer/src/App.tsx',
     'src/renderer/src/popout/PopoutApp.tsx',
-    'src/renderer/src/hooks/useBrowserPane.ts',
   ]
 
   it('每个消费点都走 useWorkbenchWidth(<key>)，无人裸读宽度或无参调用', () => {
@@ -254,5 +253,11 @@ describe('五个几何消费点共用同一个读数口子（带会话键）', (
       expect(src, file).not.toContain('useWorkbenchStore((s) => s.width')
       expect(src, file).not.toContain('s.widthByTab')
     }
+  })
+
+  it('useBrowserPane 不再绑宽度（波次 4 拆 dock 税后 BrowserService 自持 paneWidth）', () => {
+    const src = readFileSync(join(ROOT, 'src/renderer/src/hooks/useBrowserPane.ts'), 'utf-8')
+    expect(src).not.toContain('useWorkbenchWidth')
+    expect(src).not.toContain('workbenchWidth')
   })
 })

@@ -127,8 +127,6 @@ const electronAPI = {
   // 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档，全局显示设置。
   browserPaneSetDisplay: (display: PaneDisplayInput) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_DISPLAY, display),
   browserPaneAction: (action: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_ACTION, action),
-  // 冻结帧（2026-11-21）：折叠原生 view 之前，先抓一帧当 DOM 底图。
-  browserPaneFreezeFrame: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_FREEZE),
   // `<webview>` guest mirror (PLAN-webview-pivot wave 2).
   browserPaneGuestManifest: (): Promise<PaneGuestTab[]> => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_GUEST_MANIFEST),
   browserPaneGuestCreated: (payload: PaneGuestCreatedPayload): Promise<boolean> =>

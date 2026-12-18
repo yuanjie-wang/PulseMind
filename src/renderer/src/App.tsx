@@ -38,11 +38,6 @@ import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from './stores/previewPan
 import { InstallNotifier } from './components/chat/InstallNotifier'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useChatController } from './hooks/useChatController'
-import { useFloatOverlayShift } from './hooks/useFloatOverlayShift'
-import { useBrowserOcclusion } from './hooks/useBrowserOcclusion'
-import { useBrowserFreeze } from './hooks/useBrowserFreeze'
-import { BrowserFreezeLayer } from './components/browser/BrowserFreezeLayer'
-import { useNavigationStore } from './stores/navigationStore'
 import { SettingsProvider, useSettings } from './hooks/SettingsContext'
 import { MemoryManager } from './memory/MemoryManager'
 import { KnowledgeManager } from './knowledge/KnowledgeManager'
@@ -616,17 +611,6 @@ function AppContent(): React.ReactElement {
   // 视图模式：非 chat 主视图下对话住在右侧工作台卡，drill-in 覆盖层跟着
   // 对话卡走（见下方 overlay 盒的两分支）。模式跟任务走，按会话读。
   const primary = useConversationPrimary(wbKey)
-  // 浮窗让位（十三期）：浏览器主视图下原生 view 画在一切 DOM 之上，侧边栏
-  // /dock 的下拉浮窗右侵/左侵会被遮挡——量浮窗越缘 px 推给 dock 内收 view。
-  const viewKindForOverlay = useNavigationStore((s) => s.view.kind)
-  useFloatOverlayShift(primary === 'browser' && viewKindForOverlay === 'chat')
-  // 整窗浮层（2026-11-21）：Modal/遮罩在屏上时原生 view 只能整体让开——不受
-  // primary 门控，侧栏形态下 dock 里的浏览器照样会被同一层遮罩吞掉；观察本身
-  // 廉价（变更先过选择器过滤），无浮层时不产生任何推送。
-  useBrowserOcclusion()
-  // 冻结帧（方案 ③）：遮罩打开后先抓一帧，折叠等它就位——页面看起来是「定格」
-  // 而不是「空白」。抓图失败/超时则退化成 ② 的空白折叠。
-  useBrowserFreeze()
   // 卡片化后的 drill-in 覆盖层要盖住「对话卡」本身：右缘 = clamp 后的 pane 宽
   // + 卡边距 + 列间 gap（ChatView 的 reserve 同一把 clamp 尺——旧代码用 raw
   // workbenchWidth，存储值大于今日 chatArea 时覆盖层会越过对话列压到 pane）。
@@ -1027,8 +1011,6 @@ function AppContent(): React.ReactElement {
               </div>
             </AppLayout>
             <InstallNotifier messages={messages} />
-            {/* 冻结帧（方案 ③）：折叠掉的网页那一屏按窗口内容区坐标铺回 DOM。 */}
-            <BrowserFreezeLayer />
           </AntdApp>
         </ConfigProvider>
       </XProvider>

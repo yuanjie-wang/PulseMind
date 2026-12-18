@@ -1,8 +1,8 @@
 // ── Draggable column widths: sidebar + workspace tree↔preview split ──
 // Pure clamp math for the two column dividers that took a drag handle
 // (2026-10-26: 侧边栏 / 目录树↔预览). The workbench pane's own width keeps
-// its clamp in shared/browser/pane.ts — that one is load-bearing on the
-// main-process dock and must not move here.
+// its clamp in shared/browser/pane.ts — that one is load-bearing on
+// BrowserService's pane width handling and must not move here.
 //
 // Both drags persist their width (localStorage via zustand persist) and clamp
 // EVERY consumption against the live container, not just at drag time — a

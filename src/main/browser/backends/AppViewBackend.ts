@@ -41,8 +41,8 @@ export type PaneTabOrigin = 'user' | 'agent'
 const GUEST_ATTACH_TIMEOUT_MS = 15_000
 
 /** How long the connectOverCDP session survives with no browser command.
- *  (Kept from the WebContentsView era: the idle policy is unchanged; wave 3
- *  replaces the Playwright connection with raw CDP.) */
+ *  (The idle policy is unchanged; wave 3 replaces the Playwright connection
+ *  with raw CDP.) */
 const CDP_IDLE_DISCONNECT_MS = 90_000
 
 interface DownloadMeta {
@@ -269,7 +269,7 @@ export class AppViewBackend implements BackendAdapter {
     this.wireDownloadRouting()
     try {
       // Spike item 4: the webpreferences attribute restores timers but not
-      // rAF; the main-process API restores both while the pane is folded or
+      // rAF; the main-process API restores both while the pane is hidden or
       // behind another tab.
       guest.setBackgroundThrottling(false)
     } catch {
@@ -449,8 +449,8 @@ export class AppViewBackend implements BackendAdapter {
       notify()
       // Chromium applies the destination host's own persisted zoom at commit;
       // the pane's display zoom must ride again or the new page renders at
-      // the previous host's scale until the next layout change. Moved off the
-      // dock in wave 2: the guest webContents is the only surface now.
+      // the previous host's scale until the next layout change. The guest
+      // webContents is the only surface now (wave 2).
       void guest.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(rec.token)}`, true).catch(() => {})
       this.onGuestZoom?.(rec.tabId, guest)
     })

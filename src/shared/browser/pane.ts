@@ -1,21 +1,11 @@
 // ── App-view pane layout math (A-M5) ──
-// Pure geometry shared by the renderer chrome (DOM) and the main-process dock
-// (native WebContentsView bounds) — both must agree on every pixel, so the
-// rules live here and are unit-tested. Decisions (2026-09-13): strict 16:9
-// WebView, vertically centered below the chrome; pane width default 30% of
-// the chat area, draggable, remembered globally in settings. Ceiling
-// (2026-10-30, user ruling): the chat column keeps a FIXED 320px floor
-// instead of the old 60%-ratio share.
-
-/** Chrome rows above the WebView, measured from the pane's top: the
- *  workbench's tool-tab strip (32px, PLAN-workbench W4) + the browser pane's
- *  own tab strip (32px) + address bar (36px). Shared by the renderer chrome
- *  and the main-process dock — both must agree on every pixel. */
-export const PANE_CHROME_HEIGHT = 100
-/** 浏览器主视图卡头顶的 chrome 行高（PLAN-layout-modes 2026-11-03）：
- *  pane 页签条 32 + 地址行 36 = 68——主视图卡没有工作台页签条（它整卡就是
- *  浏览器），比侧栏形态的 PANE_CHROME_HEIGHT 少了那 32px 页签条。 */
-export const PRIMARY_PANE_CHROME_HEIGHT = 68
+// Pure geometry shared by the renderer chrome and the main-process guest
+// zoom — both must agree on every pixel, so the rules live here and are
+// unit-tested. Decisions (2026-09-13): strict 16:9 WebView, vertically
+// centered below the chrome; pane width default 30% of the chat area,
+// draggable, remembered globally in settings. Ceiling (2026-10-30, user
+// ruling): the chat column keeps a FIXED 320px floor instead of the old
+// 60%-ratio share.
 export const PANE_MIN_WIDTH = 320
 /** Drag ceiling input: the chat column keeps this fixed floor (2026-10-30,
  *  replacing the old PANE_MAX_CHAT_RATIO=0.6 percentage ceiling — the floor
@@ -26,32 +16,22 @@ export const CHAT_AREA_MIN_WIDTH = 320
 export const PANE_DEFAULT_CHAT_RATIO = 0.3
 /** Left-edge drag handle thickness (renderer DOM). */
 export const PANE_DRAG_HANDLE_WIDTH = 6
-/** The chat/pane divider is the workbench pane's own 1px CSS border —
- *  renderer DOM — and a native WebContentsView paints over DOM, so the
- *  WebView is inset past it (one px narrower) or a loaded page hides the
- *  divider. */
+/** The chat/pane divider is the workbench pane's own 1px CSS border. The
+ *  webview display box keeps the historical one-px inset arithmetic so
+ *  existing geometry rules stay stable. */
 export const PANE_BORDER_WIDTH = 1
 
 // ── 主窗工作台卡片化（2026-11-03，参考沉浸卡片语言）──
 // 工作台面板收成圆角卡：四周 5px 窗口边距 + 列间 5px gap + 1px 卡边框
 // （ChatView 的 card 形态，主窗 App.tsx 与会话弹出窗口 PopoutApp 都传入——
 // 2026-11-04 两窗统一；项目沉浸窗口走自己的 ProjectExplorer 三列卡）。
-// 浏览器 tab 在前时原生 view 必须收进卡的内容盒——三个 inset 语义见
-// BrowserPaneState（沉浸右卡同款：右缘不含边框，由 webviewBox 自身的内缩
-// 吸收；上/下含边框）。渲染端在 card 形态随状态携带，缺省不携带 = 旧几何。
 export const WORKBENCH_CARD_MARGIN = 5
-/** TITLE_BAR_HEIGHT 之下再下推：窗口边距 + 卡上边框。 */
-export const WORKBENCH_CARD_TOP_INSET = WORKBENCH_CARD_MARGIN + PANE_BORDER_WIDTH
-/** 距窗口右缘收进：窗口边距（卡右边框由 webviewBox 的内缩吸收）。 */
-export const WORKBENCH_CARD_RIGHT_INSET = WORKBENCH_CARD_MARGIN
-/** 距窗口底缘收进：窗口边距 + 卡下边框。 */
-export const WORKBENCH_CARD_BOTTOM_INSET = WORKBENCH_CARD_MARGIN + PANE_BORDER_WIDTH
 
 // ── Pane session contract ──
 // Pane tabs ride their own persistent session, never defaultSession. The
 // reason is zoom (2026-10-06: 整体界面被缩放): Electron's setZoomFactor
 // persists PER HOST NAME (scheme and port ignored) into the session's
-// per_host_zoom_levels, and the dock stamps every pane page at
+// per_host_zoom_levels, and BrowserService stamps every pane guest at
 // zoomForWidth(width) ≈ 0.33×. While the pane shared the default session,
 // any host it visited — including localhost — carried that stamp, and the
 // main window loading a different port on the same host inherited it: the
@@ -62,53 +42,17 @@ export const WORKBENCH_CARD_BOTTOM_INSET = WORKBENCH_CARD_MARGIN + PANE_BORDER_W
 export const PANE_SESSION_PARTITION = 'persist:pane'
 
 // ── Pane state contract (A-M5) ──
-// Renderer → main: what is on screen (drives fold/restore and width clamping).
+// Renderer → main: what is on screen (drives guest visibility and width clamping).
 export interface BrowserPaneState {
   viewKind: string
   conversationId: string | null
   chatAreaWidth: number
   /** PLAN-workbench W3: false while the workbench shows a non-browser tab —
-   *  the native WebView folds (tabs stay alive), the chrome stays put.
+   *  the guest host hides (tabs stay alive), the chrome stays put.
    *  Absent/true = the browser tab is frontmost. */
   browserActive?: boolean
-  /** PLAN-browser-pane-ux T3.5: pixel height of chrome UI that overhangs the
-   *  webview area (the address bar's suggestion dropdown). A WebContentsView
-   *  paints ABOVE all DOM, so an open dropdown is invisible unless the dock
-   *  shifts the webview down by exactly this much. 0/absent = closed. */
-  chromeOverlayHeight?: number
-  // ── 沉浸窗口几何补偿（2026-10-31，三面板右卡）──
-  // dock.layout 写死「原生 view 贴窗口右缘、从 TITLE_BAR_HEIGHT 下开始」；沉浸
-  // 窗口的右卡是圆角卡片（5px 窗口边距 + 1px 卡边框）且顶部还有面板切换器行，
-  // 原生 view 必须收进卡的内容盒。三个 inset 缺省 0/absent = 主窗与 popout 的
-  // 旧几何逐字节不变。
-  /** TITLE_BAR_HEIGHT 之下再下推的 px（窗口边距 + 卡边框 + 切换器行高）。 */
-  topInset?: number
-  /** 距窗口右缘收进的 px（窗口边距；卡边框由 webviewBox 自身的 2px 内缩吸收）。 */
-  rightInset?: number
-  /** 距窗口底缘收进的 px（窗口边距 + 卡边框）——available 高度随之收窄。 */
-  bottomInset?: number
-  /** 直通面板宽度（沉浸浏览器面板占满右卡，没有「挤占聊天」的侧栏关系，
-   *  绕开 clampPaneWidth 的 chatArea−640 数学）。absent = 走旧 clamp。 */
-  paneWidth?: number
-  /** 浏览器主视图模式（PLAN-layout-modes 2026-11-03）：原生 view 头顶的
-   *  chrome 行高。侧栏形态 = 工作台页签条 32 + pane 页签条 32 + 地址行 36
-   *  = PANE_CHROME_HEIGHT(100)；主视图卡没有工作台页签条，只有 32+36=68。
-   *  absent = 100（侧栏形态逐字节不变）。 */
-  chromeHeight?: number
-  /** 浮窗让位（十三期）：原生 view 画在一切 DOM 之上，左侧边栏/dock 的下拉
-   *  浮窗右侵/左侵进浏览器主卡时会被遮挡。渲染端量出浮窗越过 webview 左/
-   *  右缘的 px 推过来，dock 把 view 的左/右缘临时内收让出浮窗（裁剪而非缩
-   *  放——zoom 按原 width 计算，页面不 reflow），浮窗关闭即归零。absent = 0。 */
-  leftOverlay?: number
-  rightOverlay?: number
-  /** 底部工具条（2026-11-28）：chrome 在 webview 区域**下方**常驻一行工具条
-   *  （终端类型 + 缩放），WebContentsView 画在一切 DOM 之上，dock 必须从可
-   *  用区底部预留它的实测高度（ResizeObserver，展开自定义行时变高）。absent
-   *  /0 = 不预留（旧推送者/未挂载时，旧几何不变）。 */
-  bottomToolbarHeight?: number
   /** `<webview>` DOM slot rect (viewport coordinates) reported by the chrome
-   *  — the persistent tab host positions itself over this box; the freeze
-   *  frame also uses it as the snapshot box while the dock tax is retired. */
+   *  — the persistent tab host positions itself over this box. */
   webviewSlot?: PaneBox
 }
 
@@ -193,26 +137,11 @@ export type BrowserPaneAction =
   | { op: 'openExternal'; url: string }
 
 export interface PaneBox {
-  /** Native WebView bounds, relative to the window content area. */
+  /** Viewport-relative display box (x/y/width/height in CSS px). */
   x: number
   y: number
   width: number
   height: number
-}
-
-// ── 冻结帧（2026-11-21，PLAN 方案 ③）──
-// 整窗浮层（Modal / ⌘K / 遮罩）打开时原生 view 只能折叠让开，否则弹窗被页面
-// 整个吞掉。折叠后卡片是空白——冻结帧就是折叠**之前**抓下的那一屏，按 view
-// 自己的落位矩形铺回 DOM（DOM 在遮罩之下、view 之上，观感是「页面定格」而不是
-// 「页面消失」）。
-//
-// `box` 由主进程给出而不是渲染端复算：dock 是唯一算得出这个矩形的地方（它手里
-// 有 clamped 的 paneWidth、三向 inset、16:9 居中的完整口径），渲染端再算一遍就
-// 有了两套几何——正是「面板看着对齐、实际差 1px 查不出根因」的来源。
-export interface PaneFreezeFrame {
-  /** `data:image/png;base64,…` — 页面此刻的一帧，尺寸即 view 的物理像素。 */
-  src: string
-  box: PaneBox
 }
 
 // ── window.open routing (2026-09-28) ──
@@ -320,7 +249,7 @@ export function zoomForWidth(paneWidth: number): number {
 // ── 窗口大小与缩放（2026-11-28）──
 // 页面按多大「虚拟窗口」渲染 + 内容缩放档，全局显示设置（settings.browser，
 // paneWidth 同款）。默认视口 1280×720 与旧几何逐字节一致：720/1280 恰为
-// webviewBox 硬编码的 16:9，paneZoomFor 自适应分支与 zoomForWidth 同值。
+// 16:9，paneZoomFor 自适应分支与 zoomForWidth 同值。
 export interface PaneViewportPreset {
   w: number
   h: number
@@ -359,14 +288,12 @@ export const PANE_VIEWPORT_MAX = 7680
 export const PANE_ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5]
 
 /** 面板底部工具条的固定高度（2026-11-28 二刀，参考 ZCode h-8 单行条）：
- *  32px 控件行 + 1px border-top = 33。chrome DOM 画在 webview 区域**下方**，
- *  dock 以此从可用区底部预留（BrowserPaneState.bottomToolbarHeight）；工具条
- *  内的下拉菜单向上打开、盖进 webview 区域，其打开期间的实测高度随同一
- *  字段追加（binding：常量 + 菜单实测高度）。 */
+ *  32px 控件行 + 1px border-top = 33。chrome DOM 画在 webview 区域**下方**；
+ *  工具条内的下拉菜单向上打开、直接盖进 webview 区域。 */
 export const PANE_TOOLBAR_HEIGHT = 33
 
-/** webviewBox 的显示框宽高比（h/w）。非正/非法输入回落 16:9——dock 手里的
- *  视口值经过校验，这是最后一道兜底。 */
+/** 显示框宽高比（h/w）。非正/非法输入回落 16:9——视口值经过校验，这是
+ *  最后一道兜底。 */
 export function webviewAspect(viewportW: number, viewportH: number): number {
   if (!Number.isFinite(viewportW) || !Number.isFinite(viewportH) || viewportW <= 0) return 9 / 16
   return Math.max(0.2, Math.min(4, viewportH / viewportW))
@@ -380,7 +307,7 @@ function clampFitZoom(scale: number): number {
 }
 
 /** The zoom actually stamped on a pane page, width-only form (kept for the
- *  dock's did-navigate fallback and unit coverage): 自适应 = fit the whole
+ *  guest did-navigate fallback and unit coverage): 自适应 = fit the whole
  *  viewport width into the given content width (zoomForWidth semantics,
  *  denominator swapped for the chosen viewport); a fixed档 is absolute
  *  (1 = the page lays out at the pane's own width, Chrome's Ctrl-0
@@ -572,19 +499,15 @@ function sameHref(a: string, b: string): boolean {
  *  vertically centered in the space below the chrome — or the chosen virtual
  *  viewport's aspect when one is set (`aspect` = h/w, from `webviewAspect`).
  *  The box is inset one px on EACH side (user ruling
- *  2026-09-21, 「左右各缩进去1px，高度同比缩小」): the pane's 1px left border
- *  is renderer DOM and a native WebContentsView paints above all DOM, so a
- *  view flush against it read as covering the chat scrollbar's last pixel —
- *  the view now starts a full px past the divider and stops a px short of the
- *  window's right edge, and the height follows the width's aspect. `x` is
- *  relative to the pane's left edge — the dock adds the pane origin. When the
- *  window is too short for the box (portrait viewports always are), it hugs
- *  the chrome (top-aligned) instead of overflowing. */
+ *  2026-09-21, 「左右各缩进去1px，高度同比缩小」) and one px clear of the
+ *  divider, preserving the historical geometry. `x` is relative to the pane's
+ *  left edge. When the window is too short for the box (portrait viewports
+ *  always are), it hugs the chrome (top-aligned) instead of overflowing. */
 export function webviewBox(
   paneWidth: number,
   paneTop: number,
   paneHeight: number,
-  chromeHeight: number = PANE_CHROME_HEIGHT,
+  chromeHeight: number,
   aspect: number = 9 / 16,
 ): PaneBox {
   // 1px divider + 1px clear on each side of the view: width = pane − 3.
@@ -597,9 +520,9 @@ export function webviewBox(
 
 /** True while a tab has nothing the user navigated to: '' (no URL reported
  *  yet) or about:blank (a just-opened tab). ONE predicate for two readers —
- *  the main-process dock folds a fresh tab so the renderer's empty state is
+ *  main hides the guest host for a fresh tab so the renderer's empty state is
  *  visible (T4.3), and the renderer shows that empty state on it (T4.4); a
- *  second copy of this rule would fold one side while the other shows a page.
+ *  second copy of this rule would hide one side while the other shows a page.
  *  A tab that navigated somewhere and came BACK to about:blank also reads
  *  fresh — a blank view is a blank view, and the empty state is nicer. */
 export function isFreshTabUrl(url: string | null | undefined): boolean {

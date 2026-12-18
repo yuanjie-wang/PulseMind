@@ -38,22 +38,22 @@ describe('persisted workbench width is clamped at consumption', () => {
     expect(chatView).toContain('paddingRight: workbenchOpen ? clampPaneWidth(workbenchWidth, chatAreaWidth) + (card ? WORKBENCH_CARD_MARGIN : 0) : 0')
   })
 
-  it('卡片形态：对话卡与工作台卡成对出现，浏览器 dock 三 inset 随形态携带', () => {
-    // ChatView 只在 card 形态把 card 传给 WorkbenchPane 与 pane binding——
-    // 沉浸窗口这条旧路径不携带，几何逐字节不变（2026-11-04 起会话弹出窗口
-    // 也套卡，见下一条）。
+  it('卡片形态：对话卡与工作台卡成对出现，pane binding 不再携带旧 dock inset', () => {
+    // ChatView 只在 card 形态把 card 传给 WorkbenchPane；pane binding 只剩
+    // 会话 + rootRef（webview 在 DOM 内，布局不再需要 inset 协议）。
     expect(chatView).toContain('card={card}')
-    expect(chatView).toContain('useBrowserPaneBinding(conversationId, paneRootRef, card)')
+    expect(chatView).toContain('useBrowserPaneBinding(conversationId, paneRootRef)')
     // 工作台卡：窗口边距 + 1px 全边框接管 borderLeft + 沉浸同款圆角。
     expect(workbench).toContain('card ? WORKBENCH_CARD_MARGIN : 0')
     expect(workbench).toContain("border: '1px solid var(--pm-separator-faint)'")
     expect(workbench).toContain('borderRadius: IMMERSIVE_CARD_RADIUS')
-    // binding 的非沉浸分支按形态携带 dock 补偿（shared/browser/pane 的常量）。
+    // binding 的非沉浸分支不再携带旧 dock 补偿（波次 4 拆除）。
     const binding = readFileSync(join(ROOT, 'src/renderer/src/hooks/useBrowserPane.ts'), 'utf-8')
-    expect(binding).toContain('cardMode')
-    expect(binding).toContain('topInset: WORKBENCH_CARD_TOP_INSET')
-    expect(binding).toContain('rightInset: WORKBENCH_CARD_RIGHT_INSET')
-    expect(binding).toContain('bottomInset: WORKBENCH_CARD_BOTTOM_INSET')
+    expect(binding).not.toContain('cardMode')
+    expect(binding).not.toContain('topInset')
+    expect(binding).not.toContain('rightInset')
+    expect(binding).not.toContain('bottomInset')
+    expect(binding).toContain('webviewSlot')
   })
 
   it('会话弹出窗口与主窗同一套卡（2026-11-04 统一）：card 直通 + Layout 灰底底衬', () => {

@@ -386,17 +386,19 @@ describe('三面板（2026-10-31 用户裁定：左 目录树|全文检索，右
     expect(pop).toContain("useSecondaryLayoutStore.getState().setRightPanel('chat')")
   })
 
-  it('binding 沉浸分支：browserActive 换源右卡面板态 + 卡片 insets + paneWidth 直通', () => {
+  it('binding 沉浸分支：browserActive 换源右卡面板态，DOM webviewSlot 直通', () => {
     const hook = read('renderer/src/hooks/useBrowserPane.ts')
     // 旧的 IS_PROJECT_WINDOW 早退改为沉浸分支——推送仍在，判定源换成
     // rightPanel；viewKind 恒 'chat'（页签 scope 永远挂当前会话）。
     expect(hook).toContain('if (IS_PROJECT_WINDOW) {')
     expect(hook).toContain("browserActive: rightPanel === 'browser'")
     expect(hook).toContain("viewKind: 'chat'")
-    expect(hook).toContain('topInset: IMMERSIVE_BROWSER_TOP_INSET')
-    expect(hook).toContain('rightInset: IMMERSIVE_BROWSER_RIGHT_INSET')
-    expect(hook).toContain('bottomInset: IMMERSIVE_BROWSER_BOTTOM_INSET')
-    expect(hook).toContain('paneWidth: immersiveCardWidth + 3')
+    expect(hook).toContain('webviewSlot')
+    // 波次 4：卡片 inset / paneWidth 直通的旧 dock 协议已拆。
+    expect(hook).not.toContain('topInset')
+    expect(hook).not.toContain('rightInset')
+    expect(hook).not.toContain('bottomInset')
+    expect(hook).not.toContain('paneWidth')
     // 浏览器面板的动作回调薄包装独立导出（第二消费面不得再跑一份推送）。
     expect(hook).toContain('export function useBrowserPaneActions')
   })
@@ -408,13 +410,11 @@ describe('三面板（2026-10-31 用户裁定：左 目录树|全文检索，右
     // 计划节点跳转先切回对话面板——否则滚动落在看不见的隐藏面板里。
     expect(panels).toContain("setRightPanel('chat')")
     expect(panels).toContain('onPlanJump?.(msgId)')
-    // 卡宽测量进 store（paneWidth 直通的数据源），卸载清零。
-    expect(panels).toContain('setImmersiveCardWidth(w > 0 ? w : null)')
-    expect(panels).toContain('useEffect(() => () => useBrowserPaneStore.getState().setImmersiveCardWidth(null), [])')
-    // 顶部 inset 的算术钉死（5 窗边 + 1 边框 + 32 切换器）。
-    expect(panels).toContain('IMMERSIVE_BROWSER_TOP_INSET = IMMERSIVE_CARD_GAP + 1 + IMMERSIVE_SWITCHER_HEIGHT')
-    expect(panels).toContain('IMMERSIVE_BROWSER_RIGHT_INSET = IMMERSIVE_CARD_GAP')
-    expect(panels).toContain('IMMERSIVE_BROWSER_BOTTOM_INSET = IMMERSIVE_CARD_GAP + 1')
+    // 波次 4：卡宽测量与三 inset 算术随 dock / 旧预留协议拆除。
+    expect(panels).not.toContain('setImmersiveCardWidth')
+    expect(panels).not.toContain('IMMERSIVE_BROWSER_TOP_INSET')
+    expect(panels).not.toContain('IMMERSIVE_BROWSER_RIGHT_INSET')
+    expect(panels).not.toContain('IMMERSIVE_BROWSER_BOTTOM_INSET')
   })
 
   it('PopoutApp 把三面板装进右卡（plan 与全部回调直达）', () => {

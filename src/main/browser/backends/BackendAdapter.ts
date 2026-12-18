@@ -1,7 +1,7 @@
 // ── Backend adapter seam (A-M1) ──
 // A backend owns how tabs actually exist: `managed` launches a bundled/system
-// Chromium via playwright-core; `app-view` (M3) reuses the app's own
-// WebContentsView over a loopback CDP connection. Both feed the same
+// Chromium via playwright-core; `app-view` (M3) drives the app's own
+// `<webview>` guest over a loopback CDP connection. Both feed the same
 // PlaywrightCommands executor — the command layer is backend-agnostic.
 
 import type { Browser, BrowserContext, Page } from 'playwright-core'

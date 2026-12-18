@@ -5,7 +5,7 @@
 // renderer-root WebviewTabHost; this component measures its content slot and
 // reports that box to the store so the host overlays it. The host sits at
 // z-index 5 — below the address dropdown (40) and portaled menus (1000) — so
-// overlays paint above the page without a dock/reserve protocol.
+// overlays paint above the page by ordinary DOM stacking.
 // Positioning and the width drag handle belong to WorkbenchPane; this
 // component fills its parent. The tab strip's two edges fade while a tab sits
 // beyond them — the same affordance the file tab strip carries
@@ -148,7 +148,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   // ── Address-bar history dropdown (PLAN-browser-pane-ux T3.5) ──
   // Focused + non-empty draft → suggestions from the GLOBAL history (manual
   // navigation only). The dropdown overhangs the webview area; its z-index 40
-  // paints above the host (z-index 5), so no fold/reserve channel is needed.
+  // paints above the host (z-index 5), so nothing has to coordinate with the
+  // guest.
   const [suggestions, setSuggestions] = useState<MergedSuggestion[]>([])
   // 星标态（PLAN-browser-favorites M2）：当前地址是否已收藏，随导航/切 tab 刷新。
   const [starred, setStarred] = useState(false)
@@ -362,7 +363,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   // 的显示态）+ 缩放下拉（自适应 + 固定档）。当前值读 pane 回显（main 是
   // 事实源）。工具条固定高度（PANE_TOOLBAR_HEIGHT）在内容槽之内；
   // 下拉菜单**向上**打开、盖进 webview 区域（portaled 到 body，z-index 1000
-  // 高于宿主层 5，无需预留通道）。
+  // 高于宿主层 5，靠普通 DOM 层叠盖住页面）。
   const curViewportW = pane.viewportW ?? PANE_DEFAULT_VIEWPORT.w
   const curViewportH = pane.viewportH ?? PANE_DEFAULT_VIEWPORT.h
   const curZoom = pane.zoom ?? null

@@ -19,7 +19,6 @@ import type {
   BrowserPaneState,
   BrowserPaneUpdate,
   PaneDisplayInput,
-  PaneFreezeFrame,
   PaneGuestAttachedPayload,
   PaneGuestCreatedPayload,
   PaneGuestDestroyedPayload,
@@ -507,17 +506,14 @@ export interface ElectronAPI {
    *  the browser extension that is driving the session (PLAN-browser-extension
    *  M0.2). Only sessions with a connected hosted client can execute. */
   hostedToolCall: (tool: string, args: Record<string, unknown>, opts: { sessionId: string; timeoutMs?: number }) => Promise<unknown>
-  /** Browser pane (A-M5). `browserActive`: PLAN-workbench W3 — false folds the
-   *  native WebView while the workbench shows a non-browser tab. */
+  /** Browser pane (A-M5). `browserActive`: PLAN-workbench W3 — false hides the
+   *  guest host while the workbench shows a non-browser tab. */
   browserPaneSetState: (state: BrowserPaneState) => Promise<void>
   browserPaneSetWidth: (width: number) => Promise<void>
   /** 窗口大小与缩放（2026-11-28）：虚拟视口 + 缩放档的全局显示设置；main
    *  合并持久化后经 BrowserPaneUpdate 回显。 */
   browserPaneSetDisplay: (display: PaneDisplayInput) => Promise<void>
   browserPaneAction: (action: Record<string, unknown>) => Promise<void>
-  /** 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，取页面此刻的一帧 + 它的
-   *  落位矩形；null = 没东西可定格（空页签 / view 已折 / 抓图失败），折叠照旧。 */
-  browserPaneFreezeFrame: () => Promise<PaneFreezeFrame | null>
   /** `<webview>` guest mirror (PLAN-webview-pivot wave 2). */
   browserPaneGuestManifest: () => Promise<PaneGuestTab[]>
   browserPaneGuestCreated: (payload: PaneGuestCreatedPayload) => Promise<boolean>

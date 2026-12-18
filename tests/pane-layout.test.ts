@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   PANE_BORDER_WIDTH,
-  PANE_CHROME_HEIGHT,
   PANE_DEFAULT_VIEWPORT,
   PANE_DEVICE_PRESETS,
   PANE_TOOLBAR_HEIGHT,
@@ -16,8 +15,13 @@ import {
   paneZoomFor,
   webviewAspect,
   webviewBox,
+  webviewSlotGeometry,
   zoomForWidth,
 } from '../src/shared/browser/pane'
+
+// Renderer-measured chrome height in these geometry fixtures (the DOM slot
+// subtraction now lives in BrowserPaneChrome, not in a shared constant).
+const CHROME = 100
 
 describe('pane width clamp', () => {
   it('defaults to 30% of the chat area', () => {
@@ -39,31 +43,30 @@ describe('pane width clamp', () => {
 
 describe('webview 16:9 box', () => {
   it('insets one px past the divider AND one px off each edge, derives height, centers below the chrome', () => {
-    const box = webviewBox(520, 48, 852)
-    // The pane's 1px left border (the chat/pane divider) is renderer DOM and a
-    // native WebView paints over it — a view flush against it read as covering
-    // the chat scrollbar's last pixel (user ruling 2026-09-21), so the box
-    // starts a full px past the divider and stops a px short of the right
-    // edge: width = pane − 3 (divider + one clear px per side), height 16:9.
+    const box = webviewBox(520, 48, 852, CHROME)
+    // The pane's 1px left border (the chat/pane divider) is renderer DOM; keep
+    // the historical guard so the display box starts a full px past the divider
+    // and stops a px short of the right edge: width = pane − 3 (divider + one
+    // clear px per side), height 16:9.
     expect(box.x).toBe(PANE_BORDER_WIDTH * 2)
     expect(box.width).toBe(517) // 520 - 1px divider - 1px inset per side
     expect(box.height).toBe(291) // 517 * 9/16
     expect(box.x + box.width).toBe(519) // right edge inset from the pane's right
-    const available = 852 - PANE_CHROME_HEIGHT
-    expect(box.y).toBe(48 + PANE_CHROME_HEIGHT + Math.floor((available - 291) / 2))
+    const available = 852 - CHROME
+    expect(box.y).toBe(48 + CHROME + Math.floor((available - 291) / 2))
   })
   it('never lets the border inset widen a zero-width pane', () => {
-    const box = webviewBox(0, 48, 852)
+    const box = webviewBox(0, 48, 852, CHROME)
     expect(box.width).toBe(0)
     expect(box.height).toBe(0)
   })
   it('hugs the chrome instead of overflowing on a short window', () => {
-    const box = webviewBox(520, 48, 200)
-    expect(box.y).toBe(48 + PANE_CHROME_HEIGHT)
-    expect(box.height).toBeLessThanOrEqual(200 - PANE_CHROME_HEIGHT)
+    const box = webviewBox(520, 48, 200, CHROME)
+    expect(box.y).toBe(48 + CHROME)
+    expect(box.height).toBeLessThanOrEqual(200 - CHROME)
   })
-  it('stays inside the pane (x is assigned by the dock, width never negative)', () => {
-    const box = webviewBox(0, 48, 852)
+  it('stays inside the pane (width never negative)', () => {
+    const box = webviewBox(0, 48, 852, CHROME)
     expect(box.width).toBe(0)
     expect(box.height).toBe(0)
   })
@@ -123,24 +126,24 @@ describe('viewport presets + display zoom (2026-11-28 窗口大小与缩放)', (
 
   it('the box follows the viewport aspect; portrait viewports hug the chrome when clamped', () => {
     // 1920×1080 keeps 16:9 — same box as legacy.
-    expect(webviewBox(520, 48, 852, PANE_CHROME_HEIGHT, webviewAspect(1920, 1080))).toEqual(webviewBox(520, 48, 852))
+    expect(webviewBox(520, 48, 852, CHROME, webviewAspect(1920, 1080))).toEqual(webviewBox(520, 48, 852, CHROME))
     // A taller aspect derives a taller box (517 × 1024/768).
-    const wide = webviewBox(520, 48, 2000, PANE_CHROME_HEIGHT, webviewAspect(1024, 768))
+    const wide = webviewBox(520, 48, 2000, CHROME, webviewAspect(1024, 768))
     expect(wide.height).toBe(Math.round(517 * (768 / 1024)))
     // Portrait 390×844 wants ~1117px of height; a short window clamps it to
     // the available space and the box hugs the chrome instead of overflowing.
-    const portrait = webviewBox(520, 48, 400, PANE_CHROME_HEIGHT, webviewAspect(390, 844))
-    expect(portrait.height).toBe(400 - PANE_CHROME_HEIGHT)
-    expect(portrait.y).toBe(48 + PANE_CHROME_HEIGHT)
+    const portrait = webviewBox(520, 48, 400, CHROME, webviewAspect(390, 844))
+    expect(portrait.height).toBe(400 - CHROME)
+    expect(portrait.y).toBe(48 + CHROME)
   })
 })
 
 describe('paneDisplayGeometry：自适应 = 虚拟视口整块装配（2026-12-01）', () => {
   it('手机 390×844 + 自适应：上下撑满、左右留白并居中，zoom 与框同一 scale', () => {
     // 侧栏典型几何：面板 380、可用高 = 792 − chrome(100) = 692。
-    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 390, 844, null)
+    const g = paneDisplayGeometry(380, 56, 792, CHROME, 390, 844, null)
     const contentWidth = 380 - PANE_BORDER_WIDTH * 3
-    const available = 792 - PANE_CHROME_HEIGHT
+    const available = 792 - CHROME
     expect(g.box.height).toBe(available) // 上下撑满
     expect(g.box.width).toBeLessThan(contentWidth) // 左右留白
     // 框与 zoom 同一 scale：页面按 390×844 布局后整屏装进框。
@@ -151,12 +154,12 @@ describe('paneDisplayGeometry：自适应 = 虚拟视口整块装配（2026-12-0
     const leftGap = g.box.x - PANE_BORDER_WIDTH * 2
     const rightGap = contentWidth - leftGap - g.box.width
     expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(1)
-    expect(g.box.y).toBe(56 + PANE_CHROME_HEIGHT)
+    expect(g.box.y).toBe(56 + CHROME)
   })
 
   it('桌面 1280×720 + 自适应：宽度约束，旧 16:9 几何逐字节不变', () => {
-    const legacy = webviewBox(380, 56, 792, PANE_CHROME_HEIGHT, webviewAspect(1280, 720))
-    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 1280, 720, null)
+    const legacy = webviewBox(380, 56, 792, CHROME, webviewAspect(1280, 720))
+    const g = paneDisplayGeometry(380, 56, 792, CHROME, 1280, 720, null)
     expect(g.box).toEqual(legacy)
     expect(g.zoom).toBeCloseTo((380 - PANE_BORDER_WIDTH * 3) / 1280, 12)
   })
@@ -173,16 +176,16 @@ describe('paneDisplayGeometry：自适应 = 虚拟视口整块装配（2026-12-0
   })
 
   it('固定档保持绝对 zoom + 面板宽撑满（横向溢出 = 真实浏览器裁切）', () => {
-    const g = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 390, 844, 1)
+    const g = paneDisplayGeometry(380, 56, 792, CHROME, 390, 844, 1)
     expect(g.zoom).toBe(1)
     expect(g.box.width).toBe(380 - PANE_BORDER_WIDTH * 3)
     expect(g.box.x).toBe(PANE_BORDER_WIDTH * 2)
-    expect(g.box.y).toBe(56 + PANE_CHROME_HEIGHT)
+    expect(g.box.y).toBe(56 + CHROME)
   })
 
   it('非法视口回落默认 1280×720（最后一道兜底）', () => {
-    const bad = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, Number.NaN, 0, null)
-    const def = paneDisplayGeometry(380, 56, 792, PANE_CHROME_HEIGHT, 1280, 720, null)
+    const bad = paneDisplayGeometry(380, 56, 792, CHROME, Number.NaN, 0, null)
+    const def = paneDisplayGeometry(380, 56, 792, CHROME, 1280, 720, null)
     expect(bad.box).toEqual(def.box)
     expect(bad.zoom).toBe(def.zoom)
   })
@@ -205,8 +208,26 @@ describe('device presets + bottom toolbar (2026-11-28 二刀，参考 ZCode)', (
     expect(PANE_VIEWPORT_MAX).toBe(7680)
   })
 
-  it('工具条固定高度 = 32px 控件行 + 1px border-top，dock 按它预留底部', () => {
+  it('工具条固定高度 = 32px 控件行 + 1px border-top（DOM 工具条）', () => {
     expect(PANE_TOOLBAR_HEIGHT).toBe(33)
+  })
+})
+
+describe('webviewSlotGeometry — DOM slot budget（波次 2 WebviewTabHost 用）', () => {
+  it('returns a box relative to the DOM slot, never wider than the slot', () => {
+    const g = webviewSlotGeometry(800, 450, 1280, 720, null)
+    expect(g.zoom).toBeCloseTo(Math.min(800 / 1280, 450 / 720), 12)
+    expect(g.box.width).toBeLessThanOrEqual(800)
+    expect(g.box.height).toBeLessThanOrEqual(450)
+    expect(g.box.x).toBeGreaterThanOrEqual(0)
+    expect(g.box.y).toBeGreaterThanOrEqual(0)
+  })
+
+  it('portrait viewport fills the slot height and centers horizontally', () => {
+    const g = webviewSlotGeometry(380, 692, 390, 844, null)
+    expect(g.box.height).toBeLessThanOrEqual(692)
+    expect(g.box.width).toBeLessThan(380)
+    expect(g.zoom).toBeCloseTo(692 / 844, 6)
   })
 })
 

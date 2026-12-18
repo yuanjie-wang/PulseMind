@@ -233,8 +233,11 @@ describe('main: popout window module', () => {
     expect(pop).toContain('return [...popouts.keys(), ...watchedSessions.keys()]')
   })
 
-  it('never attaches the main-window browser dock (appViewDock is a singleton)', () => {
+  it('never attaches a native browser dock or occlusion/freeze workaround', () => {
     expect(pop).not.toContain('appViewDock')
+    expect(pop).not.toContain('useFloatOverlayShift')
+    expect(pop).not.toContain('useBrowserOcclusion')
+    expect(pop).not.toContain('useBrowserFreeze')
   })
 })
 
@@ -416,9 +419,9 @@ describe('renderer: PopoutApp', () => {
     expect(pop).toContain('onBrowserTaskStart={handleBrowserTaskStart}')
     expect(pop).toContain("browserPaneAction({ op: 'navigate', url: pending.url })")
     expect(pop).toContain('useBrowserPaneStore((s) => s.update.conversationId)')
-    // 中3：dock 下拉浮窗左/右侵进原生 view 的遮挡在弹窗同样发生——补挂同一
-    // 测量点；弹窗无换页视图，主窗的 viewKind 门在这里没有对应物。
-    expect(pop).toContain("useFloatOverlayShift(primary === 'browser')")
+    // 中3：波次 4 后弹窗不再挂浮窗测量/让位——webview 是 DOM 层，菜单 z-index
+    // 直接盖住它。
+    expect(pop).not.toContain('useFloatOverlayShift')
   })
 
   it('keeps the boot flag module as the single per-window mode detector', () => {
