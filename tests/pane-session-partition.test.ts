@@ -56,13 +56,15 @@ describe('pane tabs ride an isolated persistent session', () => {
     expect(backend).not.toContain("session.defaultSession.on('will-download'")
   })
 
-  it('CDP page matching sweeps all contexts — no contexts()[0] pin', () => {
-    // The pane's context sits next to the default one, and Playwright's
-    // ordering is not ours to assume; findPageByToken/healAdoptedViews must
-    // both go through the all-contexts sweep.
+  it('CDP page matching rides the raw-CDP target pool — no Playwright contexts pin', () => {
+    // Wave 3: pane webviews are type:"webview" targets invisible to
+    // connectOverCDP; matching goes through the raw pool + marker token
+    // instead of whatever order Playwright reports contexts in.
     expect(backend).not.toContain('contexts()[0]')
-    expect(backend).toContain('private allPages()')
-    expect(backend.match(/this\.allPages\(\)/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(backend).not.toContain('chromium.connectOverCDP')
+    expect(backend).toContain('new RawCdpBrowser(port)')
+    expect(backend).toContain('private async findPageByToken')
+    expect(backend).toContain('connectionForGuest(guest, rec.token, MARKER_KEY)')
   })
 
   it('guest did-navigate restamps the width zoom (moved off the retired dock)', () => {

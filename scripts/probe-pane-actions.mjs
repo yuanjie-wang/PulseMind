@@ -51,7 +51,7 @@ function check(name, pass, detail) {
 /** Replacement for the app-view backend: records what the service asks of it.
  *  `currents` is what a real page.url()/webContents.getURL() would report —
  *  the T4.3 fold reads getURL, so the fake view must follow navigations. */
-function fakeAppView(dockCalls) {
+function fakeAppView() {
   const created = []
   const navigations = []
   const views = new Map()
@@ -65,6 +65,10 @@ function fakeAppView(dockCalls) {
         pageRoutes,
         redirects,
         currentUrl: (tabId) => currents.get(tabId) ?? '',
+        tabMeta: (tabId) => ({ url: currents.get(tabId) ?? '', title: '', origin: 'user', scopeId: '' }),
+        listGuestTabs: () => [],
+        setOwner: () => {},
+        guestOf: () => null,
         descriptor: () => ({ id: 'app-view', type: 'app-view', capabilities: { browser: ['open', 'tabs', 'user'], tab: ['navigate'] } }),
         async start() {},
         async stop() {},
@@ -75,6 +79,9 @@ function fakeAppView(dockCalls) {
             page: {
               url: () => currents.get(tabId) ?? '',
               title: async () => '',
+              on: () => {},
+              off: () => {},
+              evaluate: async () => true,
               mainFrame: () => 'main',
               route: async (match, handler, opts) => {
                 const pending = pageRoutes.get(tabId) ?? []
@@ -129,12 +136,12 @@ function fakeAppView(dockCalls) {
             close: async () => {},
           }
         },
-    // One stable fake view per tab, so the dock's mounting decisions are
-    // observable: addChildView must fire once per view, never per switch.
+    // One stable fake view handle per tab: BrowserService's hot reads only
+    // consume webContents (the DOM host owns layout since the webview pivot).
     viewOf: (tabId) => {
       if (!views.has(tabId)) {
         views.set(tabId, {
-          setBounds: (b) => dockCalls.bounds.push({ tabId, w: b.width }),
+          tabId,
           webContents: { setZoomFactor: () => {}, getURL: () => currents.get(tabId) ?? '', getTitle: () => '' },
         })
       }
@@ -179,28 +186,20 @@ async function phaseRun() {
 
   const service = new BrowserService()
   await new Promise((r) => setTimeout(r, 50)) // loadDefaults settles
-  // The REAL dock, fed a fake window so its mounting decisions are countable
-  // (PLAN-browser-pane-ux T1.4): addChildView/removeChildView must not grow
-  // with tab switches — a persistent mount + bounds writes is the whole fix.
-  const dockCalls = { add: 0, remove: 0, bounds: [] }
-  const { appViewDock } = await import('../src/main/browser/app-view-dock')
   // resolveWindow is the documented test seam (vitest overrides it the same
   // way): the electron stub has no BrowserWindow.fromWebContents, so every
-  // sender maps onto this one fake window.
+  // sender maps onto this one fake window. Wave 4 removed the native dock;
+  // the pane's visibility contract is the pushed `webviewVisible` flag (the
+  // DOM host hides the guest layer while the renderer's empty state shows).
   const fakeWindow = {
     id: 1,
     isDestroyed: () => false,
-    contentView: {
-      addChildView: () => { dockCalls.add += 1 },
-      removeChildView: () => { dockCalls.remove += 1 },
-    },
     getContentSize: () => [1400, 900],
     on: () => {},
     webContents: { isDestroyed: () => false, send: (_c, u) => updatesSink.push(u) },
   }
-  appViewDock.attach(fakeWindow)
   service.resolveWindow = () => fakeWindow
-  const backend = fakeAppView(dockCalls)
+  const backend = fakeAppView()
   service.backends.set('app-view', backend)
   // backendFor wires this on the real AppViewBackend; the pre-set fake gets
   // the same hook so section 9 can fire it by hand.
@@ -278,46 +277,34 @@ async function phaseRun() {
   check('another conversation\'s tab cannot be navigated from this one', typeof crossScope === 'string' && crossScope.includes('不属于'), JSON.stringify(crossScope))
   check('…and nothing was navigated by that attempt', !backend.navigations.some((n) => n.url.includes('evil.example')), JSON.stringify(backend.navigations))
 
-  /* ── 5. Switching tabs mounts once and then only re-bounds (T1.4) ────── */
+  /* ── 5. Switching tabs only changes the active marker — no tab or guest is
+     recreated (Wave 4: the DOM host keeps every guest alive) ────────────── */
   service.handlePaneState(paneState(SCOPE_D), sender)
   await service.handlePaneAction({ op: 'newTab' }, sender)
   await service.handlePaneAction({ op: 'newTab' }, sender)
   const dTabs = tabsOf(SCOPE_D)
   check('the switch section has two tabs to flip between', dTabs.length === 2, JSON.stringify(dTabs))
-  // T4.3: a fresh about:blank tab folds the webview — navigate both so there
-  // is something to switch between (the fold section below owns fresh tabs).
   await service.handlePaneAction({ op: 'navigate', tabId: dTabs[0].tabId, url: 'https://d-one.example/' }, sender)
   await service.handlePaneAction({ op: 'navigate', tabId: dTabs[1].tabId, url: 'https://d-two.example/' }, sender)
-  // A view mounts on its FIRST SIGHTING, and navigating an inactive tab does
-  // not show it — warm both up so the flip loop below really tests "switching
-  // mounts nothing", not "the first switch pays the first mount".
   await service.handlePaneAction({ op: 'selectTab', tabId: dTabs[0].tabId }, sender)
   await service.handlePaneAction({ op: 'selectTab', tabId: dTabs[1].tabId }, sender)
-  const addAfterCreate = dockCalls.add
-  const removeAfterCreate = dockCalls.remove
+  const tabsAfterCreate = tabsOf(SCOPE_D).length
+  const createdAfterCreate = backend.created.length
   for (let i = 0; i < 4; i++) {
     await service.handlePaneAction({ op: 'selectTab', tabId: dTabs[i % 2].tabId }, sender)
   }
   check(
-    'four tab switches do not re-mount anything (persistent dock, T1.2)',
-    dockCalls.add === addAfterCreate && dockCalls.remove === removeAfterCreate,
-    `add ${removeAfterCreate === dockCalls.remove ? dockCalls.add : '?'}→${dockCalls.add}, remove ${removeAfterCreate}→${dockCalls.remove}`,
+    'four tab switches create no new tab and keep both guests in place',
+    tabsOf(SCOPE_D).length === tabsAfterCreate && backend.created.length === createdAfterCreate,
+    `tabs ${tabsAfterCreate}→${tabsOf(SCOPE_D).length}, created=${backend.created.length}`,
   )
+  const activeId = lastUpdate()?.tabs?.find((t) => t.active)?.id
   check(
-    '…the switches travelled through bounds writes instead (both tabs got one)',
-    dockCalls.bounds.filter((b) => dTabs.some((t) => t.tabId === b.tabId)).length >= 6,
-    JSON.stringify(dockCalls.bounds.slice(-6)),
-  )
-  // Layout writes the active view's box FIRST and then zeroes everyone else,
-  // so the last-per-view write is the state each view ends in.
-  const lastWidthByTab = new Map()
-  for (const b of dockCalls.bounds) lastWidthByTab.set(b.tabId, b.w)
-  const activeId = lastUpdate().tabs.find((t) => t.active)?.id
-  check(
-    '…the active tab ends non-zero and every other mounted view at zero',
-    (lastWidthByTab.get(activeId) ?? 0) > 0 &&
-      [...lastWidthByTab.entries()].every(([id, w]) => id === activeId || w === 0),
-    JSON.stringify([...lastWidthByTab]),
+    '…the last selection is the active tab pushed to the chrome; both tabs are real pages',
+    activeId === dTabs[1].tabId &&
+      lastUpdate().tabs.filter((t) => t.active).length === 1 &&
+      lastUpdate().webviewVisible === true,
+    JSON.stringify({ activeId, update: lastUpdate() }),
   )
 
   /* ── 6. The audit trail says what the user did ───────────────────────── */
@@ -380,17 +367,12 @@ async function phaseRun() {
   /* ── 8. A fresh (about:blank) tab folds the webview — the renderer's empty
      state owns the area until the tab gains a URL (T4.3) ─────────────────── */
   service.handlePaneState(paneState(SCOPE_E), sender)
-  const addBeforeFresh = dockCalls.add
   await service.handlePaneAction({ op: 'newTab' }, sender)
   const eTabs = tabsOf(SCOPE_E)
   check('the fresh tab exists and the chrome lists it active', eTabs.length === 1 && lastUpdate()?.tabs?.length === 1 && lastUpdate().tabs[0].active === true, JSON.stringify(lastUpdate()?.tabs))
-  check('…but its view is NOT mounted (folded so the empty state shows)', dockCalls.add === addBeforeFresh, `add ${addBeforeFresh}→${dockCalls.add}`)
-  check('…and no non-zero bounds were written for it', !dockCalls.bounds.some((b) => b.tabId === eTabs[0].tabId && b.w > 0), JSON.stringify(dockCalls.bounds.filter((b) => b.tabId === eTabs[0].tabId)))
+  check('…but the webview host is hidden (webviewVisible=false → empty state shows)', lastUpdate()?.webviewVisible === false, JSON.stringify(lastUpdate()?.webviewVisible))
   await service.handlePaneAction({ op: 'navigate', tabId: eTabs[0].tabId, url: 'https://unfold.example/' }, sender)
-  check('navigating the fresh tab mounts its view exactly once', dockCalls.add === addBeforeFresh + 1, `add →${dockCalls.add}`)
-  const lastWidthE = new Map()
-  for (const b of dockCalls.bounds) lastWidthE.set(b.tabId, b.w)
-  check('…and the view ends non-zero (webview visible again)', (lastWidthE.get(eTabs[0].tabId) ?? 0) > 0, JSON.stringify([...lastWidthE.entries()].filter(([id]) => id === eTabs[0].tabId)))
+  check('navigating the fresh tab lifts the fold (webviewVisible=true)', lastUpdate()?.webviewVisible === true && lastUpdate()?.tabs?.[0]?.active === true, JSON.stringify({ webviewVisible: lastUpdate()?.webviewVisible, tabs: lastUpdate()?.tabs }))
 
   /* ── 9. An agent navigate bypasses handlePaneAction — the backend's activity
      event must lift the fold (handleTabActivity, T4.3) ────────────────────── */
@@ -398,15 +380,11 @@ async function phaseRun() {
   const agentTab = tabsOf(SCOPE_E)[1]
   check('the agent opened its own fresh tab', !!agentTab && backend.currentUrl(agentTab.tabId) === 'about:blank', backend.currentUrl(agentTab?.tabId ?? ''))
   await service.handlePaneAction({ op: 'selectTab', tabId: agentTab.tabId }, sender)
-  const addBeforeAgent = dockCalls.add
-  check('selecting the fresh agent tab keeps the fold', dockCalls.add === addBeforeAgent, `add →${dockCalls.add}`)
-  await service.executeCommand({ method: 'navigate', tabId: agentTab.tabId, url: 'https://agent-unfold.example/' }, SCOPE_E)
-  check('the agent navigate alone does not lift it (executeCommand never syncs)', dockCalls.add === addBeforeAgent, `add →${dockCalls.add}`)
+  check('selecting the fresh agent tab keeps the fold (webviewVisible=false)', lastUpdate()?.webviewVisible === false, JSON.stringify(lastUpdate()?.webviewVisible))
+  const agentNav = await service.executeCommand({ method: 'navigate', tabId: agentTab.tabId, url: 'https://agent-unfold.example/' }, SCOPE_E)
+  check('the agent navigate alone does not push a fold lift (executeCommand never syncs)', lastUpdate()?.webviewVisible === false, JSON.stringify({ visible: lastUpdate()?.webviewVisible, agentNav, currentUrl: backend.currentUrl(agentTab.tabId) }))
   backend.onTabActivity()
-  check('the activity event lifts the fold (view mounted)', dockCalls.add === addBeforeAgent + 1, `add →${dockCalls.add}`)
-  const lastWidth9 = new Map()
-  for (const b of dockCalls.bounds) lastWidth9.set(b.tabId, b.w)
-  check('…and the agent tab ends non-zero', (lastWidth9.get(agentTab.tabId) ?? 0) > 0, String(lastWidth9.get(agentTab.tabId)))
+  check('the activity event lifts the fold (webviewVisible=true)', lastUpdate()?.webviewVisible === true && lastUpdate()?.tabs?.find((t) => t.active)?.id === agentTab.tabId, JSON.stringify({ webviewVisible: lastUpdate()?.webviewVisible, tabs: lastUpdate()?.tabs }))
   check('…and still no history row (L1 again)', browserHistoryStore.query('agent-unfold', 10).length === 0, '')
 
   /* ── 10. query('') is the recency feed for the empty state's 最近访问 (T4.2) ── */

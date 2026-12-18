@@ -1,56 +1,56 @@
-// OOPIF heal probe — real Electron main process + real CDP + real views.
+// OOPIF probe — real Electron `<webview>` + real Chromium + raw-CDP GuestPage.
 //
-// What jsdom/vitest cannot see and this probe pins, on the exact stack the
-// app-view backend runs (WebContentsView sandbox:true, connectOverCDP over
-// the app's own DevTools port):
+// Wave 3 replaced Playwright's connectOverCDP (which never adopted pre-existing
+// Electron frame targets) with our own raw-CDP client and flat auto-attach.
+// That removes the old "adopted tab goes blind" defect, but the frame path
+// still needs to be pinned on the real stack, because only the browser proves
+// that Target.setAutoAttach replays an OOPIF that already exists when the
+// WebSocket opens and that snapshot refs / clicks reach into the child frame.
 //
-//   1. The defect: a CDP connection that adopts a tab whose cross-origin
-//      iframes already exist goes blind — page.frames() misses the frame,
-//      the AI snapshot omits its content, and there is no ref to address.
-//      (Frames born AFTER a connect are adopted normally — this is why
-//      freshly created tabs work and only adopted ones go blind.)
-//   2. The heal: the shipped healOopifBlindPage() diffs Electron's frame
-//      list against Playwright's, reloads the blind page, and full control
-//      returns — snapshot, frame-prefixed ref, and a click landing in the
-//      frame once the tab is docked again.
-//   3. The healthy baseline: a docked tab created through the faithful
-//      newTab order (connect FIRST, navigate after) controls cross-origin
-//      iframes end to end — the everyday path was never broken.
-//   4. The negative: a page with no cross-origin frames is NOT reloaded —
-//      its sentinel survives the heal call.
-//
-// The second CDP client connects while the first is still alive: that is
-// the one (re)adopt shape Electron+Playwright support deterministically.
-// A connect AFTER the previous client closed/died hangs in Playwright's
-// connectOverCDP init whenever a composited view (or any window created
-// between the connects) exists — upstream interop, see AGENTS.md.
+// What this probe pins:
+//   1. Adopted shape (the app's reconnect shape): a `<webview>` loads a page
+//      with a cross-origin iframe BEFORE any CDP connection exists. A fresh
+//      RawCdpBrowser + GuestPage then sees both frames, renders the child
+//      frame in the AI snapshot with a frame-prefixed ref, clicks into it, and
+//      missingFrameUrls() is empty (no blindness).
+//   2. Reconnect: closing the pool and creating a new RawCdpBrowser/GuestPage
+//      over the same guest again adopts the pre-existing OOPIF cleanly.
+//   3. Heal path: when a page is proven blind (frames() misses the child),
+//      healOopifBlindPage() really reloads it through GuestPage.reload() — the
+//      Electron reload that keeps the webview + raw-CDP connection alive — and
+//      full control (snapshot + frame click) returns.
+//   4. Negative: a page with no cross-origin frames is not reloaded; its
+//      sentinel survives healOopifBlindPage().
 //
 // Usage: node scripts/probe-appview-oopif.mjs
 import { build } from 'esbuild'
 import { spawn } from 'node:child_process'
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-// The bundle must sit INSIDE the project for the external playwright-core
-// require() to resolve under the electron binary.
 const bundle = join(here, 'probe-appview-oopif.bundle.cjs')
-
+if (!existsSync(join(here, '..', 'node_modules', '.bin', 'electron'))) {
+  console.error('missing node_modules/.bin/electron — run npm install')
+  process.exit(1)
+}
 await build({
   entryPoints: [join(here, 'probe-appview-oopif.body.mjs')],
   outfile: bundle,
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  external: ['electron', 'playwright-core'],
+  external: ['electron'],
 })
-
 const cleanup = () => rmSync(bundle, { force: true })
 process.once('exit', cleanup)
 
 const electron = join(here, '..', 'node_modules', '.bin', 'electron')
-const proc = spawn(electron, [bundle], { stdio: ['ignore', 'pipe', 'pipe'] })
+const proc = spawn(electron, [bundle], {
+  stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
+})
 let out = ''
 proc.stdout.on('data', (d) => {
   out += d.toString()

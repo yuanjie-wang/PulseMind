@@ -3,10 +3,11 @@
 // main owns tab identity, navigation authority and the tab mirror. The guest
 // attaches at about:blank through the wave-1 gate, reports its webContentsId
 // back over IPC, and the backend then wires window-open routing, download
-// routing, zoom re-stamping and (until wave 3 swaps in the raw-CDP adapter)
-// a manual-browsing GuestPage handle. Playwright's connectOverCDP cannot see
-// `type:"webview"` targets (spike §2), so the old CDP-only page lookup is
-// retained solely for the reconnect heal sweep until wave 3 rewrites it.
+// routing, zoom re-stamping and a GuestPage handle. Wave 3 replaces the
+// Playwright connectOverCDP pool with a self-built raw-CDP client: connectOverCDP
+// cannot see `type:"webview"` targets (spike §2), so GuestPage discovers its
+// guest by marker token over the loopback /json/list endpoint and drives an
+// independent WebSocket connection to that target.
 //
 // Persistence/reload contract: the tab record (url/title/origin/scopeId/
 // ownerWindowId) lives here in main, NOT in the DOM. Renderer reload kills
@@ -21,6 +22,7 @@ import { app, session, type WebContents } from 'electron'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
 import { readDevToolsPort } from '../cdp-port'
 import { healOopifBlindPage } from '../oopif-heal'
+import { RawCdpBrowser } from './raw-cdp'
 import {
   routeWindowOpen,
   PANE_SESSION_PARTITION,
@@ -40,9 +42,7 @@ export type PaneTabOrigin = 'user' | 'agent'
  *  webContentsId before newTab() fails instead of hanging the tool call. */
 const GUEST_ATTACH_TIMEOUT_MS = 15_000
 
-/** How long the connectOverCDP session survives with no browser command.
- *  (The idle policy is unchanged; wave 3 replaces the Playwright connection
- *  with raw CDP.) */
+/** How long the raw-CDP connection pool survives with no browser command. */
 const CDP_IDLE_DISCONNECT_MS = 90_000
 
 interface DownloadMeta {
@@ -61,6 +61,11 @@ interface GuestRecord {
   title: string
   started: boolean
   attached: boolean
+  /** Cached GuestPage handle for this guest, keyed by the pool that created
+   *  it. Reusing one handle keeps raw-CDP listeners on the shared connection
+   *  from multiplying across refreshTab/heal calls. */
+  page?: GuestPage
+  pagePool?: RawCdpBrowser | null
 }
 
 /** A live guest wrapper kept shaped like the old view handle for
@@ -72,7 +77,7 @@ export interface AppViewGuestHandle {
 }
 
 export class AppViewBackend implements BackendAdapter {
-  private browser: Browser | null = null
+  private browser: RawCdpBrowser | null = null
   /** tabId → persistent mirror record (the source of truth for recovery). */
   private views = new Map<string, GuestRecord>()
   /** tabId → the MARKER token injected into that guest (wave-3 raw-CDP
@@ -108,7 +113,7 @@ export class AppViewBackend implements BackendAdapter {
   }
 
   rawBrowser(): Browser | null {
-    return this.browser
+    return this.browser as unknown as Browser | null
   }
 
   contextOf(): BrowserContext | null {
@@ -116,14 +121,13 @@ export class AppViewBackend implements BackendAdapter {
   }
 
   async start(): Promise<void> {
-    if (this.browser?.isConnected?.()) {
+    if (this.browser?.isConnected()) {
       this.armIdleDisconnect()
       return
     }
     const port = readDevToolsPort()
     if (!port) throw new Error('应用内嵌浏览器后端不可用：调试端口未就绪')
-    const { chromium } = await import('playwright-core')
-    this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
+    this.browser = new RawCdpBrowser(port)
     if (this.views.size > 0) await this.healAdoptedViews()
     this.armIdleDisconnect()
   }
@@ -180,6 +184,7 @@ export class AppViewBackend implements BackendAdapter {
     if (!rec || !token || !rec.guest || rec.guest.isDestroyed()) {
       throw new Error(`应用窗格中没有这个标签页：${tabId}`)
     }
+    if (!this.browser?.isConnected()) await this.start()
     await rec.guest.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(token)}`, true).catch(() => {})
     const page = this.pageFor(rec)
     return {
@@ -263,6 +268,7 @@ export class AppViewBackend implements BackendAdapter {
         /* old guest already gone */
       }
     }
+    this.dropPage(rec)
     rec.guest = guest
     if (ownerWindowId != null) rec.ownerWindowId = ownerWindowId
     this.downloadMeta.set(guest, { origin: rec.origin, scopeId: rec.scopeId })
@@ -315,6 +321,7 @@ export class AppViewBackend implements BackendAdapter {
     const rec = this.views.get(tabId)
     if (!rec) return
     if (webContentsId != null && rec.guest && rec.guest.id !== webContentsId) return
+    this.dropPage(rec)
     rec.guest = null
     rec.attached = false
   }
@@ -402,7 +409,29 @@ export class AppViewBackend implements BackendAdapter {
     if (!rec.guest || rec.guest.isDestroyed()) {
       throw new Error(`标签页尚未挂载 <webview>：${rec.tabId}`)
     }
-    return new GuestPage(rec.guest)
+    const pool = this.browser instanceof RawCdpBrowser ? this.browser : null
+    if (rec.page && rec.pagePool === pool && !rec.page.hasClosedConnection()) return rec.page
+    this.dropPage(rec)
+    const guest = rec.guest
+    const page = pool
+      ? new GuestPage(guest, {
+          acquire: () => pool.connectionForGuest(guest, rec.token, MARKER_KEY),
+        })
+      : new GuestPage(guest)
+    rec.page = page
+    rec.pagePool = pool
+    return page
+  }
+
+  private dropPage(rec: GuestRecord): void {
+    if (!rec.page) return
+    try {
+      rec.page.dispose()
+    } catch {
+      /* already torn down */
+    }
+    rec.page = undefined
+    rec.pagePool = undefined
   }
 
   private releaseRecord(tabId: string, notifyRenderer = true): void {
@@ -419,6 +448,7 @@ export class AppViewBackend implements BackendAdapter {
       pending(false)
     }
     const guest = rec.guest
+    this.dropPage(rec)
     rec.guest = null
     if (notifyRenderer) this.onGuestRemoved?.(tabId, rec.ownerWindowId)
     if (guest && !guest.isDestroyed?.()) {
@@ -467,52 +497,38 @@ export class AppViewBackend implements BackendAdapter {
     })
   }
 
-  /** Every page across all CDP contexts — retained for the reconnect heal
-   *  sweep until wave 3's raw-CDP rewrite. */
-  private allPages(): Page[] {
-    return this.browser?.contexts().flatMap((context) => context.pages()) ?? []
-  }
-
-  private async findPageByToken(token: string) {
-    if ((this.browser?.contexts().length ?? 0) === 0) throw new Error('CDP 连接没有可用的浏览器上下文')
-    const deadline = Date.now() + 10_000
-    while (Date.now() < deadline) {
-      for (const page of this.allPages()) {
-        try {
-          const marker = await page.evaluate(`window[${JSON.stringify(MARKER_KEY)}]`)
-          if (marker === token) return page
-        } catch {
-          /* not ours, or not ready */
-        }
-      }
-      await new Promise((r) => setTimeout(r, 100))
+  /** Locate a live pane page by marker token. Wave 3 keeps the control-plane
+   *  contract (token-injected marker lookup) but resolves it through the raw
+   *  CDP pool rather than Playwright's contexts(). */
+  private async findPageByToken(token: string): Promise<Page> {
+    if (!this.browser?.isConnected()) await this.start()
+    if (!this.browser?.isConnected()) throw new Error('CDP 连接没有可用的浏览器上下文')
+    const rec = [...this.views.values()].find((r) => r.token === token)
+    if (!rec) {
+      throw new Error(`未能通过 CDP 定位到新标签页（app=${app.isPackaged ? 'packaged' : 'dev'}）`)
     }
-    throw new Error(`未能通过 CDP 定位到新标签页（app=${app.isPackaged ? 'packaged' : 'dev'}）`)
+    const page = this.pageFor(rec)
+    const marker = await page.evaluate(`window[${JSON.stringify(MARKER_KEY)}]`).catch(() => undefined)
+    if (marker !== token) {
+      throw new Error(`未能通过 CDP 定位到新标签页（app=${app.isPackaged ? 'packaged' : 'dev'}）`)
+    }
+    return page as unknown as Page
   }
 
-  /** Reconnect healing (legacy CDP sweep): guest targets are invisible to
-   *  Playwright connectOverCDP, so no candidate matches and the sweep skips
-   *  harmlessly; wave 3 rewrites this against independent iframe targets. */
+  /** Reconnect healing: the raw connection uses auto-attach replay, which
+   *  adopts pre-existing OOPIF targets that Playwright missed. Keep the
+   *  Electron-vs-raw frame diff as a backstop; a proven-blind tab reloads. */
   private async healAdoptedViews(): Promise<void> {
-    if ((this.browser?.contexts().length ?? 0) === 0) return
+    if (!this.browser?.isConnected()) return
     for (const [, rec] of this.views) {
       const wc = rec.guest
       if (!wc || wc.isDestroyed()) continue
       try {
-        const tag = `heal_${Math.random().toString(36).slice(2)}`
-        await wc.executeJavaScript(`window.__pmHealTag = ${JSON.stringify(tag)}`, true)
-        let page: Page | null = null
-        for (const candidate of this.allPages()) {
-          const seen = await candidate.evaluate('window.__pmHealTag').catch(() => undefined)
-          if (seen === tag) {
-            page = candidate
-            break
-          }
-        }
-        void wc.executeJavaScript('delete window.__pmHealTag', true).catch(() => {})
-        if (!page) continue
+        const page = this.pageFor(rec)
+        // Open the raw connection and sync the frame tree before comparing.
+        await page.evaluate(() => true).catch(() => {})
         const frameUrls = wc.mainFrame.frames.map((f) => f.url)
-        const reloaded = await healOopifBlindPage(page, frameUrls)
+        const reloaded = await healOopifBlindPage(page as unknown as Page, frameUrls)
         if (reloaded) {
           console.warn(
             '[browser] app-view 重连修复：标签页的跨域 iframe 对新 CDP 连接不可见，已重载页面恢复控制:',

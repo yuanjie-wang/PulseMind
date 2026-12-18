@@ -103,14 +103,14 @@ describe('wiring — AppViewBackend heals surviving views on reconnect', () => {
     expect(src.includes('if (this.views.size > 0) await this.healAdoptedViews()')).toBe(true)
   })
 
-  it('healAdoptedViews matches views to pages by a transient tag and feeds Electron frame URLs', () => {
+  it('healAdoptedViews builds a raw GuestPage handle and feeds Electron frame URLs', () => {
     const src = read(APPVIEW)
-    // the newTab marker dies at the tab's first navigation, so matching
-    // writes a fresh tag from the Electron side and reads it back
-    expect(src.includes('window.__pmHealTag = ${JSON.stringify(tag)}')).toBe(true)
-    expect(src.includes("candidate.evaluate('window.__pmHealTag')")).toBe(true)
+    // Wave 3: raw auto-attach replays pre-existing OOPIF targets; the Electron
+    // vs raw frame diff remains as a backstop, no transient DOM tag needed.
+    expect(src.includes('window.__pmHealTag')).toBe(false)
+    expect(src.includes('const page = this.pageFor(rec)')).toBe(true)
     expect(src.includes('wc.mainFrame.frames.map((f) => f.url)')).toBe(true)
-    expect(src.includes('healOopifBlindPage(page, frameUrls)')).toBe(true)
+    expect(src.includes('healOopifBlindPage(page as unknown as Page, frameUrls)')).toBe(true)
   })
 })
 

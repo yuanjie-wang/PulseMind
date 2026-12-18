@@ -544,21 +544,24 @@ export class BrowserService {
         if (visit) browserHistoryStore.recordVisit(visit.url, visit.title)
         break
       }
-      case 'back':
-        await this.resolveTab(action.tabId, scope)
-          .tab.page.goBack({ waitUntil: 'commit', timeout: 20_000 })
-          .catch(() => {})
+      case 'back': {
+        const entry = this.resolveTab(action.tabId, scope)
+        await this.ensureLivePage(entry)
+        await entry.tab.page.goBack({ waitUntil: 'commit', timeout: 20_000 }).catch(() => {})
         break
-      case 'forward':
-        await this.resolveTab(action.tabId, scope)
-          .tab.page.goForward({ waitUntil: 'commit', timeout: 20_000 })
-          .catch(() => {})
+      }
+      case 'forward': {
+        const entry = this.resolveTab(action.tabId, scope)
+        await this.ensureLivePage(entry)
+        await entry.tab.page.goForward({ waitUntil: 'commit', timeout: 20_000 }).catch(() => {})
         break
-      case 'reload':
-        await this.resolveTab(action.tabId, scope)
-          .tab.page.reload({ waitUntil: 'commit', timeout: 20_000 })
-          .catch(() => {})
+      }
+      case 'reload': {
+        const entry = this.resolveTab(action.tabId, scope)
+        await this.ensureLivePage(entry)
+        await entry.tab.page.reload({ waitUntil: 'commit', timeout: 20_000 }).catch(() => {})
         break
+      }
       case 'openExternal':
         await shell.openExternal(assertAllowedUrl(action.url))
         return
@@ -643,7 +646,8 @@ export class BrowserService {
     // HTTP-POST binding and gateway jumps land on 405s or broken flows when
     // it does.
     const post = route.postBody?.data ? route.postBody : null
-    const guestPage = isGuestPage(entry.tab.page) ? entry.tab.page : null
+    const rawEntryPage: unknown = entry.tab.page
+    const guestPage = isGuestPage(rawEntryPage) ? rawEntryPage : null
     const postRoute = !guestPage && post ? (url: URL) => url.toString() === target : null
     if (guestPage) {
       // Wave 2: Electron's loadURL carries postData + extraHeaders directly —
