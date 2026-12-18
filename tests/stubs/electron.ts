@@ -9,12 +9,30 @@ import { basename, join } from 'node:path'
 const APP_ROOT = join(process.env.HOME || '/tmp', 'pulsemind-test-approot')
 mkdirSync(join(APP_ROOT, 'templates', 'pulsemind'), { recursive: true })
 
+type StubAppListener = (...args: unknown[]) => void
+const stubAppListeners = new Map<string, StubAppListener[]>()
 export const app = {
   isPackaged: false,
   getAppPath: () => APP_ROOT,
   // hook-browser awaits this defensively before constructing a window; under
   // the stub there is nothing to wait for (the app is "ready" by definition).
   whenReady: async (): Promise<void> => undefined,
+  // webview-gate registers its app-wide web-contents-created listener through
+  // app.on; the registry lets tests drive the real wiring in-process.
+  on(event: string, listener: StubAppListener): void {
+    const list = stubAppListeners.get(event) ?? []
+    list.push(listener)
+    stubAppListeners.set(event, list)
+  },
+}
+export function emitStubAppEvent(event: string, ...args: unknown[]): void {
+  for (const listener of stubAppListeners.get(event) ?? []) listener(...args)
+}
+export function getStubAppListeners(event: string): StubAppListener[] {
+  return [...(stubAppListeners.get(event) ?? [])]
+}
+export function resetStubAppListeners(): void {
+  stubAppListeners.clear()
 }
 
 // `powerSaveBlocker` is here for the keep-awake guard (src/main/system/keep-awake.ts):

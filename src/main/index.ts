@@ -30,6 +30,7 @@ import { serverManager } from './mcp/MCPServerManager'
 import { browserService } from './browser/BrowserService'
 import { enableAppViewDebugPort } from './browser/cdp-port'
 import { appViewDock } from './browser/app-view-dock'
+import { installWebviewGate, markWebviewHost } from './browser/webview-gate'
 
 // Must run before app ready: the app-view backend (A-M3) drives in-window
 // tabs over the loopback DevTools protocol; port 0 → Chromium picks a free
@@ -581,8 +582,13 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
       backgroundThrottling: false,
+      // PLAN-webview-pivot wave 1: <webview> is open ONLY on the main window
+      // and the secondary windows built by popout-window.ts. The attach gate
+      // (webview-gate.ts) is the enforcement wall for what may attach.
+      webviewTag: true,
     }
   })
+  markWebviewHost(mainWindow.webContents)
   appViewDock.attach(mainWindow)
   // Popouts die with the main window (user ruling 2026-10-30): the registry
   // destroy runs on 'closed' — after this, window count reaches 0, so the
@@ -848,6 +854,10 @@ if (gotTheLock) {
   // 维持无 handler 时代的默认放行态。挂在 defaultSession（主窗/弹窗/工具
   // webview 都用它），覆盖 request + check 两侧。
   installMediaPermissionHandlers()
+
+  // PLAN-webview-pivot wave 1: install the default-deny <webview> attach gate
+  // before any BrowserWindow exists (web-contents-created catches every host).
+  installWebviewGate()
 
   writeLog('INFO', `startup: platform=${process.platform} execPath=${process.execPath}`)
   ensureDataDir()

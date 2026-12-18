@@ -32,6 +32,7 @@ import { IPC_CHANNELS } from '../shared/ipc-channels'
 import { resolveThemePreference } from '../shared/theme'
 import { resolveTitleBarOptions, setTitleBarTheme } from './window-chrome'
 import { installPopupMotionGuard } from './motion-guard'
+import { markWebviewHost } from './browser/webview-gate'
 import { safeExternalUrl } from './utils/external-url'
 import { windowIconName } from './app-icon'
 import { DATA_DIR } from './storage/index'
@@ -135,8 +136,12 @@ function createSecondaryWindow(opts: {
       webSecurity: true,
       // A hidden secondary window still streams a live turn — never throttle it.
       backgroundThrottling: false,
+      // PLAN-webview-pivot wave 1: only the main window + secondary windows
+      // carry webviewTag; every other BrowserWindow stays off by default.
+      webviewTag: true,
     },
   })
+  markWebviewHost(win.webContents)
   setTitleBarTheme(opts.background === '#141414' ? 'dark' : 'light', win)
   installPopupMotionGuard(win)
   return win
