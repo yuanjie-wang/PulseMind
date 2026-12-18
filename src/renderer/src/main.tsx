@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { App as AntdApp } from 'antd'
 import App from './App'
 import { PopoutApp } from './popout/PopoutApp'
+import { WebviewTabHost } from './components/browser/WebviewTabHost'
 import { parsePopoutParam, parseProjectParam } from './popout/boot'
 import { loadAndApplyPopoutSeed } from './popout/seed'
 import { applyThemePreference, installThemeVars, readThemeMirror } from './theme/dom'
@@ -59,6 +60,7 @@ function renderRoot(): void {
         {project ? (
           <PopoutApp projectId={project.projectId} />
         ) : popout ? <PopoutApp convId={popout.convId} /> : <App />}
+        <WebviewTabHost />
       </AntdApp>
     </React.StrictMode>,
   )

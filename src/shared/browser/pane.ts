@@ -106,6 +106,41 @@ export interface BrowserPaneState {
    *  用区底部预留它的实测高度（ResizeObserver，展开自定义行时变高）。absent
    *  /0 = 不预留（旧推送者/未挂载时，旧几何不变）。 */
   bottomToolbarHeight?: number
+  /** `<webview>` DOM slot rect (viewport coordinates) reported by the chrome
+   *  — the persistent tab host positions itself over this box; the freeze
+   *  frame also uses it as the snapshot box while the dock tax is retired. */
+  webviewSlot?: PaneBox
+}
+
+/** One pane guest tab mirrored by main for renderer `<webview>` recovery. */
+export interface PaneGuestTab {
+  tabId: string
+  url: string
+  title: string
+  origin: 'user' | 'agent'
+  scopeId: string
+  ownerWindowId?: number
+  active: boolean
+}
+
+export interface PaneGuestCreatedPayload {
+  tabId: string
+  webContentsId: number
+}
+
+export interface PaneGuestAttachedPayload {
+  tabId: string
+  webContentsId?: number
+}
+
+export interface PaneGuestDestroyedPayload {
+  tabId: string
+  webContentsId?: number
+}
+
+export type PaneGuestEnsurePayload = PaneGuestTab
+export interface PaneGuestRemovePayload {
+  tabId: string
 }
 
 /** One row in the pane's tab strip. */
@@ -128,6 +163,9 @@ export interface BrowserPaneUpdate {
   viewportH: number
   /** null = 自适应（按面板宽 fit 视口宽）；number = 绝对 zoom 档。 */
   zoom: number | null
+  /** True when the active non-fresh pane tab should be visible in the DOM
+   *  slot (chat view + browser frontmost). Absent in legacy snapshots = true. */
+  webviewVisible?: boolean
 }
 
 /** Renderer → main: one display-settings change from the pane chrome's
@@ -395,6 +433,28 @@ export function paneDisplayGeometry(
   const x = PANE_BORDER_WIDTH * 2 + Math.max(0, Math.floor((contentWidth - width) / 2))
   const y = paneTop + chromeHeight + Math.max(0, Math.floor((available - height) / 2))
   return { box: { x, y, width, height }, zoom }
+}
+
+/** `<webview>` slot geometry: the DOM content slot is the full pane box minus
+ *  chrome (already measured by BrowserPaneChrome). Feed that slot as the
+ *  available area so the renderer tab host and the main-process zoom re-stamp
+ *  agree on one box + zoom pair (no second geometry). */
+export function webviewSlotGeometry(
+  slotWidth: number,
+  slotHeight: number,
+  viewportW: number,
+  viewportH: number,
+  zoomOverride?: number | null,
+): { box: PaneBox; zoom: number } {
+  const w = Math.max(0, Math.round(slotWidth))
+  const h = Math.max(0, Math.round(slotHeight))
+  // paneDisplayGeometry subtracts PANE_BORDER_WIDTH*3 from paneWidth; add it
+  // back so the returned box's width budget is exactly the slot width.
+  const g = paneDisplayGeometry(w + PANE_BORDER_WIDTH * 3, 0, h, 0, viewportW, viewportH, zoomOverride)
+  // paneDisplayGeometry's x carries the old 2px divider inset (paneWidth had
+  // +3 for the border); a DOM slot already excludes its border, so shift x
+  // back so the display box is relative to the slot and fits inside it.
+  return { box: { ...g.box, x: Math.max(0, g.box.x - PANE_BORDER_WIDTH * 2) }, zoom: g.zoom }
 }
 
 /** 收藏键的规范化（PLAN-browser-favorites L3）：host 小写、去尾斜杠、去

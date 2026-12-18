@@ -1,11 +1,11 @@
-// ── Browser pane chrome (A-M5; PLAN-workbench W1) ──
+// ── Browser pane chrome (A-M5; PLAN-workbench W1; webview pivot wave 2) ──
 // The in-app browser's user-facing controls: tab strip, address bar with
 // back/forward/reload + open-external, and the bottom toolbar (终端类型 +
-// 缩放档, 2026-11-28). The actual page is the native
-// WebContentsView positioned by the main-process dock BELOW this chrome —
-// heights must stay in sync via PANE_CHROME_HEIGHT (which includes the
-// workbench's own tool-tab strip) and the toolbar's measured height (the dock
-// reserves it at the bottom — a WebContentsView paints above all DOM).
+// 缩放档, 2026-11-28). The actual page is a `<webview>` guest owned by the
+// renderer-root WebviewTabHost; this component measures its content slot and
+// reports that box to the store so the host overlays it. The host sits at
+// z-index 5 — below the address dropdown (40) and portaled menus (1000) — so
+// overlays paint above the page without a dock/reserve protocol.
 // Positioning and the width drag handle belong to WorkbenchPane; this
 // component fills its parent. The tab strip's two edges fade while a tab sits
 // beyond them — the same affordance the file tab strip carries
@@ -15,9 +15,7 @@
 // 一致」) mirrors WorkspaceTabStrip's: one dropdown listing every open tab,
 // reachable no matter where the strip is scrolled. Picking a row is the very
 // call a chip's click makes. It portals to body (the strip row clips overflow)
-// and — because a WebContentsView paints above all DOM — the open menu rides
-// the SAME overlay channel as the address suggestions dropdown, so the dock
-// folds the webview away while either surface is open.
+// and rides the same z-index-above-webview layering as the address suggestions.
 
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -149,10 +147,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
 
   // ── Address-bar history dropdown (PLAN-browser-pane-ux T3.5) ──
   // Focused + non-empty draft → suggestions from the GLOBAL history (manual
-  // navigation only). The dropdown overhangs the webview area, and a
-  // WebContentsView paints above all DOM — so its measured height rides the
-  // pane-state push and the main-process dock shifts the webview down while
-  // it is open.
+  // navigation only). The dropdown overhangs the webview area; its z-index 40
+  // paints above the host (z-index 5), so no fold/reserve channel is needed.
   const [suggestions, setSuggestions] = useState<MergedSuggestion[]>([])
   // 星标态（PLAN-browser-favorites M2）：当前地址是否已收藏，随导航/切 tab 刷新。
   const [starred, setStarred] = useState(false)
@@ -203,17 +199,16 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const inputWrapRef = useRef<HTMLDivElement | null>(null)
-  // The chrome's bottom line (the address row's border-bottom): both floating
-  // surfaces measure their overhang past it for the dock's webview shift.
   const addressRowRef = useRef<HTMLDivElement | null>(null)
+  const slotRef = useRef<HTMLDivElement | null>(null)
   const dropdownRef = useRef<HTMLDivElement | null>(null)
   const suggestSeq = useRef(0)
   const lastQueryRef = useRef('')
 
   // ── Empty state (PLAN-browser-pane-ux T4) ──
-  // Zero tabs OR a fresh (never-navigated) about:blank tab — main folds the
-  // webview for both (isFreshTabUrl, T4.3), so this DOM is fully visible in
-  // each; a navigated tab hands the area to the native view.
+  // Zero tabs OR a fresh (never-navigated) about:blank tab — main hides the
+  // host for both (isFreshTabUrl, T4.3), so this DOM is fully visible in
+  // each; a navigated tab hands the area to the `<webview>` guest.
   const showEmpty = pane.tabs.length === 0 || !activeTab || isFreshTabUrl(activeTab.url)
   const [recents, setRecents] = useState<HistorySuggestionRow[]>([])
   const [recentsTick, setRecentsTick] = useState(0)
@@ -365,10 +360,9 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   // 面板底部居中的单行常驻工具条：终端类型下拉（手机/平板/桌面/幻灯片）+
   // 宽×高输入框（自定义尺寸，恒可见——ZCode 同款：custom 只是「无预设命中」
   // 的显示态）+ 缩放下拉（自适应 + 固定档）。当前值读 pane 回显（main 是
-  // 事实源）。工具条固定高度（PANE_TOOLBAR_HEIGHT）由 dock 从可用区底部预留；
-  // 下拉菜单**向上**打开、盖进 webview 区域——打开期间的实测高度经 store
-  // 随同一字段追加（关闭归零）。WebContentsView 画在一切 DOM 之上，不预留
-  // 就会被盖住。
+  // 事实源）。工具条固定高度（PANE_TOOLBAR_HEIGHT）在内容槽之内；
+  // 下拉菜单**向上**打开、盖进 webview 区域（portaled 到 body，z-index 1000
+  // 高于宿主层 5，无需预留通道）。
   const curViewportW = pane.viewportW ?? PANE_DEFAULT_VIEWPORT.w
   const curViewportH = pane.viewportH ?? PANE_DEFAULT_VIEWPORT.h
   const curZoom = pane.zoom ?? null
@@ -402,9 +396,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     pushDisplay(field === 'w' ? { viewportW: v } : { viewportH: v })
   }
   // 工具条下拉（预设 / 缩放）：同时只开一个。portaled 到 body（fixed 定位，
-  // ▾ 页签菜单同款），锚在触发钮**上方**——它的高度走**预留**通道而不是
-  // overlay 通道（overlay 是「webview 往下挪」，底部菜单要的是「底部再多留
-  // 一段」）。位置在开合那一拍取触发钮矩形，resize 即关（页签菜单同款）。
+  // ▾ 页签菜单同款），锚在触发钮**上方**，z-index 1000 盖住宿主层。位置在
+  // 开合那一拍取触发钮矩形，resize 即关（页签菜单同款）。
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false)
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
   const deviceBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -423,21 +416,6 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     setZoomMenuOpen(false)
   }
   const toolbarMenuVisible = deviceMenuOpen || zoomMenuOpen
-  // 菜单打开 → 实测高度进 store（binding 随 pane 状态推给 dock 追加预留）；
-  // 两菜单全关 → 归零。offsetHeight 随菜单内容（行数固定，防御性观测）。
-  useEffect(() => {
-    const el = toolbarMenuVisible ? menuRef.current : null
-    if (!el) {
-      useBrowserPaneStore.getState().setPaneToolbarMenuHeight(0)
-      return
-    }
-    const report = () => useBrowserPaneStore.getState().setPaneToolbarMenuHeight(el.offsetHeight)
-    report()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(report)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [toolbarMenuVisible])
   // 点外 / Esc / resize 关（tabMenu 同款）。
   useEffect(() => {
     if (!toolbarMenuVisible) return
@@ -474,31 +452,39 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
-  // Report the open surface's actual height so the dock can make room for it.
-  // ONE channel for BOTH floating surfaces (the dock holds a single shift
-  // number; two writers would clobber each other whenever one closed after
-  // the other opened): whichever dropdown is open reports how far it extends
-  // past the chrome's bottom line. The address dropdown hangs from that very
-  // row (+4 gap → height + 4, the old formula); the ▾ menu hangs from the
-  // strip row, so only the part reaching past the line into the webview area
-  // counts. A WebContentsView paints above all DOM — this number is what
-  // keeps the menu's lower half visible (PLAN-browser-pane-ux T3.5).
-  const tabSignature = pane.tabs.map((t) => `${t.id}:${t.title}`).join('|')
+  // Report the content slot's viewport box: the persistent WebviewTabHost
+  // overlays exactly this DOM box, so no measured overlay/reserve arithmetic
+  // is needed. 0-sized reports (chat column hidden under another view) are
+  // intentionally dropped by the store, keeping the last non-zero box.
   useEffect(() => {
-    const el = dropdownOpen ? dropdownRef.current : menuVisible ? tabMenuRef.current : null
-    const row = addressRowRef.current
-    if (!el || !row) {
-      useBrowserPaneStore.getState().setChromeOverlayHeight(0)
-      return
+    const el = slotRef.current
+    if (!el) return
+    const report = () => {
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
+      useBrowserPaneStore.getState().setWebviewSlot({
+        x: r.left,
+        y: r.top,
+        width: r.width,
+        height: r.height,
+      })
     }
-    const report = () =>
-      useBrowserPaneStore.getState().setChromeOverlayHeight(Math.max(0, el.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom))
     report()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(report)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [dropdownOpen, menuVisible, suggestions, confirmingClear, tabSignature])
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(report)
+    ro?.observe(el)
+    window.addEventListener('resize', report)
+    // Sidebar collapse / view transitions move the slot without resizing it;
+    // re-measure after any CSS transition settles.
+    window.addEventListener('transitionend', report, true)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', report)
+      window.removeEventListener('transitionend', report, true)
+      // Unmount (view/conversation switch) must not leave the persistent host
+      // pinned to a stale rect.
+      useBrowserPaneStore.getState().setWebviewSlot(null)
+    }
+  }, [])
 
   // Click-outside closes the dropdown.
   useEffect(() => {
@@ -513,8 +499,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
 
   // ── Tab-strip overflow (PLAN-browser-pane-ux T2) ──
   // Tabs shrink to a floor before the strip scrolls (Chrome-style); no arrow
-  // buttons (裁定 L5). Heights stay exactly 32/36 — PANE_CHROME_HEIGHT is a
-  // pixel contract with the main-process dock.
+  // buttons (裁定 L5). Heights stay exactly 32/36 — the slot below is measured
+  // from the DOM, so chrome height is no longer a main-process contract.
   const stripRef = useRef<HTMLDivElement | null>(null)
   // Both edges fade while a tab sits beyond them — the visible half of "a mouse
   // can scroll this strip too" (see StripEdgeFades; the file tab strip in the
@@ -661,8 +647,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
         </Tooltip>
       </div>
 
-      {/* Address row (36px) — its bottom IS the chrome line the dock docks
-          the webview below; both dropdowns measure their overhang from it. */}
+      {/* Address row (36px) */}
       <div
         ref={addressRowRef}
         style={{
@@ -874,9 +859,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
         </Tooltip>
       </div>
 
-      {/* 空态（T4）：零页签或未导航的 about:blank 页签——两种状态主进程都把
-          webview 折叠了，这块 DOM 才完整可见；历史为空时列表整块隐藏。 */}
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+      {/* Content slot: WebviewTabHost overlays this box. 空态（T4）：零页签或
+          未导航的 about:blank 页签——宿主保持透明且 pointerEvents:none；
+          历史为空时列表整块隐藏。 */}
+      <div ref={slotRef} data-pm-webview-slot style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>
         {showEmpty ? (
           <div
             data-pm-empty
@@ -1018,10 +1004,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       </div>
 
       {/* 底部工具条（2026-11-28 二刀，参考 ZCode 同款形态）：终端类型下拉 +
-          宽×高输入框 + 缩放下拉，单行常驻居中。原生 view 画在一切 DOM 之上，
-          固定高度（PANE_TOOLBAR_HEIGHT）由 dock 从可用区底部预留；窄面板放不
-          下时横向滚动（页签条同款：滚轮横滑 + 两缘渐隐），放得下时 margin
-          auto 居中。下拉菜单 portaled 到 body（见文件尾），向上打开。 */}
+          宽×高输入框 + 缩放下拉，单行常驻居中。固定高度（PANE_TOOLBAR_HEIGHT）
+          位于内容槽内；窄面板放不下时横向滚动（页签条同款：滚轮横滑 + 两缘
+          渐隐），放得下时 margin auto 居中。下拉菜单 portaled 到 body（见文件
+          尾），向上打开，z-index 高于宿主层。 */}
       <div
         data-pm-pane-toolbar
         style={{
@@ -1117,9 +1103,9 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       </div>
       {/* ▾ quick-switcher menu — portaled to body: the strip row clips
           overflow, and a fixed-positioned portal is immune to that and to any
-          ancestor containing block. Its open height rides the unified overlay
-          channel above (the webview paints above all DOM). Rows wear the same
-          active treatment as the chips; picking one is the chip's own call. */}
+          ancestor containing block. Its z-index 1000 sits above the webview
+          host layer (5). Rows wear the same active treatment as the chips;
+          picking one is the chip's own call. */}
       {menuVisible &&
         createPortal(
           <div
@@ -1195,10 +1181,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           document.body,
         )}
       {/* 底部工具条的下拉菜单（设备预设 / 缩放，同时只开一个）——portaled 到
-          body：原生 view 画在一切 DOM 之上，菜单向上打开盖进 webview 区域，
-          其实测高度走**预留**通道（store.paneToolbarMenuHeight → binding →
-          dock），关掉即归零。位置在开合那一拍取触发钮矩形（tabMenu 同款），
-          resize 即关。 */}
+          body：z-index 1000 高于宿主层 5，菜单向上打开盖进 webview 区域。
+          位置在开合那一拍取触发钮矩形（tabMenu 同款），resize 即关。 */}
       {toolbarMenuVisible &&
         createPortal(
           <div

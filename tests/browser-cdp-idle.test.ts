@@ -38,13 +38,14 @@ describe('app-view CDP idle-disconnect wiring', () => {
     expect(stopBody).toContain('clearIdleDisconnect()')
   })
 
-  it('refreshTab re-resolves a live page for an existing view', () => {
+  it('refreshTab re-resolves a live page for an existing guest', () => {
     expect(backendSrc).toContain('async refreshTab(tabId: string)')
-    // the marker is re-injected before the sweep: newTab injects it on the
-    // about:blank it starts from — every real tab navigated away since.
+    // Wave 2: the guest webContents itself is the live handle; refreshTab
+    // re-injects the token marker and returns a GuestPage wrapper (the CDP
+    // sweep is only kept for the legacy reconnect heal until wave 3).
     const refresh = backendSrc.slice(backendSrc.indexOf('async refreshTab'), backendSrc.indexOf('viewOf(tabId'))
     expect(refresh).toContain('MARKER_KEY')
-    expect(refresh).toContain('findPageByToken')
+    expect(refresh).toContain('this.pageFor(rec)')
   })
 
   it('the adapter seam declares refreshTab (optional — managed has no wedge)', () => {

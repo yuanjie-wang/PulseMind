@@ -24,6 +24,19 @@ export const app = {
     list.push(listener)
     stubAppListeners.set(event, list)
   },
+  getPath(name: string): string {
+    const home = process.env.HOME || '/tmp'
+    const known: Record<string, string> = {
+      home,
+      downloads: join(home, 'Downloads'),
+      desktop: join(home, 'Desktop'),
+      documents: join(home, 'Documents'),
+      pictures: join(home, 'Pictures'),
+      temp: join(home, 'tmp'),
+      userData: join(home, '.config', 'pulsemind'),
+    }
+    return known[name] ?? join(home, name)
+  },
 }
 export function emitStubAppEvent(event: string, ...args: unknown[]): void {
   for (const listener of stubAppListeners.get(event) ?? []) listener(...args)
@@ -300,6 +313,92 @@ export function getStubBrowserWindows(): BrowserWindow[] {
 
 export function resetStubBrowserWindows(): void {
   stubBrowserWindows.length = 0
+}
+
+// ── webContents (webview guest validation, PLAN-webview-pivot wave 2) ──
+// BrowserService validates a renderer-reported guest webContentsId through
+// `webContents.fromId`; tests register fake guest objects here. `fromId`
+// returns null for unknown/destroyed ids, matching Electron.
+const stubWebContents = new Map<number, unknown>()
+export const webContents = {
+  fromId: (id: number): unknown => stubWebContents.get(id) ?? null,
+}
+export function registerStubWebContents(id: number, contents: unknown): void {
+  stubWebContents.set(id, contents)
+}
+export function resetStubWebContents(): void {
+  stubWebContents.clear()
+}
+
+// ── session (pane guest downloads / webview lifecycle tests) ──
+// fromPartition returns a stable per-partition object that records event
+// listeners, so tests can drive `will-download` without a real Electron
+// session. `defaultSession` is kept separate for media-permission tests.
+type StubSessionListener = (...args: unknown[]) => void
+const stubSessionListeners = new Map<string, Map<string, StubSessionListener[]>>()
+
+function makeStubSession(key: string) {
+  return {
+    on(event: string, listener: StubSessionListener): unknown {
+      let byEvent = stubSessionListeners.get(key)
+      if (!byEvent) {
+        byEvent = new Map()
+        stubSessionListeners.set(key, byEvent)
+      }
+      const list = byEvent.get(event) ?? []
+      list.push(listener)
+      byEvent.set(event, list)
+      return this
+    },
+    once(event: string, listener: StubSessionListener): unknown {
+      const wrapper: StubSessionListener = (...args) => {
+        this.removeListener(event, wrapper)
+        listener(...args)
+      }
+      return this.on(event, wrapper)
+    },
+    removeListener(event: string, listener: StubSessionListener): unknown {
+      const byEvent = stubSessionListeners.get(key)
+      const list = byEvent?.get(event)
+      if (list) {
+        const idx = list.indexOf(listener)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+      return this
+    },
+    setPermissionRequestHandler(_handler: unknown): void {},
+    setPermissionCheckHandler(_handler: unknown): void {},
+  }
+}
+
+const stubSessions = new Map<string, ReturnType<typeof makeStubSession>>()
+function stubSessionFor(key: string) {
+  let ses = stubSessions.get(key)
+  if (!ses) {
+    ses = makeStubSession(key)
+    stubSessions.set(key, ses)
+  }
+  return ses
+}
+
+export const session = {
+  get defaultSession() {
+    return stubSessionFor('default')
+  },
+  fromPartition(partition: string) {
+    return stubSessionFor(`partition:${partition}`)
+  },
+}
+
+/** Drive listeners registered on a partition (or 'default') session. */
+export function emitStubSessionEvent(partition: string | null, event: string, ...args: unknown[]): void {
+  const key = partition ? `partition:${partition}` : 'default'
+  for (const listener of stubSessionListeners.get(key)?.get(event) ?? []) listener(...args)
+}
+
+export function resetStubSessions(): void {
+  stubSessionListeners.clear()
+  stubSessions.clear()
 }
 
 // ── Notification ──

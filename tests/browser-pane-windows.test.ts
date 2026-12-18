@@ -74,7 +74,7 @@ const seedTab = (id: string, scopeId: string) => {
 const reset = () => {
   sent.length = 0
   winBySender.clear()
-  for (const key of ['paneWindows', 'lastPanePush', 'lastShownFresh', 'tabs', 'paneActiveTab'] as const) {
+  for (const key of ['paneWindows', 'lastPanePush', 'lastShownFresh', 'lastPaneVisible', 'tabs', 'paneActiveTab'] as const) {
     ;(svc as unknown as Record<string, Map<unknown, unknown>>)[key] = new Map()
   }
   ;(svc as unknown as { paneWidth: number | null }).paneWidth = null
@@ -567,7 +567,11 @@ describe('窗口大小与缩放（pane display）', () => {
     expect(chrome).toContain('data-pm-custom-h')
     expect(chrome).toContain('data-pm-zoom-trigger')
     expect(chrome).toContain('data-pm-pane-toolbar-menu')
-    expect(chrome).toContain('setPaneToolbarMenuHeight')
+    // Wave 2：工具条菜单不再向 dock 报高度预留——webview 宿主在 DOM 层，菜单
+    // 直接靠 z-index(1000) 覆盖；chrome 把内容槽矩形报给 WebviewTabHost。
+    expect(chrome).toContain('data-pm-webview-slot')
+    expect(chrome).toContain('setWebviewSlot')
+    expect(chrome).not.toContain('setPaneToolbarMenuHeight')
     expect(chrome).toContain('paneDeviceOf')
     // 一刀 popover 形态 + 二刀过渡形态（chips/双行/步进器）的残留负扫。
     expect(chrome).not.toContain('data-pane-display-trigger')

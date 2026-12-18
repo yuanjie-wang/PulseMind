@@ -15,7 +15,17 @@ import type { MemoryEntry, MemorySearchInput } from './memory'
 import type { MemoryPageRecord, MemoryPageType, PageOp, PageOpResult } from '../memory-pages'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from './knowledge'
 import type { ExpertProfile } from './expert'
-import type { BrowserPaneState, BrowserPaneUpdate, PaneDisplayInput, PaneFreezeFrame } from '../browser/pane'
+import type {
+  BrowserPaneState,
+  BrowserPaneUpdate,
+  PaneDisplayInput,
+  PaneFreezeFrame,
+  PaneGuestAttachedPayload,
+  PaneGuestCreatedPayload,
+  PaneGuestDestroyedPayload,
+  PaneGuestRemovePayload,
+  PaneGuestTab,
+} from '../browser/pane'
 import type { SummonedExpert } from '../expert-context'
 import type { GitAction, GitResult } from './git'
 import type { WindowControlsLayout } from '../window-chrome'
@@ -508,6 +518,13 @@ export interface ElectronAPI {
   /** 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，取页面此刻的一帧 + 它的
    *  落位矩形；null = 没东西可定格（空页签 / view 已折 / 抓图失败），折叠照旧。 */
   browserPaneFreezeFrame: () => Promise<PaneFreezeFrame | null>
+  /** `<webview>` guest mirror (PLAN-webview-pivot wave 2). */
+  browserPaneGuestManifest: () => Promise<PaneGuestTab[]>
+  browserPaneGuestCreated: (payload: PaneGuestCreatedPayload) => Promise<boolean>
+  browserPaneGuestAttached: (payload: PaneGuestAttachedPayload) => Promise<void>
+  browserPaneGuestDestroyed: (payload: PaneGuestDestroyedPayload) => void
+  onBrowserPaneGuestEnsure: (cb: (tab: PaneGuestTab) => void) => () => void
+  onBrowserPaneGuestRemove: (cb: (payload: PaneGuestRemovePayload) => void) => () => void
   /** Address-bar history (PLAN-browser-pane-ux T3): manual navigation only. */
   browserHistoryQuery: (text: string) => Promise<Array<{ url: string; title: string | null; visitCount: number; lastVisitAt: number }>>
   browserHistoryClear: () => Promise<void>

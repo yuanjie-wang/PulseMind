@@ -7,7 +7,7 @@
 // bridge is available before any import).
 
 import { create } from 'zustand'
-import { PANE_DEFAULT_VIEWPORT, type BrowserPaneUpdate, type PaneFreezeFrame } from '../../../shared/browser/pane'
+import { PANE_DEFAULT_VIEWPORT, type BrowserPaneUpdate, type PaneBox, type PaneFreezeFrame } from '../../../shared/browser/pane'
 
 interface BrowserPaneStore {
   update: BrowserPaneUpdate
@@ -19,14 +19,11 @@ interface BrowserPaneStore {
    *  "页签慢、网页快". Main is the source of truth: every arriving snapshot
    *  clears it, so it only ever papers the transit window. */
   optimisticActiveId: string | null
-  /** Pixel height of chrome UI overhanging the webview area (suggestion
-   *  dropdown) — rides the pane-state push so the dock can shift the
-   *  WebContentsView down while it is open (PLAN-browser-pane-ux T3.5). */
-  chromeOverlayHeight: number
-  /** 底部工具条下拉菜单打开时的实测高度（2026-11-28 二刀）：菜单向上打开、
-   *  盖进 webview 区域（原生 view 画在一切 DOM 之上），dock 必须在工具条
-   *  常量预留（PANE_TOOLBAR_HEIGHT）之外再让出这段；关闭即归零。 */
-  paneToolbarMenuHeight: number
+  /** The DOM slot `<webview>` elements live in (viewport coordinates,
+   *  measured by BrowserPaneChrome). The persistent WebviewTabHost positions
+   *  itself over this box; 0-sized reports are ignored so hiding the chat
+   *  column keeps the last non-zero size alive. */
+  webviewSlot: PaneBox | null
   /** 沉浸窗口右卡的实测量宽（2026-10-31 三面板）——浏览器面板占满整卡，
    *  paneWidth 直通不带 chatArea clamp；主窗恒 null 走旧 clamp。 */
   immersiveCardWidth: number | null
@@ -52,8 +49,7 @@ interface BrowserPaneStore {
   freezeSettled: boolean
   setUpdate: (update: BrowserPaneUpdate) => void
   setOptimisticActive: (id: string | null) => void
-  setChromeOverlayHeight: (px: number) => void
-  setPaneToolbarMenuHeight: (px: number) => void
+  setWebviewSlot: (slot: PaneBox | null) => void
   setChatAreaWidth: (width: number) => void
   setImmersiveCardWidth: (width: number | null) => void
   setPrimaryPaneWidth: (width: number | null) => void
@@ -67,8 +63,7 @@ export const useBrowserPaneStore = create<BrowserPaneStore>((set) => ({
   update: { visible: false, width: 380, conversationId: null, tabs: [], viewportW: PANE_DEFAULT_VIEWPORT.w, viewportH: PANE_DEFAULT_VIEWPORT.h, zoom: null },
   chatAreaWidth: Math.max(600, typeof window !== 'undefined' ? window.innerWidth - 240 : 800),
   optimisticActiveId: null,
-  chromeOverlayHeight: 0,
-  paneToolbarMenuHeight: 0,
+  webviewSlot: null,
   immersiveCardWidth: null,
   primaryPaneWidth: null,
   floatOverlay: { left: 0, right: 0 },
@@ -77,8 +72,14 @@ export const useBrowserPaneStore = create<BrowserPaneStore>((set) => ({
   freezeSettled: false,
   setUpdate: (update) => set({ update, optimisticActiveId: null }),
   setOptimisticActive: (id) => set({ optimisticActiveId: id }),
-  setChromeOverlayHeight: (px) => set({ chromeOverlayHeight: px }),
-  setPaneToolbarMenuHeight: (px) => set({ paneToolbarMenuHeight: Math.max(0, Math.round(px)) }),
+  setWebviewSlot: (slot) =>
+    set((state) => {
+      if (slot === null) return state.webviewSlot === null ? state : { webviewSlot: null }
+      if (slot.width <= 0 || slot.height <= 0) return state
+      const prev = state.webviewSlot
+      if (prev && prev.x === slot.x && prev.y === slot.y && prev.width === slot.width && prev.height === slot.height) return state
+      return { webviewSlot: slot }
+    }),
   setChatAreaWidth: (width) => set({ chatAreaWidth: width }),
   setImmersiveCardWidth: (immersiveCardWidth) => set({ immersiveCardWidth }),
   setPrimaryPaneWidth: (primaryPaneWidth) => set({ primaryPaneWidth }),

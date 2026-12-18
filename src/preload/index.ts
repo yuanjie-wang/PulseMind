@@ -2,7 +2,15 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc-channels'
 import { resolveWindowControlsLayout } from '../shared/window-chrome'
 import type { WindowControlsLayout } from '../shared/window-chrome'
-import type { BrowserPaneState, PaneDisplayInput } from '../shared/browser/pane'
+import type {
+  BrowserPaneState,
+  PaneDisplayInput,
+  PaneGuestAttachedPayload,
+  PaneGuestCreatedPayload,
+  PaneGuestDestroyedPayload,
+  PaneGuestRemovePayload,
+  PaneGuestTab,
+} from '../shared/browser/pane'
 import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from '../shared/types/conversation'
 import type { ProjectCreateInput, ProjectUpdateInput } from '../shared/types/project'
 import type { AppSettings } from '../shared/types/settings'
@@ -121,6 +129,24 @@ const electronAPI = {
   browserPaneAction: (action: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_ACTION, action),
   // 冻结帧（2026-11-21）：折叠原生 view 之前，先抓一帧当 DOM 底图。
   browserPaneFreezeFrame: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_FREEZE),
+  // `<webview>` guest mirror (PLAN-webview-pivot wave 2).
+  browserPaneGuestManifest: (): Promise<PaneGuestTab[]> => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_GUEST_MANIFEST),
+  browserPaneGuestCreated: (payload: PaneGuestCreatedPayload): Promise<boolean> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_GUEST_CREATED, payload),
+  browserPaneGuestAttached: (payload: PaneGuestAttachedPayload): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_GUEST_ATTACHED, payload),
+  browserPaneGuestDestroyed: (payload: PaneGuestDestroyedPayload): void =>
+    ipcRenderer.send(IPC_CHANNELS.BROWSER_PANE_GUEST_DESTROYED, payload),
+  onBrowserPaneGuestEnsure: (cb: (tab: PaneGuestTab) => void) => {
+    const listener = (_event: unknown, tab: PaneGuestTab) => cb(tab)
+    ipcRenderer.on(IPC_CHANNELS.BROWSER_PANE_GUEST_ENSURE, listener as never)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_PANE_GUEST_ENSURE, listener as never)
+  },
+  onBrowserPaneGuestRemove: (cb: (payload: PaneGuestRemovePayload) => void) => {
+    const listener = (_event: unknown, payload: PaneGuestRemovePayload) => cb(payload)
+    ipcRenderer.on(IPC_CHANNELS.BROWSER_PANE_GUEST_REMOVE, listener as never)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_PANE_GUEST_REMOVE, listener as never)
+  },
   browserHistoryQuery: (text: string): Promise<Array<{ url: string; title: string | null; visitCount: number; lastVisitAt: number }>> =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_HISTORY_QUERY, text),
   browserHistoryClear: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_HISTORY_CLEAR),

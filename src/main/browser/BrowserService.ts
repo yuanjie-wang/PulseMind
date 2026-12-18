@@ -10,7 +10,7 @@ import { prefixedId } from '../utils/id'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { app, BrowserWindow, clipboard, shell, type WebContents, type WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, shell, webContents, type WebContents } from 'electron'
 import type { BrowserContext } from 'playwright-core'
 import {
   assertAllowedUrl,
@@ -27,14 +27,21 @@ import {
   historyVisitFor,
   isFreshTabUrl,
   normalizeAddressBarInput,
+  PANE_BORDER_WIDTH,
   PANE_DEFAULT_VIEWPORT,
   PANE_VIEWPORT_MAX,
   PANE_VIEWPORT_MIN,
+  paneZoomFor,
+  webviewSlotGeometry,
   type BrowserPaneAction,
   type BrowserPaneState,
   type BrowserPaneUpdate,
   type PaneDisplayInput,
   type PaneFreezeFrame,
+  type PaneGuestAttachedPayload,
+  type PaneGuestCreatedPayload,
+  type PaneGuestDestroyedPayload,
+  type PaneGuestTab,
   type PaneTabInfo,
   type WindowOpenRoute,
 } from '../../shared/browser/pane'
@@ -52,7 +59,8 @@ import { settingsStore } from '../storage/settings-store'
 import { getConversationWorkspaceDir } from '../storage/conversation.db'
 import type { BackendAdapter } from './backends/BackendAdapter'
 import { ManagedBackend } from './backends/ManagedBackend'
-import { AppViewBackend } from './backends/AppViewBackend'
+import { AppViewBackend, type AppViewGuestHandle } from './backends/AppViewBackend'
+import { isGuestPage } from './backends/GuestPage'
 import { appViewDock } from './app-view-dock'
 import { readDevToolsPort } from './cdp-port'
 import { runPlaywrightOp, runTabWait } from './PlaywrightCommands'
@@ -132,6 +140,10 @@ interface ServiceTab {
   /** Pane chrome (user) or browser tool (agent) — decides download routing
    *  (user → ~/Downloads, agent → conversation workspace). */
   origin: 'user' | 'agent'
+  /** BrowserWindow that owns this tab's `<webview>` host (set at creation
+   *  from the active pane window; inherited by popups). Undefined until a
+   *  window claims the scope (agent-created tabs before any pane push). */
+  ownerWindowId?: number
   createdAt: string
   tab: import('./backends/BackendAdapter').BackendTab
   /** Runtime signal for THIS tab (page-watch.ts): dialogs the agent's flow
@@ -205,6 +217,7 @@ export class BrowserService {
     this.paneWindows.delete(key)
     this.lastPanePush.delete(key)
     this.lastShownFresh.delete(key)
+    this.lastPaneVisible.delete(key)
   }
 
   /** Dead windows/renderers leave the registry without trusting events —
@@ -252,8 +265,19 @@ export class BrowserService {
     appViewDock.attach(win)
     const key = win.id
     const prev = this.paneWindows.get(key)
-    if (!prev || prev.sender !== sender) this.lastPanePush.delete(key)
+    const senderChanged = !prev || prev.sender !== sender
+    const slotChanged =
+      prev?.state.webviewSlot?.width !== state.webviewSlot?.width ||
+      prev?.state.webviewSlot?.height !== state.webviewSlot?.height ||
+      prev?.state.webviewSlot?.x !== state.webviewSlot?.x ||
+      prev?.state.webviewSlot?.y !== state.webviewSlot?.y
+    if (senderChanged) this.lastPanePush.delete(key)
     this.paneWindows.set(key, { state, sender, win })
+    // Scope → window ownership: the window showing a conversation owns its
+    // pane tabs' `<webview>` hosts (a conversation moved by a popout hands
+    // ownership over on the new window's first push).
+    const scope = state.viewKind === 'chat' ? state.conversationId : null
+    if (scope) this.claimScopeOwner(scope, key)
     appViewDock.setChromeOverlay(win, state.chromeOverlayHeight ?? 0)
     // 浏览器主视图（PLAN-layout-modes）：chrome 基础行高随推送（主视图卡
     // 68，无工作台页签条）；缺省回落 PANE_CHROME_HEIGHT——侧栏/popout 推送
@@ -269,6 +293,8 @@ export class BrowserService {
     // 区底部预留；缺省 0 = 旧推送者几何逐字节不变。
     appViewDock.setBottomReserve(win, state.bottomToolbarHeight ?? 0)
     this.syncPaneFor(key)
+    if (senderChanged) this.emitGuestManifest(key)
+    if (senderChanged || slotChanged) this.restampGuestZoom(key)
   }
 
   async handlePaneWidth(width: number, sender: WebContents): Promise<void> {
@@ -289,6 +315,7 @@ export class BrowserService {
     for (const e of this.paneWindows.values()) {
       appViewDock.dockFor(e.win).setWidth(e.state.paneWidth ?? this.resolvePaneWidthFor(e.state.chatAreaWidth))
     }
+    this.restampGuestZoom()
     this.pushPaneUpdates(true)
   }
 
@@ -318,7 +345,194 @@ export class BrowserService {
     for (const e of this.paneWindows.values()) {
       appViewDock.dockFor(e.win).setDisplay(this.paneViewportW, this.paneViewportH, this.paneZoom)
     }
+    this.restampGuestZoom()
     this.pushPaneUpdates(true)
+  }
+
+  /** ── `<webview>` guest lifecycle (PLAN-webview-pivot wave 2) ──
+   *  Main owns tab identity / navigation / the manifest mirror; the renderer
+   *  creates one `<webview>` per tab and reports its webContentsId here.
+   *  Permission audit (wave 2): `installMediaPermissionHandlers` still only
+   *  attaches to `session.defaultSession`; pane guests ride `persist:pane`
+   *  and therefore keep today's prompt/deny behavior unchanged. Recording it
+   *  here deliberately — no permission semantics are altered by this pivot. */
+  private appViewBackend(): AppViewBackend | null {
+    return (this.backends.get('app-view') as AppViewBackend | undefined) ?? null
+  }
+
+  /** Assign every app-view tab of a conversation scope to the window showing
+   *  it (a popout moving the conversation hands ownership over on first push). */
+  private claimScopeOwner(scope: string, windowId: number): void {
+    const backend = this.appViewBackend()
+    for (const tab of this.paneScopeEntries(scope)) {
+      tab.ownerWindowId = windowId
+      backend?.setOwner(tab.id, windowId)
+    }
+  }
+
+  /** Re-announce the manifest to a window's renderer (reload recovery / new
+   *  guest host). Idempotent on the renderer side (existing elements match). */
+  private emitGuestManifest(windowId: number): void {
+    const pw = this.paneWindows.get(windowId)
+    if (!pw || (pw.sender.isDestroyed?.() ?? false)) return
+    const backend = this.appViewBackend()
+    if (!backend) return
+    for (const tab of backend.listGuestTabs(windowId)) {
+      pw.sender.send(IPC_CHANNELS.BROWSER_PANE_GUEST_ENSURE, tab)
+    }
+  }
+
+  /** Renderer startup / reload pull: this window's tabs, so the host can
+   *  rebuild elements while `persist:pane` keeps cookies/storage. */
+  handlePaneGuestManifest(sender: WebContents): PaneGuestTab[] {
+    const win = this.resolveWindow(sender)
+    if (!win) return []
+    return this.appViewBackend()?.listGuestTabs(win.id) ?? []
+  }
+
+  /** Renderer reports the webContentsId of a freshly attached `<webview>`.
+   *  Validate that it really is a webview guest embedded in THIS host before
+   *  binding it into the backend's record (token injection + navigation
+   *  authority stay in main). */
+  async handlePaneGuestCreated(payload: PaneGuestCreatedPayload, sender: WebContents): Promise<boolean> {
+    const win = this.resolveWindow(sender)
+    if (!win || !payload || typeof payload.tabId !== 'string' || !payload.tabId) return false
+    const webContentsId = payload.webContentsId
+    if (typeof webContentsId !== 'number' || !Number.isInteger(webContentsId) || webContentsId <= 0) return false
+    const entry = this.tabs.get(payload.tabId)
+    if (!entry || entry.backendId !== 'app-view') return false
+    if (entry.ownerWindowId != null && entry.ownerWindowId !== win.id) return false
+    let guest: WebContents | undefined
+    try {
+      guest = webContents.fromId(webContentsId) as WebContents | undefined
+    } catch {
+      guest = undefined
+    }
+    if (!guest || (guest.isDestroyed?.() ?? false)) return false
+    try {
+      if (typeof guest.getType === 'function' && guest.getType() !== 'webview') return false
+    } catch {
+      return false
+    }
+    const host = guest.hostWebContents
+    if (!host || (host !== sender && (host as { id?: number }).id !== (sender as { id?: number }).id)) return false
+    const backend = this.appViewBackend()
+    if (!backend) return false
+    const ok = await backend.bindGuest(payload.tabId, guest, win.id)
+    if (!ok) return false
+    entry.ownerWindowId = win.id
+    this.restampGuestZoom(win.id)
+    this.syncPane()
+    return true
+  }
+
+  /** Renderer reports that main's bind ack landed and the guest is live. */
+  handlePaneGuestAttached(payload: PaneGuestAttachedPayload, sender: WebContents): void {
+    const win = this.resolveWindow(sender)
+    if (!win || !payload || typeof payload.tabId !== 'string') return
+    const entry = this.tabs.get(payload.tabId)
+    if (!entry || entry.backendId !== 'app-view') return
+    if (entry.ownerWindowId != null && entry.ownerWindowId !== win.id) return
+    this.appViewBackend()?.markGuestAttached(payload.tabId)
+  }
+
+  /** The renderer's `<webview>` vanished (renderer reload / guest crash).
+   *  Keep the backend record; the host's next manifest rebuild re-binds and
+   *  restores the last URL. Explicit close removes the record first, so this
+   *  is a no-op for normal tab closes. */
+  handlePaneGuestDestroyed(payload: PaneGuestDestroyedPayload, sender: WebContents): void {
+    const win = this.resolveWindow(sender)
+    if (!win || !payload || typeof payload.tabId !== 'string') return
+    const entry = this.tabs.get(payload.tabId)
+    if (entry && entry.ownerWindowId != null && entry.ownerWindowId !== win.id) return
+    this.appViewBackend()?.handleGuestDestroyed(payload.tabId, payload.webContentsId)
+    this.syncPane()
+  }
+
+  /** Which live window should host a new tab of this scope: a window showing
+   *  the conversation first, then the scope's existing owner, then any pane
+   *  window (agent-created tabs share the visible window). */
+  private ownerWindowForScope(scope: string): number | undefined {
+    for (const [key, entry] of this.paneWindows) {
+      if (entry.state.viewKind === 'chat' && entry.state.conversationId === scope) return key
+    }
+    for (const tab of this.tabs.values()) {
+      if (tab.scopeId === scope && tab.ownerWindowId != null && this.paneWindows.has(tab.ownerWindowId)) return tab.ownerWindowId
+    }
+    const live = [...this.paneWindows.keys()][0]
+    if (live != null) return live
+    return appViewDock.anyLiveWindow()?.id
+  }
+
+  /** AppViewBackend.onGuestNeeded: tell the owning renderer to create one
+   *  `<webview>` element for this tab. */
+  private sendGuestEnsure(tab: PaneGuestTab): void {
+    const owner = tab.ownerWindowId ?? this.ownerWindowForScope(tab.scopeId)
+    let target: WebContents | null =
+      owner != null ? (this.paneWindows.get(owner)?.sender ?? null) : null
+    if (!target || (target.isDestroyed?.() ?? false)) {
+      // Boot race: the owning window may not have pushed its first pane state
+      // yet (or the guest was requested by an agent before a pane existed).
+      target =
+        [...this.paneWindows.values()].find((e) => !(e.sender.isDestroyed?.() ?? false))?.sender ??
+        appViewDock.anyLiveWindow()?.webContents ??
+        null
+    }
+    if (!target || (target.isDestroyed?.() ?? false)) return
+    target.send(IPC_CHANNELS.BROWSER_PANE_GUEST_ENSURE, tab)
+  }
+
+  /** AppViewBackend.onGuestRemoved: tell the owning renderer to drop the
+   *  element for a tab that is truly gone (explicit close / stopAll). */
+  private sendGuestRemove(tabId: string, ownerWindowId?: number): void {
+    let pw = ownerWindowId != null ? this.paneWindows.get(ownerWindowId) : undefined
+    if (!pw) pw = [...this.paneWindows.values()].find((e) => !(e.sender.isDestroyed?.() ?? false))
+    if (!pw || (pw.sender.isDestroyed?.() ?? false)) return
+    pw.sender.send(IPC_CHANNELS.BROWSER_PANE_GUEST_REMOVE, { tabId })
+  }
+
+  /** The display zoom for a tab's guest — same `webviewSlotGeometry` the
+   *  renderer uses for its box, so the two never disagree (wide/portrait
+   *  adaptive viewports and fixed zoom all share one scale). Falls back to
+   *  the width formula when no slot has been reported yet. */
+  private guestZoomFor(tab: ServiceTab): number {
+    const ownerId = tab.ownerWindowId ?? this.ownerWindowForScope(tab.scopeId)
+    const entry = ownerId != null ? this.paneWindows.get(ownerId) : undefined
+    const slot = entry?.state.webviewSlot
+    if (slot && slot.width > 0 && slot.height > 0) {
+      return webviewSlotGeometry(slot.width, slot.height, this.paneViewportW, this.paneViewportH, this.paneZoom).zoom
+    }
+    const paneWidth =
+      entry != null ? (entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth)) : (this.paneWidth ?? 1000)
+    return paneZoomFor(Math.max(0, Math.round(paneWidth) - PANE_BORDER_WIDTH * 3), this.paneViewportW, this.paneZoom)
+  }
+
+  /** Re-stamp the pane zoom after layout/display changes or a guest attach. */
+  private restampGuestZoom(windowId?: number): void {
+    const backend = this.appViewBackend()
+    if (!backend) return
+    for (const tab of this.tabs.values()) {
+      if (tab.backendId !== 'app-view') continue
+      if (windowId != null && tab.ownerWindowId !== windowId) continue
+      const guest = backend.guestOf(tab.id)
+      if (!guest || (guest.isDestroyed?.() ?? false)) continue
+      try {
+        guest.setZoomFactor(this.guestZoomFor(tab))
+      } catch {
+        /* mid-destroy */
+      }
+    }
+  }
+
+  /** AppViewBackend.onGuestZoom: a guest `did-navigate` (new host resets zoom). */
+  private handleGuestDidNavigate(tabId: string, guest: WebContents): void {
+    const tab = this.tabs.get(tabId)
+    if (!tab) return
+    try {
+      guest.setZoomFactor(this.guestZoomFor(tab))
+    } catch {
+      /* mid-destroy */
+    }
   }
 
   /**
@@ -343,7 +557,9 @@ export class BrowserService {
     const view = active ? this.viewOfTab(active.id) : null
     if (!view || view.webContents.isDestroyed()) return null
     if (isFreshTabUrl(view.webContents.getURL() ?? '')) return null
-    const box = appViewDock.currentBox(win)
+    // Wave 2: the DOM slot rect is the live box (the native dock is retired in
+    // wave 4; old dock box remains only as a fallback for tests/legacy state).
+    const box = state.webviewSlot && state.webviewSlot.width > 0 && state.webviewSlot.height > 0 ? state.webviewSlot : appViewDock.currentBox(win)
     if (!box || box.width <= 0 || box.height <= 0) return null
     try {
       const image = await view.webContents.capturePage()
@@ -362,7 +578,7 @@ export class BrowserService {
     if (!scope) return
     switch (action.op) {
       case 'newTab':
-        await this.createUserPaneTab(scope)
+        await this.createUserPaneTab(scope, win.id)
         break
       case 'closeTab': {
         const entry = this.resolveTab(action.tabId, scope)
@@ -380,7 +596,7 @@ export class BrowserService {
         // there. A tab that appeared in the meantime — a second Enter before
         // the pane update landed, or one the agent opened — is reused rather
         // than duplicated, so the resolution is the same one the dock uses.
-        const entry = action.tabId ? this.resolveTab(action.tabId, scope) : (this.activePaneEntry(scope) ?? (await this.createUserPaneTab(scope)))
+        const entry = action.tabId ? this.resolveTab(action.tabId, scope) : (this.activePaneEntry(scope) ?? (await this.createUserPaneTab(scope, win.id)))
         await this.ensureLivePage(entry)
         auditStore.record({ scope: 'browser', actor: scope, action: 'browser.paneNavigate', target: url, decision: 'allowed' })
         const beforeUrl = entry.tab.page.url()
@@ -484,63 +700,77 @@ export class BrowserService {
     // "+" AWAITS the first tab rather than duplicating it, while a popup
     // always means a NEW tab; concurrent doCreatePaneTab calls are safe (the
     // registry write is synchronous once newTab resolves).
-    const entry = await this.doCreatePaneTab(opener.scopeId, opener.origin)
+    // Popup inherits the opener's owner window (and origin).
+    const entry = await this.doCreatePaneTab(opener.scopeId, opener.origin, opener.ownerWindowId ?? this.ownerWindowForScope(opener.scopeId))
     this.popupTabIds.add(entry.id)
     auditStore.record({ scope: 'browser', actor: opener.scopeId, action: 'browser.panePopupTab', target, decision: 'allowed' })
     const beforeUrl = entry.tab.page.url()
     // A form POST must not downgrade to GET in the reopened tab — SAML
     // HTTP-POST binding and gateway jumps land on 405s or broken flows when
-    // it does. Playwright's goto has no method override, so the navigation
-    // is rewritten through a one-shot route (the URL predicate keeps the
-    // match exact).
+    // it does.
     const post = route.postBody?.data ? route.postBody : null
-    const postRoute = post ? (url: URL) => url.toString() === target : null
-    if (post && postRoute) {
-      let replayed = false
-      await entry.tab.page.route(postRoute, async (r) => {
-        // One-shot rewrite BY HAND, gated to the main-frame navigation: the
-        // URL predicate alone also matches same-URL subresource/iframe
-        // requests (Playwright routes them all), and Playwright's own
-        // `times: 1` counts EVERY match — a subresource arriving before
-        // goto would consume the rewrite (the navigation ships as GET), and
-        // a goto whose URL normalization never matches would leave the
-        // route armed to overwrite a LATER same-URL request with the stale
-        // body (review_20260930 中9; a SAML one-time token would replay an
-        // old assertion). Everything else passes through untouched.
-        const req = r.request()
-        if (replayed || !req.isNavigationRequest() || req.frame() !== entry.tab.page.mainFrame()) {
-          await r.continue().catch(() => {})
-          return
-        }
-        replayed = true
-        // request().headers() is async (Playwright) — spread it AWAITED or
-        // the override ships with no cookies/user-agent and SSO breaks.
-        await r
-          .continue({
-            method: 'POST',
-            headers: {
-              ...(await r.request().headers()),
-              'content-type': post.contentType || 'application/x-www-form-urlencoded',
-              'content-length': String(new TextEncoder().encode(post.data).length),
-            },
-            postData: post.data,
+    const guestPage = isGuestPage(entry.tab.page) ? entry.tab.page : null
+    const postRoute = !guestPage && post ? (url: URL) => url.toString() === target : null
+    if (guestPage) {
+      // Wave 2: Electron's loadURL carries postData + extraHeaders directly —
+      // no CDP route rewrite is available (or needed) on the guest path.
+      try {
+        if (post) await guestPage.gotoWithPost(target, post, route.referrer, 20_000)
+        else await guestPage.goto(target, { timeout: 20_000, ...(route.referrer ? { referrer: route.referrer } : {}) })
+      } catch {
+        /* commit-or-give-up, same as address-bar navigation */
+      }
+    } else {
+      // Playwright's goto has no method override, so the navigation is
+      // rewritten through a one-shot route (the URL predicate keeps the
+      // match exact).
+      if (post && postRoute) {
+        let replayed = false
+        await entry.tab.page.route(postRoute, async (r) => {
+          // One-shot rewrite BY HAND, gated to the main-frame navigation: the
+          // URL predicate alone also matches same-URL subresource/iframe
+          // requests (Playwright routes them all), and Playwright's own
+          // `times: 1` counts EVERY match — a subresource arriving before
+          // goto would consume the rewrite (the navigation ships as GET), and
+          // a goto whose URL normalization never matches would leave the
+          // route armed to overwrite a LATER same-URL request with the stale
+          // body (review_20260930 中9; a SAML one-time token would replay an
+          // old assertion). Everything else passes through untouched.
+          const req = r.request()
+          if (replayed || !req.isNavigationRequest() || req.frame() !== entry.tab.page.mainFrame()) {
+            await r.continue().catch(() => {})
+            return
+          }
+          replayed = true
+          // request().headers() is async (Playwright) — spread it AWAITED or
+          // the override ships with no cookies/user-agent and SSO breaks.
+          await r
+            .continue({
+              method: 'POST',
+              headers: {
+                ...(await r.request().headers()),
+                'content-type': post.contentType || 'application/x-www-form-urlencoded',
+                'content-length': String(new TextEncoder().encode(post.data).length),
+              },
+              postData: post.data,
+            })
+            .catch(() => {})
+        })
+      }
+      try {
+        await entry.tab.page
+          .goto(target, {
+            waitUntil: 'commit',
+            timeout: 20_000,
+            ...(route.referrer ? { referrer: route.referrer } : {}),
           })
           .catch(() => {})
-      })
-    }
-    try {
-      await entry.tab.page
-        .goto(target, {
-          waitUntil: 'commit',
-          timeout: 20_000,
-          ...(route.referrer ? { referrer: route.referrer } : {}),
-        })
-        .catch(() => {})
-    } finally {
-      // The rewrite never outlives this mint: a route left armed by a
-      // failed or never-matching goto would keep rewriting later same-URL
-      // requests with the stale body — the review's case (b).
-      if (postRoute) await entry.tab.page.unroute(postRoute).catch(() => {})
+      } finally {
+        // The rewrite never outlives this mint: a route left armed by a
+        // failed or never-matching goto would keep rewriting later same-URL
+        // requests with the stale body — the review's case (b).
+        if (postRoute) await entry.tab.page.unroute(postRoute).catch(() => {})
+      }
     }
     const finalUrl = entry.tab.page.url()
     if (opener.origin === 'user') {
@@ -625,18 +855,37 @@ export class BrowserService {
           await backend.start()
           const id = prefixedId('tab')
           const downloadsDir = backendId === 'managed' ? join(WORKSPACE_DIR, 'downloads', scopeId) : undefined
-          const created = await backend.newTab({ url: cmd.url, tabId: id, downloadsDir, origin: 'agent', scopeId })
+          const ownerWindowId = backendId === 'app-view' ? this.ownerWindowForScope(scopeId) : undefined
           const entry: ServiceTab = {
             id,
             backendId,
             scopeId,
             origin: 'agent',
+            ...(ownerWindowId != null ? { ownerWindowId } : {}),
             createdAt: new Date().toISOString(),
-            tab: created,
+            tab: this.placeholderBackendTab(),
             notes: new PageNotes(),
             faultCursor: 0,
           }
-          this.tabs.set(id, entry)
+          // app-view's newTab waits for the renderer's <webview> to call back
+          // (paneGuestCreated) — the tab must already be in the registry for
+          // that RPC to validate and for syncPane to list it.
+          const early = backendId === 'app-view'
+          if (early) this.tabs.set(id, entry)
+          try {
+            entry.tab = await backend.newTab({
+              url: cmd.url,
+              tabId: id,
+              downloadsDir,
+              origin: 'agent',
+              scopeId,
+              ...(ownerWindowId != null ? { ownerWindowId } : {}),
+            })
+          } catch (err) {
+            if (early && this.tabs.get(id) === entry) this.tabs.delete(id)
+            throw err
+          }
+          if (!early) this.tabs.set(id, entry)
           // Agent-owned from birth: dialogs on this tab are accepted-and-recorded,
           // and runtime faults start collecting for the next receipt.
           // (Honest gap: the initial `newTab({url})` navigation happens before
@@ -1145,6 +1394,9 @@ export class BrowserService {
         const appView = new AppViewBackend()
         appView.onTabActivity = () => this.handleTabActivity()
         appView.onWindowOpen = (tabId, route) => this.handleWindowOpen(tabId, route)
+        appView.onGuestNeeded = (tab) => this.sendGuestEnsure(tab)
+        appView.onGuestRemoved = (tabId, ownerWindowId) => this.sendGuestRemove(tabId, ownerWindowId)
+        appView.onGuestZoom = (tabId, guest) => this.handleGuestDidNavigate(tabId, guest)
         backend = appView
         this.backends.set(id, backend)
       } else {
@@ -1218,7 +1470,62 @@ export class BrowserService {
 
   private async listTabs(scopeId: string): Promise<BrowserTabInfo[]> {
     const scopeTabs = [...this.tabs.values()].filter((t) => t.scopeId === scopeId)
-    return Promise.all(scopeTabs.map(async (t) => ({ id: t.id, url: t.tab.page.url(), title: await t.tab.page.title().catch(() => '') })))
+    return Promise.all(
+      scopeTabs.map(async (t) => {
+        const meta = await this.tabMetaOf(t)
+        return { id: t.id, url: meta.url, title: meta.title }
+      }),
+    )
+  }
+
+  /** Tab url/title from the guest mirror (available even while the renderer
+   *  reloads and no webview is attached) or the backend page as fallback. */
+  private tabMetaSync(tab: ServiceTab): { url: string; title: string } {
+    if (tab.backendId === 'app-view') {
+      const meta = this.appViewBackend()?.tabMeta(tab.id)
+      if (meta) return { url: meta.url, title: meta.title }
+    }
+    let url = ''
+    let title = ''
+    try {
+      url = tab.tab.page.url() ?? ''
+    } catch {
+      /* torn down */
+    }
+    try {
+      const t = tab.tab.page.title() as unknown
+      if (typeof t === 'string') title = t
+    } catch {
+      /* torn down */
+    }
+    return { url, title }
+  }
+
+  private async tabMetaOf(tab: ServiceTab): Promise<{ url: string; title: string }> {
+    if (tab.backendId === 'app-view') {
+      const meta = this.appViewBackend()?.tabMeta(tab.id)
+      if (meta) return { url: meta.url, title: meta.title }
+    }
+    try {
+      const url = tab.tab.page.url() ?? ''
+      const title = await tab.tab.page.title().catch(() => '')
+      return { url, title }
+    } catch {
+      return { url: '', title: '' }
+    }
+  }
+
+  /** Minimal BackendTab while the renderer guest handshake is in flight.
+   *  Only metadata/mirror reads run in that window (backend.tabMeta answers
+   *  app-view records); the real handle replaces it once newTab() resolves. */
+  private placeholderBackendTab(): ServiceTab['tab'] {
+    return {
+      page: {
+        url: () => '',
+        title: () => '',
+      } as unknown as ServiceTab['tab']['page'],
+      close: async () => {},
+    }
   }
 
   /** ── pane internals (A-M5) ── */
@@ -1238,7 +1545,7 @@ export class BrowserService {
 
   /** The native view behind a tab, or null while the backend is not built yet
    *  (a scope can be listed before its first tab exists). */
-  private viewOfTab(tabId: string): WebContentsView | null {
+  private viewOfTab(tabId: string): AppViewGuestHandle | null {
     const backend = this.backends.get('app-view') as AppViewBackend | undefined
     return backend?.viewOf(tabId) ?? null
   }
@@ -1286,32 +1593,46 @@ export class BrowserService {
     return n
   }
 
-  private createUserPaneTab(scope: string): Promise<ServiceTab> {
+  private createUserPaneTab(scope: string, ownerWindowId?: number): Promise<ServiceTab> {
     const inFlight = this.paneTabCreation.get(scope)
     if (inFlight) return inFlight
-    const created = this.doCreatePaneTab(scope, 'user').finally(() => {
+    const created = this.doCreatePaneTab(scope, 'user', ownerWindowId).finally(() => {
       this.paneTabCreation.delete(scope)
     })
     this.paneTabCreation.set(scope, created)
     return created
   }
 
-  private async doCreatePaneTab(scope: string, origin: ServiceTab['origin']): Promise<ServiceTab> {
+  private async doCreatePaneTab(scope: string, origin: ServiceTab['origin'], ownerWindowId?: number): Promise<ServiceTab> {
     const backend = this.backendFor('app-view') as AppViewBackend
     await backend.start()
     const id = prefixedId('tab')
-    const created = await backend.newTab({ tabId: id, origin, scopeId: scope })
+    const owner = ownerWindowId ?? this.ownerWindowForScope(scope)
     const entry: ServiceTab = {
       id,
       backendId: 'app-view',
       scopeId: scope,
       origin,
+      ...(owner != null ? { ownerWindowId: owner } : {}),
       createdAt: new Date().toISOString(),
-      tab: created,
+      tab: this.placeholderBackendTab(),
       notes: new PageNotes(),
       faultCursor: 0,
     }
+    // Register before newTab(): the renderer's guest-created RPC arrives while
+    // newTab() is still awaiting its handshake and validates against tabs.
     this.tabs.set(id, entry)
+    try {
+      entry.tab = await backend.newTab({
+        tabId: id,
+        origin,
+        scopeId: scope,
+        ...(owner != null ? { ownerWindowId: owner } : {}),
+      })
+    } catch (err) {
+      if (this.tabs.get(id) === entry) this.tabs.delete(id)
+      throw err
+    }
     // Agent-created pane tabs (popups, the tool's own newTab) are watched from
     // birth. A tab the USER opened is left alone until the agent first touches
     // it — attaching here would flip Playwright's auto-DISMISS into
@@ -1352,9 +1673,13 @@ export class BrowserService {
     // tab itself stays alive and listed (折叠保留语义不变).
     const fresh = this.freshnessOf(active)
     this.lastShownFresh.set(key, fresh)
-    const view = active ? this.viewOfTab(active.id) : null
-    appViewDock.show(entry.win, view && fresh === false ? view : null)
-    dock.setVisible(Boolean(active) && fresh === false)
+    // Wave 2: the guest is a DOM `<webview>` owned by WebviewTabHost; the
+    // native dock no longer receives a WebContentsView (it is retired in
+    // wave 4, its width/display setters remain for the freeze/layout tests).
+    appViewDock.show(entry.win, null)
+    const visible = Boolean(active) && fresh === false
+    dock.setVisible(visible)
+    this.lastPaneVisible.set(key, visible)
     this.pushPaneUpdates(true)
   }
 
@@ -1362,9 +1687,13 @@ export class BrowserService {
    *  or null when there is no active tab. */
   private freshnessOf(active: ServiceTab | null): boolean | null {
     if (!active) return null
-    const view = this.viewOfTab(active.id)
-    return !view || isFreshTabUrl(view.webContents.getURL() ?? '')
+    const url = this.tabMetaSync(active).url
+    return isFreshTabUrl(url)
   }
+
+  /** Last computed visible-webview flag per window (used by prepareInteraction
+   *  to fail viewport-dependent commands fast while the pane is folded). */
+  private lastPaneVisible = new Map<number, boolean>()
 
   /** Freshness at last syncPane, per window — the fold-flip detector below
    *  compares against it so only the transition pushes immediately. */
@@ -1436,6 +1765,7 @@ export class BrowserService {
         viewportW: this.paneViewportW,
         viewportH: this.paneViewportH,
         zoom: this.paneZoom,
+        webviewVisible: false,
       }
       if (!paneUpdateEquals(update, this.lastPanePush.get(-1) ?? null)) {
         this.lastPanePush.set(-1, update)
@@ -1448,13 +1778,17 @@ export class BrowserService {
       const { viewKind, conversationId } = entry.state
       const scope = viewKind === 'chat' ? conversationId : null
       const entries = this.paneScopeEntries(scope)
-      const activeId = scope ? (this.activePaneEntry(scope)?.id ?? null) : null
-      const tabs: PaneTabInfo[] = entries.map((tab) => ({
-        id: tab.id,
-        url: this.viewOfTab(tab.id)?.webContents.getURL() ?? '',
-        title: this.viewOfTab(tab.id)?.webContents.getTitle() ?? '',
-        active: tab.id === activeId,
-      }))
+      const activeEntry = scope ? this.activePaneEntry(scope) : null
+      const activeId = activeEntry?.id ?? null
+      const tabs: PaneTabInfo[] = entries.map((tab) => {
+        const meta = this.tabMetaSync(tab)
+        return { id: tab.id, url: meta.url, title: meta.title, active: tab.id === activeId }
+      })
+      const webviewVisible =
+        viewKind === 'chat' &&
+        entry.state.browserActive !== false &&
+        activeEntry != null &&
+        this.freshnessOf(activeEntry) === false
       const update: BrowserPaneUpdate = {
         visible: viewKind === 'chat' && entries.length > 0,
         width: entry.state.paneWidth ?? this.resolvePaneWidthFor(entry.state.chatAreaWidth),
@@ -1463,6 +1797,7 @@ export class BrowserService {
         viewportW: this.paneViewportW,
         viewportH: this.paneViewportH,
         zoom: this.paneZoom,
+        webviewVisible,
       }
       // Second line of defense against a render↔main loop: callers push on
       // every width write and tab activity without checking for change, and a
@@ -1647,6 +1982,13 @@ export class BrowserService {
       BrowserService.VIEWPORT_COMMANDS.has(cmd.method) &&
       !(cmd.method === 'waitFor' && (cmd as { selector?: string }).selector === undefined)
     if (!needsViewport) return
+    const ownerId = entry.ownerWindowId ?? this.ownerWindowForScope(scopeId)
+    if (ownerId != null && this.paneWindows.has(ownerId) && this.lastPaneVisible.get(ownerId) !== true) {
+      throw new Error(
+        '该标签页的视口为 0×0：浏览器窗格当前处于折叠状态（界面上没有显示浏览器面板），交互类命令需要可见视口。' +
+          '请在应用里把面板切回浏览器页签后重试；只想读内容时可用 evaluate()（不依赖布局），导航类命令（navigate）也不受影响。',
+      )
+    }
     const viewable = await entry.tab.page
       .evaluate(() => window.innerWidth > 0 && window.innerHeight > 0)
       .catch(() => true)
@@ -1659,7 +2001,8 @@ export class BrowserService {
   }
 
   private async tabInfo(entry: ServiceTab): Promise<BrowserTabInfo> {
-    return { id: entry.id, url: entry.tab.page.url(), title: await entry.tab.page.title() }
+    const meta = await this.tabMetaOf(entry)
+    return { id: entry.id, url: meta.url, title: meta.title }
   }
 
   private async closeTab(id: string): Promise<void> {
@@ -1752,6 +2095,7 @@ function paneUpdateEquals(a: BrowserPaneUpdate, b: BrowserPaneUpdate | null): bo
   if (!b) return false
   if (a.visible !== b.visible || a.width !== b.width || a.conversationId !== b.conversationId) return false
   if (a.viewportW !== b.viewportW || a.viewportH !== b.viewportH || a.zoom !== b.zoom) return false
+  if ((a.webviewVisible ?? true) !== (b.webviewVisible ?? true)) return false
   if (a.tabs.length !== b.tabs.length) return false
   return a.tabs.every((t, i) => {
     const o = b.tabs[i]

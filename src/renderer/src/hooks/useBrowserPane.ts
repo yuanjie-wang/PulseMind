@@ -24,7 +24,6 @@ import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTab
 import { DRAFT_CONVERSATION_KEY } from '../stores/previewPaneStore'
 import { IS_PROJECT_WINDOW } from '../popout/boot'
 import {
-  PANE_TOOLBAR_HEIGHT,
   WORKBENCH_CARD_BOTTOM_INSET,
   WORKBENCH_CARD_MARGIN,
   WORKBENCH_CARD_RIGHT_INSET,
@@ -95,12 +94,8 @@ export function useBrowserPaneBinding(
   const fold = occluded && freezeSettled
   const browserPrimary = primary === 'browser'
   const browserActive = browserPrimary || (workbenchOpen && workbenchTab === 'browser')
-  // The address bar's suggestion dropdown overhangs the webview area — the
-  // dock must shift the WebContentsView down while it is open (T3.5).
-  const chromeOverlayHeight = useBrowserPaneStore((s) => s.chromeOverlayHeight)
-  // 底部工具条的下拉菜单溢出高度（2026-11-28 二刀）：菜单向上打开盖进 webview
-  // 区域，dock 在工具条常量（PANE_TOOLBAR_HEIGHT）之外再让出这段。
-  const paneToolbarMenuHeight = useBrowserPaneStore((s) => s.paneToolbarMenuHeight)
+  // DOM 槽位（BrowserPaneChrome 实测）：持久 WebviewTabHost 的定位源。
+  const webviewSlot = useBrowserPaneStore((s) => s.webviewSlot)
 
   // Measure the chat column — main clamps the pane against it (min 320,
   // max 60%). Observer callback reports through the external store, so no
@@ -135,8 +130,7 @@ export function useBrowserPaneBinding(
         conversationId: conversationId ?? null,
         chatAreaWidth,
         browserActive: rightPanel === 'browser' && !fold,
-        chromeOverlayHeight,
-        bottomToolbarHeight: PANE_TOOLBAR_HEIGHT + paneToolbarMenuHeight,
+        ...(webviewSlot ? { webviewSlot } : {}),
         topInset: IMMERSIVE_BROWSER_TOP_INSET,
         rightInset: IMMERSIVE_BROWSER_RIGHT_INSET,
         bottomInset: IMMERSIVE_BROWSER_BOTTOM_INSET,
@@ -162,8 +156,7 @@ export function useBrowserPaneBinding(
         conversationId: viewKind === 'chat' ? (conversationId ?? null) : null,
         chatAreaWidth,
         browserActive: viewKind === 'chat' && !fold,
-        chromeOverlayHeight,
-        bottomToolbarHeight: PANE_TOOLBAR_HEIGHT + paneToolbarMenuHeight,
+        ...(webviewSlot ? { webviewSlot } : {}),
         ...(cardMode ? { topInset: WORKBENCH_CARD_TOP_INSET, bottomInset: WORKBENCH_CARD_BOTTOM_INSET } : {}),
         rightInset: reserve + (cardMode ? WORKBENCH_CARD_MARGIN : 0),
         ...(primaryPaneWidth != null ? { paneWidth: primaryPaneWidth + 3 } : {}),
@@ -178,8 +171,7 @@ export function useBrowserPaneBinding(
       conversationId: viewKind === 'chat' ? (conversationId ?? null) : null,
       chatAreaWidth,
       browserActive: viewKind === 'chat' ? browserActive && !fold : false,
-      chromeOverlayHeight,
-      bottomToolbarHeight: PANE_TOOLBAR_HEIGHT + paneToolbarMenuHeight,
+      ...(webviewSlot ? { webviewSlot } : {}),
       // 卡片形态：原生 view 收进工作台卡的内容盒（沉浸分支同款补偿，常量在
       // shared/browser/pane——右缘不含边框，由 webviewBox 自身内缩吸收）。
       ...(cardMode
@@ -196,8 +188,7 @@ export function useBrowserPaneBinding(
     chatAreaWidth,
     browserActive,
     browserPrimary,
-    chromeOverlayHeight,
-    paneToolbarMenuHeight,
+    webviewSlot,
     rightPanel,
     immersiveCardWidth,
     primaryPaneWidth,

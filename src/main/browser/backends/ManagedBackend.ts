@@ -108,8 +108,10 @@ export class ManagedBackend implements BackendAdapter {
     downloadsDir?: string
     origin?: 'user' | 'agent'
     scopeId?: string
+    ownerWindowId?: number
   }): Promise<BackendTab> {
     void options.tabId
+    void options.ownerWindowId
     await this.start()
     const context = await this.contextFor(options.scopeId)
     const page = await context.newPage()

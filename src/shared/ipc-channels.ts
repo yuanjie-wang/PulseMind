@@ -437,6 +437,14 @@ export const IPC_CHANNELS = {
   BROWSER_PANE_ACTION: 'browser:pane-action',
   BROWSER_PANE_FREEZE: 'browser:pane-freeze',
   BROWSER_PANE_UPDATE: 'browser:pane-update',
+  // `<webview>` guest mirror (PLAN-webview-pivot wave 2): renderer owns the
+  // elements, main owns tab identity + navigation authority.
+  BROWSER_PANE_GUEST_MANIFEST: 'browser:pane-guest-manifest',
+  BROWSER_PANE_GUEST_CREATED: 'browser:pane-guest-created',
+  BROWSER_PANE_GUEST_ATTACHED: 'browser:pane-guest-attached',
+  BROWSER_PANE_GUEST_DESTROYED: 'browser:pane-guest-destroyed',
+  BROWSER_PANE_GUEST_ENSURE: 'browser:pane-guest-ensure',
+  BROWSER_PANE_GUEST_REMOVE: 'browser:pane-guest-remove',
   // Address-bar history (PLAN-browser-pane-ux T3.3): manual navigation only,
   // globally shared, clearable from the suggestion dropdown's footer.
   BROWSER_HISTORY_QUERY: 'browser:history-query',

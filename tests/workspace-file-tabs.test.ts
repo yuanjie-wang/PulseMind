@@ -382,14 +382,21 @@ describe('浏览器页签的 ▾ 快切（2026-11-01 用户裁定：页面页签
     expect(pane.match(/op: 'selectTab'/g)?.length).toBe(2)
   })
 
-  it('门户逃逸裁切 + 覆盖层通道两表面合一（dock 只有一个位移数）', () => {
+  it('门户逃逸裁切 + webview 宿主层叠（z-index 覆盖，实测预留协议退役）', () => {
     const pane = src(BROWSER)
     // 条行 overflow:hidden 会裁掉内联下拉；门户到 body 才挂得住。
     expect(pane).toContain('createPortal(')
-    // 单一写者：0 复位 + 上报各一处——两个下拉各写一个 effect 会在
-    // 「后关者」把先开者的高度清零。
-    expect(pane.match(/setChromeOverlayHeight/g)?.length).toBe(2)
-    expect(pane).toContain('dropdownOpen ? dropdownRef.current : menuVisible ? tabMenuRef.current')
+    // Wave 2：webview 是 DOM 内合成，chrome 量自己的内容槽给宿主，地址下拉
+    // 与工具条菜单直接靠 z-index 盖住它——旧的实测高度/预留双写者协议删除。
+    expect(pane).toContain('data-pm-webview-slot')
+    expect(pane).toContain('setWebviewSlot')
+    expect(pane).toContain('getBoundingClientRect()')
+    expect(pane).not.toContain('setChromeOverlayHeight')
+    expect(pane).not.toContain('setPaneToolbarMenuHeight')
+    expect(pane).toContain('zIndex: 40')
+    expect(pane).toContain('zIndex: 1000')
+    const host = src('src/renderer/src/components/browser/WebviewTabHost.tsx')
+    expect(host).toContain('WEBVIEW_HOST_Z_INDEX = 5')
   })
 })
 

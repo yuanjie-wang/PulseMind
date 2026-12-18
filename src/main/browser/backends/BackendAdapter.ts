@@ -26,7 +26,7 @@ export interface BackendAdapter {
    *  the conversation's workspace (managed). `origin`/`scopeId` let the
    *  app-view backend route downloads by actor (user → ~/Downloads,
    *  agent → workspace). */
-  newTab(options: { url?: string; tabId: string; downloadsDir?: string; origin?: 'user' | 'agent'; scopeId?: string }): Promise<BackendTab>
+  newTab(options: { url?: string; tabId: string; downloadsDir?: string; origin?: 'user' | 'agent'; scopeId?: string; ownerWindowId?: number }): Promise<BackendTab>
   /** Backends may keep browser-level state (the launch browser itself). */
   rawBrowser(): Browser | null
   /** Context of a tab, when the backend associates one (managed: shared per

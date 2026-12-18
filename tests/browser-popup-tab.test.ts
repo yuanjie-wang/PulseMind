@@ -108,7 +108,7 @@ describe('wiring — deny on the Electron side, route on the service side', () =
   })
 
   it('popup tabs inherit the opener scope+origin (agent popups stay workspace-jailed)', () => {
-    expect(service).toMatch(/doCreatePaneTab\(opener\.scopeId, opener\.origin\)/)
+    expect(service).toMatch(/doCreatePaneTab\(opener\.scopeId, opener\.origin, opener\.ownerWindowId \?\? this\.ownerWindowForScope\(opener\.scopeId\)\)/)
     expect(service).not.toMatch(/doCreateUserPaneTab/)
   })
 

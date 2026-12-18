@@ -18,6 +18,11 @@ export function registerBrowserHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_ACTION, (event, action) => browserService.handlePaneAction(action, event.sender))
   // 冻结帧（2026-11-21）：整窗浮层要折叠原生 view 时，渲染端先来要一帧当底图。
   ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_FREEZE, (event) => browserService.captureFreezeFrame(event.sender))
+  // `<webview>` guest mirror (PLAN-webview-pivot wave 2).
+  ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_GUEST_MANIFEST, (event) => browserService.handlePaneGuestManifest(event.sender))
+  ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_GUEST_CREATED, (event, payload) => browserService.handlePaneGuestCreated(payload, event.sender))
+  ipcMain.handle(IPC_CHANNELS.BROWSER_PANE_GUEST_ATTACHED, (event, payload) => browserService.handlePaneGuestAttached(payload, event.sender))
+  ipcMain.on(IPC_CHANNELS.BROWSER_PANE_GUEST_DESTROYED, (event, payload) => browserService.handlePaneGuestDestroyed(payload, event.sender))
   ipcMain.handle(IPC_CHANNELS.BROWSER_HISTORY_QUERY, (_event, text: string) => browserHistoryStore.query(text))
   ipcMain.handle(IPC_CHANNELS.BROWSER_HISTORY_CLEAR, () => browserHistoryStore.clear())
   // ── Favorites (PLAN-browser-favorites M1) ──

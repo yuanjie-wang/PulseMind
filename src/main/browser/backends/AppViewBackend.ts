@@ -1,45 +1,48 @@
-// ── App-view backend (A-M3, pane integration A-M5) ──
-// Tabs are WebContentsViews docked inside the app window; control happens
-// over the loopback DevTools protocol (connectOverCDP), so the SAME
-// PlaywrightCommands executor drives them — the command layer is unchanged,
-// exactly as planned (§8 M3). A token injected into each view maps CDP
-// targets back to Electron views without touching the user's own windows.
+// ── App-view backend (A-M3, pane integration A-M5, webview pivot wave 2) ──
+// Tabs are `<webview>` guests owned by the renderer's persistent tab host;
+// main owns tab identity, navigation authority and the tab mirror. The guest
+// attaches at about:blank through the wave-1 gate, reports its webContentsId
+// back over IPC, and the backend then wires window-open routing, download
+// routing, zoom re-stamping and (until wave 3 swaps in the raw-CDP adapter)
+// a manual-browsing GuestPage handle. Playwright's connectOverCDP cannot see
+// `type:"webview"` targets (spike §2), so the old CDP-only page lookup is
+// retained solely for the reconnect heal sweep until wave 3 rewrites it.
 //
-// A-M5: the backend no longer docks views itself — BrowserService decides
-// visibility (the pane shows the ACTIVE conversation's ACTIVE tab and folds
-// otherwise; folding never destroys). Tabs carry an origin ('user' via the
-// pane chrome | 'agent' via the tool): downloads from user tabs go to
-// ~/Downloads, agent tabs stay jailed to the conversation workspace
-// (download split, decision 2026-09-13).
+// Persistence/reload contract: the tab record (url/title/origin/scopeId/
+// ownerWindowId) lives here in main, NOT in the DOM. Renderer reload kills
+// the guests; the fresh renderer asks for the manifest and recreates the
+// elements; bindGuest() reattaches the same record and restores its URL on
+// the persistent `persist:pane` session (login state untouched).
 
 import { prefixedId } from '../../utils/id'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, session, WebContentsView, type WebContents } from 'electron'
+import { app, session, type WebContents } from 'electron'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
-import { appViewDock } from '../app-view-dock'
 import { readDevToolsPort } from '../cdp-port'
 import { healOopifBlindPage } from '../oopif-heal'
-import { routeWindowOpen, PANE_SESSION_PARTITION, type WindowOpenRoute } from '../../../shared/browser/pane'
+import {
+  routeWindowOpen,
+  PANE_SESSION_PARTITION,
+  type PaneGuestTab,
+  type WindowOpenRoute,
+} from '../../../shared/browser/pane'
 import { WORKSPACE_DIR } from '../../storage'
 import type { BackendAdapter, BackendTab } from './BackendAdapter'
 import type { BackendDescriptor } from '../../../shared/browser-client/protocol'
+import { GuestPage } from './GuestPage'
 
 const MARKER_KEY = '__pulsemindAgentTab'
 
 export type PaneTabOrigin = 'user' | 'agent'
 
+/** How long the renderer tab host gets to create a `<webview>` and report its
+ *  webContentsId before newTab() fails instead of hanging the tool call. */
+const GUEST_ATTACH_TIMEOUT_MS = 15_000
+
 /** How long the connectOverCDP session survives with no browser command.
- *  The session is what wedges the MAIN window's preview frames (2026-10-29
- *  白屏根因, see disconnectCdp): while it lives, every new sandboxed subframe
- *  the app window creates is held un-committed by Playwright's browser-wide
- *  Target.setAutoAttach(waitForDebuggerOnStart) and never adopted — the pane
- *  sits on about:blank forever. Dropping the handle releases them (measured:
- *  commits return the moment the session dies), so the connection is kept
- *  only while agent browser commands actually flow; the next command
- *  reconnects in ~200ms. 90s comfortably spans an LLM round-trip inside one
- *  agent browser task and still clears well before a user goes back to the
- *  工作区 preview. */
+ *  (Kept from the WebContentsView era: the idle policy is unchanged; wave 3
+ *  replaces the Playwright connection with raw CDP.) */
 const CDP_IDLE_DISCONNECT_MS = 90_000
 
 interface DownloadMeta {
@@ -47,17 +50,47 @@ interface DownloadMeta {
   scopeId: string
 }
 
+interface GuestRecord {
+  tabId: string
+  origin: PaneTabOrigin
+  scopeId: string
+  ownerWindowId?: number
+  token: string
+  guest: WebContents | null
+  url: string
+  title: string
+  started: boolean
+  attached: boolean
+}
+
+/** A live guest wrapper kept shaped like the old view handle for
+ *  BrowserService's hot reads (only `webContents` is consumed once the DOM
+ *  host owns layout). */
+export interface AppViewGuestHandle {
+  tabId: string
+  webContents: WebContents
+}
+
 export class AppViewBackend implements BackendAdapter {
   private browser: Browser | null = null
-  private views = new Map<string, WebContentsView>()
-  /** tabId → the MARKER token injected into that view; refreshTab() re-finds
-   *  the Playwright page by it after an idle reconnect. */
+  /** tabId → persistent mirror record (the source of truth for recovery). */
+  private views = new Map<string, GuestRecord>()
+  /** tabId → the MARKER token injected into that guest (wave-3 raw-CDP
+   *  lookup will consume it; kept keyed as before). */
   private tokens = new Map<string, string>()
   private idleTimer: NodeJS.Timeout | null = null
   private downloadMeta = new WeakMap<WebContents, DownloadMeta>()
   private downloadsWired = false
+  private wiredGuests = new WeakSet<WebContents>()
+  private pendingBind = new Map<string, (ok: boolean) => void>()
   /** Tab URL/title changes → BrowserService re-broadcasts the pane state. */
   onTabActivity: ((tabId: string) => void) | null = null
+  /** Ask the renderer host to create a `<webview>` for a newly minted tab. */
+  onGuestNeeded: ((tab: PaneGuestTab) => void) | null = null
+  /** Ask the renderer host to destroy a tab's `<webview>` when main closes it. */
+  onGuestRemoved: ((tabId: string, ownerWindowId?: number) => void) | null = null
+  /** Re-stamp the pane width/display zoom on the guest after navigation. */
+  onGuestZoom: ((tabId: string, guest: WebContents) => void) | null = null
   /** window.open / target=_blank from a pane page (its setWindowOpenHandler
    *  below denies the native window): BrowserService turns the routed
    *  survivors into pane tabs of the opener's conversation. */
@@ -68,14 +101,7 @@ export class AppViewBackend implements BackendAdapter {
       id: 'app-view',
       type: 'app-view',
       capabilities: {
-        // browser 清单与 facade 的 browser 级成员对齐（同 ManagedBackend 的
-        // 2026-11-13 漏报注释）——favorites/downloads/documentation 双后端都有。
-        // network 是 page 级事实日志，双后端都工作；cookies/storage 需要
-        // 后端自有的 per-conversation context，app-view 共享用户真实会话，刻意没有。
         browser: ['open', 'tabs', 'favorites', 'downloads', 'documentation', 'network', 'user'],
-        // 能力词是 descriptor 清单的展示词汇表（api-policy 按 requiresCapabilities
-        // 匹配）：'recording' 从来没有对应成员，是僵尸词条（2026-11-13 实测
-        // 「清单里有、调用报未知成员」）；readText/waitFor 补进清单。
         tab: ['navigate', 'snapshot', 'readText', 'waitFor', 'screenshot', 'playwright', 'evaluate'],
       },
     }
@@ -96,21 +122,15 @@ export class AppViewBackend implements BackendAdapter {
     }
     const port = readDevToolsPort()
     if (!port) throw new Error('应用内嵌浏览器后端不可用：调试端口未就绪')
-    // Same deferral as ManagedBackend: playwright-core is ~170ms of require()
-    // and BrowserService imports this module at launch.
     const { chromium } = await import('playwright-core')
     this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
-    // Views surviving into a (re)connect are the reconnect case — every view
-    // is created after a start(), so a non-empty map here means the previous
-    // connection died without stop(). Those tabs' cross-origin frames predate
-    // the new auto-attach and are invisible to it (see oopif-heal.ts).
     if (this.views.size > 0) await this.healAdoptedViews()
     this.armIdleDisconnect()
   }
 
   async stop(): Promise<void> {
     this.clearIdleDisconnect()
-    for (const [, view] of this.views) this.destroyView(view)
+    for (const [tabId] of this.views) this.releaseRecord(tabId, false)
     this.views.clear()
     this.tokens.clear()
     if (this.browser) {
@@ -131,8 +151,6 @@ export class AppViewBackend implements BackendAdapter {
       this.idleTimer = null
       this.disconnectCdp()
     }, CDP_IDLE_DISCONNECT_MS)
-    // Never hold the process open for the timer (app quit paths call stop(),
-    // but a quit that skips it must not hang on the handle).
     this.idleTimer.unref?.()
   }
 
@@ -143,11 +161,6 @@ export class AppViewBackend implements BackendAdapter {
     }
   }
 
-  /** Drop the Playwright handle WITHOUT touching the views: the pane tabs are
-   *  Electron-owned WebContentsViews and keep rendering; only the CDP
-   *  automation session dies — and with it the main window's frame wedge
-   *  (this.browser.close() on a connectOverCDP browser disconnects, it does
-   *  not close adopted pages). Reversible: start() reconnects in ~200ms. */
   private disconnectCdp(): void {
     if (!this.browser) return
     try {
@@ -158,137 +171,304 @@ export class AppViewBackend implements BackendAdapter {
     this.browser = null
   }
 
-  /** A live BackendTab for an EXISTING view, reconnecting as needed — the
-   *  recovery path after an idle disconnect ate the old Page handles. The
-   *  marker is RE-INJECTED before the sweep: newTab injects it on the
-   *  about:blank it starts from, so any page that navigated since (which is
-   *  every real tab) no longer carries it. */
+  /** A live BackendTab for an EXISTING tab after the old handle died (reload
+   *  / idle reconnect). The guest itself is the page handle now; the marker
+   *  is re-injected best-effort. */
   async refreshTab(tabId: string): Promise<BackendTab> {
-    await this.start()
-    const view = this.views.get(tabId)
+    const rec = this.views.get(tabId)
     const token = this.tokens.get(tabId)
-    if (!view || view.webContents.isDestroyed() || !token) {
+    if (!rec || !token || !rec.guest || rec.guest.isDestroyed()) {
       throw new Error(`应用窗格中没有这个标签页：${tabId}`)
     }
-    await view.webContents
-      .executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(token)}`, true)
-      .catch(() => { /* unreadable document — the sweep reports it */ })
-    const page = await this.findPageByToken(token)
+    await rec.guest.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(token)}`, true).catch(() => {})
+    const page = this.pageFor(rec)
     return {
-      page,
+      page: page as unknown as Page,
       close: async () => {
-        this.views.delete(tabId)
-        this.tokens.delete(tabId)
-        appViewDock.detach(view)
-        this.destroyView(view)
+        this.releaseRecord(tabId)
       },
     }
   }
 
-  async newTab(options: { url?: string; tabId: string; origin?: PaneTabOrigin; scopeId?: string }): Promise<BackendTab> {
+  async newTab(options: {
+    url?: string
+    tabId: string
+    downloadsDir?: string
+    origin?: PaneTabOrigin
+    scopeId?: string
+    ownerWindowId?: number
+  }): Promise<BackendTab> {
     await this.start()
     const origin: PaneTabOrigin = options.origin ?? 'agent'
     const scopeId = options.scopeId ?? 'unscoped'
-    const view = new WebContentsView({
-      webPreferences: {
-        sandbox: true,
-        // Folded panes keep executing agent tasks — no timer throttling.
-        backgroundThrottling: false,
-        // Own persistent session (see PANE_SESSION_PARTITION): Chromium
-        // persists the dock's width zoom per host name, and a shared session
-        // let a pane stamp at ≈0.33× rescale the main window on a port
-        // collision (localhost:8899 pane vs localhost:5173 renderer).
-        partition: PANE_SESSION_PARTITION,
-      },
-    })
     const token = prefixedId('tok', 12)
-    this.views.set(options.tabId, view)
+    const rec: GuestRecord = {
+      tabId: options.tabId,
+      origin,
+      scopeId,
+      ...(options.ownerWindowId != null ? { ownerWindowId: options.ownerWindowId } : {}),
+      token,
+      guest: null,
+      url: '',
+      title: '',
+      started: false,
+      attached: false,
+    }
+    this.views.set(options.tabId, rec)
     this.tokens.set(options.tabId, token)
     this.wireDownloadRouting()
-    this.downloadMeta.set(view.webContents, { origin, scopeId })
-    const notify = () => this.onTabActivity?.(options.tabId)
-    view.webContents.on('did-navigate', () => {
-      notify()
-      // Chromium applies the destination host's own persisted zoom at commit;
-      // the dock's width zoom must ride again or the new page renders at the
-      // previous host's scale until the next layout event.
-      appViewDock.restampZoom(view)
-    })
-    view.webContents.on('did-navigate-in-page', notify)
-    view.webContents.on('page-title-updated', notify)
-    // Electron's default for window.open/target=_blank is a real OS window
-    // floating over the app (user report 2026-09-28). Every shape is denied
-    // here; the classifier's survivors are handed to BrowserService, which
-    // re-opens them as pane tabs of this tab's own conversation.
-    view.webContents.setWindowOpenHandler((details) => {
-      // postBody/referrer ride the route: a form POST must survive the
-      // deny-and-reopen round trip as a POST (review_20260929 中7).
-      const route = routeWindowOpen(details.url, details.disposition, details.postBody, details.referrer?.url)
-      if (route.action !== 'ignore') this.onWindowOpen?.(options.tabId, route)
-      return { action: 'deny' }
-    })
-    await view.webContents.loadURL('about:blank')
-    await view.webContents.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(token)}`, true)
-    let page: Page
-    try {
-      page = await this.findPageByToken(token)
-    } catch (err) {
-      // The view was already registered — tear it down so a failed newTab
-      // never leaves an orphaned blank pane behind.
+    if (!this.onGuestNeeded) {
       this.views.delete(options.tabId)
       this.tokens.delete(options.tabId)
-      this.destroyView(view)
-      throw err
+      throw new Error('应用内嵌浏览器缺少标签宿主（renderer WebviewTabHost 未接线）')
     }
+    const bound = new Promise<boolean>((resolve) => {
+      this.pendingBind.set(options.tabId, resolve)
+    })
+    this.onGuestNeeded(this.guestTabOf(rec, true))
+    let timeout: NodeJS.Timeout | null = null
+    const timer = new Promise<boolean>((resolve) => {
+      timeout = setTimeout(() => resolve(false), GUEST_ATTACH_TIMEOUT_MS)
+      timeout.unref?.()
+    })
+    const ok = await Promise.race([bound, timer])
+    if (timeout) clearTimeout(timeout)
+    this.pendingBind.delete(options.tabId)
+    if (!ok) {
+      this.views.delete(options.tabId)
+      this.tokens.delete(options.tabId)
+      throw new Error('未能挂载应用内浏览器标签页：renderer 未在超时内创建 <webview>')
+    }
+    const page = this.pageFor(rec)
     if (options.url) await page.goto(options.url, { waitUntil: 'domcontentloaded', timeout: 20_000 })
     return {
-      page,
+      page: page as unknown as Page,
       close: async () => {
-        this.views.delete(options.tabId)
-        this.tokens.delete(options.tabId)
-        appViewDock.detach(view)
-        this.destroyView(view)
+        this.releaseRecord(options.tabId)
       },
     }
   }
 
-  viewOf(tabId: string): WebContentsView | null {
-    return this.views.get(tabId) ?? null
+  /** Renderer → main guest binding. Called after `will-attach-webview` let the
+   *  element through and the renderer reported its webContentsId. Resolves the
+   *  pending newTab() wait, or — for a reload recovery — restores the record's
+   *  last URL on the fresh guest. */
+  async bindGuest(tabId: string, guest: WebContents, ownerWindowId?: number): Promise<boolean> {
+    const rec = this.views.get(tabId)
+    if (!rec || !guest || guest.isDestroyed?.()) return false
+    if (rec.guest && rec.guest !== guest && !rec.guest.isDestroyed?.()) {
+      try {
+        rec.guest.close()
+      } catch {
+        /* old guest already gone */
+      }
+    }
+    rec.guest = guest
+    if (ownerWindowId != null) rec.ownerWindowId = ownerWindowId
+    this.downloadMeta.set(guest, { origin: rec.origin, scopeId: rec.scopeId })
+    this.wireDownloadRouting()
+    try {
+      // Spike item 4: the webpreferences attribute restores timers but not
+      // rAF; the main-process API restores both while the pane is folded or
+      // behind another tab.
+      guest.setBackgroundThrottling(false)
+    } catch {
+      /* stub/old electron */
+    }
+    this.setupGuest(rec, guest)
+    try {
+      this.onGuestZoom?.(rec.tabId, guest)
+    } catch {
+      /* service not wired yet */
+    }
+    // Same timing as the old newTab: token lands on the blank guest before
+    // newTab() resolves (wave 3's raw-CDP lookup reads it; manual browsing
+    // does not depend on it). Recovery re-binds inject it again on the fresh
+    // guest.
+    await guest.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(rec.token)}`, true).catch(() => {})
+    if (rec.started) {
+      // Renderer reload / guest crashed: recreate the last committed page.
+      if (rec.url && rec.url !== 'about:blank') {
+        void this.pageFor(rec).goto(rec.url, { timeout: 20_000 }).catch(() => {})
+      }
+      rec.attached = false
+    } else {
+      rec.started = true
+      rec.attached = false
+    }
+    const pending = this.pendingBind.get(tabId)
+    if (pending) {
+      this.pendingBind.delete(tabId)
+      pending(true)
+    }
+    return true
+  }
+
+  markGuestAttached(tabId: string): void {
+    const rec = this.views.get(tabId)
+    if (rec) rec.attached = true
+  }
+
+  /** The renderer's `<webview>` vanished (reload/navigate/crash). Keep the
+   *  record: the manifest-driven rebuild binds a fresh guest to it. */
+  handleGuestDestroyed(tabId: string, webContentsId?: number): void {
+    const rec = this.views.get(tabId)
+    if (!rec) return
+    if (webContentsId != null && rec.guest && rec.guest.id !== webContentsId) return
+    rec.guest = null
+    rec.attached = false
+  }
+
+  viewOf(tabId: string): AppViewGuestHandle | null {
+    const rec = this.views.get(tabId)
+    if (!rec || !rec.guest || rec.guest.isDestroyed()) return null
+    return { tabId, webContents: rec.guest }
+  }
+
+  guestOf(tabId: string): WebContents | null {
+    return this.viewOf(tabId)?.webContents ?? null
+  }
+
+  /** Metadata mirror for the pane UI while a guest is intentionally absent
+   *  (reload window) or for reload recovery. */
+  tabMeta(tabId: string): { url: string; title: string; origin: PaneTabOrigin; scopeId: string; ownerWindowId?: number } | null {
+    const rec = this.views.get(tabId)
+    if (!rec) return null
+    if (rec.guest && !rec.guest.isDestroyed()) {
+      try {
+        rec.url = rec.guest.getURL()
+        rec.title = rec.guest.getTitle()
+      } catch {
+        /* mid-destroy */
+      }
+    }
+    return {
+      url: rec.url,
+      title: rec.title,
+      origin: rec.origin,
+      scopeId: rec.scopeId,
+      ...(rec.ownerWindowId != null ? { ownerWindowId: rec.ownerWindowId } : {}),
+    }
+  }
+
+  listGuestTabs(ownerWindowId?: number): PaneGuestTab[] {
+    const out: PaneGuestTab[] = []
+    for (const rec of this.views.values()) {
+      if (ownerWindowId != null && rec.ownerWindowId !== ownerWindowId) continue
+      const meta = this.tabMeta(rec.tabId)
+      out.push(this.guestTabOf(rec, false, meta?.url, meta?.title))
+    }
+    return out
+  }
+
+  setOwner(tabId: string, windowId: number): void {
+    const rec = this.views.get(tabId)
+    if (rec) rec.ownerWindowId = windowId
+  }
+
+  forEachGuest(cb: (tabId: string, guest: WebContents) => void): void {
+    for (const [tabId, rec] of this.views) {
+      if (rec.guest && !rec.guest.isDestroyed()) cb(tabId, rec.guest)
+    }
   }
 
   async userOpenTabs(): Promise<Array<{ id: string; url: string; title: string }>> {
-    return [...this.views.entries()].map(([id, view]) => ({
-      id,
-      url: view.webContents.getURL(),
-      title: view.webContents.getTitle(),
-    }))
+    return [...this.views.keys()].map((id) => {
+      const meta = this.tabMeta(id)
+      return { id, url: meta?.url ?? '', title: meta?.title ?? '' }
+    })
   }
 
-  /** User tabs already live in the shared registry — claiming only validates
-   *  membership; BrowserService owns pane visibility. */
   async claimTab(tabId: string): Promise<void> {
     if (!this.views.has(tabId)) throw new Error(`应用窗格中没有这个标签页：${tabId}`)
   }
 
   /** ── internals ── */
 
-  private destroyView(view: WebContentsView): void {
-    try {
-      appViewDock.detach(view)
-    } catch {
-      /* already detached */
-    }
-    try {
-      if (!view.webContents.isDestroyed()) view.webContents.close()
-    } catch {
-      /* already gone */
+  private guestTabOf(rec: GuestRecord, active: boolean, url?: string, title?: string): PaneGuestTab {
+    const meta = this.tabMeta(rec.tabId)
+    return {
+      tabId: rec.tabId,
+      url: url ?? meta?.url ?? rec.url,
+      title: title ?? meta?.title ?? rec.title,
+      origin: rec.origin,
+      scopeId: rec.scopeId,
+      ...(rec.ownerWindowId != null ? { ownerWindowId: rec.ownerWindowId } : {}),
+      active,
     }
   }
 
-  /** Every page across all CDP contexts — pane pages live in the pane
-   *  partition's context while the default session's windows (main, splash,
-   *  hook login) live in another, and the mapping/order is Playwright's
-   *  business, so token matching sweeps all of them. */
+  private pageFor(rec: GuestRecord): GuestPage {
+    if (!rec.guest || rec.guest.isDestroyed()) {
+      throw new Error(`标签页尚未挂载 <webview>：${rec.tabId}`)
+    }
+    return new GuestPage(rec.guest)
+  }
+
+  private releaseRecord(tabId: string, notifyRenderer = true): void {
+    const rec = this.views.get(tabId)
+    if (!rec) {
+      this.tokens.delete(tabId)
+      return
+    }
+    this.views.delete(tabId)
+    this.tokens.delete(tabId)
+    const pending = this.pendingBind.get(tabId)
+    if (pending) {
+      this.pendingBind.delete(tabId)
+      pending(false)
+    }
+    const guest = rec.guest
+    rec.guest = null
+    if (notifyRenderer) this.onGuestRemoved?.(tabId, rec.ownerWindowId)
+    if (guest && !guest.isDestroyed?.()) {
+      try {
+        guest.close()
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
+  private setupGuest(rec: GuestRecord, guest: WebContents): void {
+    if (this.wiredGuests.has(guest)) return
+    this.wiredGuests.add(guest)
+    const syncMeta = (): void => {
+      try {
+        rec.url = guest.getURL()
+        rec.title = guest.getTitle()
+      } catch {
+        /* mid-destroy */
+      }
+    }
+    const notify = (): void => {
+      syncMeta()
+      this.onTabActivity?.(rec.tabId)
+    }
+    guest.on('did-navigate', () => {
+      notify()
+      // Chromium applies the destination host's own persisted zoom at commit;
+      // the pane's display zoom must ride again or the new page renders at
+      // the previous host's scale until the next layout change. Moved off the
+      // dock in wave 2: the guest webContents is the only surface now.
+      void guest.executeJavaScript(`${MARKER_KEY} = ${JSON.stringify(rec.token)}`, true).catch(() => {})
+      this.onGuestZoom?.(rec.tabId, guest)
+    })
+    guest.on('did-navigate-in-page', notify)
+    guest.on('page-title-updated', notify)
+    // Only the main-process handler is wired for popups (spike §10: Electron
+    // 33 webview guests no longer dispatch DOM new-window). allowpopups is
+    // explicit on the element; the wave-1 gate installed a default-deny
+    // handler at creation, replaced here once the guest is bound.
+    guest.setWindowOpenHandler((details) => {
+      const route = routeWindowOpen(details.url, details.disposition, details.postBody, details.referrer?.url)
+      if (route.action !== 'ignore') this.onWindowOpen?.(rec.tabId, route)
+      return { action: 'deny' }
+    })
+  }
+
+  /** Every page across all CDP contexts — retained for the reconnect heal
+   *  sweep until wave 3's raw-CDP rewrite. */
   private allPages(): Page[] {
     return this.browser?.contexts().flatMap((context) => context.pages()) ?? []
   }
@@ -299,7 +479,6 @@ export class AppViewBackend implements BackendAdapter {
     while (Date.now() < deadline) {
       for (const page of this.allPages()) {
         try {
-          // Evaluated as PAGE JavaScript — plain JS only, no TS syntax here.
           const marker = await page.evaluate(`window[${JSON.stringify(MARKER_KEY)}]`)
           if (marker === token) return page
         } catch {
@@ -311,20 +490,15 @@ export class AppViewBackend implements BackendAdapter {
     throw new Error(`未能通过 CDP 定位到新标签页（app=${app.isPackaged ? 'packaged' : 'dev'}）`)
   }
 
-  /** Reconnect healing: reload each surviving tab whose cross-origin frames
-   *  the new connection cannot see (mechanism in oopif-heal.ts). Only proven-
-   *  blind pages pay the reload; a page mid-navigation or already gone is
-   *  skipped, and one failed reload leaves the tab exactly as it was. */
+  /** Reconnect healing (legacy CDP sweep): guest targets are invisible to
+   *  Playwright connectOverCDP, so no candidate matches and the sweep skips
+   *  harmlessly; wave 3 rewrites this against independent iframe targets. */
   private async healAdoptedViews(): Promise<void> {
     if ((this.browser?.contexts().length ?? 0) === 0) return
-    for (const [, view] of this.views) {
-      const wc = view.webContents
-      if (wc.isDestroyed()) continue
+    for (const [, rec] of this.views) {
+      const wc = rec.guest
+      if (!wc || wc.isDestroyed()) continue
       try {
-        // View ↔ page matching by a transient tag: written into the page's
-        // main world from the Electron side, read back through Playwright.
-        // (The newTab marker cannot be used here — it only lives until the
-        // tab's first navigation.)
         const tag = `heal_${Math.random().toString(36).slice(2)}`
         await wc.executeJavaScript(`window.__pmHealTag = ${JSON.stringify(tag)}`, true)
         let page: Page | null = null
@@ -353,15 +527,16 @@ export class AppViewBackend implements BackendAdapter {
 
   /** One session-level will-download handler routes every pane download by
    *  the owning tab's origin: user → ~/Downloads, agent → the conversation
-   *  workspace. Downloads from webContents we don't own are left untouched.
-   *  Wired on the pane's own session — will-download fires on the downloading
-   *  webContents' session, and pane views stopped riding defaultSession when
-   *  the zoom isolation moved them to PANE_SESSION_PARTITION. */
+   *  workspace. Tolerates early downloads before any token injection: the
+   *  webContents association is recorded at guest bind time, with a mirror
+   *  scan as a backstop (spike §7 locates by wcId, not executeJavaScript). */
   private wireDownloadRouting(): void {
     if (this.downloadsWired) return
     this.downloadsWired = true
     session.fromPartition(PANE_SESSION_PARTITION).on('will-download', (_event, item, webContents) => {
-      const meta = this.downloadMeta.get(webContents)
+      const meta = webContents
+        ? (this.downloadMeta.get(webContents) ?? this.findDownloadMetaByWebContents(webContents))
+        : undefined
       if (!meta) return
       const dir = meta.origin === 'agent' ? join(WORKSPACE_DIR, 'downloads', meta.scopeId) : app.getPath('downloads')
       try {
@@ -373,5 +548,12 @@ export class AppViewBackend implements BackendAdapter {
       if (existsSync(join(dir, name))) name = `${Date.now()}_${name}`
       item.setSavePath(join(dir, name))
     })
+  }
+
+  private findDownloadMetaByWebContents(webContents: WebContents): DownloadMeta | undefined {
+    for (const rec of this.views.values()) {
+      if (rec.guest === webContents) return { origin: rec.origin, scopeId: rec.scopeId }
+    }
+    return undefined
   }
 }

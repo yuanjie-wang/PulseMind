@@ -21,8 +21,10 @@ import { describe, expect, it } from 'vitest'
 const ROOT = join(__dirname, '..')
 const pane = readFileSync(join(ROOT, 'src/shared/browser/pane.ts'), 'utf-8')
 const backend = readFileSync(join(ROOT, 'src/main/browser/backends/AppViewBackend.ts'), 'utf-8')
-const dock = readFileSync(join(ROOT, 'src/main/browser/app-view-dock.ts'), 'utf-8')
 const hookBrowser = readFileSync(join(ROOT, 'src/main/hook-browser.ts'), 'utf-8')
+const host = readFileSync(join(ROOT, 'src/renderer/src/components/browser/WebviewTabHost.tsx'), 'utf-8')
+const gate = readFileSync(join(ROOT, 'src/main/browser/webview-gate.ts'), 'utf-8')
+const service = readFileSync(join(ROOT, 'src/main/browser/BrowserService.ts'), 'utf-8')
 
 describe('pane tabs ride an isolated persistent session', () => {
   it('the partition constant exists and is persistent (persist: prefix)', () => {
@@ -31,12 +33,22 @@ describe('pane tabs ride an isolated persistent session', () => {
     expect(m![1].startsWith('persist:')).toBe(true)
   })
 
-  it('every pane WebContentsView is created with the pane partition', () => {
-    // Anchor on the view's own webPreferences block — "partition" must live
-    // INSIDE it, not merely somewhere in the file.
-    const view = backend.match(/new WebContentsView\(\{\s*webPreferences:\s*\{[^}]*\}/s)
-    expect(view).toBeTruthy()
-    expect(view![0]).toContain('partition: PANE_SESSION_PARTITION')
+  it('every pane guest rides the pane partition (imperative webview + attach gate)', () => {
+    // Wave 2: the tab surface is a DOM <webview>, created imperatively once
+    // with src=about:blank + partition=persist:pane. The main-process gate
+    // rejects any other partition, so neither side can silently drift.
+    expect(host).toContain("document.createElement('webview')")
+    expect(host).toContain("el.setAttribute('src', 'about:blank')")
+    expect(host).toContain("el.setAttribute('partition', PANE_SESSION_PARTITION)")
+    expect(host).toContain("el.setAttribute('allowpopups', '')")
+    expect(host).toContain("el.setAttribute('webpreferences', 'backgroundThrottling=false')")
+    // React never renders <webview> JSX / diffs its attributes (setting src or
+    // partition after attach resets the guest).
+    const hostCode = host.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    expect(hostCode).not.toMatch(/<webview[\s>]/)
+    // The old native WebContentsView construction is gone from the backend.
+    expect(backend).not.toContain('new WebContentsView')
+    expect(gate).toContain('params.partition !== PANE_SESSION_PARTITION')
   })
 
   it('download routing rides the pane session, not defaultSession', () => {
@@ -53,14 +65,19 @@ describe('pane tabs ride an isolated persistent session', () => {
     expect(backend.match(/this\.allPages\(\)/g)?.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('the dock re-stamps the width zoom on navigation, and the backend calls it', () => {
-    expect(dock).toContain('restampZoom(view: WebContentsView)')
-    expect(backend).toMatch(/on\('did-navigate', \(\) => \{\s*notify\(\)[^}]*appViewDock\.restampZoom\(view\)/)
+  it('guest did-navigate restamps the width zoom (moved off the retired dock)', () => {
+    // Wave 2: each guest webContents re-stamps its zoom on did-navigate — the
+    // dock's restampZoom is no longer called by the backend.
+    expect(backend).toMatch(/on\('did-navigate', \(\) => \{[\s\S]*?this\.onGuestZoom\?\.\(rec\.tabId, guest\)/)
+    expect(backend).not.toContain('appViewDock.restampZoom')
+    expect(service).toContain('private handleGuestDidNavigate(tabId: string, guest: WebContents)')
+    expect(service).toMatch(/guest\.setZoomFactor\(this\.guestZoomFor\(tab\)\)/)
+    expect(service).toContain('appView.onGuestZoom = (tabId, guest) => this.handleGuestDidNavigate(tabId, guest)')
   })
 
   it('non-vacuity + the hook login window stays on the default session on purpose', () => {
     // The scans must read the real wiring, not vacuously pass.
-    expect(backend).toContain("new WebContentsView({")
+    expect(backend).toContain("session.fromPartition(PANE_SESSION_PARTITION).on('will-download'")
     expect(backend).toContain("from '../../../shared/browser/pane'")
     // The login window deliberately shares the app session (hook flow polls
     // the server the user just logged into) — it must NOT pick up the pane
