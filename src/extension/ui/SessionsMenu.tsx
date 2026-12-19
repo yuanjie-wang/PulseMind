@@ -28,12 +28,15 @@ export function SessionsMenu({ sessions, currentId, onResume, onDelete }: {
       <button
         className={`pm-icon-btn${menu.open ? ' pm-icon-btn-active' : ''}`}
         title="历史会话"
+        aria-label="历史会话"
+        aria-haspopup="menu"
+        aria-expanded={menu.open}
         onClick={menu.toggle}
       >
         <Icon name="history" />
       </button>
       {menu.open ? (
-        <div className="pm-sessions-menu" data-sessions-menu="">
+        <div className="pm-sessions-menu" data-sessions-menu="" role="menu" aria-label="历史会话">
           {sessions.length === 0 ? <div className="pm-sessions-empty">暂无历史会话</div> : null}
           {sessions.map((s) => (
             <div key={s.sessionId} className={`pm-sessions-row${s.sessionId === currentId ? ' pm-sessions-row-current' : ''}`}>
@@ -72,6 +75,7 @@ export function SessionsMenu({ sessions, currentId, onResume, onDelete }: {
                 <button
                   className="pm-sessions-del"
                   title="删除会话"
+                  aria-label="删除会话"
                   onClick={(e) => {
                     e.stopPropagation()
                     setConfirmId(s.sessionId)

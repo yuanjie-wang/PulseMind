@@ -132,6 +132,8 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
     <button
       key={profile.id}
       className={`pm-model-item${profile.id === model?.activeId ? ' pm-model-item-active' : ''}`}
+      role="menuitemradio"
+      aria-checked={profile.id === model?.activeId}
       title={fullModelLabel(profile)}
       onClick={() => {
         modelMenu.close()
@@ -157,6 +159,7 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
         <textarea
           ref={areaRef}
           className="pm-input"
+          aria-label="输入消息"
           rows={1}
           placeholder={disabled ? '未连接桌面端' : '问点什么…（Enter 发送，Shift+Enter 换行）'}
           value={text}
@@ -172,10 +175,13 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
         <div className="pm-input-footer">
           {/* 授权：与桌面端同一个按钮语义 —— 决定工具调用是否需要批准，写在
               conversations.approval_mode 上，下一条消息生效。 */}
-          <span className="pm-approval-anchor" ref={approvalMenu.anchorRef}>
+          <span className={`pm-approval-anchor${approvalMenu.open ? ' pm-approval-open' : ''}`} ref={approvalMenu.anchorRef}>
             <button
               className={`pm-approval${approvalMenu.open ? ' pm-approval-active' : ''}${autoTint(active.mode)}`}
               title={`${active.label} · 工具调用审批`}
+              aria-label={`工具调用审批：${active.label}`}
+              aria-haspopup="menu"
+              aria-expanded={approvalMenu.open}
               onClick={(e) => { if (trustedOnly(e)) approvalMenu.toggle() }}
             >
               <span className="pm-approval-icon">
@@ -187,10 +193,12 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
               </span>
             </button>
             {approvalMenu.open && (
-              <div className="pm-approval-menu">
+              <div className="pm-approval-menu" role="menu" aria-label="工具调用审批">
                 {APPROVAL_LEVELS.map((level) => (
                   <button
                     key={level.mode}
+                    role="menuitemradio"
+                    aria-checked={level.mode === active.mode}
                     className={`pm-approval-item${level.mode === active.mode ? ' pm-approval-item-active' : ''}${autoTint(level.mode)}`}
                     onClick={(e) => {
                       // 授权级别是安全动作（full_20261011 M13-P0-1）：只认
@@ -217,10 +225,13 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
               服务端顺手把活跃会话换到新模型上，下一条消息即生效。顺序也照抄
               桌面端 trailing 槽：模型在发送按钮左边。 */}
           {activeProfile && (
-            <span className="pm-model-anchor" ref={modelMenu.anchorRef}>
+            <span className={`pm-model-anchor${modelMenu.open ? ' pm-model-open' : ''}`} ref={modelMenu.anchorRef}>
               <button
                 className={`pm-model${modelMenu.open ? ' pm-model-active' : ''}`}
                 title={activeModelFullLabel}
+                aria-label={`模型：${activeModelFullLabel}`}
+                aria-haspopup="menu"
+                aria-expanded={modelMenu.open}
                 onClick={modelMenu.toggle}
               >
                 <span className="pm-model-label">{activeModelLabel}</span>
@@ -229,7 +240,7 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
                 </span>
               </button>
               {modelMenu.open && (
-                <div className="pm-model-menu">
+                <div className="pm-model-menu" role="menu" aria-label="选择模型">
                   {/* 桌面 InputArea 同款分组（2026-10-08，用户：列表视觉与桌面
                       一致）：条目用裸 modelLabel（分组头已经报过供应商），
                       超过一家供应商时按 providerName 插 antd type:'group' 头，
@@ -265,11 +276,11 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
             </span>
           )}
           {busy ? (
-            <button className="pm-send pm-send-busy" title="停止" onClick={onStop}>
-              <Icon name="loading" spin />
+            <button className="pm-send pm-send-busy" title="停止" aria-label="停止" onClick={onStop}>
+              <span className="pm-send-stop" aria-hidden="true" />
             </button>
           ) : (
-            <button className="pm-send" title="发送" disabled={disabled || !text.trim()} onClick={submit}>
+            <button className="pm-send" title="发送" aria-label="发送" disabled={disabled || !text.trim()} onClick={submit}>
               <Icon name="arrowUp" />
             </button>
           )}

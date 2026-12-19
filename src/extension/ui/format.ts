@@ -37,8 +37,14 @@ const TOOL_LABELS: Record<string, string> = {
   git_status: '查看改动',
   git_diff: '查看差异',
   git_log: '查看提交历史',
+  git_worktree_list: '查看 worktree',
   git_commit: '创建提交',
   git_restore: '还原改动',
+  ocr: '识别图片文字',
+  office_read: '读取 Office 文档',
+  office_inspect: '查看 Office 文档结构',
+  office_search: '搜索 Office 文档',
+  page_list_tabs: '查看标签页',
   page_get_content: '阅读页面',
   page_scroll: '滚动页面',
   page_wait: '等待加载',
@@ -70,6 +76,8 @@ export function toolObjectSummary(block: ToolUseBlock): string {
     case 'exec': return ((input.command as string) || '').slice(0, 80)
     case 'read':
     case 'edit':
+    case 'office_read':
+    case 'office_search':
       return (input.file_path as string) || ''
     case 'write':
       return `${input.file_path || ''} (${

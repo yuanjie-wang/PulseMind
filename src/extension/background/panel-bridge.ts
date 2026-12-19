@@ -46,6 +46,84 @@ import {
  *  the ask carries its own generous ceiling instead of being cut off mid-run. */
 const ASK_TIMEOUT_MS = 10 * 60_000
 
+// ── handoff cookie 采集（PLAN-extension-handoff M2 的 2026-12-15 扩采）──────
+// 只按页面 URL 采集时，登录态落在姊妹子域（auth./api./sso.）或裸注册域上的
+// 站点会整个漏掉——桌面端打开同一页面就要重新登录。改为 URL 精确匹配 ∪ 注册
+// 域查询（chrome.cookies 的 domain 过滤含其子域），按 (name, domain, path)
+// 去重、URL 匹配优先（属性最精确）。服务端 sanitizeHandoffCookies 同刀兼容
+// 两种元组布局与新 domain 语义（裸 host = host-only）。
+
+/** 多段公共后缀（无 PSL 依赖的保守清单：只收录常见国家/地区二级域）。 */
+const MULTI_PART_TLDS = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk',
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn',
+  'com.tw', 'com.hk', 'org.hk',
+  'co.jp', 'ne.jp', 'or.jp',
+  'com.au', 'net.au', 'org.au',
+  'co.kr', 'com.br', 'com.mx', 'com.tr', 'com.ar', 'com.sg', 'com.my', 'co.nz',
+])
+
+/** 平台托管域：host 本身就是注册域，绝不向父域外扩（否则跨租户拾取别人的
+ *  cookie 写进 pane 分区——既泄漏又错乱）。 */
+const BUNDLED_SUFFIXES = new Set([
+  'github.io', 'githubusercontent.com', 'vercel.app', 'netlify.app', 'pages.dev',
+  'web.app', 'herokuapp.com', 'firebaseapp.com', 'workers.dev', 'fly.dev',
+  'onrender.com', 'appspot.com', 'blogspot.com', 'trycloudflare.com',
+])
+
+/** 页面 URL → 注册域（eTLD+1 的近似）；拿不准的形态（IP、localhost、单标签
+ *  host、畸形 URL）返回 null——调用方退回 URL 精确匹配，绝不外扩。 */
+export function registrableDomainOf(url: string): string | null {
+  let host: string
+  try {
+    host = new URL(url).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return null
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return null // IPv4 / IPv6
+  const labels = host.split('.')
+  if (labels.length < 2) return null
+  const lastTwo = labels.slice(-2).join('.')
+  if (BUNDLED_SUFFIXES.has(lastTwo)) return host
+  if (labels.length >= 3 && MULTI_PART_TLDS.has(lastTwo)) return labels.slice(-3).join('.')
+  return lastTwo
+}
+
+/** 页面 cookie 面 = URL 精确匹配 ∪ 注册域全量。返回时 URL 匹配在前。 */
+export async function collectHandoffCookies(pageUrl: string): Promise<chrome.cookies.Cookie[]> {
+  const byIdentity = new Map<string, chrome.cookies.Cookie>()
+  const collect = (list: chrome.cookies.Cookie[]): void => {
+    for (const c of list) {
+      const key = `${c.name}|${c.domain}|${c.path}`
+      if (!byIdentity.has(key)) byIdentity.set(key, c)
+    }
+  }
+  collect(await chrome.cookies.getAll({ url: pageUrl }))
+  const root = registrableDomainOf(pageUrl)
+  if (root) collect(await chrome.cookies.getAll({ domain: root }))
+  return [...byIdentity.values()]
+}
+
+/** 页面 URL 的 host（小写）；畸形 URL 返回 undefined——host-only cookie 届时
+ *  全部走裸 host 报告（服务端按 cookie 自己的 host 落位）。 */
+function pageHostOf(url: string): string | undefined {
+  try {
+    return new URL(url).hostname.toLowerCase() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 元组第 3 位（domain）的取值：域 cookie 原样透传（chrome 报告带前导点）；
+ *  host-only 在页面 host 上沿用旧空串语义（服务端按页面 URL 落位，也兼容
+ *  只认空串的旧桌面构建）；host-only 在姊妹子域上报裸 host（新服务端钉到
+ *  该 host 落位——这正是扩采回来的那批）。 */
+export function domainSlotOf(c: chrome.cookies.Cookie, pageHost: string | undefined): string {
+  if (!c.hostOnly) return c.domain
+  return pageHost !== undefined && c.domain === pageHost ? '' : c.domain
+}
+
 /** Mirrors held per session while the worker lives, so a panel that re-attaches
  *  (page navigation) can be handed the current transcript without a re-fetch.
  *  The service stays authoritative — this is only a cache. */
@@ -223,27 +301,35 @@ export class PanelBridge {
 
         case 'panel/handoff': {
           // PLAN-extension-handoff：把本页签的会话移交桌面端。cookie 采集尽力
-          // 而为（getAll 失败不该挡移交本身）；成功 = 服务端已重戳 origin、解绑、
-          // 广播桌面——本地解绑 + 进「已转出」空态。守卫错误（回合进行中等）
-          // 原样透出，面板 toast。
+          // 而为（getAll 失败不该挡移交本身，但要留痕——静默无 cookie 的移交
+          // 在桌面端表现为「要重新登录」，2026-12-15 用户实报）；成功 = 服务端
+          // 已重戳 origin、解绑、广播桌面——本地解绑 + 进「已转出」空态。守卫
+          // 错误（回合进行中等）原样透出，面板 toast。
           const client = this.requireClient()
           const sessionId = await getSessionForTab(tabId)
           if (!sessionId) return { ok: false, error: '本页签还没有会话' }
           let cookies: HandoffCookieTuple[] | undefined
           try {
-            const all = await chrome.cookies.getAll({ url: msg.page.url })
+            // URL 精确匹配 + 注册域扩采（collectHandoffCookies）：登录态常落在
+            // 姊妹子域（auth./api./sso.）或裸注册域上——只按页面 URL 采集会把
+            // 它们整个漏掉，桌面端打开同一页面照样要重新登录。
+            const all = await collectHandoffCookies(msg.page.url)
+            // 元组第 3 位（domain）按 domainSlotOf 的口径——服务端
+            // handoffCookieDetails 按空串/裸 host/带点域区分落点 host。
+            const pageHost = pageHostOf(msg.page.url)
             cookies = all.map((c) => [
               c.name,
               c.value,
-              c.hostOnly ? '' : c.domain,
+              domainSlotOf(c, pageHost),
               c.path,
               c.secure,
               c.httpOnly,
               ...(typeof c.expirationDate === 'number' ? [c.expirationDate] : []),
               ...(c.sameSite ? [c.sameSite] : []),
             ]) as HandoffCookieTuple[]
-          } catch {
+          } catch (err) {
             cookies = undefined // permissions/Chrome 拒绝 → 如实降级为无 cookie 移交
+            console.warn('[panel-bridge] cookie 采集失败，本次移交不带登录态：', err)
           }
           await client.request(Methods.sessionHandoff, { sessionId, page: msg.page, ...(cookies && cookies.length > 0 ? { cookies } : {}) })
           this.mirrors.delete(sessionId)

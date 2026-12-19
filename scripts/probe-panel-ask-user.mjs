@@ -304,29 +304,32 @@ const sent = (page, type) => page.evaluate((t) => window.__sent.filter((m) => m.
   await page.close()
 }
 
-// ── 5. Held tool call: the approval strip below the header ────────────
+// ── 5. Held tool call: the approval strip below the segment header ────
 {
   console.log('== held page tool (approval) ==')
   const { page, root } = await open(fixture({ choices: ['北京'], status: 'awaiting_approval' }))
 
-  // The card is found by its HUMAN label now (PLAN-tool-ux T2): the panel's
-  // header shows 点击元素, not the raw page_click.
-  const held = root.locator('.pm-tool').filter({ hasText: '点击元素' })
-  check('the held call is marked 待批准', (await held.locator('.pm-tool-hint').textContent()) === '待批准')
-  // The decision sits below the collapsed header (the chat's ApprovalArea rule too,
-  // where those buttons otherwise hide behind two collapsed layers). Nothing here
-  // clicks the header: if the strip needs expanding, this fails.
-  const approve = held.locator('.pm-approve-btn-primary')
-  check('运行 is reachable without expanding the card', (await approve.count()) === 1)
-  check('the card body stayed shut — the strip is what was clicked', (await held.locator('.pm-cmd').count()) === 0)
+  // The held call lives in an execution segment (desktop grouping): the
+  // collapsed segment header reads 待批准, and its identity-bearing strip names
+  // 点击元素 + index=3 with 跳过/运行. Nothing here expands the segment or the
+  // nested tool card — if the strip needs expanding, this fails.
+  const seg = root.locator('[data-segment-type="execution"]')
+  const head = seg.locator('[data-segment-head]')
+  const strip = seg.locator('.pm-segment-approval')
+  check('the held segment is marked 待批准', (await seg.locator('[data-segment-display]').textContent()) === '待批准')
+  check('the segment stays collapsed', (await head.getAttribute('aria-expanded')) === 'false' && (await seg.locator('.pm-segment-body').count()) === 0)
+  check('the strip names the held call (点击元素 / index=3)', (await strip.locator('.pm-approve-name').textContent()) === '点击元素' && (await strip.locator('.pm-approve-summary').textContent()) === 'index=3')
+  const approve = strip.locator('.pm-approve-btn-primary')
+  check('运行 is reachable without expanding the segment or card', (await approve.count()) === 1)
+  check('the card body stayed shut — the strip is what was clicked', (await root.locator('.pm-cmd').count()) === 0)
   await approve.click()
   await page.waitForTimeout(300)
 
   const approvals = await sent(page, 'panel/approval-response')
   check('批准 sends the decision for that call', approvals[0]?.callId === HELD_BLOCK_ID && approvals[0]?.approved === true, JSON.stringify(approvals))
-  check('approving does not double as opening the card', (await held.locator('.pm-cmd').count()) === 0)
+  check('approving does not double as opening the segment or card', (await head.getAttribute('aria-expanded')) === 'false' && (await root.locator('.pm-cmd').count()) === 0)
 
-  await held.locator('.pm-approve-btn').first().click()
+  await strip.locator('.pm-approve-btn').first().click()
   await page.waitForTimeout(300)
   const both = await sent(page, 'panel/approval-response')
   check('跳过 sends a rejection for that call', both[1]?.callId === HELD_BLOCK_ID && both[1]?.approved === false, JSON.stringify(both[1]))
@@ -375,7 +378,7 @@ const sent = (page, type) => page.evaluate((t) => window.__sent.filter((m) => m.
   const modes = await sent(page, 'panel/set-approval')
   check('点一项授权档位只发一条 panel/set-approval', modes.length === 1, JSON.stringify(modes))
   check('带着所点档位的 mode', modes[0]?.mode === 'always-ask', String(modes[0]?.mode))
-  check('授权按钮文案跟着换', (await root.locator('.pm-approval-label').textContent()) === '始终询问')
+  check('授权按钮文案跟着换', (await root.locator('.pm-approval-label').textContent()) === '全部确认')
   await page.close()
 }
 

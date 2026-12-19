@@ -6,7 +6,8 @@
  *   2. The page family needs its own branch in `approveTool`, whose fallback is
  *      "run it as a shell command".
  *   3. The page tools are offered only while a client is bound, and an
- *      extension session's whitelist is page tools + ask_user and nothing else.
+ *      extension session's whitelist is page tools + read-only desktop tools +
+ *      ask_user and nothing else.
  *
  * (1) and (2) are structural — the routing is private engine state that would
  * take a full engine + host + LLM stub to exercise — so they are asserted
@@ -22,7 +23,7 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PAGE_SESSION_ALLOWED_TOOLS, PAGE_TOOL_NAMES, isPageTool } from '../src/shared/agent-protocol/page-tools'
+import { PAGE_SESSION_ALLOWED_TOOLS, PAGE_SESSION_READ_TOOLS, PAGE_TOOL_NAMES, isPageTool } from '../src/shared/agent-protocol/page-tools'
 import { BUILT_IN_TOOLS, PAGE_BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
 import { ToolManager } from '../src/renderer/src/tools/ToolManager'
 import { READ_TIER_TOOLS, WRITE_TIER_TOOLS, pageToolTier, tierOfTool } from '../src/renderer/src/agent/engine/tool-tiers'
@@ -46,6 +47,7 @@ describe('page tool tiers', () => {
   })
 
   it('classifies reads as read and page_execute_js as exec', () => {
+    expect(pageToolTier('page_list_tabs')).toBe('read')
     expect(pageToolTier('page_get_content')).toBe('read')
     expect(pageToolTier('page_scroll')).toBe('read')
     expect(pageToolTier('page_wait')).toBe('read')
@@ -105,9 +107,15 @@ describe('page tool routing sites', () => {
 describe('page tool registry membership', () => {
   it('the desktop registry neither defines nor registers the page family', () => {
     expect(BUILT_IN_TOOLS.filter((t) => isPageTool(t.name)).map((t) => t.name)).toEqual([])
-    // The standalone list is exactly the eight protocol names — a new page tool
+    // The standalone list is exactly the protocol names — a new page tool
     // must extend PAGE_TOOL_NAMES and this array together, never BUILT_IN_TOOLS.
     expect(PAGE_BUILT_IN_TOOLS.map((t) => t.name).sort()).toEqual([...PAGE_TOOL_NAMES].sort())
+    // Cross-tab: every tool other than page_list_tabs accepts an optional tabId.
+    for (const tool of PAGE_BUILT_IN_TOOLS) {
+      const props = (tool.input_schema.properties ?? {}) as Record<string, unknown>
+      if (tool.name === 'page_list_tabs') expect(props.tabId).toBeUndefined()
+      else expect(props.tabId).toBeDefined()
+    }
     const tm = new ToolManager()
     expect(tm.getAllTools().filter((s) => isPageTool(s.definition.name)).map((s) => s.definition.name)).toEqual([])
     // Nothing to manage: no preference row either.
@@ -135,7 +143,14 @@ function fakeToolManager(names: string[]): ToolManager {
 
 // The fake registry models the DESKTOP world: no page tools in it. The merge
 // under test injects the real PAGE_BUILT_IN_TOOLS when a client is bound.
-const TOOLSET = ['exec', 'read', 'write', 'browser', 'ask_user']
+const TOOLSET = [
+  'exec', 'read', 'write', 'edit', 'browser', 'ask_user', 'install', 'memory_save',
+  'pick_skill', 'pick_tool', 'office_edit',
+  'list_dir', 'search', 'find', 'ocr',
+  'office_read', 'office_inspect', 'office_search',
+  'git_status', 'git_diff', 'git_log', 'git_worktree_list',
+  'recall', 'tool_result_search', 'webfetch',
+]
 
 async function collect(opts: Partial<AgentEngineOptions>, deps: Partial<ToolCollectionDeps> = {}): Promise<string[]> {
   const defs = deps.allowedToolsSet ? [...TOOLSET] : TOOLSET
@@ -183,17 +198,25 @@ describe('page tool availability', () => {
     for (const page of PAGE_TOOL_NAMES) expect(names).toContain(page)
   })
 
-  it('scopes an extension session to page tools + ask_user', async () => {
+  it('scopes an extension session to page tools + read-only desktop tools + ask_user', async () => {
     const names = await collect(
       { hostedAvailable: true },
       { allowedToolsSet: new Set(PAGE_SESSION_ALLOWED_TOOLS) },
     )
 
-    expect(names.sort()).toEqual(['ask_user', ...PAGE_TOOL_NAMES].sort())
+    expect(names.sort()).toEqual([...PAGE_TOOL_NAMES, ...PAGE_SESSION_READ_TOOLS, 'ask_user'].sort())
+    // The read-only desktop tools are actually present (not just declared).
+    for (const read of PAGE_SESSION_READ_TOOLS) expect(names).toContain(read)
     // The desktop families the model must not reach for from inside a page.
     expect(names).not.toContain('exec')
     expect(names).not.toContain('write')
+    expect(names).not.toContain('edit')
     expect(names).not.toContain('browser')
+    expect(names).not.toContain('pick_tool')
+    expect(names).not.toContain('pick_skill')
+    expect(names).not.toContain('memory_save')
+    expect(names).not.toContain('office_edit')
+    expect(names).not.toContain('install')
   })
 })
 

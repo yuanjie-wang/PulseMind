@@ -289,6 +289,15 @@ const MSGS = {
   type: 'messages',
   messages: [
     { id: 'm1', role: 'user', contentBlocks: [{ type: 'text', text: '把这一页的要点整理出来' }], createdAt: iso(60_000) },
+    // The tool_use that produced the screenshot: shared grouping only attaches
+    // a user tool_result carrier to its pending execution segment (desktop
+    // parity), so the fixture pairs the call with its result.
+    {
+      id: 'm1b',
+      role: 'assistant',
+      contentBlocks: [{ type: 'tool_use', id: 't1', name: 'page_screenshot', input: {} }],
+      createdAt: iso(45_000),
+    },
     {
       id: 'm2',
       role: 'user',
@@ -313,6 +322,17 @@ const MSGS = {
 }
 await page.evaluate((data) => window.__pushEvent(data), MSGS)
 await page.waitForTimeout(300)
+
+// The tool_result carrier lives inside a collapsed execution segment (desktop
+// parity: tool exchanges fold into a header). Expand it before checking the
+// screenshot bubble and the artifact card rendered underneath the text reply.
+await page.evaluate(() => {
+  const root = document.querySelector('[data-pulsemind-panel]').shadowRoot
+  for (const head of root.querySelectorAll('[data-segment-type="execution"] [data-segment-head][aria-expanded="false"]')) {
+    head.click()
+  }
+})
+await page.waitForTimeout(150)
 
 const surface = await page.evaluate(() => {
   const root = document.querySelector('[data-pulsemind-panel]').shadowRoot

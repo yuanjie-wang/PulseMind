@@ -12,7 +12,7 @@
  * desktop chat.
  *
  * It also asserts the geometry that is the whole point of the alignment (theme
- * applied inside the shadow root, wide table scrolls instead of clipping, panel
+ * applied inside the shadow root, long content wraps inside the panel (no horizontal scrollbar), panel
  * 380px, message column not overflowing) — the facts a value-by-value copy can
  * still get wrong.
  *
@@ -69,6 +69,7 @@ import xMarkdownTheme from '@ant-design/x-markdown/themes/light.css'
 import { Transcript } from './src/extension/ui/Transcript'
 import { Composer } from './src/extension/ui/Composer'
 import { Icon } from './src/extension/ui/icons'
+import { Logo } from './src/extension/ui/logo'
 import { App } from './src/extension/ui/App'
 import { DEFAULT_APPROVAL_MODE } from './src/shared/sandbox/policy'
 
@@ -80,6 +81,8 @@ const MARKDOWN = [
   '# 页面摘要',
   '',
   '这是一个 **示例页面**，包含 \`inline code\` 与 [链接](https://example.com)。',
+  '',
+  '长地址换行检查：\`https://platform.qianwenai.com/home/analytics/token-usage/team\` 结束。',
   '',
   '## 关键点',
   '',
@@ -97,6 +100,7 @@ const MARKDOWN = [
   '',
   '\`\`\`js',
   'const a = { b: 1 }',
+  'const longUrl = "https://platform.qianwenai.com/home/analytics/token-usage/team/very-long-path-segment"',
   'console.log(a)',
   '\`\`\`',
 ].join('\\n')
@@ -204,7 +208,7 @@ function Panel({ title, status, session, busy, children, approvalMode, disabled,
   return (
     <div className="pm-panel" style={{ position: 'static' }}>
       <header className="pm-header">
-        <span className="pm-brand">{title}</span>
+        <span className="pm-brand"><span className="pm-brand-mark" aria-hidden="true"><Logo width={14} /></span>{title}</span>
         <span className="pm-chip pm-chip-ok">已连接</span>
         <span className="pm-status">{status}</span>
         <span className="pm-spacer" />
@@ -345,6 +349,21 @@ const PANELS = [
         { id: 'a7', role: 'assistant', createdAt: NOW, contentBlocks: [{ type: 'tool_use', id: 't11', name: 'browser', status: 'completed', input: { action: 'screenshot' } }, { type: 'tool_use', id: 't12', name: 'page_get_content', status: 'completed', input: {} }] },
         SCREENSHOT,
         { id: 'a8', role: 'assistant', createdAt: NOW, contentBlocks: [text('截图已拿到。')] },
+      ],
+    }),
+  },
+  {
+    // The live reasoning tail: one streaming thinking block opens an execution
+    // segment whose header is the desktop's stable 深度思考 label + rotating tail.
+    title: '深度思考中',
+    status: '生成中',
+    busy: true,
+    approvalMode: 'auto',
+    session: shell({
+      agentStatus: { status: 'streaming' },
+      messages: [USER],
+      streamingBlocks: [
+        { type: 'thinking', thinking: '先检查页面的导航结构，再定位表单字段，最后确认提交按钮的文案与状态' },
       ],
     }),
   },
@@ -527,19 +546,43 @@ const check = (name, pass, detail = '') => {
   console.log(`${pass ? 'ok  ' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-const probe = await page.evaluate(() => {
+const probe = await page.evaluate(async () => {
   const root = window.__panels()[0]
   const pendingRoot = window.__panels()[1]
+  const wait = (ms = 40) => new Promise((r) => setTimeout(r, ms))
   const q = (sel) => root.querySelector(sel)
   const cs = (sel) => {
     const el = q(sel)
     return el ? getComputedStyle(el) : null
   }
+  const inlineCode = [...root.querySelectorAll('.pm-md p code')].find((el) => el.textContent?.includes('qianwenai'))
+
+  // The execution segment bodies are collapsed by default (desktop parity):
+  // expand them just long enough to measure the inner tool/thinking chrome and
+  // icon inventory, then restore the resting state.
+  const rootHeads = [...root.querySelectorAll('[data-segment-head]')]
+  rootHeads.forEach((h) => h.click())
+  await wait()
+  const toolBg = cs('.pm-tool-head')?.backgroundColor ?? null
+  const svgGlyphs = root.querySelectorAll('svg path').length
+  const caretInThinking = !!q('.pm-thinking .pm-thinking-caret svg')
+  rootHeads.forEach((h) => h.click())
+
+  // Panel 1's pending tool header lives inside the collapsed segment too.
+  const pendingHeads = [...pendingRoot.querySelectorAll('[data-segment-head]')]
+  pendingHeads.forEach((h) => h.click())
+  await wait()
   const pendingHead = pendingRoot.querySelector('.pm-tool-head-pending')
+  const pendingBg = pendingHead ? getComputedStyle(pendingHead).backgroundColor : null
+  const pendingBorder = pendingHead ? getComputedStyle(pendingHead).borderColor : null
+  pendingHeads.forEach((h) => h.click())
+  await wait()
+
   const panel = q('.pm-panel').getBoundingClientRect()
   const bubble = q('.pm-bubble').getBoundingClientRect()
   const transcript = q('.pm-transcript')
   const table = q('.pm-md table')
+  const pre = q('.pm-md pre')
   return {
     h1: `${cs('.pm-md h1')?.fontSize}/${cs('.pm-md h1')?.fontWeight}`,
     bodyFont: cs('.pm-panel')?.fontFamily,
@@ -562,19 +605,25 @@ const probe = await page.evaluate(() => {
     cardBg: cs('.pm-input-card')?.backgroundColor,
     cardBlur: cs('.pm-input-card')?.backdropFilter,
     cardShadow: cs('.pm-input-card')?.boxShadow,
-    toolBg: cs('.pm-tool-head')?.backgroundColor,
-    pendingBg: pendingHead ? getComputedStyle(pendingHead).backgroundColor : null,
-    pendingBorder: pendingHead ? getComputedStyle(pendingHead).borderColor : null,
+    toolBg,
+    pendingBg,
+    pendingBorder,
     tableOverflowX: table ? getComputedStyle(table).overflowX : null,
-    tableScrolls: table ? table.scrollWidth > table.clientWidth && getComputedStyle(table).overflowX === 'auto' : false,
-    preOverflowX: cs('.pm-md pre')?.overflowX,
+    tableOverflow: table ? table.scrollWidth - table.clientWidth : null,
+    preOverflowX: pre ? getComputedStyle(pre).overflowX : null,
+    preOverflow: pre ? pre.scrollWidth - pre.clientWidth : null,
+    inlineCodeWrap: inlineCode ? getComputedStyle(inlineCode).overflowWrap : null,
+    inlineCodeWhiteSpace: inlineCode ? getComputedStyle(inlineCode).whiteSpace : null,
+    inlineCodeRight: inlineCode ? Math.round(inlineCode.getBoundingClientRect().right) : null,
+    transcriptOverflow: transcript.scrollWidth - transcript.clientWidth,
+    transcriptOverflowX: getComputedStyle(transcript).overflowX,
     panelWidth: Math.round(panel.width),
     scrollbar: transcript.offsetWidth - transcript.clientWidth,
     panelRight: Math.round(panel.right),
     widest: Math.round(bubble.right),
-    svgGlyphs: root.querySelectorAll('svg path').length,
+    svgGlyphs,
     imgGlyphs: root.querySelectorAll('img').length,
-    caretInThinking: !!q('.pm-thinking .pm-thinking-caret svg'),
+    caretInThinking,
     actionRow: !!q('.pm-actions'),
     actionButtons: [...root.querySelectorAll('.pm-action-btn')].map((b) => b.title),
     actionStats: q('.pm-stats')?.textContent ?? '',
@@ -599,15 +648,33 @@ check(
   probe.toolBg === 'rgba(0, 0, 0, 0)' && probe.pendingBg === 'rgb(255, 247, 230)' && probe.pendingBorder === 'rgb(255, 213, 145)',
   `${probe.toolBg} / held ${probe.pendingBg} + ${probe.pendingBorder}`,
 )
-// The theme sets `table { overflow: hidden }`; the panel overrides it, because a
-// 380px column would otherwise clip a table the chat's 1000px column fits.
-check('wide table scrolls instead of being clipped', probe.tableOverflowX === 'auto' && probe.tableScrolls, `${probe.tableOverflowX}, scrolls=${probe.tableScrolls}`)
-check('code fence scrolls horizontally', probe.preOverflowX === 'auto', probe.preOverflowX)
+// 2026-12-18 user 裁定：面板不出现水平滚动条，超长内容（长 URL / 行内代码 /
+// 表格 / 代码块）全部折行。之前宽表格与代码围栏各自内部横滚，行内长 URL
+// 更是把整个对话区撑出横向滚动条——这些断言改钉「无横向溢出 + 折行」。
+check(
+  'wide table wraps inside the panel instead of scrolling',
+  probe.tableOverflowX !== 'auto' && probe.tableOverflowX !== 'scroll' && probe.tableOverflow <= 1,
+  `${probe.tableOverflowX}, overflow=${probe.tableOverflow}px`,
+)
+check(
+  'code fence wraps long lines instead of scrolling horizontally',
+  probe.preOverflowX === 'hidden' && probe.preOverflow <= 1,
+  `${probe.preOverflowX}, overflow=${probe.preOverflow}px`,
+)
+check(
+  'inline code URL wraps instead of widening the transcript',
+  probe.inlineCodeWrap === 'anywhere' && probe.inlineCodeWhiteSpace === 'pre-wrap' && probe.inlineCodeRight <= probe.panelRight + 1 && probe.transcriptOverflow <= 1,
+  `wrap=${probe.inlineCodeWrap}/${probe.inlineCodeWhiteSpace}, right=${probe.inlineCodeRight} vs ${probe.panelRight}, transcript +${probe.transcriptOverflow}px`,
+)
 // 正文最后一块不许带下边距：气泡里多出来的 16px 就是这么来的（reset 层缺位）。
 // 桌面端由组件自带样式表的 `.x-markdown :last-child { margin-bottom: 0 }` 保证。
 check('last markdown block carries no trailing margin', probe.lastBlockMargin === '0px', probe.lastBlockMargin)
 check('the bubble padding is the only space under the text', probe.bubbleTrail === 8, `${probe.bubbleTrail}px below the text`)
-check('the panel itself draws no horizontal scrollbar', probe.scrollbar <= 6, `${probe.scrollbar}px`)
+check(
+  'the panel itself draws no horizontal scrollbar',
+  probe.scrollbar <= 6 && probe.transcriptOverflow <= 1 && probe.transcriptOverflowX === 'hidden',
+  `${probe.scrollbar}px scrollbar, transcript +${probe.transcriptOverflow}px, overflow-x=${probe.transcriptOverflowX}`,
+)
 check('no block overflows the 380px panel', probe.widest <= probe.panelRight + 1, `${probe.widest} vs ${probe.panelRight}`)
 // Every glyph is an inline SVG copy of the antd path: importing the icon package
 // would inject cssinjs into the *page's* head.
@@ -780,17 +847,155 @@ check(
 )
 check('审批挂起与进行中的面板都不出现操作行', rowPlacement.heldRows === 0 && rowPlacement.busyRows === 0, `held=${rowPlacement.heldRows}, busy=${rowPlacement.busyRows}`)
 
+// ── 执行段（ExecutionSegment）：桌面同款分组 + 组头状态 + 可折叠体 ─────
+// The group boundaries come from the desktop's pure message-segments module;
+// the header states / narrative / amber held state / approval strip / collapse
+// body must mirror components/chat/ExecutionSegment. Panel 0's turn groups into
+// [USER] [▸深度思考 2 次] [text] [▸工具执行] [FINAL], both execution groups
+// collapsed by default with a settled check + narrative in the header.
+{
+  console.log('== ExecutionSegment（执行段） ==')
+  const segInfo = await page.evaluate(() => {
+    const root = window.__panels()[0]
+    const execs = [...root.querySelectorAll('[data-segment-type="execution"]')]
+    const read = (seg) => {
+      const head = seg.querySelector('[data-segment-head]')
+      const display = seg.querySelector('[data-segment-display]')
+      return {
+        display: display?.textContent ?? '',
+        color: display ? getComputedStyle(display).color : null,
+        check: !!seg.querySelector('[data-segment-check]'),
+        spinner: !!seg.querySelector('[data-segment-spinner]'),
+        caretOpen: !!seg.querySelector('.pm-segment-caret-open'),
+        bodyMounted: !!seg.querySelector('.pm-segment-body'),
+        role: head?.getAttribute('role') ?? null,
+        tabIndex: head?.getAttribute('tabindex') ?? null,
+        aria: head?.getAttribute('aria-expanded') ?? null,
+        height: head ? Math.round(head.getBoundingClientRect().height) : null,
+        caretGlyph: !!seg.querySelector('.pm-segment-caret svg'),
+      }
+    }
+    return {
+      count: execs.length,
+      pureThink: execs[0] ? read(execs[0]) : null,
+      tools: execs[1] ? read(execs[1]) : null,
+    }
+  })
+  check('message-segments 分组：思考段与工具段各折成一条执行段', segInfo.count === 2, `${segInfo.count} execution segments`)
+  check(
+    '纯思考段落定态：勾 + 「已完成 · 深度思考2次」+ 默认折叠',
+    segInfo.pureThink?.check && !segInfo.pureThink.spinner && segInfo.pureThink.display === '已完成 · 深度思考2次' && !segInfo.pureThink.bodyMounted && segInfo.pureThink.aria === 'false',
+    `${JSON.stringify(segInfo.pureThink)}`,
+  )
+  check(
+    '工具段落定态：勾 + 活动叙事（运行 1 条命令 · 拒绝 1 次）+ 默认折叠',
+    segInfo.tools?.check && !segInfo.tools.spinner && segInfo.tools.display === '已完成 · 运行 1 条命令 · 拒绝 1 次' && !segInfo.tools.bodyMounted && segInfo.tools.aria === 'false',
+    `${JSON.stringify(segInfo.tools)}`,
+  )
+  check(
+    '组头是桌面度量：34px 高、role=button、tabIndex 0、右向 caret SVG',
+    [segInfo.pureThink, segInfo.tools].every((h) => h?.height === 34 && h.role === 'button' && h.tabIndex === '0' && h.caretGlyph && h.color === 'rgb(119, 119, 119)'),
+    `heights ${segInfo.pureThink?.height}/${segInfo.tools?.height}, colors ${segInfo.pureThink?.color}/${segInfo.tools?.color}`,
+  )
+
+  const toggle = await page.evaluate(async () => {
+    const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms))
+    const root = window.__panels()[0]
+    const execs = [...root.querySelectorAll('[data-segment-type="execution"]')]
+    const seg = execs[1]
+    const head = seg.querySelector('[data-segment-head]')
+    const before = {
+      body: !!seg.querySelector('.pm-segment-body'),
+      caretOpen: !!seg.querySelector('.pm-segment-caret-open'),
+      aria: head.getAttribute('aria-expanded'),
+    }
+    head.click()
+    await wait()
+    const body = seg.querySelector('.pm-segment-body')
+    const bodyStyle = body ? getComputedStyle(body) : null
+    const opened = {
+      body: !!body,
+      tools: seg.querySelectorAll('.pm-tool').length,
+      caretOpen: !!seg.querySelector('.pm-segment-caret-open'),
+      aria: head.getAttribute('aria-expanded'),
+      borderWidth: bodyStyle?.borderTopWidth ?? null,
+      borderColor: bodyStyle?.borderTopColor ?? null,
+      radius: bodyStyle?.borderTopLeftRadius ?? null,
+      padding: bodyStyle ? `${bodyStyle.paddingTop}/${bodyStyle.paddingRight}` : null,
+    }
+    head.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await wait()
+    const closedByEnter = { body: !!seg.querySelector('.pm-segment-body'), aria: head.getAttribute('aria-expanded') }
+    head.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }))
+    await wait()
+    const openedBySpace = { body: !!seg.querySelector('.pm-segment-body') }
+    head.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await wait()
+    const closedAfter = { body: !!seg.querySelector('.pm-segment-body'), aria: head.getAttribute('aria-expanded') }
+
+    // Expand the pure-thinking segment too: its body holds the thinking +
+    // redacted rows (the fixture's 2 thinking blocks).
+    const thinkHead = execs[0].querySelector('[data-segment-head]')
+    thinkHead.click()
+    await wait()
+    const thinkBody = {
+      thinking: execs[0].querySelectorAll('.pm-thinking').length,
+      redacted: [...execs[0].querySelectorAll('.pm-thinking-title')].some((el) => el.textContent === '深度思考'),
+    }
+    thinkHead.click()
+    await wait()
+    return { before, opened, closedByEnter, openedBySpace, closedAfter, thinkBody }
+  })
+  check('展开执行段：挂载折叠体（1px 描边 / 8px 圆角 / 8-12 padding）且工具卡可见', toggle.opened.body && toggle.opened.tools === 3 && toggle.opened.borderWidth === '1px' && toggle.opened.borderColor === 'rgb(232, 232, 232)' && toggle.opened.radius === '8px' && toggle.opened.padding === '8px/12px' && toggle.opened.caretOpen && toggle.opened.aria === 'true' && !toggle.before.body && !toggle.before.caretOpen, JSON.stringify({ before: toggle.before, opened: toggle.opened }))
+  check('收起执行段：折叠体卸载、caret 回正', !toggle.closedAfter.body && toggle.closedAfter.aria === 'false' && !toggle.closedAfter.caretOpen)
+  check('键盘 Enter / Space 均可展开与收起（桌面同款键盘语义）', !toggle.closedByEnter.body && toggle.closedByEnter.aria === 'false' && toggle.openedBySpace.body, JSON.stringify({ enter: toggle.closedByEnter, space: toggle.openedBySpace }))
+  check('思考段展开体渲染思考块与 redacted 行，完成后恢复折叠', toggle.thinkBody.thinking === 2 && toggle.thinkBody.redacted, JSON.stringify(toggle.thinkBody))
+}
+
+// 直播思考：稳定「深度思考」标签 + 轮动尾巴 + spinner（面板 8）
+{
+  const live = await page.evaluate(() => {
+    const root = window.__panels()[8]
+    const seg = root.querySelector('[data-segment-type="execution"]')
+    const tail = seg?.querySelector('[data-segment-tail]')
+    const label = seg?.querySelector('.pm-segment-thinking-label')
+    return {
+      exec: !!seg,
+      spinner: !!seg?.querySelector('[data-segment-spinner]'),
+      check: !!seg?.querySelector('[data-segment-check]'),
+      label: label?.textContent ?? '',
+      tail: tail?.textContent ?? '',
+      tailAnim: tail ? getComputedStyle(tail).animationName : null,
+      display: !!seg?.querySelector('[data-segment-display]'),
+      aria: seg?.querySelector('[data-segment-head]')?.getAttribute('aria-expanded') ?? null,
+    }
+  })
+  check(
+    '直播思考组头：spinner + 稳定「深度思考」标签 + 轮动尾巴（…tail (N chars)）',
+    live.exec && live.spinner && !live.check && live.label === '深度思考' && /^….*\(\d+ chars\)$/.test(live.tail) && !live.display && live.aria === 'false',
+    JSON.stringify(live),
+  )
+  check('直播尾巴只做透明度淡入（pm-fade-in，不做位移）', live.tailAnim === 'pm-fade-in', String(live.tailAnim))
+}
+
 // ── 工具结果载体消息（2026-11-02 user report：tool use 的结果那块展示有问题）──
 // 引擎每轮把工具结果作为一条 user 消息追加（result-ingestion.ts），桌面端整条
 // 隐藏（hasDisplayableContent 只认 imageData）。面板曾把 content 也算进来，
 // 每轮工具调用后都多出一个右侧「用户」气泡装着原始工具输出。这里直接数 DOM：
 // 主面板只有用户敲的那一条 user row，一个 clip 都没有；截图面板则相反——图
 // 渲染出来，伴随的文字结果作为 clip 跟在同一气泡里（桌面的 well 分支同形）。
-const carrier = await page.evaluate(() => {
+const carrier = await page.evaluate(async () => {
+  const wait = (ms = 40) => new Promise((r) => setTimeout(r, ms))
   const count = (i, sel) => window.__panels()[i].querySelectorAll(sel).length
   const shotRoot = window.__panels()[7]
+  // The screenshot carrier rides inside the execution segment's collapsed body
+  // (desktop grouping): expand it to verify the bubble, then restore.
+  const shotHead = shotRoot.querySelector('[data-segment-head]')
+  const wasOpen = shotHead?.getAttribute('aria-expanded') === 'true'
+  if (shotHead && !wasOpen) shotHead.click()
+  await wait()
   const img = shotRoot.querySelector('.pm-user-image')
-  return {
+  const out = {
     mainUserRows: count(0, '.pm-row-user'),
     mainClips: count(0, '.pm-user-clip'),
     mainRawOutputLeaked: (window.__panels()[0].querySelector('.pm-transcript')?.textContent ?? '').includes('找不到模块 "./foo"'),
@@ -800,6 +1005,9 @@ const carrier = await page.evaluate(() => {
     shotImgDecoded: !!img && img.naturalWidth === 1 && img.naturalHeight === 1,
     shotClipInSameBubble: !!img && !!img.parentElement?.querySelector('.pm-user-clip'),
   }
+  if (shotHead && !wasOpen) shotHead.click()
+  await wait()
+  return out
 })
 check(
   '纯文字的工具结果载体不渲染成用户气泡（主面板只有用户敲的那一条 user row）',
@@ -816,13 +1024,22 @@ check(
 // 展开一张有长输出的卡：300px 帽下 scrollTop 应吸到底，而不是停在开头。
 const outputFollow = await page.evaluate(async () => {
   const root = window.__panels()[0]
-  const heads = [...root.querySelectorAll('.pm-tool-head')]
-  // t2 = exec 卡（第二个工具头）；展开后找到它的输出框
+  const wait = (ms = 40) => new Promise((r) => setTimeout(r, ms))
+  // The tools live inside the second execution segment: open the segment, then
+  // the t2 exec card (second tool header), and restore both at the end.
+  const seg = root.querySelectorAll('[data-segment-type="execution"]')[1]
+  const segHead = seg?.querySelector('[data-segment-head]')
+  segHead?.click()
+  await wait()
+  const heads = [...(seg?.querySelectorAll('.pm-tool-head') ?? [])]
   heads[1]?.click()
-  await new Promise((r) => setTimeout(r, 50))
-  const out = root.querySelector('.pm-cmd-out')
+  await wait(50)
+  const out = seg?.querySelector('.pm-cmd-out')
   const r = out ? { scrollable: out.scrollHeight > out.clientHeight, atBottom: Math.abs(out.scrollHeight - out.scrollTop - out.clientHeight) <= 1, h: out.clientHeight, sh: out.scrollHeight } : null
   heads[1]?.click()
+  await wait()
+  segHead?.click()
+  await wait()
   return r
 })
 check(
@@ -836,8 +1053,14 @@ check('no page errors while rendering', pageErrors.length === 0, pageErrors.join
 // The screenshots below are for a human; these catch the gross breakages
 // (invisible text, a clipped label, the composer pushed out of the panel) so a
 // broken render cannot pass silently just because the CSS parsed.
-const layout = await page.evaluate((INVISIBLE_DELTA) => {
+const layout = await page.evaluate(async (INVISIBLE_DELTA) => {
   const root = window.__panels()[0]
+  const wait = (ms = 40) => new Promise((r) => setTimeout(r, ms))
+  // Tool headers/names only exist in the expanded execution segments (restored
+  // at the end) — scan them too so the clipping/contrast guards are non-vacuous.
+  const segHeads = [...root.querySelectorAll('[data-segment-head]')]
+  segHeads.forEach((h) => h.click())
+  await wait()
   const lum = (rgb) => {
     const [r, g, b] = rgb.match(/\d+/g).slice(0, 3).map(Number)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -870,11 +1093,14 @@ const layout = await page.evaluate((INVISIBLE_DELTA) => {
       if (el.scrollHeight > el.clientHeight + 1 || el.getBoundingClientRect().width === 0) clipped.push(sel)
     }
   }
-  return {
+  const result = {
     clipped,
     composerInsidePanel: Math.round(composer.bottom) <= Math.round(panel.bottom) + 1,
     lightLowContrast: lowContrast(root),
   }
+  segHeads.forEach((h) => h.click())
+  await wait()
+  return result
 }, INVISIBLE_DELTA)
 check('no label is clipped or collapsed to zero width', layout.clipped.length === 0, layout.clipped.join(', ') || 'all sized')
 check('composer stays inside the 380×900 panel', layout.composerInsidePanel)
@@ -1037,11 +1263,12 @@ check(
 )
 check('模型菜单整个落在面板内、并朝上展开', modelMenu.insidePanel && modelMenu.aboveButton, `inside=${modelMenu.insidePanel}, above=${modelMenu.aboveButton}`)
 check('过长的模型名在菜单项里截断而不是撑破面板', modelMenu.longClipped && !modelMenu.longOverflowsPanel, `clipped=${modelMenu.longClipped}, overflow=${modelMenu.longOverflowsPanel}`)
-// 打开时当前档位带选中态（pm-model-item-active 与授权菜单同款 #e6f4ff）——
-// 当前位置先于第一次点击可见。
+// 打开时当前档位带选中态（pm-model-item-active 与授权菜单同款中性
+// controlItemBgActive #f5f5f5；2026-12-18 对齐桌面 ink 主题，旧值蓝色
+// #e6f4ff 已退役）——当前位置先于第一次点击可见。
 check(
-  '打开时当前档位恰一行带选中态，底色 = antd controlItemBgActive',
-  modelMenu.activeIdx === 0 && modelMenu.activeBg === 'rgb(230, 244, 255)',
+  '打开时当前档位恰一行带选中态，底色 = antd controlItemBgActive（中性 #f5f5f5）',
+  modelMenu.activeIdx === 0 && modelMenu.activeBg === 'rgb(245, 245, 245)',
   `idx=${modelMenu.activeIdx}, bg=${modelMenu.activeBg}`,
 )
 
@@ -1113,39 +1340,47 @@ check(
   `long=${squeezed.approvalWidth.toFixed(1)}px, short=${approvalAtRest.toFixed(1)}px`,
 )
 
-// ── the held call: the decision arrives below the header, unexpanded ──
-// A held call lays 跳过/运行 in an approval strip *below* its collapsed header —
-// in the panel as in the chat, where those two buttons otherwise sit at the bottom
-// of two collapsed layers (the execution segment, then the tool card). Nothing here
-// clicks the header: the strip has to be there with the card still shut. Then the
-// header is clicked once, to keep checking the dark card it opens onto.
+// ── the held call: the decision arrives below the segment header, unexpanded ──
+// The desktop 2026-12-01 layout moved the approval strip up to the execution
+// segment header: the collapsed segment reads 待批准 (amber) and an
+// identity-bearing strip names the tool + detail with 跳过/运行, while the
+// segment body and the nested tool card stay shut. Expanding the segment hands
+// the decision down to the tool card (its own dark card takes over once the tool
+// header is opened).
 const panelCount = await page.evaluate(() => window.__panels().length)
-check('all eight state panels mounted', panelCount === 8, `${panelCount} panels`)
+check('all nine state panels mounted', panelCount === 9, `${panelCount} panels`)
 
 const held = await page.evaluate(() => {
   const root = window.__panels()[1]
-  const head = root.querySelector('.pm-tool-head-pending')
-  if (!head) return { pendingHead: false }
-  const strip = head.nextElementSibling
-  const row = strip?.querySelector('.pm-approve-row')
-  const buttons = [...(strip?.querySelectorAll('.pm-approve-btn') ?? [])]
-  const name = strip?.className ?? null
+  const seg = root.querySelector('[data-segment-type="execution"]')
+  const head = seg?.querySelector('[data-segment-head]')
+  if (!seg || !head) return { pendingHead: false }
+  const display = seg.querySelector('[data-segment-display]')
+  const strip = seg.querySelector('.pm-segment-approval')
+  const area = strip?.querySelector('.pm-approve-area')
+  const row = area?.querySelector('.pm-approve-row')
+  const buttons = [...(area?.querySelectorAll('.pm-approve-btn') ?? [])]
   const headRect = head.getBoundingClientRect()
   const rowRect = row?.getBoundingClientRect()
   const runStyle = buttons[1] ? getComputedStyle(buttons[1]) : null
   return {
     pendingHead: true,
+    displayText: display?.textContent ?? '',
+    displayColor: display ? getComputedStyle(display).color : null,
+    displayWeight: display ? getComputedStyle(display).fontWeight : null,
+    spinner: !!seg.querySelector('[data-segment-spinner]'),
     cardOpen: !!root.querySelector('.pm-cmd'),
-    stripClass: name,
-    isStrip: !!strip && (name ?? '').includes('pm-approve-area'),
+    toolCardMounted: !!root.querySelector('.pm-tool'),
+    bodyMounted: !!seg.querySelector('.pm-segment-body'),
+    stripClass: area?.className ?? null,
+    isIdentityArea: !!area?.classList.contains('pm-approve-area-identity'),
+    name: area?.querySelector('.pm-approve-name')?.textContent ?? '',
+    summary: area?.querySelector('.pm-approve-summary')?.textContent ?? '',
     buttons: buttons.map((b) => b.textContent.trim()),
-    bg: strip ? getComputedStyle(strip).backgroundColor : null,
-    border: strip ? getComputedStyle(strip).borderTopColor : null,
+    bg: area ? getComputedStyle(area).backgroundColor : null,
+    border: area ? getComputedStyle(area).borderTopColor : null,
     belowHead: !!rowRect && rowRect.top >= headRect.bottom - 1,
     rowHeight: rowRect ? Math.round(rowRect.height) : null,
-    // The metrics the chat's antd Button size="small" has, measured there in
-    // scripts/probe-chat-approval.mjs: the iconGap is 8px, which is why the icons
-    // here carry no inline margin.
     btnHeight: runStyle?.height ?? null,
     btnPadding: runStyle ? `${runStyle.paddingLeft}/${runStyle.paddingRight}` : null,
     btnGap: runStyle?.gap ?? null,
@@ -1153,26 +1388,67 @@ const held = await page.evaluate(() => {
     btnColor: runStyle?.color ?? null,
   }
 })
-check('the held call is marked 待批准', held.pendingHead)
-check('the held card stays collapsed — nothing opens itself', held.pendingHead && !held.cardOpen)
-check('an approval strip sits directly below the header', held.isStrip, held.stripClass ?? 'no strip')
 check(
-  '跳过 / 运行 are in the strip, visible with zero clicks',
+  '执行段组头进入待批准态（琥珀「待批准」+ spinner）',
+  held.pendingHead && held.displayText === '待批准' && held.displayColor === 'rgb(212, 107, 8)' && held.displayWeight === '500' && held.spinner,
+  `${held.displayText} / ${held.displayColor} / ${held.displayWeight} / spinner=${held.spinner}`,
+)
+check(
+  '待批准时执行段与其内工具卡都保持折叠（没有任何一层自己打开）',
+  held.pendingHead && !held.bodyMounted && !held.toolCardMounted && !held.cardOpen,
+  `body=${held.bodyMounted}, tool=${held.toolCardMounted}, card=${held.cardOpen}`,
+)
+check(
+  '折叠组头下的授权条带身份：工具名 + 摘要（填写输入框 / index=4）',
+  held.isIdentityArea && held.name === '填写输入框' && held.summary === 'index=4',
+  `${held.stripClass} — ${held.name} / ${held.summary}`,
+)
+check(
+  '跳过 / 运行 are in the segment strip, visible with zero clicks',
   held.buttons.length === 2 && held.buttons[0].includes('跳过') && held.buttons[1].includes('运行'),
   held.buttons.join(' | ') || 'no buttons',
 )
-check('the strip is the chat\'s amber area, below the header', held.belowHead && held.bg === 'rgb(255, 247, 230)' && held.border === 'rgb(255, 213, 145)', `below=${held.belowHead} ${held.bg} / ${held.border}`)
+check(
+  'the strip is the chat\'s amber area, below the segment header',
+  held.belowHead && held.bg === 'rgb(255, 247, 230)' && held.border === 'rgb(255, 213, 145)',
+  `below=${held.belowHead} ${held.bg} / ${held.border}`,
+)
 check(
   'strip buttons carry antd size="small" metrics (24px / 7px / iconGap 8px / 12px)',
   held.btnHeight === '24px' && held.btnPadding === '7px/7px' && held.btnGap === '8px' && held.btnFont === '12px',
   `${held.btnHeight} / ${held.btnPadding} / gap ${held.btnGap} / ${held.btnFont} / ${held.btnColor}`,
 )
 // The unexpanded held panel, for eyeballing the strip against the desktop chat
-// (the shot below is taken after the header is clicked, so it shows the other state).
+// (the shot below is taken after the segment is opened, so it shows the other state).
 await page.locator('[data-pulsemind-panel]').nth(1).screenshot({ path: join(SHOTS, 'panel-held-strip.png') })
 
-// Opening the card by hand: the strip hands the pair back to the card, so the two
-// never stack, and the card has to be the chat's own dark one.
+// Expanding the execution segment hands the decision to the nested tool card:
+// the segment strip disappears and the tool's own pending strip appears; the
+// tool card still needs its own header click before the dark card opens.
+await page.evaluate(() => window.__panels()[1].querySelector('[data-segment-head]').click())
+await page.waitForTimeout(200)
+const expandedHeld = await page.evaluate(() => {
+  const root = window.__panels()[1]
+  const seg = root.querySelector('[data-segment-type="execution"]')
+  const head = seg.querySelector('[data-segment-head]')
+  return {
+    aria: head.getAttribute('aria-expanded'),
+    bodyMounted: !!seg.querySelector('.pm-segment-body'),
+    outerStripGone: !seg.querySelector('.pm-segment-approval'),
+    pendingToolHead: !!seg.querySelector('.pm-tool-head-pending'),
+    toolStrip: !!seg.querySelector('.pm-tool .pm-approve-area'),
+    cardOpen: !!root.querySelector('.pm-cmd'),
+  }
+})
+check(
+  '展开执行段把决定权交给内层工具卡（外层身份条消失、卡片仍折叠）',
+  expandedHeld.aria === 'true' && expandedHeld.bodyMounted && expandedHeld.outerStripGone && expandedHeld.pendingToolHead && expandedHeld.toolStrip && !expandedHeld.cardOpen,
+  JSON.stringify(expandedHeld),
+)
+
+// Opening the tool card by hand: the tool strip hands the pair back to the
+// card, so no approval strip and card buttons ever stack, and the card has to
+// be the chat's own dark one.
 await page.evaluate(() => window.__panels()[1].querySelector('.pm-tool-head-pending').click())
 await page.waitForTimeout(200)
 
@@ -1788,8 +2064,8 @@ check(
   `${normal.rect.w}x${normal.rect.h}, right ${normal.right} / bottom ${normal.bottom}`,
 )
 check(
-  '头部四颗按钮：历史会话 / 新会话 / 放大 / 收起（2026-10-31 历史会话进场，排最前）',
-  JSON.stringify(normal.headers) === JSON.stringify(['历史会话', '新会话', '放大', '收起']),
+  '头部按钮：历史会话 / 新会话 / 转到桌面端继续 / 放大 / 收起（有会话绑定才出转出钮）',
+  JSON.stringify(normal.headers) === JSON.stringify(['历史会话', '新会话', '转到桌面端继续', '放大', '收起']),
   normal.headers.join(' | '),
 )
 check(

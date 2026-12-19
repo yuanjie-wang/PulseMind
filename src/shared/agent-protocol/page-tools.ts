@@ -11,9 +11,15 @@
  *
  *  Semantics (decision D2): `page_*` operates on the tab the user is looking
  *  at — real login state, real session. It is deliberately NOT the desktop
- *  `browser` tool, which drives a separate Playwright browser. */
+ *  `browser` tool, which drives a separate Playwright browser.
+ *
+ *  Cross-tab (2026-12-18): every page tool other than `page_list_tabs` accepts
+ *  an optional `tabId` — the panel's own tab by default, another open tab
+ *  (discovered through `page_list_tabs`) when given. Indices are per-tab, so a
+ *  follow-up action on another tab must send the same `tabId`. */
 
 export const PAGE_TOOL_NAMES = [
+  'page_list_tabs',
   'page_get_content',
   'page_scroll',
   'page_wait',
@@ -29,7 +35,7 @@ export type PageToolName = (typeof PAGE_TOOL_NAMES)[number]
 
 /** Tools that only look at the page. They run in parallel and are never held
  *  for approval — the same treatment the file-read tier gets. */
-export const PAGE_READ_TOOL_NAMES: ReadonlySet<string> = new Set(['page_get_content', 'page_scroll', 'page_wait'])
+export const PAGE_READ_TOOL_NAMES: ReadonlySet<string> = new Set(['page_list_tabs', 'page_get_content', 'page_scroll', 'page_wait'])
 
 const PAGE_TOOL_NAME_SET: ReadonlySet<string> = new Set(PAGE_TOOL_NAMES)
 
@@ -37,8 +43,49 @@ export function isPageTool(name: string): name is PageToolName {
   return PAGE_TOOL_NAME_SET.has(name)
 }
 
-/** What an extension-driven session may call. The desktop toolset (shell, file
- *  writes, Playwright) stays out: that conversation happens *inside a web
- *  page*, and the model must not reach past the tab it was asked about (§3.4.1).
- *  `ask_user` is in so the panel can present choices. */
-export const PAGE_SESSION_ALLOWED_TOOLS: readonly string[] = [...PAGE_TOOL_NAMES, 'ask_user']
+/** Read-only desktop tools an extension-driven session may also call
+ *  (2026-12-17). The conversation happens inside a web page, but the user is
+ *  still talking to their local assistant — reading workspace files, searching
+ *  memory/knowledge, inspecting Office files and reading git history are all
+ *  look-only abilities (none writes disk, none runs a command).
+ *
+ *  Every name here is on the read tier (`tierOfTool` → 'read') or in the
+ *  trusted read-only system group (`webfetch`), so none is ever held for
+ *  approval and the panel's approval flow is unchanged. Gated entries
+ *  (`office_*`, `git_*`) stay visible through the whitelist branch in
+ *  `collectEnabledTools` (`allowed?.has(t.name)`), which bypasses the keyword
+ *  gate.
+ *
+ *  Deliberately out: `write`/`edit`/`office_edit`/`office_export`/`install`,
+ *  shell (`exec`), `memory_save`, planning/delegation (`spawn_agent`,
+ *  `create_plan`, …), `pick_skill` (injects a skill prompt) and `pick_tool`
+ *  (would reopen gated built-ins and MCP tools — `allowedToolsSet` does not
+ *  filter MCP names), and the desktop `browser` (separate Playwright browser). */
+export const PAGE_SESSION_READ_TOOLS: readonly string[] = [
+  // Workspace / file reads
+  'read',
+  'list_dir',
+  'search',
+  'find',
+  // Office document reads + image OCR
+  'office_read',
+  'office_inspect',
+  'office_search',
+  'ocr',
+  // Git history reads
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git_worktree_list',
+  // Memory / knowledge / web reads
+  'recall',
+  'tool_result_search',
+  'webfetch',
+]
+
+/** What an extension-driven session may call: its own `page_*` family plus the
+ *  read-only desktop tools above. The rest of the desktop toolset (shell, file
+ *  writes, Playwright) stays out: the model must not reach past the tab it was
+ *  asked about except to look (§3.4.1). `ask_user` is in so the panel can
+ *  present choices. */
+export const PAGE_SESSION_ALLOWED_TOOLS: readonly string[] = [...PAGE_TOOL_NAMES, ...PAGE_SESSION_READ_TOOLS, 'ask_user']

@@ -59,6 +59,7 @@ import { deleteConversationWithWorkspace } from '../storage/conversation-workspa
 import { installHostedPersistence, type HostedPersistenceDeps } from './hosted-persistence'
 import { PANE_SESSION_PARTITION } from '../../shared/browser/pane'
 import { handoffCookieDetails, sanitizeHandoffCookies } from './handoff-cookies'
+import { logMain } from '../main-log'
 import { ensureHostedConversationWorkspace } from '../storage/conversation-workspace'
 import { SERVICE_DEFAULT_PORT } from '../service-config'
 import { toSandboxApprovalMode, type SandboxApprovalMode } from '../../shared/sandbox/policy'
@@ -391,10 +392,11 @@ export async function startAgentService(
               let sessionId = requestedId
               let resumed = false
               // §3.4.1 的机制化（page-tools.ts 的会话白名单）：扩展驱动的会话
-              // 「发生在网页里」，桌面工具集（shell/file/Playwright browser）
-              // 不得随行——钉 page_*+ask_user。门与下面 bind 的 isHostedClientId
-              // 同源：bare（非扩展）客户端没有反向通道执行 page 工具，钉了只会
-              // 把它的工具集清空。resume 与新建两条路同一把门。
+              // 「发生在网页里」——钉 page_* + 只读桌面工具 + ask_user（2026-12-17
+              // 放开只读面：read/search/office_read/git_*/recall/webfetch 等），
+              // 写盘/shell/Playwright browser 仍不随行。门与下面 bind 的
+              // isHostedClientId 同源：bare（非扩展）客户端没有反向通道执行
+              // page 工具，钉了只会把它的工具集清空。resume 与新建两条路同一把门。
               const pageToolWhitelist = isHostedClientId(conn.clientId) ? [...PAGE_SESSION_ALLOWED_TOOLS] : undefined
               if (sessionId && !sessions.hasSession(sessionId)) {
                 const conv = store.hydrate(sessionId)
@@ -702,12 +704,17 @@ export async function startAgentService(
               // electron 动态导入：本模块不顶层依赖 electron（vitest stub 撑不起
               // session API）；cookie 采集失败在扩展侧本就可选，这里的失败也如实
               // 报错——静默丢登录态比报错更难排查。
+              logMain('INFO', 'AgentService', `session handoff ${sessionId}: page=${page?.url ?? 'none'} cookies=${cookies.length}`)
               if (cookies.length > 0 && page?.url) {
                 const { session } = await import('electron')
                 const pane = session.fromPartition(PANE_SESSION_PARTITION)
                 for (const cookie of cookies) {
                   await pane.cookies.set(handoffCookieDetails(page.url, cookie))
                 }
+              } else {
+                // 扩展侧采集为空（getAll 失败/站点无 cookie）——桌面端打开页面
+                // 要重新登录的最常见直接原因，留在 main.log 里可回查。
+                logMain('WARN', 'AgentService', `session handoff ${sessionId}: no cookies carried — desktop may require re-login`)
               }
               // ③ origin 重戳：桌面列表/搜索立即可见（hostedOriginExclusion 不再
               //   命中），hosted-persistence 的 isHostedClientId 门自动停写——写
@@ -724,9 +731,10 @@ export async function startAgentService(
               // ④ 双向解绑：事件停止推给扩展 + registry 释放反向通道。
               conn.sessions.delete(sessionId)
               agentClientRegistry.unbindSession(sessionId)
-              // ④' 白名单随移交释放：会话创建时钉的 page_*+ask_user 白名单是
-              //     hosted 姿态的一部分，桌面续聊必须拿回完整工具集（pin +
-              //     引擎派生集一起清，session-manager 的实现是唯一真源）。
+              // ④' 白名单随移交释放：会话创建时钉的 hosted 工具白名单（page_* +
+              //     只读桌面工具 + ask_user）是 hosted 姿态的一部分，桌面续聊
+              //     必须拿回完整工具集（pin + 引擎派生集一起清，session-manager
+              //     的实现是唯一真源）。
               sessions.releaseToolWhitelist?.(sessionId)
               // ⑤ 广播（窗口保障在注入方）。
               opts.broadcast?.({ sessionId, title: store.title(sessionId) ?? page?.title ?? '', url: page?.url ?? '' })

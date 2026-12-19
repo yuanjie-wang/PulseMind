@@ -43,12 +43,24 @@ export function useDropdown(): { open: boolean; anchorRef: React.RefObject<HTMLS
       if (host && path.includes(host)) return
       setOpen(false)
     }
+    /** Escape closes the menu and hands focus back to its trigger. */
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      setOpen(false)
+      const trigger = anchor?.querySelector('button')
+      trigger?.focus()
+    }
 
     if (innerRoot) innerRoot.addEventListener('mousedown', onInner)
     document.addEventListener('mousedown', onDoc)
+    if (innerRoot) innerRoot.addEventListener('keydown', onKeyDown as EventListener)
+    document.addEventListener('keydown', onKeyDown)
     return () => {
       if (innerRoot) innerRoot.removeEventListener('mousedown', onInner)
       document.removeEventListener('mousedown', onDoc)
+      if (innerRoot) innerRoot.removeEventListener('keydown', onKeyDown as EventListener)
+      document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 

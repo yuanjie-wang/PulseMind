@@ -28,11 +28,11 @@ async function loadForm(): Promise<void> {
 
 function renderStatus(s: StatePayload): void {
   if (s.connected) {
-    statusEl.className = 'ok'
+    statusEl.className = 'status ok'
     statusEl.textContent = `已连接：${s.serviceUrl ?? ''}`
     return
   }
-  statusEl.className = 'bad'
+  statusEl.className = 'status bad'
   if (!s.serviceUrl) {
     statusEl.textContent = `未发现桌面端服务——请确认 PulseMind 正在运行（端口 8765–8779）。${s.reason ?? ''}`
     return
@@ -53,25 +53,38 @@ async function refresh(): Promise<void> {
   const s = await sendMessage(STATE_MESSAGE_TYPE)
   if (s) renderStatus(s)
   else {
-    statusEl.className = 'bad'
+    statusEl.className = 'status bad'
     statusEl.textContent = '无法联系后台——请重新加载扩展'
   }
 }
 
 saveBtn.addEventListener('click', async () => {
-  await chrome.storage.local.set({
-    [STORAGE_KEY]: {
-      serviceUrl: serviceUrlInput.value.trim(),
-      token: tokenInput.value.trim(),
-    },
-  })
-  await sendMessage(RECONNECT_MESSAGE_TYPE)
-  const saved = document.createElement('span')
-  saved.className = 'saved'
-  saved.textContent = '已保存 ✓'
-  saveBtn.parentElement?.appendChild(saved)
-  setTimeout(() => saved.remove(), 1500)
-  setTimeout(refresh, 800)
+  if (saveBtn.disabled) return
+  saveBtn.disabled = true
+  const label = saveBtn.textContent
+  saveBtn.textContent = '保存中…'
+  try {
+    await chrome.storage.local.set({
+      [STORAGE_KEY]: {
+        serviceUrl: serviceUrlInput.value.trim(),
+        token: tokenInput.value.trim(),
+      },
+    })
+    await sendMessage(RECONNECT_MESSAGE_TYPE)
+    const host = saveBtn.parentElement
+    // 连续点击不再叠出多个「已保存 ✓」：先清掉上一枚，再挂新的。
+    host?.querySelectorAll('.saved').forEach((node) => node.remove())
+    const saved = document.createElement('span')
+    saved.className = 'saved'
+    saved.setAttribute('role', 'status')
+    saved.textContent = '已保存 ✓'
+    host?.appendChild(saved)
+    window.setTimeout(() => saved.remove(), 1500)
+    window.setTimeout(() => void refresh(), 800)
+  } finally {
+    saveBtn.disabled = false
+    saveBtn.textContent = label
+  }
 })
 
 refreshBtn.addEventListener('click', refresh)

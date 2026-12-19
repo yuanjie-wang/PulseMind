@@ -111,6 +111,7 @@ export function App(): React.JSX.Element {
       <button
         className="pm-fab"
         title="PulseMind"
+        aria-label="打开 PulseMind 面板"
         style={fab.style}
         onPointerDown={fab.onPointerDown}
         onPointerMove={fab.onPointerMove}
@@ -130,7 +131,12 @@ export function App(): React.JSX.Element {
   return (
     <div className={`pm-panel ${wide ? 'pm-panel-wide' : ''} ${animating ? 'pm-panel-animating' : ''}`} onTransitionEnd={clearAnimating}>
       <header className="pm-header">
-        <span className="pm-brand">PulseMind</span>
+        <span className="pm-brand">
+          <span className="pm-brand-mark" aria-hidden="true">
+            <Logo width={14} />
+          </span>
+          PulseMind
+        </span>
         <ConnectionChip state={connection} />
         <span className="pm-status">{statusLabel}</span>
         <span className="pm-spacer" />
@@ -140,21 +146,21 @@ export function App(): React.JSX.Element {
           onResume={(id) => void panel.resumeSession(id)}
           onDelete={(id) => void panel.deleteSession(id)}
         />
-        <button className="pm-icon-btn" title="新会话" onClick={() => void panel.newSession()}>
+        <button className="pm-icon-btn" title="新会话" aria-label="新会话" onClick={() => void panel.newSession()}>
           <Icon name="plus" />
         </button>
         {/* 转到桌面端继续（PLAN-extension-handoff）：只在已绑定会话时出现——没有
             会话的页签无可移交。确认不复用头部图标（expand 与「放大」撞形），
             走头部下方的确认卡——与循环上限卡同族。 */}
         {panel.sessionId && (
-          <button className="pm-icon-btn" title="转到桌面端继续" onClick={() => setConfirmHandoff(true)}>
+          <button className="pm-icon-btn" title="转到桌面端继续" aria-label="转到桌面端继续" onClick={() => setConfirmHandoff(true)}>
             <Icon name="external" />
           </button>
         )}
-        <button className="pm-icon-btn" title={wide ? '还原' : '放大'} onClick={toggleWide}>
+        <button className="pm-icon-btn" title={wide ? '还原' : '放大'} aria-label={wide ? '还原' : '放大'} aria-pressed={wide} onClick={toggleWide}>
           <Icon name={wide ? 'compress' : 'expand'} />
         </button>
-        <button className="pm-icon-btn" title="收起" onClick={() => panel.setOpen(false)}>
+        <button className="pm-icon-btn" title="收起" aria-label="收起" onClick={() => panel.setOpen(false)}>
           <Icon name="close" />
         </button>
       </header>
@@ -162,7 +168,7 @@ export function App(): React.JSX.Element {
       {/* 转出确认卡（PLAN-extension-handoff，2026-11-08 交互返工）：头部两步图标
           确认太隐晦（冒出两个陌生图标钮），改成语义卡——说清后果、两个明确按钮。 */}
       {confirmHandoff && (
-        <div className="pm-iterate">
+        <div className="pm-iterate" role="alertdialog" aria-label="转到桌面端继续？">
           <div className="pm-iterate-title">转到桌面端继续？</div>
           <div className="pm-iterate-desc">
             当前会话将在桌面端 PulseMind 打开并继续对话，此页签解除绑定；当前页面与登录状态（cookie）一并带走。
@@ -189,7 +195,7 @@ export function App(): React.JSX.Element {
           页签解绑；「开始新对话」走 newSession（worker 会清掉 handedOff 标记）。
           页签导航后 worker 清标记，横幅自然消失。 */}
       {panel.handedOff && (
-        <div className="pm-banner">
+        <div className="pm-banner" role="status" aria-live="polite">
           <span className="pm-banner-title">该会话已在桌面端 PulseMind 继续聊</span>
           <button className="pm-link" onClick={() => void panel.newSession()}>
             开始新对话
@@ -198,7 +204,7 @@ export function App(): React.JSX.Element {
       )}
 
       {!connection.connected ? (
-        <div className="pm-banner">
+        <div className="pm-banner" role="status" aria-live="polite">
           {/* 话术就这一句（user 2026-10-09 裁定，诊断原因不再上横幅——options 页
               与 [PulseMind] 日志仍是诊断面）；连接中不催开桌面端——那正是它
               正在做的事。 */}
@@ -210,7 +216,7 @@ export function App(): React.JSX.Element {
       ) : null}
 
       {panel.error ? (
-        <div className="pm-banner pm-banner-error">
+        <div className="pm-banner pm-banner-error" role="alert" aria-live="assertive">
           <span>{panel.error}</span>
           <button className="pm-link" onClick={() => panel.setError(null)}>
             知道了
@@ -224,6 +230,7 @@ export function App(): React.JSX.Element {
         onApprovalResponse={(toolUseId, approved) => panel.respondToApproval(toolUseId, approved)}
         onAnswer={(toolUseId, response) => panel.answerQuestion(toolUseId, response)}
         onClearError={() => panel.setError(null)}
+        onAsk={(t) => void panel.ask(t)}
       />
       {/* Loop-limit decision (desktop chat/ExtensionPrompt, same zh strings):
           the engine parks on awaiting_extension until answered — without this

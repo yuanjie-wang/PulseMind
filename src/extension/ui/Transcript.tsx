@@ -6,25 +6,23 @@
  * markup and classes, which is what this file and `MessageBlocks.tsx` do — the
  * values live in ui/styles.css, one annotated entry per renderer rule.
  *
- * Two deliberate differences from the desktop:
- *  - no execution-segment grouping: the chat folds a tool_use→tool_result cycle
- *    of an execution into one collapsible band (ExecutionSegment); the panel
- *    lists each tool card in message order, which is the same content without
- *    the extra collapse.
- *  - the action row is always the chat's `viewOnly` variant (copy / download /
- *    耗时 / Token) — like & favorite write message metadata, and a panel session
- *    has no conversation row to write to.
+ * Segment grouping is NOT reproduced by hand: `message-segments.ts` is pure
+ * (type imports + messageStatsSignature) and is imported directly, so the
+ * breakpoints, the forward-stable thinking/tool grouping, the live-tail merge
+ * and the live React-key hand-over cannot drift from the desktop. Execution
+ * segments render through the panel-native `ExecutionSegment`, whose header
+ * states / narrative / held approval strip mirror the desktop component.
  *
- * One rule is mirrored, not differed: the row belongs to a turn's FINAL output
- * only. The chat decides that per segment (SegmentBlock's `actionsVisible`: a
- * text followed by an execution segment hides its row); the flat list here
- * decides it per message — `actionRowIds` below.
+ * One deliberate difference from the desktop remains: the action row is always
+ * the chat's `viewOnly` variant (copy / download / 完成时间 / Token) — like &
+ * favorite write message metadata, and a panel session has no conversation row
+ * to write to.
  *
  * The panel also shows the two things the desktop shows inline because they are
  * *held* on the client: a tool call waiting for approval, and an ask_user
  * question. Both are answered from here over the extension's reverse RPC. */
 
-import { useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useTailFollow } from '../../shared/ui/useTailFollow'
 import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
 import type { SessionState } from '../../shared/agent-session/mirror'
@@ -33,7 +31,18 @@ import { stripImageFileRefs } from '../../shared/image-refs'
 // 等用户拍板的状态集（审批/ask_user/续跑/暂停）与桌面同一张表——turn-clock
 // 是纯模块（仅类型 import），面板引运行时导出不再抄一份会漂移的集合。
 import { isWaitingOnUserStatus } from '../../renderer/src/agent/engine/turn-clock'
+import {
+  buildSegments,
+  createLiveKeys,
+  getSegmentKey,
+  stripMessageIdSuffix,
+  type Segment,
+} from '../../renderer/src/components/chat/message-segments'
 import { ActionRow, AskUserBatchBlock, ErrorCard, MarkdownBlock, ThinkingBlock, ToolBlock, TurnElapsedLine } from './MessageBlocks'
+import { ExecutionSegment, isLiveSlice } from './ExecutionSegment'
+import { Logo } from './logo'
+
+const EMPTY_SUGGESTIONS = ['总结这个页面', '把这个表单填了']
 
 type Message = SessionState['messages'][number]
 
@@ -68,54 +77,6 @@ function hasDisplayable(msg: Message): boolean {
       // assistant 的 tool_result 同样不在此列：它住在自己的 tool_use 卡里。
       (b.type === 'tool_result' && msg.role === 'user' && !!(b as ToolResultBlock).imageData),
   )
-}
-
-/** The messages allowed to render the action row — the ids of every turn's
- *  FINAL assistant text, never the mid-turn narration.
- *
- *  The chat's rule is SegmentBlock's `actionsVisible`: a text whose next segment
- *  is an execution segment hides its row, so only each turn's last answer keeps
- *  one (a replayed history shows a row per turn, not one per transcript). The
- *  panel has no segments, so the same decision per flat message: an assistant
- *  message shows its row unless tool work follows it in the same turn — either
- *  in the message itself (the pre-tool narration of a mixed message, which the
- *  chat splits into text + execution) or in a later assistant message before
- *  the next plain user message starts a new turn. The tail message also stays
- *  bare while the session is running: its turn has not ended, and the row must
- *  not flicker onto an intermediate answer before the next step lands (the
- *  chat never shows one there because in-flight text lives in its own
- *  streaming segment). */
-function actionRowIds(messages: Message[], busy: boolean): Set<string> {
-  const ids = new Set<string>()
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i]
-    if (msg.role !== 'assistant') continue
-    const blocks = msg.contentBlocks ?? []
-    let workFollows = blocks.some((b) => b.type === 'tool_use' && (b as ToolUseBlock).name !== 'ask_user')
-    if (!workFollows) {
-      for (let j = i + 1; j < messages.length; j++) {
-        const next = messages[j]
-        if (next.role === 'assistant') {
-          workFollows = true
-          break
-        }
-        // A plain user message is the next turn's opening — everything before it
-        // settled. Tool results ride with the current turn (the chat folds them
-        // into its execution segment), so keep scanning past them.
-        if ((next.contentBlocks ?? []).some((b) => b.type !== 'tool_result')) break
-      }
-    }
-    if (!workFollows) ids.add(msg.id)
-  }
-  if (busy) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'assistant') {
-        ids.delete(messages[i].id)
-        break
-      }
-    }
-  }
-  return ids
 }
 
 /** Handlers threaded down to each tool block.
@@ -189,14 +150,17 @@ function AssistantBlock({ block, completed, streaming, handlers }: {
   }
 }
 
-function Message({ message, handlers, showRow, turnStats }: {
+function Message({ message, handlers, showRow, streaming = false, turnStats }: {
   message: Message
   handlers: BlockHandlers
-  /** Whether this message may carry the action row — `actionRowIds` decides. */
+  /** Whether this message may carry the action row — the segment-level
+   *  `actionsVisible` rule (desktop SegmentBlock) decides. */
   showRow: boolean
+  /** Live streaming tail (unterminated html fence preview). */
+  streaming?: boolean
   /** 回合级聚合（2026-11-21 user ruling，桌面 MessageGroup 同语义）：只在
-   *  showRow 的那条（回合最后输出）上有值——actionRowIds 与聚合的键恰好是
-   *  同一条消息，行与聚合天然同落点。 */
+   *  showRow 的那条（回合最后输出）上有值——动作行的落点与聚合的键恰好是
+   *  同一条消息。 */
   turnStats?: TurnMessageStats
 }): React.JSX.Element | null {
   if (!hasDisplayable(message)) return null
@@ -265,43 +229,27 @@ function Message({ message, handlers, showRow, turnStats }: {
           entry.skip ? null : entry.askGroup ? (
             <AskUserBatchBlock key={i} blocks={entry.askGroup} onAnswer={handlers.onAnswer} />
           ) : (
-            <AssistantBlock key={i} block={entry.block} completed={completed} streaming={false} handlers={handlers} />
+            <AssistantBlock key={i} block={entry.block} completed={completed} streaming={streaming} handlers={handlers} />
           ),
         )}
       </div>
       {/* The chat's row: 复制 / 下载 / 完成时间 / 回合 Token (its `viewOnly`
           variant — like & favorite write message metadata a panel session has
-          no row for). Only a turn's final output gets one (`actionRowIds`),
-          and that same message is the aggregate's key. */}
+          no row for). Only a turn's final output gets one (the desktop
+          actionsVisible rule), and that same message is the aggregate's key. */}
       {text && showRow ? <ActionRow text={text} msg={message} turnStats={turnStats} /> : null}
     </div>
   )
 }
 
-function StreamingBlocks({ blocks, handlers }: { blocks: ContentBlock[]; handlers: BlockHandlers }): React.JSX.Element | null {
-  const visible = blocks.filter((b) => b.type === 'text' || b.type === 'thinking' || b.type === 'tool_use')
-  if (visible.length === 0) return null
-  return (
-    <div className="pm-row-assistant">
-      <div className="pm-bubble-assistant">
-        {groupAsks(visible).map((entry, i) =>
-          entry.skip ? null : entry.askGroup ? (
-            <AskUserBatchBlock key={`stream-${i}`} blocks={entry.askGroup} onAnswer={handlers.onAnswer} />
-          ) : (
-            <AssistantBlock key={`stream-${i}`} block={entry.block} completed={new Set()} streaming={true} handlers={handlers} />
-          ),
-        )}
-      </div>
-    </div>
-  )
-}
-
-export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClearError }: {
+export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClearError, onAsk }: {
   session: SessionState
   busy: boolean
   onApprovalResponse: (toolUseId: string, approved: boolean) => void
   onAnswer: (toolUseId: string, response: string) => void
   onClearError: () => void
+  /** 空态引导按钮：点击示例直接发送。缺席（旧 fixture）时按钮仍渲染但不派发。 */
+  onAsk?: (text: string) => void
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null)
   // Tail following is the shared engine (shared/tail-follow.ts): intent decides,
@@ -321,24 +269,109 @@ export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClea
 
   const hasContent = session.messages.length > 0 || session.streamingBlocks.length > 0
 
-  const rowIds = actionRowIds(session.messages, busy)
   // 回合级聚合（2026-11-21 user ruling）：键 = 每回合最后一条 assistant 消息 id
-  // ——与 rowIds 的落点是同一条消息，行存在则聚合必有值（无用量报告的回合也
-  // 有完成时间条目）。
+  // ——与动作行的落点是同一条消息（Segment 后缀在取数前剥掉）。
   const statsById = collectTurnMessageStats(session.messages)
+
+  // Segment / live-tail bookkeeping — same refs + memo contract as the desktop
+  // TranscriptView: buildSegments reuses cached prefix segment objects by
+  // identity, so unchanged segments keep React.memo's skip; streaming tool_use
+  // deltas accumulate across renders inside the live execution slice.
+  const isStreaming = status.status === 'streaming'
+  const toolAccumRef = useRef<Map<string, ToolUseBlock>>(new Map())
+  useEffect(() => { if (!isStreaming) toolAccumRef.current.clear() }, [isStreaming])
+  const liveKeysRef = useRef(createLiveKeys())
+  const cachedRef = useRef<readonly Segment[]>([])
+  const segments = useMemo((): Segment[] => {
+    const segs = buildSegments({
+      messages: session.messages,
+      isStreaming,
+      streamingBlocks: session.streamingBlocks,
+      cached: cachedRef.current,
+      streamingToolAccum: toolAccumRef.current,
+      liveKeys: liveKeysRef.current,
+    })
+    cachedRef.current = segs
+    return segs
+  }, [session.messages, session.streamingBlocks, isStreaming])
+
+  // While the turn is running the tail's action row stays bare: the turn has
+  // not ended, and the row must not flicker onto an intermediate answer before
+  // the next step lands (the desktop's in-flight text lives in its live
+  // segment, which never shows one either).
+  let busyTailAssistantIdx = -1
+  if (busy) {
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i]
+      if (seg.type === 'single' && seg.msg.role === 'assistant') {
+        busyTailAssistantIdx = i
+        break
+      }
+    }
+  }
 
   return (
     <div className="pm-transcript" ref={scrollRef}>
-      {!hasContent && !busy ? (
-        <div className="pm-empty">
-          在当前页面里直接对话。{'\n'}试试「总结这个页面」「把这个表单填了」。
-        </div>
-      ) : null}
       <div className="pm-column">
-        {session.messages.map((message) => (
-          <Message key={message.id} message={message} handlers={handlers} showRow={rowIds.has(message.id)} turnStats={statsById.get(message.id)} />
-        ))}
-        <StreamingBlocks blocks={session.streamingBlocks} handlers={handlers} />
+        {!hasContent && !busy ? (
+          <div className="pm-empty">
+            <div className="pm-empty-mark">
+              <Logo width={64} />
+            </div>
+            <div className="pm-empty-title">在当前页面里直接对话</div>
+            <div className="pm-empty-hint">试试下面这些，或直接输入你的问题。</div>
+            <div className="pm-empty-suggestions">
+              {EMPTY_SUGGESTIONS.map((s) => (
+                <button key={s} className="pm-empty-suggestion" onClick={() => onAsk?.(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {segments.map((seg, i) => {
+          const segKey = getSegmentKey(seg)
+          const isLastSegment = i === segments.length - 1
+          if (seg.type === 'execution') {
+            return (
+              <ExecutionSegment
+                key={segKey}
+                messages={seg.msgs}
+                isLastSegment={isLastSegment}
+                isRequesting={busy}
+                isReceiving={seg.msgs.some(isLiveSlice)}
+                awaitingApproval={handlers.awaitingApproval}
+                onApprovalResponse={onApprovalResponse}
+                renderMessage={(message) => (
+                  <Message message={message} handlers={handlers} showRow={false} />
+                )}
+              />
+            )
+          }
+          // The chat's SegmentBlock `actionsVisible`: a settled assistant text
+          // whose next segment is an execution segment hides its row — only
+          // each turn's final answer keeps one. The live tail is never settled.
+          const nextSeg = segments[i + 1]
+          const showRow =
+            seg.live === undefined &&
+            seg.msg.role === 'assistant' &&
+            nextSeg?.type !== 'execution' &&
+            !(busy && i === busyTailAssistantIdx && seg.msg.role === 'assistant')
+          // Split segments carry a `__text`/`__ask` suffix on the id; the mirror
+          // and collectTurnMessageStats key by the unsuffixed id. The rendered
+          // message object uses the stripped id so stats lookup is direct.
+          const message = seg.live ? seg.msg : { ...seg.msg, id: stripMessageIdSuffix(seg.msg.id) }
+          return (
+            <Message
+              key={segKey}
+              message={message}
+              handlers={handlers}
+              showRow={showRow}
+              streaming={seg.live !== undefined}
+              turnStats={statsById.get(message.id)}
+            />
+          )
+        })}
         {/* 运行指示行（2026-12-09 桌面同刀）：尾随光标退役，秒表行接班。
             等用户拍板的状态秒表停摆、文案换「已暂停」——桌面徽章同一语义。 */}
         {busy ? <TurnElapsedLine turnMs={session.turnMs} turnMsAt={session.turnMsAt} waiting={isWaitingOnUserStatus(status.status)} /> : null}

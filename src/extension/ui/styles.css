@@ -21,15 +21,42 @@
   /* ── 主对话视觉事实（本文件的唯一事实来源）─────────────────────────── */
 
   /* 字体：App.tsx ConfigProvider token.fontFamily */
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', Roboto, 'Helvetica Neue',
+    'Microsoft YaHei', Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
 
   --pm-fs: 14px; /* MessageGroup userBubbleStyle/assistantBubbleStyle fontSize */
   --pm-lh: 1.6; /* 同上 lineHeight */
   --pm-text: #333; /* SegmentView StreamingText color / .pm-tool-name 字色 */
-  --pm-muted: #999; /* 工具卡 summary / 思考头文本 / 空态提示 */
-  --pm-faint: #bbb; /* 操作行图标 / 展开箭头 */
+  --pm-muted: #777; /* 工具卡 summary / 思考头文本 / 空态提示（2026-12-18 对比度精修：原 #999 在浅底上偏浅） */
+  --pm-faint: #bbb; /* 操作行图标 / 展开箭头（探针钉死审批箭头 #bbb，保持原值） */
   --pm-divider: #ddd; /* 操作行分隔竖线 */
+  --pm-secondary: #666; /* 说明文字 / 次级信息 */
+  --pm-surface: #fff;
+  --pm-surface-subtle: #fafafa;
+  --pm-border-subtle: #f0f0f0;
+  --pm-border: #e8e8e8;
+  --pm-border-soft: #e8e8e8; /* 桌面 --pm-border-soft：ExecutionSegment 组头圆环与展开体描边 */
+  --pm-border-strong: #d0d0d0; /* 桌面 --pm-border-strong：聚焦描边走它，不用蓝色光环 */
+  --pm-border-veil-weak: rgba(0, 0, 0, 0.06); /* 桌面 --pm-border-veil-weak：输入卡静置边 */
+  --pm-fill: #f5f5f5; /* 桌面 antd controlItemBgActive（中性）：菜单选中底 */
+  --pm-fill-hover: #ebebeb;
+  /* 主操作墨色（2026-12-18 对齐桌面主题）：桌面浅色 colorPrimary 是 INK #000，
+     发送 / 运行 / 确认这类主按钮走黑底白字；蓝色只留给链接、信息与 ask 选择行。 */
+  --pm-ink: #000;
+  --pm-ink-hover: #333;
+  --pm-ink-contrast: #fff;
+  --pm-focus-ring: rgba(0, 0, 0, 0.28);
+  --pm-focus-border: #000;
+  --pm-motion-fast: 0.15s;
+  --pm-shadow-menu: 0 6px 20px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --pm-shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.08); /* 桌面 --pm-shadow-soft：玻璃卡柔影 */
+  /* 欢迎区环境光（桌面 --pm-welcome-ambient 的 380px 面板缩放版）：蓝晕在上、
+     暖橙左下、紫晕右侧；空态/引导只在空会话出现，作为 .pm-empty 自己的背景。 */
+  --pm-welcome-ambient:
+    radial-gradient(360px 240px at 50% 96px, rgba(22, 119, 255, 0.07), transparent 70%),
+    radial-gradient(360px 260px at 10% 78%, rgba(255, 148, 112, 0.07), transparent 70%),
+    radial-gradient(380px 280px at 92% 44%, rgba(130, 110, 255, 0.06), transparent 70%);
+  --pm-welcome-title-ink: linear-gradient(180deg, #1f1f1f 15%, #6b6b6b 100%);
 
   --pm-user-bg: #f0f2f4; /* userBubbleStyle.background */
   --pm-user-fg: #000; /* userBubbleStyle.color */
@@ -46,7 +73,9 @@
   --pm-error-border: #ffccc7;
   --pm-error-text: #cf1322;
 
-  --pm-primary: #1677ff; /* antd colorPrimary（发送按钮 / 链接 / 主题色） */
+  --pm-link: #1677ff; /* 桌面 --pm-link：链接 / 信息 / ask 选择行的蓝 */
+  --pm-link-hover: #4096ff;
+  --pm-primary: #1677ff; /* 历史别名（= --pm-link）；不再是主按钮色 */
   --pm-primary-hover: #4096ff;
 
   --pm-think-bg: #f6f6f6; /* 展开后的 pre 背景 */
@@ -119,6 +148,74 @@ button {
   color: inherit;
 }
 
+button:focus-visible,
+[role='button']:focus-visible {
+  /* 桌面 antd controlOutline 透明，聚焦靠描边变化；面板保留一枚中性焦点环兜底
+     键盘可达性（不用蓝色，蓝色只留给链接与信息语义）。 */
+  outline: 2px solid var(--pm-focus-ring);
+  outline-offset: 2px;
+}
+
+.pm-thinking-head:focus-visible,
+.pm-tool-head:focus-visible,
+.pm-segment-head:focus-visible,
+.pm-state-head:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-fab,
+  .pm-icon-btn,
+  .pm-action-btn,
+  .pm-thinking-head,
+  .pm-tool-head,
+  .pm-segment-head,
+  .pm-segment-caret,
+  .pm-collapse,
+  .pm-approval,
+  .pm-model,
+  .pm-send,
+  .pm-html-card-float,
+  .pm-chip-choice,
+  .pm-sessions-row,
+  .pm-iterate-btn,
+  .pm-approve-btn,
+  .pm-cmd-btn,
+  .pm-input-card,
+  .pm-link,
+  .pm-state-head,
+  .pm-plan-bar-fill {
+    transition: none;
+  }
+
+  .pm-fab:hover {
+    transform: none;
+  }
+
+  .pm-empty {
+    animation: none;
+  }
+
+  .pm-empty-suggestion {
+    transition: none;
+  }
+
+  .pm-empty-suggestion:hover {
+    transform: none;
+  }
+
+  .pm-turn-elapsed svg {
+    animation: none !important;
+  }
+
+  .pm-segment-spinner,
+  .pm-segment-display,
+  .pm-segment-tail {
+    animation: none;
+  }
+
+}
+
 /* ── 启动球（面板自有，主对话无对应物）──────────────────────────────── */
 /* 浅灰毛玻璃圆盘（用户裁定 2026-09-16：「配圆形浅灰色背景，毛玻璃效果」）。
  * 三件事叠出"玻璃"：半透明的浅灰底、backdrop-filter 把身后的页面虚化、
@@ -187,7 +284,9 @@ button {
   color: rgba(0, 0, 0, 0.85);
   font-size: var(--pm-fs);
   line-height: var(--pm-lh);
-  box-shadow: 0 5px 20px 2px rgb(80 100 200 / 20%);
+  box-shadow:
+    0 5px 20px 2px rgb(80 100 200 / 20%),
+    0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
 /* 放大态（面板头部的「放大」按钮，用户 2026-09-16：窗口高度的 100%、宽度的 40%。
@@ -223,14 +322,27 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-bottom: 1px solid #f0f0f0; /* antd colorBorderSecondary */
+  padding: 9px 10px 9px 12px;
+  border-bottom: 1px solid var(--pm-border);
+  min-width: 0;
 }
 
+/* 品牌区：桌面欢迎页的黑色品牌标记缩到标题栏尺寸，与文字同基线。 */
 .pm-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 600;
   font-size: 13px;
+  letter-spacing: -0.01em;
   white-space: nowrap;
+}
+
+.pm-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--pm-ink);
+  flex: none;
 }
 
 .pm-spacer {
@@ -238,25 +350,41 @@ button {
 }
 
 .pm-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--pm-muted);
   font-size: 12px;
   white-space: nowrap;
 }
 
+/* 连接状态：圆点 + 文案的轻量指示（不再是一枚实心彩色胶囊），和桌面状态点
+   同一量级；类名与文案保持不变供探针/无障碍读取。 */
 .pm-chip {
-  padding: 1px 6px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
   font-size: 11px;
+  line-height: 1.4;
   white-space: nowrap;
+  flex: none;
+}
+
+.pm-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 .pm-chip-ok {
-  background: #e7f6ec;
   color: #1a7f37;
 }
 
 .pm-chip-bad {
-  background: var(--pm-error-bg);
   color: var(--pm-error-text);
 }
 
@@ -266,20 +394,25 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   flex: none;
   border: none;
   border-radius: var(--pm-radius-card);
   background: transparent;
-  color: rgba(0, 0, 0, 0.45);
+  color: rgba(0, 0, 0, 0.5);
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--pm-motion-fast), color var(--pm-motion-fast);
 }
 
 .pm-icon-btn:hover {
-  background: rgba(0, 0, 0, 0.04);
+  background: rgba(0, 0, 0, 0.05);
+  color: rgba(0, 0, 0, 0.85);
+}
+
+.pm-icon-btn:active {
+  background: rgba(0, 0, 0, 0.09);
   color: rgba(0, 0, 0, 0.85);
 }
 
@@ -311,15 +444,28 @@ button {
 .pm-link {
   border: none;
   background: none;
-  color: var(--pm-primary);
+  padding: 2px 0;
+  color: var(--pm-link);
   font-size: 12px;
   text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
+  border-radius: var(--pm-radius-code);
+  transition: color var(--pm-motion-fast);
   /* 左侧 reason 是长句、右侧是四字标签（space-between 布局）：收缩必须由
      会换行的 span 独自承担，按钮不得被挤到折行——「打开设置」折成两行是死相
      （user report 2026-10-09）。 */
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.pm-link:hover {
+  color: var(--pm-link-hover);
+}
+
+.pm-link:focus-visible {
+  outline: 2px solid var(--pm-focus-ring);
+  outline-offset: 2px;
 }
 
 /* 循环上限续跑卡（桌面 chat/ExtensionPrompt 的 PromptBox，镜像它的金色系）。
@@ -386,10 +532,12 @@ button {
 
 /* ── transcript ───────────────────────────────────────────────────────── */
 
-/* 滚动容器的内边距对齐 TranscriptView：padding '12px 0 8px' */
+/* 滚动容器的内边距对齐 TranscriptView：padding '12px 0 8px'。
+   纵向滚动只留这一条滚动条；超长内容全部在行内折行，不出现横向滚动条。 */
 .pm-transcript {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px 0 8px;
 }
 
@@ -398,12 +546,124 @@ button {
   padding: 0 var(--pm-inset);
 }
 
+.pm-transcript:has(> .pm-column > .pm-empty) {
+  display: flex;
+  flex-direction: column;
+  padding: 0; /* 空态光晕要铺满整个对话区，不留 transcript 上下 12/8 的底色边 */
+}
+
+.pm-column:has(> .pm-empty) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0; /* 也不留消息列 24px 左右内缩，否则光晕四周是白边 */
+}
+
+/* 空态 = 桌面欢迎页的 380px 缩小版（2026-12-18 对齐桌面主题）：环境光晕 +
+   大号黑色品牌标记 + 渐变标题 + 玻璃提示卡。所有内容都收在 .pm-column 里，
+   `.pm-transcript:has(> .pm-column > .pm-empty)` 让空态撑满对话区并垂直居中。 */
+@keyframes pm-empty-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
 .pm-empty {
-  padding: 0 var(--pm-inset);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  /* 横向 24px 是原本 .pm-column 的内缩 + 12px 的呼吸空间；父容器已清零内边距，
+     这里自己承担，光晕才能一直铺到面板边。 */
+  padding: 20px 36px 28px;
   color: var(--pm-muted);
   font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
+  line-height: 1.6;
+  text-align: center;
+  white-space: normal;
+  background: var(--pm-welcome-ambient);
+  animation: pm-empty-in 0.18s ease-out;
+}
+
+.pm-empty-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pm-ink);
+  margin-bottom: 16px;
+}
+
+.pm-empty-title {
+  color: #1f1f1f;
+  background: var(--pm-welcome-title-ink);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.pm-empty-hint {
+  max-width: 264px;
+  margin-top: 8px;
+  color: var(--pm-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 提示卡：桌面 Welcome 玻璃卡面的面板版 —— 近透明白 + blur(12px) + 柔影，
+   无边框；hover / focus-visible 上浮 2px、箭头右移（与桌面交互卡同一动效）。 */
+.pm-empty-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 256px;
+  margin-top: 22px;
+}
+
+.pm-empty-suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 16px;
+  border: none;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--pm-shadow-soft);
+  color: var(--pm-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.pm-empty-suggestion::after {
+  content: '→';
+  color: var(--pm-faint);
+  font-size: 14px;
+  line-height: 1;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.pm-empty-suggestion:hover {
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
+  transform: translateY(-2px);
+}
+
+.pm-empty-suggestion:hover::after {
+  color: var(--pm-text);
+  transform: translateX(2px);
 }
 
 /* 用户行：alignItems 不设、justifyContent flex-end、marginBottom 16 */
@@ -433,6 +693,7 @@ button {
   line-height: var(--pm-lh);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* 助手气泡：radius 12 / width 100%。
@@ -492,11 +753,40 @@ button {
 /* ── markdown ─────────────────────────────────────────────────────────── */
 
 /* 正文样式来自 @ant-design/x-markdown/themes/light.css（与主对话同一份文件，
-   由 content/index.tsx 注入同一个 Shadow Root），这里只补它没有覆盖的两点：
-   h5/h6 的字号（它只写到 h4），以及代码块/表格的横向滚动。
-   选择器写成 .pm-md.x-markdown-light 提升一级优先级：主题自己给了
-   `table { overflow: hidden }`（桌面对话列 1000px 宽，裁掉正好），面板只有
-   380px，宽表格必须能横滚——不提升优先级就取决于两个 <style> 的先后顺序。 */
+   由 content/index.tsx 注入同一个 Shadow Root），这里补它没有覆盖的：
+   h5/h6 字号、断词换行，以及代码块/表格在 380px 面板里的自适应。
+   面板根只有主题类 `.x-markdown-light`，没有桌面端的 `.x-markdown`——reset 层
+   （dist/x-markdown.css）挂在 `.x-markdown` 上，里面那句
+   `code/pre/li/p/span { overflow-wrap: break-word; word-break: break-word }`
+   和 `code, pre { white-space: pre-wrap }` 在面板从未生效，于是行内长 URL
+   会把整个对话区撑出横向滚动条（user 2026-12-18 实报）。这里复刻同一组断词
+   规则并把 pre / table 的 overflow-x 收成不可滚，让所有超长内容折行。 */
+
+.pm-md.x-markdown-light {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-md.x-markdown-light code,
+.pm-md.x-markdown-light div,
+.pm-md.x-markdown-light li,
+.pm-md.x-markdown-light p,
+.pm-md.x-markdown-light pre,
+.pm-md.x-markdown-light span,
+.pm-md.x-markdown-light a,
+.pm-md.x-markdown-light th,
+.pm-md.x-markdown-light td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-md.x-markdown-light code,
+.pm-md.x-markdown-light pre {
+  white-space: pre-wrap;
+}
 
 .pm-md.x-markdown-light h5 {
   font-size: 14px;
@@ -509,13 +799,18 @@ button {
 }
 
 .pm-md.x-markdown-light pre {
-  overflow-x: auto;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
+/* 宽表格不再内部横滚：固定布局 + 单元格任意断词，把列压进面板宽度内。 */
 .pm-md.x-markdown-light table {
-  display: block;
+  display: table;
+  width: 100%;
   max-width: 100%;
-  overflow-x: auto;
+  table-layout: fixed;
+  overflow: visible;
+  border-collapse: collapse;
 }
 
 /* 补 reset 层：x-markdown 把「块的上下边距」分成两层——自带样式表
@@ -560,7 +855,8 @@ button {
   transition: opacity 0.15s ease;
   z-index: 30;
 }
-.pm-html-card-on .pm-html-card-float { opacity: 1; pointer-events: auto; }
+.pm-html-card-on .pm-html-card-float,
+.pm-html-card:focus-within .pm-html-card-float { opacity: 1; pointer-events: auto; }
 .pm-html-card-toolbar {
   display: flex;
   align-items: center;
@@ -593,6 +889,7 @@ button {
 .pm-html-card-tab {
   border: none;
   cursor: pointer;
+  transition: background var(--pm-motion-fast), color var(--pm-motion-fast);
   padding: 3px 8px;
   border-radius: 6px;
   font-size: 12px;
@@ -601,6 +898,7 @@ button {
   background: transparent;
   font-family: inherit;
 }
+.pm-html-card-tab:hover { color: #333; background: #f0f0f0; }
 .pm-html-card-tab-on { color: #333; background: #ebebeb; } /* strong + hover-weak */
 .pm-html-card-icon-btn {
   border: none;
@@ -611,6 +909,12 @@ button {
   border-radius: 6px;
   display: flex;
   align-items: center;
+  transition: background var(--pm-motion-fast), color var(--pm-motion-fast);
+}
+
+.pm-html-card-icon-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: #333;
 }
 .pm-html-card-sep { width: 1px; height: 14px; background: #e8e8e8; }
 .pm-html-card-code {
@@ -689,6 +993,11 @@ button {
 
 .pm-action-btn:hover {
   background: #f0f0f0;
+  color: var(--pm-secondary);
+}
+
+.pm-action-btn:active {
+  background: #e6e6e6;
 }
 
 /* 耗时 / Token：gap 12 / marginLeft 6 / 12px / color #bbb / lineHeight 1 */
@@ -718,6 +1027,180 @@ button {
   margin-right: 2px;
 }
 
+/* ── 执行段（ExecutionSegment）────────────────────────────────────────── */
+/* 桌面 components/chat/ExecutionSegment 的面板镜像：一个 tool_use ↔
+   tool_result 周期（含 thinking）折成一条可折叠带。组头高 34、padding 0 10、
+   圆角 8，展开体 padding 8px 12px 4px + 1px 描边；组头文字 13/22，静态态
+   --pm-muted，待批准转 --pm-warn + 500；思考直播 = 稳定「深度思考」标签 +
+   轮动尾巴（仅透明度淡入，不做位移——桌面 2026-12-01 裁定）；设置
+   --start-style 的 1fr 网格折叠。 */
+@keyframes pm-fade-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.pm-segment {
+  margin: 8px 0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pm-segment-head {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+}
+
+.pm-segment-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--pm-border-soft);
+  border-top-color: var(--pm-ink);
+  border-radius: 50%;
+  animation: pm-spin 1s linear infinite;
+  flex-shrink: 0;
+  margin-right: 6px;
+  will-change: transform;
+}
+
+.pm-segment-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--pm-ok);
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.pm-segment-head-inner {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  align-items: center;
+  min-width: 0;
+}
+
+.pm-segment-thinking-label {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--pm-muted);
+}
+
+.pm-segment-tail {
+  margin-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex-shrink: 1;
+  font-size: 13px;
+  color: var(--pm-muted);
+  line-height: 22px;
+  animation: pm-fade-in 0.25s ease-out;
+}
+
+.pm-segment-display {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex-shrink: 1;
+  font-size: 13px;
+  color: var(--pm-muted);
+  line-height: 22px;
+  animation: pm-fade-in 0.25s ease-out;
+}
+
+.pm-segment-display-held {
+  color: var(--pm-warn);
+  font-weight: 500;
+}
+
+.pm-segment-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pm-faint);
+  font-size: 11px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  transition: transform 0.2s;
+}
+
+.pm-segment-caret-open {
+  transform: rotate(90deg);
+}
+
+.pm-segment-approval {
+  padding: 0 10px 4px;
+}
+
+.pm-segment-approval .pm-approve-area {
+  margin: 4px 0;
+}
+
+.pm-approve-row-identity {
+  justify-content: flex-start;
+}
+
+.pm-approve-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pm-text);
+  flex-shrink: 0;
+}
+
+.pm-approve-summary {
+  font-size: 12px;
+  color: var(--pm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.pm-approve-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.pm-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s ease;
+}
+
+.pm-collapse > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@starting-style {
+  .pm-collapse {
+    grid-template-rows: 0fr;
+  }
+}
+
+.pm-segment-body {
+  padding: 8px 12px 4px;
+  border: 1px solid var(--pm-border-soft);
+  border-radius: 8px;
+}
+
 /* ── 思考块（ThinkingBlockView）───────────────────────────────────────── */
 /* 2026-10-25 桌面统一裁定（第六次同构 + 第七次紧凑）：思考行 = CollapsibleToolBlock
    行的同构兄弟 —— margin '2px 0' / padding '3px 10px' / gap 6 / lineHeight 1.4 /
@@ -744,7 +1227,8 @@ button {
   transition: background 0.15s;
 }
 
-.pm-thinking-head:hover {
+.pm-thinking-head:hover,
+.pm-thinking-head:focus-visible {
   background: var(--pm-tool-bg-hover);
 }
 
@@ -799,7 +1283,7 @@ button {
   line-height: 1.5;
   color: var(--pm-think-fg);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-height: 400px;
   overflow-y: auto;
   cursor: text;
@@ -833,7 +1317,8 @@ button {
   transition: background 0.15s;
 }
 
-.pm-tool-head:hover {
+.pm-tool-head:hover,
+.pm-tool-head:focus-visible {
   background: var(--pm-tool-bg-hover);
 }
 
@@ -843,7 +1328,8 @@ button {
   border-color: var(--pm-tool-pending-border);
 }
 
-.pm-tool-head-pending:hover {
+.pm-tool-head-pending:hover,
+.pm-tool-head-pending:focus-visible {
   background: var(--pm-tool-pending-hover);
 }
 
@@ -954,20 +1440,22 @@ button {
 }
 
 .pm-approve-btn:hover {
-  border-color: var(--pm-primary);
-  color: var(--pm-primary);
+  border-color: var(--pm-ink);
+  color: var(--pm-ink);
 }
 
+/* antd type="primary"：桌面浅色主题的 colorPrimary 是 INK（黑底白字），
+   与桌面 ApprovalArea 的运行按钮同一套。 */
 .pm-approve-btn-primary {
-  border-color: var(--pm-primary);
-  background: var(--pm-primary);
-  color: #fff;
+  border-color: var(--pm-ink);
+  background: var(--pm-ink);
+  color: var(--pm-ink-contrast);
 }
 
 .pm-approve-btn-primary:hover {
-  border-color: var(--pm-primary-hover);
-  background: var(--pm-primary-hover);
-  color: #fff;
+  border-color: var(--pm-ink-hover);
+  background: var(--pm-ink-hover);
+  color: var(--pm-ink-contrast);
 }
 
 /* ── 工具卡展开体（CommandCard）─────────────────────────────────────── */
@@ -1019,7 +1507,7 @@ button {
 .pm-cmd-line {
   color: var(--pm-card-cmd);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   margin-bottom: 8px;
   background: var(--pm-card-panel);
   border: 1px solid var(--pm-card-border);
@@ -1036,7 +1524,7 @@ button {
 .pm-cmd-out {
   color: var(--pm-card-out);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-height: 300px;
   overflow-y: auto;
   background: var(--pm-card-panel);
@@ -1057,7 +1545,7 @@ button {
   border: 1px solid var(--pm-card-border);
   border-radius: var(--pm-radius-code);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-height: 200px;
   overflow-y: auto;
 }
@@ -1110,15 +1598,18 @@ button {
   cursor: default;
 }
 
+/* 桌面 CommandCard 的「运行」是 antd type="primary" → 主题墨色（黑底白字，
+   压在 #1e1e1e 卡上靠文字与描边读作主按钮）。 */
 .pm-cmd-btn-primary {
-  border-color: var(--pm-primary);
-  background: var(--pm-primary);
-  color: #fff;
+  border-color: var(--pm-ink);
+  background: var(--pm-ink);
+  color: var(--pm-ink-contrast);
 }
 
 .pm-cmd-btn-primary:hover {
-  border-color: var(--pm-primary-hover);
-  background: var(--pm-primary-hover);
+  border-color: var(--pm-ink-hover);
+  background: var(--pm-ink-hover);
+  color: var(--pm-ink-contrast);
 }
 
 /* ── ask_user（CommandCard 的 AskUserChoices）────────────────────────── */
@@ -1269,7 +1760,7 @@ button {
 }
 
 .pm-ask-custom .pm-cmd-btn:not(:disabled) {
-  color: var(--pm-primary);
+  color: var(--pm-link);
 }
 
 .pm-ask-custom .pm-cmd-btn:disabled {
@@ -1340,19 +1831,26 @@ button {
 }
 
 /* .ant-sender 覆盖值：radius 20 / background rgba(255,255,255,.85) /
-   backdrop-filter blur(12px) / border 1px solid rgba(0,0,0,.08) /
-   box-shadow 0 5px 20px 2px rgb(80 100 200 / 20%) */
+   backdrop-filter blur(12px) / border 1px solid rgba(0,0,0,.06)（桌面
+   --pm-border-veil-weak）/ box-shadow 0 5px 20px 2px rgb(80 100 200 / 20%) */
 .pm-input-card {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--pm-border-veil-weak);
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 5px 20px 2px rgb(80 100 200 / 20%);
+  transition: border-color var(--pm-motion-fast), box-shadow var(--pm-motion-fast);
+}
+
+/* 桌面 .ant-sender:focus-within 只把边框换成 --pm-border-strong（controlOutline
+   透明，不画蓝色光环）。 */
+.pm-input-card:focus-within {
+  border-color: var(--pm-border-strong);
 }
 
 /* antd Sender 的 textarea：fontSize 14 / 无边框 / 透明底 / 自适应高度 */
@@ -1449,6 +1947,12 @@ button {
   margin-left: 4px;
   font-size: 10px;
   color: var(--pm-faint);
+  transition: transform var(--pm-motion-fast);
+}
+
+.pm-approval-open .pm-approval-caret,
+.pm-model-open .pm-model-caret {
+  transform: rotate(180deg);
 }
 
 /* 120px：页脚静止态最宽组合（授权「全部确认」≈101px + 模型按钮的壳 7+8+10+7
@@ -1584,16 +2088,28 @@ button {
 }
 
 .pm-approval-item:hover,
-.pm-model-item:hover {
-  background: rgba(0, 0, 0, 0.04);
+.pm-model-item:hover,
+.pm-approval-item:focus-visible,
+.pm-model-item:focus-visible {
+  background: rgba(0, 0, 0, 0.05);
 }
 
-/* 当前项着色：桌面 antd 菜单的 selected 底就是 controlItemBgActive #e6f4ff，
-   授权与模型两个菜单共用 —— 打开时当前位置先于第一次点击可见。 */
+.pm-approval-item:active,
+.pm-model-item:active {
+  background: rgba(0, 0, 0, 0.09);
+}
+
+/* 当前项着色：桌面 antd 在 ink 主色下把 controlItemBgActive 修成中性
+   #f5f5f5（hover #ebebeb），不再是蓝色的 #e6f4ff；授权与模型两个菜单共用。 */
 .pm-approval-item-active,
 .pm-model-item-active {
-  background: #e6f4ff; /* antd controlItemBgActive */
+  background: var(--pm-fill);
   font-weight: 600;
+}
+
+.pm-approval-item-active:hover,
+.pm-model-item-active:hover {
+  background: var(--pm-fill-hover);
 }
 
 .pm-approval-item-icon {
@@ -1602,8 +2118,11 @@ button {
   color: rgba(0, 0, 0, 0.45);
 }
 
-/* 发送按钮：antd Button size="small" type="primary" shape="circle"（24px） */
+/* 发送按钮：antd Button size="small" type="primary" shape="circle"（24px）。
+   桌面浅色主题的 primary 是墨色圆钮 + 白箭头；禁用保持墨底、整钮降到
+   SEND_DISABLED_OPACITY (0.35)，不是洗白的灰底。 */
 .pm-send {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1613,27 +2132,66 @@ button {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--pm-primary);
-  color: #fff;
+  background: var(--pm-ink);
+  color: var(--pm-ink-contrast);
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background var(--pm-motion-fast), opacity var(--pm-motion-fast);
 }
 
 .pm-send:hover:not(:disabled) {
-  background: var(--pm-primary-hover);
+  background: var(--pm-ink-hover);
+}
+
+.pm-send:active:not(:disabled) {
+  background: var(--pm-ink);
 }
 
 .pm-send:disabled {
-  background: rgba(0, 0, 0, 0.04);
-  color: rgba(0, 0, 0, 0.25);
+  background: var(--pm-ink);
+  color: var(--pm-ink-contrast);
+  opacity: 0.35;
   cursor: default;
 }
 
-/* 运行中：antd 的 primary 按钮 + LoadingOutlined 转圈，仍是主题蓝 */
+/* 运行中：桌面同款 —— 8px 停止方块（60% 不透明度）+ 紧贴按钮缘的四分之一细环
+   旋转；reduced-motion 下环停转，静止环 + 方块仍是完整的停止钮形。 */
 .pm-send-busy {
-  background: var(--pm-primary);
-  color: #fff;
+  background: var(--pm-ink);
+  color: var(--pm-ink-contrast);
+}
+
+.pm-send-stop {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.pm-send-busy::after {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  border: 1px solid currentColor;
+  border-top-color: transparent;
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  border-radius: 999px;
+  opacity: 0.6;
+  pointer-events: none;
+  animation: pm-send-spin 1s linear infinite;
+}
+
+@keyframes pm-send-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-send-busy::after {
+    animation: none;
+  }
 }
 
 .pm-approval-anchor {
@@ -1682,7 +2240,8 @@ button {
   cursor: pointer;
 }
 
-.pm-state-head:hover {
+.pm-state-head:hover,
+.pm-state-head:focus-visible {
   background: rgba(0, 0, 0, 0.03);
 }
 
@@ -1775,7 +2334,7 @@ button {
 
 .pm-filechange-path {
   color: #333;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .pm-compaction-chip {
@@ -1816,15 +2375,15 @@ button {
   overflow-y: auto;
   padding: 4px;
   background: #fff;
-  border: 1px solid #e8e8e8;
+  border: 1px solid var(--pm-border);
   border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--pm-shadow-menu);
 }
 
 .pm-sessions-empty {
   padding: 12px 8px;
   font-size: 12px;
-  color: #999;
+  color: var(--pm-muted);
   text-align: center;
 }
 
@@ -1835,11 +2394,20 @@ button {
 }
 
 .pm-sessions-row:hover {
-  background: rgba(0, 0, 0, 0.03);
+  background: rgba(0, 0, 0, 0.04);
 }
 
 .pm-sessions-row-current {
-  background: rgba(22, 119, 255, 0.06);
+  background: var(--pm-fill);
+}
+
+.pm-sessions-row-current:hover {
+  background: var(--pm-fill-hover);
+}
+
+.pm-sessions-row-current .pm-sessions-title {
+  color: var(--pm-ink);
+  font-weight: 600;
 }
 
 .pm-sessions-open {
@@ -1865,7 +2433,7 @@ button {
 
 .pm-sessions-time {
   font-size: 11px;
-  color: #999;
+  color: var(--pm-muted);
 }
 
 .pm-sessions-del {
@@ -1873,19 +2441,21 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin-right: 4px;
+  width: 28px;
+  height: 28px;
+  margin-right: 2px;
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: rgba(0, 0, 0, 0.35);
+  color: rgba(0, 0, 0, 0.45);
   font-size: 10px;
   cursor: pointer;
+  transition: background var(--pm-motion-fast), color var(--pm-motion-fast);
 }
 
-.pm-sessions-del:hover {
-  background: rgba(255, 77, 79, 0.08);
+.pm-sessions-del:hover,
+.pm-sessions-del:focus-visible {
+  background: rgba(255, 77, 79, 0.1);
   color: #ff4d4f;
 }
 
@@ -1957,7 +2527,7 @@ button {
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-height: 240px;
   overflow-y: auto;
 }

@@ -27,6 +27,8 @@ interface ChromeStub {
   /** When set, chrome.tabs.sendMessage rejects with this. */
   sendError: Error | null
   hasDebugger: boolean
+  /** What chrome.tabs.query / get expose. */
+  tabsList: Array<{ id: number; title?: string; url?: string; active?: boolean }>
 }
 
 function installChromeStub(overrides: Partial<ChromeStub> = {}): ChromeStub {
@@ -37,6 +39,11 @@ function installChromeStub(overrides: Partial<ChromeStub> = {}): ChromeStub {
     tabReply: { ok: true, result: '已点击' },
     sendError: null,
     hasDebugger: true,
+    tabsList: [
+      { id: TAB, title: 'Bound page', url: 'https://bound.example/', active: true },
+      { id: 43, title: 'Other page', url: 'https://other.example/' },
+      { id: 44, title: 'DevTools', url: 'chrome://extensions/' },
+    ],
     ...overrides,
   }
   const area = (store: Record<string, unknown>): unknown => ({
@@ -52,6 +59,12 @@ function installChromeStub(overrides: Partial<ChromeStub> = {}): ChromeStub {
         if (stub.sendError) throw stub.sendError
         stub.sentToTab.push({ tabId, msg })
         return stub.tabReply
+      },
+      query: async () => stub.tabsList,
+      get: async (tabId: number) => {
+        const found = stub.tabsList.find((t) => t.id === tabId)
+        if (!found) throw new Error(`No tab with id: ${tabId}`)
+        return found
       },
     },
   }
@@ -166,5 +179,53 @@ describe('extension tool router', () => {
 
     expect(results[0].ok).toBe(false)
     expect(results[0].error).toContain('unsafe-eval')
+  })
+
+  it('answers page_list_tabs from chrome.tabs without touching any content script', async () => {
+    await route(makeParams({ tool: 'page_list_tabs', args: {} }))
+
+    expect(stub.sentToTab).toHaveLength(0)
+    expect(results[0].ok).toBe(true)
+    const text = String(results[0].result)
+    expect(text).toContain(`tabId=${TAB}`)
+    expect(text).toContain('当前面板绑定')
+    expect(text).toContain('tabId=43')
+    expect(text).toContain('https://other.example/')
+    // Non-web tabs (chrome://…) are not offered as targets.
+    expect(text).not.toContain('tabId=44')
+  })
+
+  it('routes to an explicit tabId and strips it from the forwarded args', async () => {
+    await route(makeParams({ tool: 'page_click', args: { tabId: 43, index: 7 } }))
+
+    expect(stub.sentToTab).toHaveLength(1)
+    expect(stub.sentToTab[0].tabId).toBe(43)
+    expect(stub.sentToTab[0].msg).toEqual({ type: 'pulsemind/page-tool', tool: 'page_click', args: { index: 7 } })
+    expect(results[0].ok).toBe(true)
+  })
+
+  it('rejects malformed, missing, and non-web explicit tab targets', async () => {
+    await route(makeParams({ tool: 'page_click', args: { tabId: '43', index: 1 } }))
+    expect(results[0].ok).toBe(false)
+    expect(results[0].error).toContain('正整数')
+
+    await route(makeParams({ tool: 'page_click', args: { tabId: 999, index: 1 } }))
+    expect(results[1].ok).toBe(false)
+    expect(results[1].error).toContain('不存在或已关闭')
+
+    await route(makeParams({ tool: 'page_click', args: { tabId: 44, index: 1 } }))
+    expect(results[2].ok).toBe(false)
+    expect(results[2].error).toContain('不是普通网页')
+    expect(stub.sentToTab).toHaveLength(0)
+  })
+
+  it('applies the CSP debugger fallback to the explicitly targeted tab', async () => {
+    await bindTabSession(TAB, SESSION)
+    stub.tabReply = { ok: false, error: 'unsafe-eval refused', cspEvalBlocked: true }
+    await route(makeParams({ tool: 'page_execute_js', args: { tabId: 43, script: '() => 7' } }))
+
+    expect(stub.sentToTab[0].tabId).toBe(43)
+    expect(stub.cdpEvals).toHaveLength(1)
+    expect(results[0]).toEqual({ callId: 'c1', ok: true, result: '7' })
   })
 })

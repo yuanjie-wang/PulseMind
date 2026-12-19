@@ -65,12 +65,24 @@ export function ThinkingBlock({ block }: { block: ThinkingBlockType }): React.JS
   const [expanded, setExpanded] = useState(false)
   return (
     <div className="pm-thinking">
-      <div className="pm-thinking-head" onClick={() => setExpanded(!expanded)}>
+      <div
+        className="pm-thinking-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setExpanded(!expanded)
+          }
+        }}
+      >
         <span className="pm-thinking-caret">
           <Icon name="check" />
         </span>
         <span className="pm-thinking-title">深度思考</span>
-        <span className="pm-thinking-preview">{thinkingPreview(block.thinking)}</span>
+        <span className="pm-thinking-preview" title={thinkingPreview(block.thinking)}>{thinkingPreview(block.thinking)}</span>
         <span className="pm-thinking-fold">
           <Icon name={expanded ? 'caretDown' : 'caretRight'} />
         </span>
@@ -424,6 +436,8 @@ function AskUserChoices({ block, onAnswer }: {
             />
             <button
               className="pm-cmd-btn"
+              aria-label="发送回答"
+              title="发送回答"
               disabled={!custom.trim()}
               onClick={() => answer(custom.trim())}
             >
@@ -581,13 +595,22 @@ export function ToolBlock({ block, completedFromResult, awaiting, onApprovalResp
     <div className="pm-tool">
       <div
         className={`pm-tool-head ${awaiting ? 'pm-tool-head-pending' : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={!collapsed}
         onClick={() => setCollapsed(!collapsed)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setCollapsed(!collapsed)
+          }
+        }}
       >
         <span className="pm-tool-icon">
           <ToolStatusIcon block={block} completedFromResult={completedFromResult} />
         </span>
         <span className="pm-tool-name">{toolDisplayName(block.name)}</span>
-        {summary && <span className="pm-tool-summary">{summary}</span>}
+        {summary && <span className="pm-tool-summary" title={summary}>{summary}</span>}
         {awaiting && <span className="pm-tool-hint">待批准</span>}
         {streaming && <span className="pm-tool-hint" style={{ color: '#999' }}>指令生成中...</span>}
         <span className="pm-tool-caret">
@@ -657,10 +680,10 @@ export function ActionRow({ text, msg, turnStats }: { text: string; msg: ActionM
 
   return (
     <div className="pm-actions">
-      <button className="pm-action-btn" title="复制" onClick={copy}>
+      <button className="pm-action-btn" title="复制" aria-label={copied ? '已复制' : '复制'} onClick={copy}>
         <Icon name={copied ? 'check' : 'copy'} />
       </button>
-      <button className="pm-action-btn" title="下载" onClick={() => downloadText(text, 'message.md')}>
+      <button className="pm-action-btn" title="下载" aria-label="下载" onClick={() => downloadText(text, 'message.md')}>
         <Icon name="download" />
       </button>
       {(doneAtText != null || stats.inputTokens != null || stats.outputTokens != null || stats.promptCacheHitTokens != null) && (
@@ -762,7 +785,7 @@ export function ErrorCard({ message, onDismiss }: { message: string; onDismiss: 
   // 同源（shared/quota-errors），「不重试」与「这张卡」永远一个说法。
   const quota = parseQuotaError(message)
   return (
-    <div className="pm-error">
+    <div className="pm-error" role="alert">
       <div className="pm-error-title">{quota ? '供应商额度已用尽' : '错误'}</div>
       <div>{quota?.providerMessage ?? message}</div>
       {quota && (

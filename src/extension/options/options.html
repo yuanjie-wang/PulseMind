@@ -4,49 +4,150 @@
   <meta charset="UTF-8" />
   <title>PulseMind Agent 设置</title>
   <style>
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --surface-subtle: #fafbfc;
+      --text: #1f2329;
+      --text-secondary: #646a73;
+      --border: #e5e7eb;
+      --border-strong: #d0d5dd;
+      --primary: #1677ff;
+      --primary-hover: #4096ff;
+      --primary-active: #0958d9;
+      --ok: #1a7f37;
+      --ok-bg: rgba(26, 127, 55, 0.08);
+      --bad: #c0392b;
+      --bad-bg: rgba(192, 57, 43, 0.08);
+      --focus-ring: rgba(22, 119, 255, 0.28);
+      --shadow: 0 8px 28px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --motion: 0.15s;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141518;
+        --surface: #1e2024;
+        --surface-subtle: #25272c;
+        --text: #e8eaed;
+        --text-secondary: #a1a6ad;
+        --border: #32353b;
+        --border-strong: #444851;
+        --primary: #3c89e8;
+        --primary-hover: #5b9df0;
+        --primary-active: #2f76cf;
+        --ok: #4ec9a0;
+        --ok-bg: rgba(78, 201, 160, 0.12);
+        --bad: #f08a7f;
+        --bad-bg: rgba(240, 138, 127, 0.12);
+        --focus-ring: rgba(60, 137, 232, 0.4);
+        --shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
+      }
+    }
+    * { box-sizing: border-box; }
     body {
       font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      margin: 0; padding: 24px; max-width: 480px;
-      font-size: 14px; line-height: 1.6;
+      margin: 0;
+      padding: 32px 20px;
+      min-height: 100vh;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.6;
     }
-    h1 { font-size: 16px; margin: 0 0 4px; }
-    .hint { color: gray; margin: 0 0 20px; font-size: 12px; }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      padding: 24px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    h1 { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+    .hint { color: var(--text-secondary); margin: 0 0 20px; font-size: 12.5px; }
     .row { margin-bottom: 14px; }
-    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 13px; }
     input {
-      width: 100%; box-sizing: border-box; padding: 8px 10px;
-      border: 1px solid rgba(128,128,128,.4); border-radius: 8px;
-      background: transparent; color: inherit; font-size: 13px;
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      color: inherit;
+      font-size: 13px;
+      transition: border-color var(--motion), box-shadow var(--motion), background var(--motion);
     }
-    .buttons { display: flex; gap: 10px; margin-top: 18px; }
+    input::placeholder { color: var(--text-secondary); opacity: 0.8; }
+    input:hover { border-color: var(--primary); }
+    input:focus-visible {
+      outline: none;
+      border-color: var(--primary);
+      background: var(--surface);
+      box-shadow: 0 0 0 3px var(--focus-ring);
+    }
+    .buttons { display: flex; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
     button {
-      padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(128,128,128,.4);
-      background: transparent; color: inherit; cursor: pointer; font-size: 13px;
+      padding: 8px 16px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background var(--motion), border-color var(--motion), color var(--motion), transform var(--motion);
     }
-    button.primary { background: #4f6bed; border-color: #4f6bed; color: #fff; }
-    #status { margin-top: 18px; padding: 10px 12px; border-radius: 8px; background: rgba(128,128,128,.12); font-size: 13px; }
-    #status.ok { color: #1a7f37; }
-    #status.bad { color: #c0392b; }
-    .saved { color: #1a7f37; font-size: 12px; margin-left: 8px; }
+    button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
+    button:disabled { cursor: not-allowed; opacity: 0.6; }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+    button.primary:active:not(:disabled) { background: var(--primary-active); border-color: var(--primary-active); }
+    #status {
+      margin-top: 18px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    #status.ok { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+    #status.bad { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
+    .saved { color: var(--ok); font-size: 12px; margin-left: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      input, button { transition: none; }
+      button:active:not(:disabled) { transform: none; }
+    }
   </style>
 </head>
 <body>
-  <h1>PulseMind Agent 设置</h1>
-  <p class="hint">连接到桌面端 PulseMind 的本地 Agent 服务（默认自动发现 127.0.0.1:8765–8779 并配对）。桌面端需在运行。</p>
-  <div class="row">
-    <label for="serviceUrl">服务地址（留空自动发现）</label>
-    <input id="serviceUrl" type="text" placeholder="ws://127.0.0.1:8765" />
-  </div>
-  <div class="row">
-    <label for="token">Token（留空自动配对）</label>
-    <input id="token" type="text" placeholder="自动从桌面端获取" />
-  </div>
-  <div class="buttons">
-    <button id="save" class="primary">保存并重连</button>
-    <button id="refresh">刷新状态</button>
-  </div>
-  <div id="status">正在检查连接…</div>
+  <main class="card">
+    <h1>PulseMind Agent 设置</h1>
+    <p class="hint">连接到桌面端 PulseMind 的本地 Agent 服务（默认自动发现 127.0.0.1:8765–8779 并配对）。桌面端需在运行。</p>
+    <div class="row">
+      <label for="serviceUrl">服务地址（留空自动发现）</label>
+      <input id="serviceUrl" type="text" placeholder="ws://127.0.0.1:8765" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="row">
+      <label for="token">Token（留空自动配对）</label>
+      <input id="token" type="password" placeholder="自动从桌面端获取" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="buttons">
+      <button id="save" class="primary">保存并重连</button>
+      <button id="refresh">刷新状态</button>
+    </div>
+    <div id="status" role="status" aria-live="polite">正在检查连接…</div>
+  </main>
   <script src="options.js"></script>
 </body>
 </html>

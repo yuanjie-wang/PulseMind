@@ -217,6 +217,22 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
       className={`pm-html-card${chromeOn ? ' pm-html-card-on' : ''}${chromeFlipped ? ' pm-html-card-flip' : ''}`}
       onMouseEnter={chromeEnter}
       onMouseLeave={chromeLeave}
+      onFocusCapture={() => {
+        // 聚焦延迟到下一帧再测量/显示：点击聚焦会触发 mousedown→focus→mouseup，
+        // 在 focus 里同步改变 flip 会把工具栏从点击点挪走、吞掉随后那次 click
+        // （probe-panel-state 的「在浏览器打开」因此曾打不开新标签页）。
+        if (chromeTimerRef.current !== null) {
+          window.clearTimeout(chromeTimerRef.current)
+          chromeTimerRef.current = null
+        }
+        window.requestAnimationFrame(() => {
+          measureChromeFlip()
+          setChromeOn(true)
+        })
+      }}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) chromeLeave()
+      }}
     >
       {streaming && (
         <div className="pm-html-card-stream">
@@ -225,17 +241,17 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
       )}
       <div className="pm-html-card-float">
         <div className="pm-html-card-toolbar">
-          <button className={`pm-html-card-tab${view === 'preview' ? ' pm-html-card-tab-on' : ''}`} onClick={() => setView('preview')}>
+          <button aria-pressed={view === 'preview'} className={`pm-html-card-tab${view === 'preview' ? ' pm-html-card-tab-on' : ''}`} onClick={() => setView('preview')}>
             预览
           </button>
-          <button className={`pm-html-card-tab${view === 'code' ? ' pm-html-card-tab-on' : ''}`} onClick={() => setView('code')}>
+          <button aria-pressed={view === 'code'} className={`pm-html-card-tab${view === 'code' ? ' pm-html-card-tab-on' : ''}`} onClick={() => setView('code')}>
             源码
           </button>
           <span className="pm-html-card-sep" />
-          <button className="pm-html-card-icon-btn" title="在浏览器打开" onClick={onOpenInBrowser}>
+          <button className="pm-html-card-icon-btn" title="在浏览器打开" aria-label="在浏览器打开" onClick={onOpenInBrowser}>
             <Icon name="external" />
           </button>
-          <button className="pm-html-card-icon-btn" title={copied ? '已复制' : '复制源码'} onClick={onCopy}>
+          <button className="pm-html-card-icon-btn" title={copied ? '已复制' : '复制源码'} aria-label={copied ? '已复制' : '复制源码'} onClick={onCopy}>
             <Icon name={copied ? 'check' : 'copy'} />
           </button>
         </div>

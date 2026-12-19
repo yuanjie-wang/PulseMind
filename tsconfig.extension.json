@@ -34,6 +34,7 @@
     "src/shared/types/expert.ts",
     "src/renderer/src/types/agent.ts",
     "src/renderer/src/agent/engine/turn-clock.ts",
+    "src/renderer/src/components/chat/message-segments.ts",
     "src/shared/sandbox/policy.ts",
     "src/shared/sandbox/command-allowlist.ts",
     "src/shared/image-errors.ts",

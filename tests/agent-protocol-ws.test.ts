@@ -8,7 +8,7 @@ import { agentClientRegistry } from '../src/main/agent/client-registry'
 import { hostedToolProxy } from '../src/main/agent/hosted/proxy'
 import { hostedPromptRouter } from '../src/main/agent/hosted/prompts'
 import { ErrorCodes, PROTOCOL_VERSION, type AgentEventData } from '../src/shared/agent-protocol'
-import { PAGE_TOOL_NAMES } from '../src/shared/agent-protocol/page-tools'
+import { PAGE_SESSION_ALLOWED_TOOLS } from '../src/shared/agent-protocol/page-tools'
 import type { AgentServiceSessions } from '../src/main/agent/service-sessions'
 import type { SandboxApprovalMode } from '../src/shared/sandbox/policy'
 
@@ -537,9 +537,9 @@ describe('M0.4 session surface', () => {
   })
 
   // §3.4.1 的机制化（page-tools.ts 的会话白名单从声明变生产线）：扩展驱动的
-  // 会话创建即钉 page_*+ask_user，桌面工具集（shell/file/Playwright）不随行；
-  // resume 与新建两条路同一把门。bare（非扩展）客户端没有反向通道执行 page
-  // 工具，钉了只会清空它的工具集——不钉。
+  // 会话创建即钉 page_* + 只读桌面工具 + ask_user（2026-12-17 放开只读面），
+  // 写盘/shell/Playwright 仍不随行；resume 与新建两条路同一把门。bare（非扩展）
+  // 客户端没有反向通道执行 page 工具，钉了只会清空它的工具集——不钉。
   it('session.create pins the page whitelist for hosted clients only', async () => {
     const { handle, sessions, store } = await start()
     try {
@@ -553,7 +553,7 @@ describe('M0.4 session surface', () => {
 
       const extCreates = sessions.created.filter((c) => typeof c.opts.clientId === 'string' && c.opts.clientId.startsWith('pulsemind-extension'))
       expect(extCreates.length).toBe(2)
-      const expected = [...PAGE_TOOL_NAMES, 'ask_user']
+      const expected = [...PAGE_SESSION_ALLOWED_TOOLS]
       for (const c of extCreates) expect(c.opts.allowedTools).toEqual(expected)
 
       const bare = new TestClient(`ws://127.0.0.1:${handle.port}/?token=${handle.token}`)
