@@ -136,7 +136,7 @@ await page.waitForFunction('window.__ready === true')
 
 const AMBER = 'rgb(212, 107, 8)'
 const RED = 'rgb(207, 19, 34)'
-const GREY = 'rgb(102, 102, 102)'
+const GREY = 'rgb(92, 92, 92)'
 const APPROVAL_BTN = 'button[title$="工具调用审批"]'
 
 /** One column case's 授权 button: label + its own colour + the level icon's. */

@@ -43,7 +43,8 @@ export function SidebarInfoPanel({ title, rows }: { title: React.ReactNode; rows
         rowGap: 3,
         fontSize: 12,
         lineHeight: 1.6,
-        minWidth: 200
+        minWidth: 200,
+        padding: '5px 12px'
       }}
     >
       <div style={{ gridColumn: '1 / -1', fontWeight: 600, marginBottom: 2, maxWidth: 300, whiteSpace: 'normal' }}>

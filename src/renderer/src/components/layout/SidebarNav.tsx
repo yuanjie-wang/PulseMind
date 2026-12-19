@@ -20,7 +20,7 @@ interface SidebarNavProps {
   onCreateNew: () => void
   /** 带任务形态的新建（PLAN-layout-modes 十四期）：新建任务子菜单的
    *  对话/项目/浏览器三档——按档位设 newTaskStore.mode 并进对应 welcome
-   *  表单。缺省 = 子项走 onCreateNew（listTab 语义）。 */
+   *  表单。缺省 = 子项走 onCreateNew（新建任务本体固定对话形态）。 */
   onCreateNewWithMode?: (mode: NewTaskMode) => void
 }
 

@@ -7,33 +7,45 @@
 // and read as a generic hint in dark mode. 2026-12-04 user: 「所有悬停面板也要
 // 分深色和浅色模式」.
 //
-// The skin rides the palette, so it flips with html[data-theme] without any
-// component knowing the mode:
-//   --pm-tooltip-bg    hover-card ground (white / #303030, both at .95 alpha)
-//   --pm-text          card ink
-//   --pm-border-veil   hairline over an elevated surface
-//   --pm-shadow-pop    floating-surface shadow (deepened in dark)
-//
-// The arrow needs its own override. antd paints the arrow's `::before` square
-// from `--ant-tooltip-arrow-background-color`, a custom property declared on the
-// popup root; `styles.arrow` only styles the arrow wrapper and cannot reach the
-// pseudo-element. Overriding the property on `styles.root` is therefore the only
-// supported route to keep the arrow the same colour as the recoloured container
-// (the name is pinned to this antd version by tests/hover-card-theme.test.ts).
+// 2026-12-18 user: 「风格学习下会话右侧功能按钮展开的那个菜单」——all rich
+// hover panels now borrow the conversation-row ⋯ Dropdown menu surface:
+//   --pm-menu-bg      opaque menu ground (light #fff / dark #1f1f1f =
+//                     antd `colorBgElevated`)
+//   --pm-menu-shadow  antd `boxShadowSecondary` (three-layer floating shadow)
+//   --pm-text         card ink
+//   radius 12 / no border / 4px outer padding (content adds 5px 12px).
+// Both callers also pass `arrow={false}` (antd 6's prop name is `arrow`; the
+// older `showArrow` is overridden by antd) so no speech-bubble arrow is drawn.
 import type React from 'react'
 import type { TooltipProps } from 'antd'
 
+/** 所有富文本悬停面板（侧栏会话/项目头、「本轮信息」）的统一皮肤：
+ *  会话行「⋯」菜单的浮层样式——不透明菜单地色、12px 圆角、无描边、
+ *  `boxShadowSecondary` 三层阴影、4px 外衬（内容区补 5px 12px）。无箭头由
+ *  调用方传 `arrow={false}`（antd 6 的 prop 名是 `arrow`）。 */
 export function hoverCardStyles(maxWidth: number): TooltipProps['styles'] {
   return {
-    root: {
-      maxWidth,
-      '--ant-tooltip-arrow-background-color': 'var(--pm-tooltip-bg)'
-    } as React.CSSProperties,
+    root: { maxWidth } as React.CSSProperties,
     container: {
-      background: 'var(--pm-tooltip-bg)',
+      background: 'var(--pm-menu-bg)',
       color: 'var(--pm-text)',
-      border: '1px solid var(--pm-border-veil)',
-      boxShadow: 'var(--pm-shadow-pop)'
+      border: 'none',
+      borderRadius: 12,
+      boxShadow: 'var(--pm-menu-shadow)',
+      padding: 4
     }
   }
+}
+
+/** Shift (px) that moves a `placement="right"` tooltip's left edge from the
+ *  trigger's right edge to the left sidebar's outer edge. Measured on open so
+ *  the (resizable) Sider width never has to be hard-coded; absent Sider
+ *  falls back to the placement's own 4px gap. */
+export function sidebarEdgeOffset(anchor: Element | null): number | null {
+  if (!anchor) return null
+  const sider = anchor.closest('.ant-layout-sider')
+  if (!sider) return null
+  const edge = sider.getBoundingClientRect().right
+  const anchorRight = anchor.getBoundingClientRect().right
+  return Math.max(0, Math.round(edge - anchorRight))
 }

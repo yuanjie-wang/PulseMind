@@ -3138,41 +3138,41 @@ const INPUT_LIGHT_EXPECT = {
   // INK) and in dark is the algorithm's own derivation — see the dark table.
   sendDisabled: { backgroundColor: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)' },
   sendEnabled: { backgroundColor: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)' },
-  // 授权: the gated levels grey (#666), 自主模式 amber (--pm-warn)
-  approvalGated: { color: 'rgb(102, 102, 102)' },
+  // 授权: the gated levels grey (--pm-text-secondary), 自主模式 amber (--pm-warn)
+  approvalGated: { color: 'rgb(92, 92, 92)' },
   approvalAuto: { color: 'rgb(212, 107, 8)' },
   // the footer's two carets, which deliberately differ: the model picker's
   // inherits its button (--pm-text-secondary), the 授权 one is --pm-text-faint
-  modelCaret: { color: 'rgb(102, 102, 102)' },
-  approvalCaret: { color: 'rgb(187, 187, 187)' },
+  modelCaret: { color: 'rgb(92, 92, 92)' },
+  approvalCaret: { color: 'rgb(153, 153, 153)' },
   // the bound-expert chip (--pm-pill / --pm-border-veil-weak) and its glyph
   expertChip: { backgroundColor: 'rgb(240, 240, 240)', borderTopColor: 'rgba(0, 0, 0, 0.06)' },
-  expertIcon: { color: 'rgb(102, 102, 102)' },
+  expertIcon: { color: 'rgb(92, 92, 92)' },
   // the @-popup: --pm-elevated / --pm-border-veil / --pm-shadow-pop (Chromium
   // serializes a shadow without a spread with an explicit 0px)
   mentionPopup: { backgroundColor: 'rgb(255, 255, 255)', borderTopColor: 'rgba(0, 0, 0, 0.08)', boxShadow: 'rgba(0, 0, 0, 0.12) 0px 6px 24px 0px' },
-  mentionTitle: { color: 'rgb(153, 153, 153)' },
+  mentionTitle: { color: 'rgb(112, 112, 112)' },
   mentionRowActive: { backgroundColor: 'rgba(0, 0, 0, 0.05)' },
   mentionRowIdle: { backgroundColor: 'rgba(0, 0, 0, 0)' },
-  mentionDesc: { color: 'rgb(153, 153, 153)' },
+  mentionDesc: { color: 'rgb(112, 112, 112)' },
   // the picked-folder / picked-file chips, --pm-pill-strong
   folderChip: { backgroundColor: 'rgb(232, 232, 232)' },
-  folderIcon: { color: 'rgb(102, 102, 102)' },
-  fileChipIcon: { color: 'rgb(102, 102, 102)' },
+  folderIcon: { color: 'rgb(92, 92, 92)' },
+  fileChipIcon: { color: 'rgb(92, 92, 92)' },
   // the transcript's file chip: its frame and the two inks on it
   fileChip: { borderTopColor: 'rgb(230, 230, 230)' },
   fileChipName: { color: 'rgb(0, 0, 0)' },
-  fileChipTime: { color: 'rgb(153, 153, 153)' },
+  fileChipTime: { color: 'rgb(112, 112, 112)' },
   // the per-turn deliverables card and one row of it
   turnCard: { backgroundColor: 'rgb(250, 251, 252)', borderTopColor: 'rgb(236, 238, 242)' },
   turnTitle: { color: 'rgb(51, 51, 51)' },
   turnBadge: { backgroundColor: 'rgb(240, 241, 244)', color: 'rgb(85, 85, 85)' },
   turnRows: { borderTopColor: 'rgb(240, 241, 244)' },
   turnRow: { color: 'rgb(68, 68, 68)' },
-  turnGlyph: { backgroundColor: 'rgb(240, 241, 244)', color: 'rgb(119, 119, 119)' },
+  turnGlyph: { backgroundColor: 'rgb(240, 241, 244)', color: 'rgb(102, 102, 102)' },
   turnOfficeBadge: { backgroundColor: 'rgb(232, 240, 232)', color: 'rgb(46, 125, 50)' },
-  turnOps: { color: 'rgb(153, 153, 153)' },
-  turnFrom: { color: 'rgb(153, 153, 153)' },
+  turnOps: { color: 'rgb(112, 112, 112)' },
+  turnFrom: { color: 'rgb(112, 112, 112)' },
   turnPreview: { color: 'rgb(26, 115, 232)' },
 }
 for (const [role, expected] of Object.entries(INPUT_LIGHT_EXPECT)) {
@@ -3326,7 +3326,7 @@ const CHROME_LIGHT_EXPECT = {
   chatGround: { backgroundColor: 'rgb(255, 255, 255)' },
   // the logo is a pure-black PNG; `none` in light is the pre-migration state
   logo: { filter: 'none' },
-  infoCircle: { color: 'rgb(187, 187, 187)' },
+  infoCircle: { color: 'rgb(153, 153, 153)' },
   noKeyBox: { backgroundColor: 'rgb(255, 247, 230)', borderTopColor: 'rgb(255, 213, 145)' },
   noKeyInk: { color: 'rgb(212, 107, 8)' },
   // the plan strip: its own outline and its own shadow (both new roles), and
@@ -3338,7 +3338,7 @@ const CHROME_LIGHT_EXPECT = {
   retryBanner: { backgroundColor: 'rgba(255, 149, 0, 0.08)', borderTopColor: 'rgba(255, 149, 0, 0.25)', color: 'rgb(184, 77, 0)' },
   retrySpinner: { stroke: 'rgb(255, 149, 0)' },
   retryRing: { stroke: 'rgba(255, 149, 0, 0.25)' },
-  retryCountdown: { color: 'rgb(153, 153, 153)' },
+  retryCountdown: { color: 'rgb(112, 112, 112)' },
   errorBox: { backgroundColor: 'rgb(255, 242, 240)', borderTopColor: 'rgb(255, 204, 199)', color: 'rgb(207, 19, 34)' },
   // the two raw buttons: the solid dismiss and the outlined retry
   errorDismiss: { backgroundColor: 'rgb(207, 19, 34)', color: 'rgb(255, 255, 255)' },
@@ -3347,20 +3347,20 @@ const CHROME_LIGHT_EXPECT = {
   extendButton: { backgroundColor: 'rgb(212, 136, 6)', borderTopColor: 'rgb(212, 136, 6)', color: 'rgb(255, 255, 255)' },
   extendBox: { backgroundColor: 'rgb(255, 251, 230)', borderTopColor: 'rgb(255, 229, 143)', color: 'rgb(173, 111, 0)' },
   // the paused-execution strip: --pm-fill, with three grey inks on it
-  stopBox: { backgroundColor: 'rgb(245, 245, 245)', color: 'rgb(136, 136, 136)' },
-  stopResume: { color: 'rgb(102, 102, 102)' },
-  stopSep: { color: 'rgb(204, 204, 204)' },
-  stopStop: { color: 'rgb(153, 153, 153)' },
+  stopBox: { backgroundColor: 'rgb(245, 245, 245)', color: 'rgb(106, 106, 106)' },
+  stopResume: { color: 'rgb(92, 92, 92)' },
+  stopSep: { color: 'rgb(179, 179, 179)' },
+  stopStop: { color: 'rgb(112, 112, 112)' },
   // the starter-prompt pill: its outline is its own role, one unit off the chip
   promptChip: { borderTopColor: 'rgb(229, 229, 231)', color: 'rgb(85, 85, 85)' },
   // the context ring rests transparent — its wash is the :hover rule, read below
   contextRingDisc: { backgroundColor: 'rgba(0, 0, 0, 0)' },
   contextRingTrack: { stroke: 'rgb(217, 217, 217)' },
-  contextRingArc: { stroke: 'rgb(102, 102, 102)' },
+  contextRingArc: { stroke: 'rgb(92, 92, 92)' },
   // the empty transcript's hint: --pm-text-muted, a role the message layer
   // already owned — pinned here because the surface is this section's
   // (ChatView 周边的空态), not because the role is new
-  emptyHint: { color: 'rgb(153, 153, 153)' },
+  emptyHint: { color: 'rgb(112, 112, 112)' },
 }
 // §7's selectors are not all structural: five of them (the plan strip, its dot
 // and its link, the retry banner and its countdown) find their element BY the

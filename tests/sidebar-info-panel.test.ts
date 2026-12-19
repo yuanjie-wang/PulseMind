@@ -71,6 +71,27 @@ describe('conversation row wiring', () => {
     expect(rows).toContain('useProjectStore((s) => s.projects)')
     expect(rows).toContain('projects.find((p) => p.id === conv.projectId)?.name')
   })
+
+  it('opens to the right, flush against the sidebar edge, with no arrow', () => {
+    // 2026-12-18 user「放到右侧而不是上方，也就是盖在主交互区上」→「位置再
+    // 靠右，贴住左侧边栏的边缘，不要压住左侧边栏」「去掉小三角」「背景不
+    // 透明度100%」。
+    expect(rows).toContain('placement="right"')
+    expect(rows).not.toContain('PANEL_CENTER_OFFSET_X')
+    expect(rows).toContain('arrow={false}')
+    expect(rows).toContain('sidebarEdgeOffset(panelAnchorRef.current)')
+    expect(rows).toContain('align={panelOffsetX == null ? undefined : { offset: [panelOffsetX, 0] }}')
+    expect(rows).toContain('styles={hoverCardStyles(420)}')
+    expect(rows).toContain('arrow={false}')
+  })
+
+  it('needs no float-overlay avoidance hook under the webview host', () => {
+    // 2026-12-18 user「当主交互区为浏览器时，不要进行规避」：webview pivot
+    // 后浏览器是渲染端 DOM 子层（z-index 5），浮层天然盖在其上，旧规避
+    // hook 已随遮挡规避链路整体拆除。
+    expect(() => read('renderer/src/hooks/useFloatOverlayShift.ts')).toThrow()
+    expect(panel).toContain('data-pm-sidebar-info-panel')
+  })
 })
 
 describe('project header wiring', () => {
@@ -78,6 +99,16 @@ describe('project header wiring', () => {
     expect(projects).toContain('<ProjectInfoPanel')
     expect(projects).toContain('workspaceDir={project.workspaceDir}')
     expect(projects).not.toContain('title={project.workspaceDir}')
+  })
+
+  it('opens the project panel to the right for the same sidebar hover behavior', () => {
+    expect(projects).toContain('placement="right"')
+    expect(projects).not.toContain('PANEL_CENTER_OFFSET_X')
+    expect(projects).toContain('arrow={false}')
+    expect(projects).toContain("querySelector('[data-project-hover-anchor]')")
+    expect(projects).toContain('align={panelOffsetX == null ? undefined : { offset: [panelOffsetX, 0] }}')
+    expect(projects).toContain('styles={hoverCardStyles(420)}')
+    expect(projects).toContain('arrow={false}')
   })
 
   it('shortens a deep workspace path to its tail instead of wrapping the card wider', () => {

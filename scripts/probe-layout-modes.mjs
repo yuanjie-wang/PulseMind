@@ -569,15 +569,15 @@ const chatComposer = await page.evaluate(() => document.querySelector('[data-wel
 check('十四期: 子菜单「对话」→ chat 模式 welcome + 自由 composer', chatMode === 'chat' && chatComposer, `mode=${chatMode} composer=${chatComposer}`)
 await shot('modes-submenu-chat.png')
 
-// 点按钮本体 → listTab 语义（harness 无 listTab 状态 → chat 兜底）+ welcome
-// 回到对话形态。侧栏按钮文本带展开箭头（nav-split）。
+// 点按钮本体 → 固定对话形态（与历史列表选择/当前会话主视图脱钩）+ welcome。
+// 侧栏按钮文本带展开箭头（nav-split）。
 await page.click('.new-chat-btn')
 await page.waitForTimeout(200)
 const bodyMode = await page.evaluate(() => window.__newTask.getState().mode)
-check('十四期: 点按钮本体走 listTab 语义（兜底 chat）', bodyMode === 'chat', String(bodyMode))
+check('十四期: 点按钮本体固定进对话形态', bodyMode === 'chat', String(bodyMode))
 
-// 十四期修正钉 2：当前会话是浏览器任务时，点本体进浏览器形态（「与当前
-// 模式相同」——mode=browser + shake 指向 URL 表单）。
+// 2026-12-16 脱钩裁定：当前会话是浏览器任务时，点本体仍进对话形态
+// （composer shake，而非 browser 模式 + browserUrl shake）。
 await page.evaluate(() => window.__startBrowserTask())
 await page.waitForTimeout(150)
 await page.click('.new-chat-btn')
@@ -587,8 +587,8 @@ const bodyBrowser = await page.evaluate(() => {
   return { mode: st.mode, shake: st.shake.target }
 })
 check(
-  '十四期修正: 浏览器会话中点本体 → browser 模式 + browserUrl shake',
-  bodyBrowser.mode === 'browser' && bodyBrowser.shake === 'browserUrl',
+  '2026-12-16: 浏览器会话中点本体 → 仍为对话形态 + composer shake',
+  bodyBrowser.mode === 'chat' && bodyBrowser.shake === 'composer',
   JSON.stringify(bodyBrowser),
 )
 

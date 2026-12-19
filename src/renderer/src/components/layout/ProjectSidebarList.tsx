@@ -31,26 +31,16 @@ import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-ti
 import { useProjectStore } from '../../stores/projectStore'
 import ConversationRows from './ConversationRows'
 import { ProjectInfoPanel } from './sidebar-info-panel'
-import { hoverCardStyles } from '../common/hover-card'
+import { hoverCardStyles, sidebarEdgeOffset } from '../common/hover-card'
 import { sortProjectGroups } from './project-sort'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
+import { useConvLightsStore } from '../../stores/convLightsStore'
 import { DEFAULT_PROJECT_ID } from '../../../../shared/types/project'
 import type { Project, ProjectSortMode } from '../../../../shared/types/project'
 import type { ConversationListItem } from '../../types/conversation'
 
-/** Center the hover panel on the sidebar column (same recipe as the
- *  conversation row's PANEL_CENTER_OFFSET_X). At popup time the pointer has
- *  been hovering for 1s, so the two-button hover cluster is mounted: the name
- *  span has chevron 11 + gaps 8/8 + folder 13 = 40px of row to its left and
- *  gap 8 + 20 + 2 + 20 = 50px to its right, so the span's center rides 5px
- *  left of the sidebar's center — the Tooltip's align offset nudges the
- *  popup back by exactly that (rc-align offset, +x = right). */
-const PANEL_CENTER_OFFSET_X = (8 + 20 + 2 + 20 - (11 + 8 + 13 + 8)) / 2
-
 interface ProjectSidebarListProps {
   conversations: ConversationListItem[]
   activeKey: string | undefined
-  convLights?: Record<string, ConversationLight>
   /** Group order — the AppLayout dropdown writes it to settings.projectSortMode. */
   sortMode?: ProjectSortMode
   /** A drop committed a new visual order — AppLayout flips
@@ -75,7 +65,6 @@ interface ProjectSidebarListProps {
 function ProjectSidebarList({
   conversations,
   activeKey,
-  convLights,
   sortMode = 'created',
   onManualOrder,
   onCreateTask,
@@ -89,6 +78,9 @@ function ProjectSidebarList({
 }: ProjectSidebarListProps): React.ReactElement {
   const { t } = useTranslation()
   const { modal } = AntdApp.useApp()
+  // 灯自 store 订阅（引擎事件写点不经 React 渲染路径）：只有真画灯的叶子随
+  // 灯变化重渲染，App 根 / AppLayout 不动。
+  const convLights = useConvLightsStore((s) => s.convLights)
   const projects = useProjectStore((s) => s.projects)
   const reload = useProjectStore((s) => s.reload)
   // Collapsed group headers — a Set so toggling is O(1) and unknown ids read
@@ -109,6 +101,10 @@ function ProjectSidebarList({
   const [dragId, setDragId] = useState<string | null>(null)
   const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | null>(null)
   const dragIdRef = useRef<string | null>(null)
+  // 侧栏悬停面板贴 Sider 右缘（同 ConversationRows 2026-12-18 裁定）：只在
+  // 当前悬停的项目行上打开，所以整张列表共用一个 offset 状态即可，行 hover
+  // 时从该行名称 span（data-project-hover-anchor）现量。
+  const [panelOffsetX, setPanelOffsetX] = useState<number | null>(null)
 
   // Mounts only while the 项目 tab is active, so every tab switch reloads
   // through the shared store (which also carries renames made elsewhere).
@@ -302,13 +298,20 @@ function ProjectSidebarList({
                 padding: '6px 8px', margin: idx === 0 ? '0 0 2px' : '8px 0 2px', borderRadius: 6, cursor: 'pointer',
                 fontSize: 12, fontWeight: 600, color: 'var(--pm-text-muted)', userSelect: 'none',
                 lineHeight: '20px',
+                transition: 'background 0.2s, filter 0.12s ease, opacity 0.12s ease',
+                background: hoveredId === project.id || openMenuId === project.id ? 'var(--pm-hover-weak)' : 'transparent',
                 opacity: dragId === project.id ? 0.4 : undefined,
                 boxShadow: dropAt?.id === project.id
                   ? `inset 0 ${dropAt?.after ? '-' : ''}2px 0 var(--pm-link)`
                   : undefined
               }}
-              onMouseEnter={(e) => { setHoveredId(project.id); e.currentTarget.style.background = 'var(--pm-hover-weak)' }}
-              onMouseLeave={(e) => { setHoveredId(null); e.currentTarget.style.background = 'transparent' }}
+              onMouseEnter={(e) => {
+                setHoveredId(project.id)
+                const anchor = e.currentTarget.querySelector('[data-project-hover-anchor]')
+                const next = sidebarEdgeOffset(anchor)
+                setPanelOffsetX((prev) => (prev === next ? prev : next))
+              }}
+              onMouseLeave={() => setHoveredId(null)}
             >
               <RightOutlined
                 style={{
@@ -335,12 +338,14 @@ function ProjectSidebarList({
                     statusText={statusText}
                   />
                 }
+                placement="right"
                 mouseEnterDelay={1}
-                align={{ offset: [PANEL_CENTER_OFFSET_X, 0] }}
+                arrow={false}
+                align={panelOffsetX == null ? undefined : { offset: [panelOffsetX, 0] }}
                 open={dragId === project.id ? false : undefined}
                 styles={hoverCardStyles(420)}
               >
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span data-project-hover-anchor style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {project.name}
                 </span>
               </Tooltip>
@@ -351,41 +356,54 @@ function ProjectSidebarList({
                   collapse-only, and it stays mounted while the menu is open
                   (reveal = hovered || menuOpen — the conversation row's exact
                   contract), so reaching for the menu cannot unmount it. */}
-              {(hoveredId === project.id || openMenuId === project.id) && (
-                <span
-                  onClick={(e) => e.stopPropagation()}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
-                >
-                  <Tooltip title={t('menu.newTask')}>
-                    <Button
-                      type="text"
-                      className="project-row-action"
-                      icon={<PlusOutlined style={{ fontSize: 13 }} />}
-                      disabled={!onCreateTask}
-                      onClick={() => onCreateTask?.(project.id)}
-                    />
-                  </Tooltip>
-                  <Dropdown
-                    menu={projectMenu(project, convs)}
-                    open={openMenuId === project.id}
-                    onOpenChange={(open) => setOpenMenuId(open ? project.id : null)}
-                    // No placement: antd's default bottomLeft, exactly what the
-                    // conversation row uses (it passes none either) — a
-                    // bottomRight here opened the menu toward the row's left
-                    // while the conversation menu grew rightward (2026-10-30
-                    // 「一个向左下、一个向右下」).
-                    trigger={['hover']}
+              {/* Fixed action slot (42px = two 20px icons + 2px gap), same
+                  contract as ConversationRows: reserved even while idle so
+                  hovering never squeezes the title sideways. The cluster is
+                  still conditionally mounted so its buttons stay out of the
+                  tab order when hidden. */}
+              <span
+                style={{
+                  width: 42, height: 20, flexShrink: 0,
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end',
+                }}
+              >
+                {(hoveredId === project.id || openMenuId === project.id) && (
+                  <span
+                    className="project-row-actions"
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
                   >
-                    <Button
-                      type="text"
-                      className="project-row-action"
-                      data-project-more={project.id}
-                      icon={<EllipsisOutlined style={{ fontSize: 14 }} />}
-                      aria-label={t('appLayout.moreProjectActions')}
-                    />
-                  </Dropdown>
-                </span>
-              )}
+                    <Tooltip title={t('menu.newTask')}>
+                      <Button
+                        type="text"
+                        className="project-row-action"
+                        icon={<PlusOutlined style={{ fontSize: 13 }} />}
+                        disabled={!onCreateTask}
+                        onClick={() => onCreateTask?.(project.id)}
+                      />
+                    </Tooltip>
+                    <Dropdown
+                      menu={projectMenu(project, convs)}
+                      open={openMenuId === project.id}
+                      onOpenChange={(open) => setOpenMenuId(open ? project.id : null)}
+                      // No placement: antd's default bottomLeft, exactly what the
+                      // conversation row uses (it passes none either) — a
+                      // bottomRight here opened the menu toward the row's left
+                      // while the conversation menu grew rightward (2026-10-30
+                      // 「一个向左下、一个向右下」).
+                      trigger={['hover']}
+                    >
+                      <Button
+                        type="text"
+                        className="project-row-action"
+                        data-project-more={project.id}
+                        icon={<EllipsisOutlined style={{ fontSize: 14 }} />}
+                        aria-label={t('appLayout.moreProjectActions')}
+                      />
+                    </Dropdown>
+                  </span>
+                )}
+              </span>
             </div>
             {!collapsed && (convs.length === 0 ? (
               <div style={{ padding: '2px 8px 6px 24px', color: 'var(--pm-text-faint)', fontSize: 12 }}>
@@ -420,10 +438,21 @@ function ProjectSidebarList({
           align-items: center !important;
           justify-content: center !important;
           color: var(--pm-text-muted) !important;
+          transition: color 0.12s ease, background 0.12s ease;
         }
         .project-row-action:hover {
           color: var(--pm-ink) !important;
           background: var(--pm-hover) !important;
+        }
+        @keyframes pm-project-actions-in {
+          from { opacity: 0; transform: translateX(2px); }
+          to { opacity: 1; transform: translateX(0); }
+        }
+        .project-row-actions {
+          animation: pm-project-actions-in 0.12s ease-out;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .project-row-actions { animation: none; }
         }
         .project-row-action:disabled {
           color: var(--pm-text-disabled) !important;

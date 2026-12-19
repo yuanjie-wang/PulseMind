@@ -53,7 +53,7 @@ export function resolveMaxTokens(
 // ——引擎侧换 profile 即丢弃（AgentEngine.updateOptions 的 profileId 分支），
 // 渲染端键失配后分母自然回落 profile 解析值，与引擎两侧同型。但单靠键失配
 // 拦不住 P1→P2→P1 的往返——回来时旧键重新命中，而引擎在两跳里早已各自丢弃
-// 过重瞄准——所以换 profile 的消费点（App 的 changeProfile/resetProfile）
+// 过重瞄准——所以换 profile 的消费点（App/PopoutApp 的 changeProfile）
 // 必须显式 clearConv。多会话各占一键，交替切换不再互相覆盖（旧单槽形态的
 // 问题）。换会话不失效是刻意的：引擎的 reaim 本就随会话存续。
 import { create } from 'zustand'

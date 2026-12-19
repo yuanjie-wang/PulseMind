@@ -7,13 +7,16 @@
 // center flashed「还没有任务」on every entry). Anything that waits on data now
 // composes this module.
 //
-// Recipe (手感批次 C): `--pm-skeleton` bars at RADIUS.xs, NO looping shimmer —
-// the waits here are one local round-trip, and a pulse outlives the wait and
-// reads as a stall. A placeholder is shaped like the content it stands in for,
-// so nothing jumps when the data lands. The four built-in shapes (text / rows /
-// grid / cards) cover the surfaces; a bespoke one (a card with its own chrome,
-// a page) is composed from SkeletonBar / SkeletonCircle inside <Skeleton> —
-// never a second bar recipe.
+// Recipe: `--pm-skeleton` bars at RADIUS.xs. Motion (user 2026-12-16
+// 「骨架屏需要有动效」，推翻 2026-12-07 手感批次 C 的「无循环动画」裁定):
+// bars breathe with a gentle opacity pulse — the same opacity-only language as
+// the conversation dot's blink, deliberately NOT a shimmer sweep (扫光把「等
+// 待」演成「进行中」，而这里的等待没有任何可汇报的进度). A placeholder is
+// shaped like the content it stands in for, so nothing jumps when the data
+// lands. The four built-in shapes (text / rows / grid / cards) cover the
+// surfaces; a bespoke one (a card with its own chrome, a page) is composed
+// from SkeletonBar / SkeletonCircle inside <Skeleton> — never a second bar
+// recipe.
 //
 // Accessibility: the wrapper is a single role="status" live region whose only
 // content is the spoken label; the bars are aria-hidden. A screen reader hears
@@ -21,6 +24,30 @@
 
 import React from 'react'
 import { RADIUS } from '../../theme/tokens'
+
+/** Class the pulse hangs on; the keyframes live in the injected sheet below
+ *  (press.ts recipe: once per document at import time, `typeof document`
+ *  guard keeps vitest's node env a no-op, prefers-reduced-motion collapses). */
+const SKELETON_BAR_CLASS = 'pm-skeleton-bar'
+
+const SKELETON_MOTION_CSS = `
+.${SKELETON_BAR_CLASS} { animation: pm-skeleton-pulse 1.8s ease-in-out infinite; }
+@keyframes pm-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .${SKELETON_BAR_CLASS} { animation: none !important; }
+}
+`
+
+let motionInjected = false
+if (typeof document !== 'undefined' && !motionInjected) {
+  const el = document.createElement('style')
+  el.textContent = SKELETON_MOTION_CSS
+  document.head.appendChild(el)
+  motionInjected = true
+}
 
 const VISUALLY_HIDDEN: React.CSSProperties = {
   position: 'absolute',
@@ -50,6 +77,7 @@ export function SkeletonBar({
   return (
     <span
       aria-hidden="true"
+      className={SKELETON_BAR_CLASS}
       style={{ display: 'block', flexShrink: 0, width, height, borderRadius: radius, background: 'var(--pm-skeleton)', ...style }}
     />
   )

@@ -492,7 +492,9 @@ describe('渲染端接线', () => {
     // 边框呼吸 = 静止的浅灰 → 录音红。关键约束是「只动颜色」：卡片高度被测量
     // 用于对话区底部留白，任何尺寸属性混进关键帧都会让整个布局跟着抖。
     const breath = composer.match(/@keyframes pm-voice-breath \{([\s\S]*?)\n {8}\}/)?.[1] ?? ''
-    expect(breath).toContain('border-color: var(--pm-border-veil)')
+    // 端点 = 静置边框色：2026-12-18 user「减弱 composer 的边框」后静置走
+    // veil-weak，呼吸的起止必须与静置同色（否则边框在呼吸起止两拍跳变）。
+    expect(breath).toContain('border-color: var(--pm-border-veil-weak)')
     expect(breath).toContain('border-color: var(--pm-rec-accent)')
     expect([...new Set([...breath.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]))]).toEqual(['border-color'])
     // 发光走 ::after，不走卡片自己的 box-shadow：基线上那条带 !important，

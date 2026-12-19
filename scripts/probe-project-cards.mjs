@@ -356,17 +356,69 @@ check(
   Math.abs(empty.button.height - used.button.height) < 0.5 && Math.abs(empty.button.height - 20) < 0.5,
   `${empty.button.height.toFixed(1)} vs ${used.button.height.toFixed(1)}`,
 )
-check('neither card is washed before anything is picked', empty.bgImage === 'none' && empty.bg === 'rgb(247, 247, 248)', `${empty.bg} / ${empty.bgImage}`)
+check(
+  'neither card is washed before anything is picked',
+  empty.bgImage === 'none' && empty.bg === 'rgba(255, 255, 255, 0.1)',
+  `${empty.bg} / ${empty.bgImage}`,
+)
 check(
   '立即开始 wears the play button’s ink',
-  empty.textColor === 'rgb(153, 153, 153)' && empty.textColor === empty.buttonColor,
+  empty.textColor === 'rgb(112, 112, 112)' && empty.textColor === empty.buttonColor,
   `text ${empty.textColor} vs button ${empty.buttonColor}`,
 )
 check(
   'a quote stays darker than the button that acts on it',
-  used.textColor === 'rgb(136, 136, 136)' && used.buttonColor === 'rgb(153, 153, 153)',
+  used.textColor === 'rgb(106, 106, 106)' && used.buttonColor === 'rgb(112, 112, 112)',
   `text ${used.textColor} vs button ${used.buttonColor}`,
 )
+
+// Hover: the card lifts and deepens its shadow WITHOUT swapping the glass
+// background (2026-12-18 用户「项目卡片悬停效果调整」: 与 chat 三卡一致，
+// 换底会把 blur 盖成灰板); the edit button fades in without reflowing the name.
+await page.mouse.move(0, 0)
+await page.waitForTimeout(220)
+const hoverBefore = await page.evaluate(() => {
+  const card = [...document.querySelectorAll('div[role="button"]')].find((c) => c.textContent.includes('空白项目'))
+  const edit = card.querySelector('button[aria-label]')
+  return {
+    transform: getComputedStyle(card).transform,
+    editOpacity: edit ? getComputedStyle(edit).opacity : null,
+  }
+})
+const emptyBox = await page.evaluate(() => {
+  const card = [...document.querySelectorAll('div[role="button"]')].find((c) => c.textContent.includes('空白项目'))
+  const r = card.getBoundingClientRect()
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+})
+await page.mouse.move(emptyBox.x, emptyBox.y)
+await page.waitForTimeout(220)
+const hoverAfter = await page.evaluate(() => {
+  const card = [...document.querySelectorAll('div[role="button"]')].find((c) => c.textContent.includes('空白项目'))
+  const cs = getComputedStyle(card)
+  const edit = card.querySelector('button[aria-label]')
+  return {
+    transform: cs.transform,
+    bg: cs.backgroundColor,
+    bgImage: cs.backgroundImage,
+    shadow: cs.boxShadow,
+    editOpacity: edit ? getComputedStyle(edit).opacity : null,
+  }
+})
+check(
+  'hover lifts the card and keeps its glass surface (no background swap)',
+  hoverBefore.transform === 'none' &&
+    hoverAfter.transform !== 'none' &&
+    hoverAfter.bg === 'rgba(255, 255, 255, 0.1)' &&
+    hoverAfter.bgImage === 'none',
+  `${hoverBefore.transform} -> ${hoverAfter.transform}; ${hoverAfter.bg} / ${hoverAfter.bgImage}`,
+)
+check(
+  'hover deepens the shadow while the edit button fades in',
+  hoverAfter.shadow !== '' && hoverBefore.editOpacity === '0' && hoverAfter.editOpacity === '1',
+  `shadow=${hoverAfter.shadow.slice(0, 48)}… edit ${hoverBefore.editOpacity} -> ${hoverAfter.editOpacity}`,
+)
+await page.mouse.move(0, 0)
+await page.waitForTimeout(220)
 
 // ── 3 · the play button opens the conversation, and only that ──
 await page.evaluate(() => window.__reset())
@@ -447,7 +499,7 @@ check(
 // Park the pointer first. Section 4 left the real mouse on a play button, and
 // this card spans the whole row — its box covers exactly that spot — so whether
 // the card's own onMouseEnter has fired by the time the dashed recipe is read is
-// a race (the card paints #666 on hover, and a run that read it measured 44/45;
+// a race (the card paints --pm-text-secondary on hover, and a run that read it measured 44/45;
 // reproduced at HEAD too, so it predates dark mode). The hover is a real
 // behaviour and is tested with a real mouse further down; this line only makes
 // the resting-state read deterministic.
@@ -545,7 +597,7 @@ const createHover = await page.evaluate(() => {
 })
 check(
   'no projects: it answers the pointer (border and title darken)',
-  createHover.borderColor === 'rgb(102, 102, 102)' && createHover.color === 'rgb(68, 68, 68)',
+  createHover.borderColor === 'rgb(92, 92, 92)' && createHover.color === 'rgb(68, 68, 68)',
   `${createHover.borderColor} / ${createHover.color}`,
 )
 await page.mouse.move(0, 0)

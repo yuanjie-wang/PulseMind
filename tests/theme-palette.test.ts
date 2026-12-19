@@ -56,7 +56,16 @@ describe('PALETTE', () => {
     // reason: every one of these was carried inline by a component before the
     // migration, and a "tidier" value here would be a light-mode change.
     expect(PALETTE.light['--pm-text-title']).toBe('#222222')
-    expect(PALETTE.light['--pm-text-ghost']).toBe('#c8c8c8')
+    // 2026-12-19「先做1」：浅色弱化墨阶整体提亮（见下方对比度门）。
+    expect(PALETTE.light['--pm-text-secondary']).toBe('#5c5c5c')
+    expect(PALETTE.light['--pm-text-dim']).toBe('#666666')
+    expect(PALETTE.light['--pm-text-quiet']).toBe('#6a6a6a')
+    expect(PALETTE.light['--pm-text-muted']).toBe('#707070')
+    expect(PALETTE.light['--pm-text-soft']).toBe('#808080')
+    expect(PALETTE.light['--pm-text-haze']).toBe('#8c8c8c')
+    expect(PALETTE.light['--pm-text-faint']).toBe('#999999')
+    expect(PALETTE.light['--pm-text-ghost']).toBe('#a6a6a6')
+    expect(PALETTE.light['--pm-text-disabled']).toBe('#b3b3b3')
     expect(PALETTE.light['--pm-text-tertiary']).toBe('rgba(0, 0, 0, 0.45)')
     expect(PALETTE.light['--pm-hover-strong']).toBe('rgba(0, 0, 0, 0.08)')
     expect(PALETTE.light['--pm-fill-ghost']).toBe('rgba(0, 0, 0, 0.02)')
@@ -77,7 +86,6 @@ describe('PALETTE', () => {
     expect(PALETTE.light['--pm-card-soft-hover']).toBe('#efeff1')
     expect(PALETTE.light['--pm-dash-border']).toBe('#c8c8cc')
     expect(PALETTE.light['--pm-skeleton']).toBe('#e9e9ec')
-    expect(PALETTE.light['--pm-text-haze']).toBe('#b3b3b3')
     // The preview layer's own literals (M4/T1–T3) — same pin, same reason:
     // each was carried inline by a preview component before the migration.
     // --pm-sheet-ink deserves its note: its light value is the antd colorText
@@ -89,6 +97,16 @@ describe('PALETTE', () => {
     expect(PALETTE.light['--pm-input-border']).toBe('#e0e0e6')
     expect(PALETTE.light['--pm-btn-disabled']).toBe('#d9d9d9')
     expect(PALETTE.light['--pm-danger-wash']).toBe('rgba(0, 0, 0, 0.04)')
+  })
+
+  it('the browser pane body is the ruled #f4f4f5 in light, dark keeps the pane dark', () => {
+    // 用户裁定 2026-12-16「给个背景色」（同日由 #F2F2F2 修订为 #F4F4F5），
+    // 取代 2026-09-17 的「面板统一为白」：面板底走独立令牌 --pm-pane-body
+    // 而不是复用 --pm-bg，因为两条 chrome 行仍是白的、只有页面区转灰。
+    // 暗色不跟翻——原生页面永远是亮色画布，暗面板照旧用面板底暗色
+    // （= --pm-bg 的值）。
+    expect(PALETTE.light['--pm-pane-body']).toBe('#f4f4f5')
+    expect(PALETTE.dark['--pm-pane-body']).toBe(PALETTE.dark['--pm-bg'])
   })
 
   it('the recording accent is its own role, riding the red status pair', () => {
@@ -127,11 +145,12 @@ describe('PALETTE', () => {
     }
     const ladders = [
       // --pm-text-dim (M2/T3) sits between secondary and quiet in both columns:
-      // #777777 between #666666 and #888888, #a0a0a0 between #a6a6a6 and #999999.
+      // #666666 between #5c5c5c and #6a6a6a, #a0a0a0 between #a6a6a6 and #999999.
       // --pm-text-ghost (M3/T0) sits between faint and disabled — the last rung
-      // that is still meant to be read: #c8c8c8 between #bbbbbb and #cccccc,
+      // that is still meant to be read: #a6a6a6 between #999999 and #b3b3b3,
       // #4f4f4f between #595959 and #4d4d4d. --pm-text-haze (M3/T1) slots
-      // between soft and faint: #b3b3b3 in light, #6e6e6e in dark.
+      // between soft and faint: #8c8c8c in light, #6e6e6e in dark. (Light
+      // values recalibrated 2026-12-19「先做1」— see the contrast gate below.)
       ['--pm-text-secondary', '--pm-text-dim', '--pm-text-quiet', '--pm-text-muted', '--pm-text-soft', '--pm-text-haze', '--pm-text-faint', '--pm-text-ghost', '--pm-text-disabled'],
       // --pm-border-faint (M3/T0) is the family's new faintest member: #f5f5f5
       // below #f0f0f0 in light, #262626 below #2b2b2b in dark.
@@ -142,6 +161,47 @@ describe('PALETTE', () => {
       const dark = direction(ladder.map((k) => lum(PALETTE.dark[k])))
       expect(dark).toBe(-light)
     }
+  })
+
+  it('the readable light rungs clear 4.5:1 on the white and sidebar grounds', () => {
+    // 2026-12-19「先做1」：浅色弱化墨阶原本只有 secondary 过 AA（on white：
+    // muted 2.85、quiet 3.54、faint 1.92，而 dark 同阶是 5.5–6.5，两套主题
+    // 易读性不对称）。这条门锁住重标定后的下限，防止下次「看起来太深」又
+    // 被调回去：可读四档在 --pm-bg 与 --pm-surface 上都 ≥ 4.5:1，装饰档
+    // 仍保持可辨且有界，深色 verdict 紫不再单独跌出 4:1。
+    const rgb = (hex: string): number[] => {
+      const m = /^#([0-9a-f]{6})$/.exec(hex)
+      if (!m) throw new Error(`not a hex colour: ${hex}`)
+      const n = parseInt(m[1], 16)
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    }
+    const lin = (c: number): number => {
+      const s = c / 255
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+    }
+    const L = (hex: string): number => {
+      const [r, g, b] = rgb(hex)
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+    const contrast = (a: string, b: string): number => {
+      const [hi, lo] = [L(a), L(b)].sort((x, y) => y - x)
+      return (hi + 0.05) / (lo + 0.05)
+    }
+    const light = PALETTE.light
+    for (const ground of ['--pm-bg', '--pm-surface']) {
+      for (const key of ['--pm-text-secondary', '--pm-text-dim', '--pm-text-quiet', '--pm-text-muted']) {
+        expect(contrast(light[key], light[ground]), `${key} on ${ground}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+    // 装饰档：soft 仍过 3:1（大号/图形门槛），disabled 仍可辨（≥1.8）。
+    expect(contrast(light['--pm-text-soft'], light['--pm-bg'])).toBeGreaterThanOrEqual(3)
+    expect(contrast(light['--pm-text-disabled'], light['--pm-bg'])).toBeGreaterThanOrEqual(1.8)
+    // 深色 verdict 七色在 --pm-bg 上都 ≥ 4.5；紫在用户气泡 --pm-sunk 上
+    // 至少与其余锚点色同一水平（≥4:1，旧 #9254de 只有 2.73）。
+    for (let i = 0; i <= 6; i++) {
+      expect(contrast(PALETTE.dark[`--pm-verdict-${i}`], PALETTE.dark['--pm-bg']), `dark verdict-${i}`).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(contrast(PALETTE.dark['--pm-verdict-4'], PALETTE.dark['--pm-sunk']), 'dark verdict-4 on sunk').toBeGreaterThanOrEqual(4)
   })
 
   it('the user bubble clears every ground it can be painted on', () => {

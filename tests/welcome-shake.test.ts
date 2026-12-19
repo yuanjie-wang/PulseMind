@@ -103,9 +103,14 @@ describe('wiring', () => {
   const chatView = read('src', 'renderer', 'src', 'components', 'layout', 'ChatView.tsx')
   const projectCards = read('src', 'renderer', 'src', 'components', 'welcome', 'ProjectCards.tsx')
 
-  it('handleNewTask raises the shake, targeted by the mode it just set', () => {
+  it('handleNewTask always lands on a plain chat task, decoupled from list selection and current primary', () => {
     const body = handlerBody(appLayout, 'handleNewTask')
-    expect(body).toContain("requestShake(mode === 'project' ? 'projectPicker' : 'composer')")
+    // 2026-12-16: 点击新建任务本体固定创建对话模式会话——不再读 listTab
+    // （历史列表 对话/项目 pill）或当前会话的 primary（浏览器任务）。
+    expect(body).toContain("setMode('chat')")
+    expect(body).not.toContain('listTab')
+    expect(body).not.toContain('conversationPrimaryOf')
+    expect(body).toContain("requestShake('composer')")
     // Inside the same handler — after setMode/setProjectId, before onCreateNew —
     // so the token is always in place when the welcome view it announces lands.
     expect(body.indexOf('requestShake')).toBeGreaterThan(body.indexOf('setMode'))

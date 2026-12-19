@@ -928,7 +928,7 @@ check(
 check(
   'empty state: …on the page’s own type scale, not the UA button face',
   !!emptyCard && emptyCard.text === '新建任务' && emptyCard.paint.fontSize === '14px' &&
-    emptyCard.paint.color === 'rgb(136, 136, 136)' && emptyCard.paint.background === 'rgba(0, 0, 0, 0)' && emptyCard.paint.cursor === 'pointer',
+    emptyCard.paint.color === 'rgb(106, 106, 106)' && emptyCard.paint.background === 'rgba(0, 0, 0, 0)' && emptyCard.paint.cursor === 'pointer',
   emptyCard ? `"${emptyCard.text}" ${emptyCard.paint.fontSize} ${emptyCard.paint.color} on ${emptyCard.paint.background}` : 'no card'
 )
 // A real mouse: the dashed recipe darkens on hover (CSS :hover, so this is the
@@ -945,7 +945,7 @@ const emptyHovered = await page.evaluate(() => {
 })
 check(
   'empty state: …and answers the pointer (border and label darken)',
-  !!emptyHovered && emptyHovered.borderColor === 'rgb(102, 102, 102)' && emptyHovered.color === 'rgb(68, 68, 68)',
+  !!emptyHovered && emptyHovered.borderColor === 'rgb(92, 92, 92)' && emptyHovered.color === 'rgb(68, 68, 68)',
   emptyHovered ? `${emptyHovered.borderColor} / ${emptyHovered.color}` : 'no card'
 )
 await page.mouse.move(0, 0)

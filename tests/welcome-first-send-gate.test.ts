@@ -74,8 +74,34 @@ describe('pendingAsks: the ask-sent / echo-pending window', () => {
     // 就把「正在发送…」永远挂在错误卡旁边；token / spawn_progress 是传输层，
     // 可能是上一回合的迟到尾巴，拿它们清会把 welcome 又放回来。
     expect(engine).toContain(
-      "if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') clearPendingAsk(sessionId)",
+      "if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') {",
     )
+  })
+
+  it('the echo clear and the mirror→React sync land in one render (welcome must not flash back)', () => {
+    // 2026-12-16 user「发送会话首条消息后，welcome 会闪现」：镜像 fold 只写
+    // ref，React 的 messages/agentStatus 走 coalesced sync（setTimeout+rAF，
+    // 最长 ~80ms 后才到）。只清不同步的话，clear 独占一帧渲染——pendingAsk
+    // 已摘、React 还端着空 messages / idle status，welcome 门五个条件全假 →
+    // welcome 闪回一帧到 80ms。活跃会话的回声必须先同步 flush（把本会话镜像
+    // 塞进 pendingSyncRef 后直接跑 flushActiveSync）再清：同一回调里的
+    // setStates 被 React 并成一次原子渲染，门从 pendingAsk 交棒给镜像事实时
+    // 没有真空帧。flush 也只许属于活跃会话（所有权纪律，见
+    // session-sync-ownership）：非活跃会话没有 gate 在读它的 pendingAsk，
+    // 乱 flush 会把别人的切片推进当前视图。
+    const echoAt = engine.indexOf(
+      "if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') {",
+    )
+    expect(echoAt).toBeGreaterThan(-1)
+    const clearAt = engine.indexOf('clearPendingAsk(sessionId)', echoAt)
+    expect(clearAt).toBeGreaterThan(-1)
+    const block = engine.slice(echoAt, clearAt)
+    const activeAt = block.indexOf('if (activeEngineIdRef.current === sessionId) {')
+    const seedAt = block.indexOf('pendingSyncRef.current = { sessionId, st }')
+    const flushAt = block.indexOf('flushActiveSync()')
+    expect(activeAt, 'flush must be gated on the active-engine ownership check').toBeGreaterThan(-1)
+    expect(seedAt, 'flushActiveSync only consumes pendingSyncRef.current — seed it first').toBeGreaterThan(activeAt)
+    expect(flushAt, 'sync BEFORE the clear: the batched render must already carry the mirror slices').toBeGreaterThan(seedAt)
   })
 
   it('a rejected ask clears pending too (the catch already wrote the error status)', () => {

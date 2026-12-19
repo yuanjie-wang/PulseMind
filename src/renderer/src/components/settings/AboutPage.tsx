@@ -185,11 +185,11 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 工具系统
 
-35 个内置工具，默认全部启用：
+37 个内置工具，默认全部启用：
 
 - 文件读写 / 编辑 / 搜索 / 修补，目录浏览；读取自带行号坐标，改哪一行说得清
 - 终端命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
-- Git 状态 / 差异 / 日志 / 提交 / 恢复；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话
+- Git 状态 / 差异 / 日志 / 提交 / 恢复 / worktree；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话；大改动可让 AI 开独立 worktree 隔离进行，干完在管理面板审查合并
 - 网页访问与内置浏览器
 - **图片输入** — 粘贴、拖拽或引用图片后模型直接看图；长对话里旧图自动降级为 OCR 文本，仍可追溯
 - **脚本编排（script）** — 把多步工具调用打包成一段脚本一次执行，中间数据留在脚本内，只回精简结果
@@ -207,7 +207,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **浏览任务** — 欢迎页浏览器形态输入网址就开一个容器：标签即地址，打开后可让 AI 总结页面、提取要点、接着操作
 - **历史不串不丢** — 扩展面板的历史按 Chrome 页签隔离：同一个页签刷新、跳转都读得到同一份，页签之间互不串；浏览器重启后旧历史照样找得回来
 - **收藏** — 地址栏星标收藏常用站点，新标签页直达；也可以对 AI 说「打开我收藏的知乎」，按名字取址、不靠猜
-- **浏览器扩展** — 任意网页右下角点开悬浮球，展开同款对话面板；9 个页面工具直接操作你正在看的标签页，HTML 产物卡在面板里同样可预览
+- **浏览器扩展** — 任意网页右下角点开悬浮球，展开同款对话面板；10 个页面工具可直接操作你正在看的标签页，也能先查看标签页再跨页签读写，HTML 产物卡在面板里同样可预览
 - **会话移交** — 扩展面板里的会话可以一键移交桌面应用接着聊：同一个会话原样接管，面板上留一条「已转出」
 - **安装** — 「设置 → 浏览器插件」提供服务开关、插件包下载与安装指南
 
@@ -253,7 +253,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
 - **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
 - **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
-- **内置工具** — 35 个默认全开，用不上的可以按需关掉
+- **内置工具** — 37 个默认全开，用不上的可以按需关掉
 
 ## 创作中心
 
@@ -400,11 +400,11 @@ Experiences are working methods grown out of your conversations, distilled to th
 
 ## Tool System
 
-35 built-in tools, all enabled by default:
+37 built-in tools, all enabled by default:
 
 - file read/write/edit/search/patch and directory listing; reads carry line-number coordinates, so edits name the exact line
 - terminal commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
-- Git status / diff / log / commit / restore; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat
+- Git status / diff / log / commit / restore / worktrees; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat; big changes can run in an isolated worktree and merge back via the manager
 - web access and the built-in browser
 - **image input** — paste, drop, or attach a picture and the model sees it directly; older images in a long conversation fall back to OCR text, so they stay traceable
 - **script orchestration (script)** — pack a multi-step tool loop into one script that runs in a single call, with intermediate data kept inside and only the distilled result returned
@@ -422,7 +422,7 @@ Experiences are working methods grown out of your conversations, distilled to th
 - **Browsing tasks** — type a URL on the welcome page and a container opens with the address as its label; from there the AI can summarize the page, pull out key points, or keep operating it
 - **History that never crosses or vanishes** — extension history is scoped per Chrome tab: one tab keeps one history across refreshes and navigations, tabs stay isolated, and restarting the browser finds the old history again
 - **Favorites** — star sites in the address bar and reach them from the new-tab page; or just tell the AI "open my favorited Zhihu" — it resolves by name instead of guessing
-- **Browser extension** — the floating orb on any web page opens the same conversation panel; 9 page tools operate on the tab you are looking at, and HTML artifact cards preview right in the panel too
+- **Browser extension** — the floating orb on any web page opens the same conversation panel; 10 page tools operate on the tab you are looking at, can list tabs and act across tabs by tabId, and HTML artifact cards preview right in the panel too
 - **Session handoff** — a session started in the extension panel can be handed off to the desktop app in one click: the same session is taken over as-is, and the panel leaves a handed-off notice
 - **Install** — Settings → Extension has the service toggle, the extension download, and the guide
 
@@ -468,7 +468,7 @@ Experts / connectors / skills / built-in tools — four sections, one page:
 - **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
 - **Connectors** — register any MCP server to extend what the AI can reach
 - **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
-- **Built-in tools** — all 35 on by default; switch off the ones you do not need
+- **Built-in tools** — all 37 on by default; switch off the ones you do not need
 
 ## Studio
 

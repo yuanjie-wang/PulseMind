@@ -482,7 +482,7 @@ const amberBoxes = () =>
 // ── 5. The composer's 授权 button: 自主模式 is amber, 完全访问 is red ──
 // 自主模式 = 工具调用不再经过批准，是「无人拦截」的一档，所以图标与文案一起转警示
 // 橙；完全访问再解掉 workspace 写监狱，单独用红（橙 = 不问，红 = 不关）；全部确认
-// 是 #666。探针量的是真渲染出来的 computed color —— antd 的 Button 把 color 写在
+// 是 --pm-text-secondary。探针量的是真渲染出来的 computed color —— antd 的 Button 把 color 写在
 // 按钮上、图标靠继承，写错了源码看不出来，样式表里也没有这条规则。菜单项同理，
 // 且现在每档带一行说明：层级关系要靠第二行才读得出来，所以连第二行一起量。
 {
@@ -513,13 +513,13 @@ const amberBoxes = () =>
 
   const AMBER = 'rgb(212, 107, 8)'
   const RED = 'rgb(207, 19, 34)'
-  const GREY = 'rgb(102, 102, 102)'
+  const GREY = 'rgb(92, 92, 92)'
 
   const auto = await approvalButton('auto')
   check('自主模式 的图标与文案同为警示橙（#d46b08）', auto?.label === '自主模式' && auto.color === AMBER && auto.levelIcon === AMBER, `${auto?.label} ${auto?.color}/${auto?.levelIcon}`)
   // The caret is the affordance, not the level: it stays the muted grey both
   // footer buttons use, exactly as the panel's does.
-  check('自主模式 的箭头仍是灰色（它标记的是档位，不是箭头）', auto?.caret === 'rgb(187, 187, 187)', String(auto?.caret))
+  check('自主模式 的箭头仍是灰色（它标记的是档位，不是箭头）', auto?.caret === 'rgb(153, 153, 153)', String(auto?.caret))
 
   const noSandbox = await approvalButton('no-sandbox')
   check('完全访问 比 自主模式 更重一级：图标与文案为红（#cf1322）', noSandbox?.label === '完全访问' && noSandbox.color === RED && noSandbox.levelIcon === RED, `${noSandbox?.label} ${noSandbox?.color}/${noSandbox?.levelIcon}`)
@@ -600,7 +600,7 @@ const amberBoxes = () =>
   const welcomeAfter = await approvalButton('welcome')
   const reported = await page.evaluate(() => window.__composerChoice)
   check('点选 自主模式 后按钮改文案、转橙，并把 auto 交给上层', welcomeAfter?.label === '自主模式' && welcomeAfter.color === AMBER && reported === 'auto', `${welcomeAfter?.label} ${welcomeAfter?.color} / 上报 ${reported}`)
-  check('切换后箭头仍是灰色', welcomeAfter?.caret === 'rgb(187, 187, 187)', String(welcomeAfter?.caret))
+  check('切换后箭头仍是灰色', welcomeAfter?.caret === 'rgb(153, 153, 153)', String(welcomeAfter?.caret))
 }
 
 /* ── T4: the activity narrative (PLAN-tool-ux) — a settled batch narrates;

@@ -4,8 +4,6 @@ import { useLatexConfig } from './lazy-latex'
 import {
   CopyOutlined,
   CheckOutlined,
-  LikeOutlined,
-  LikeFilled,
   BookOutlined,
   BookFilled,
   DownloadOutlined,
@@ -53,6 +51,7 @@ import { stripMessageIdSuffix } from './message-segments'
 import { useMarkdownThemeClass } from '../../theme/mode'
 import { CollapseBody, POP_ANIM, SHAKE_ANIM } from './motion'
 import { hoverCardStyles } from '../common/hover-card'
+import { UserMessageClamp } from './UserMessageClamp'
 
 // --- Bubble styles ---
 
@@ -445,7 +444,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   /** 从此分叉（2026-12-13）：把这条消息（含）之前的转写复制成一条新会话并切
    *  过去。用户气泡悬停工具条与末段 assistant 的 ⋯ 菜单各挂一个入口；只有
    *  ChatView（及其宿主）传这个 prop，其它宿主按旧样渲染。 */
-  onForkFromMessage?: (messageId: string) => void
+  onForkFromMessage?: (messageId: string, opts?: { newWorktree?: boolean }) => void
   /** 流式尾段 (2026-11-13, step 2): the round is still streaming this text, so
    *  the block body renders through AssistantMarkdown's live path. The point of
    *  routing the tail through THIS component instead of giving it its own
@@ -459,11 +458,11 @@ export const MessageGroup = React.memo(function MessageGroup({
   const [liked, setLiked] = useState(msg.liked ?? false)
   const [favorited, setFavorited] = useState(msg.favorited ?? false)
   const [copied, setCopied] = useState(false)
-  // Pop flags for the glyphs a user action turns "on" (like / favorite / copy).
-  // Hydration can mount the message already liked or favorited — the flag, not
+  // Pop flag for the favorite glyph a user action turns "on" (点赞已无内联钮，
+  // 2026-12-17 让位给分叉钮——它的 pop 徽标随之退役；copy 的 pop 是无条件的).
+  // Hydration can mount the message already favorited — the flag, not
   // the state, decides whether the glyph pops, so opening an old conversation
   // doesn't replay a burst of pops; only a click does.
-  const [likedPop, setLikedPop] = useState(false)
   const [favoritedPop, setFavoritedPop] = useState(false)
   // One-way knowledge entry (PLAN-settings-restructure P2): the save is not
   // reversible from here — delete only via the Knowledge Center. A visible
@@ -603,6 +602,24 @@ export const MessageGroup = React.memo(function MessageGroup({
   // the 收藏 item is visible only in the narrowest tier, where its inline
   // button is hidden. viewOnly hosts (two buttons, ~310px worst case) sit
   // under the 320px column floor and never collapse: their row is byte-identical.
+  // 分叉双入口（worktree parity，2026-12-16）：「从此分叉」原样复制工作区；
+  // 「落新工作树」给「回到当时重试」一个互不踩的文件语境。三处菜单（⋯ 溢出、
+  // user 右键、assistant 右键）同一组项；悬停快分叉钮保持原语义不跟随。
+  const forkMenuItems: MenuProps['items'] = onForkFromMessage
+    ? [
+        {
+          key: 'fork',
+          label: t('chatView.forkFromHere'),
+          onClick: () => onForkFromMessage(persistedMsgId)
+        },
+        {
+          key: 'fork-worktree',
+          label: t('chatView.forkFromHereNewWorktree'),
+          onClick: () => onForkFromMessage(persistedMsgId, { newWorktree: true })
+        }
+      ]
+    : []
+
   const overflowMenuItems: MenuProps['items'] = [
     {
       key: 'download',
@@ -612,9 +629,8 @@ export const MessageGroup = React.memo(function MessageGroup({
     {
       key: 'like',
       label: liked ? t('chatView.liked') : t('chatView.like'),
-      // Same toggle the inline button performs; the pop flag is skipped — the
-      // animated inline glyph is hidden in exactly the tiers where this menu
-      // can open.
+      // 点赞的唯一入口（2026-12-17：内联点赞钮让位给分叉钮）——本菜单与气泡
+      // 右键共用这一份切换。
       onClick: () => {
         const next = !liked
         setLiked(next)
@@ -645,13 +661,7 @@ export const MessageGroup = React.memo(function MessageGroup({
           onClick: () => { void handleExtractRoutine() }
         }]
       : []),
-    ...(onForkFromMessage
-      ? [{
-          key: 'fork',
-          label: t('chatView.forkFromHere'),
-          onClick: () => onForkFromMessage(persistedMsgId)
-        }]
-      : [])
+    ...forkMenuItems
   ]
 
   const btnBase: React.CSSProperties = {
@@ -699,6 +709,73 @@ export const MessageGroup = React.memo(function MessageGroup({
   const sentAt = isUser ? describeSentAtText(msg.createdAt, t) : null
   const sentAtTitle = sentAt ? describeSentAtTitle(msg.createdAt, t) : null
 
+  // ── 气泡右键菜单（2026-12-16 P0 右键四刀）──
+  // 悬停工具条/动作行都是 hover 才出现的次级入口，右键把同一批动作带到鼠标
+  // 处。user = 复制/重发/从此分叉（props 缺席的宿主自动缺项）；assistant =
+  // 复制/下载 + full 档的点赞/收藏 + 存为任务/从此分叉——可见性口径与下方
+  // 动作行同一条条件（actions !== 'none' 且非 ask_user-only：这类消息没有可
+  // 复制的正文，右键不挂菜单），⋯ 溢出菜单的项集按原样平移。
+  const assistantMenuOpen = !isUser && actions !== 'none' && !msg.contentBlocks.every((b) => b.type === 'tool_use' && (b as ToolUseBlock).name === 'ask_user')
+  const bubbleMenu: MenuProps = isUser
+    ? {
+        items: [
+          { key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
+          ...(onResendUserMessage
+            ? [{
+                key: 'resend',
+                label: t('chatView.resend'),
+                // 与悬停钮同参：消息已带的图片随重发一起走（见按钮处注释）。
+                onClick: () => onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)
+              }]
+            : []),
+          ...forkMenuItems
+        ]
+      }
+    : {
+        items: [
+          { key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
+          { key: 'download', label: t('chatView.download'), disabled: !assistantText, onClick: () => { void handleDownload() } },
+          ...(actions === 'full'
+            ? [
+                {
+                  key: 'like',
+                  label: liked ? t('chatView.liked') : t('chatView.like'),
+                  // 点赞的唯一入口（2026-12-17：内联点赞钮让位给分叉钮）。
+                  onClick: () => {
+                    const next = !liked
+                    setLiked(next)
+                    window.electronAPI.updateMessageMetadata(persistedMsgId, { liked: next })
+                  }
+                },
+                {
+                  key: 'favorite',
+                  label: favorited ? t('chatView.favorited') : t('chatView.favorite'),
+                  disabled: favorited || savingFavorite,
+                  onClick: () => {
+                    void handleSaveToKnowledge({
+                      content: assistantText,
+                      messageId: persistedMsgId,
+                      conversationId,
+                      title: conversationTitle,
+                      writable: actions === 'full',
+                      favorited
+                    })
+                  }
+                }
+              ]
+            : []),
+          ...(onExtractRoutine
+            ? [{
+                key: 'routine',
+                label: extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine'),
+                disabled: extractingRoutine,
+                onClick: () => { void handleExtractRoutine() }
+              }]
+            : []),
+          ...forkMenuItems
+        ]
+      }
+
   return (
     <div
       // The user side stacks bubble → hover toolbar in a right-aligned COLUMN
@@ -716,7 +793,9 @@ export const MessageGroup = React.memo(function MessageGroup({
         marginBottom: isUser ? 16 : 0
       }}
     >
+      <Dropdown menu={bubbleMenu} trigger={['contextMenu']} disabled={!isUser && !assistantMenuOpen}>
       <div style={isUser ? userBubbleStyle : assistantBubbleStyle}>
+        <UserMessageClamp enabled={isUser}>
         {msg.contentBlocks.map((block, i) => {
           if (isUser && block.type === 'text') {
             // display:flex on XMarkdown root hides whitespace-only text nodes
@@ -841,7 +920,12 @@ export const MessageGroup = React.memo(function MessageGroup({
               )
             }
             if (block.type === 'thinking') {
-              return <ThinkingBlockView key={i} block={block as ThinkingBlock} />
+              // streaming prop 曾从未接线（994596d 起缺席）：ThinkingBlockView 拿到
+              // undefined 就走完成态——直播中的深度思考行一直亮绿勾（2026-12-15
+              // 用户报告「明明还在输出，看上去是打勾的完成态」），预览也走已落定
+              // 形态而不是活的尾巴。与上一行工具卡的 receiving 同源判定：只有
+              // 'streaming-think' 直播切片转圈，提交后的 `__think` 切片打勾。
+              return <ThinkingBlockView key={i} block={block as ThinkingBlock} streaming={msg.id === 'streaming-think'} />
             }
             if (block.type === 'redacted_thinking') {
               return <ThinkingRedactedRow key={i} />
@@ -849,7 +933,9 @@ export const MessageGroup = React.memo(function MessageGroup({
           }
           return null
         })}
+        </UserMessageClamp>
       </div>
+      </Dropdown>
 
       {/* 用户气泡悬停工具条 (2026-11-05): 复制 / 重发. Always MOUNTED at a fixed
           22px and only its opacity flips (the global .pm-user-tools rules) —
@@ -981,21 +1067,22 @@ export const MessageGroup = React.memo(function MessageGroup({
           </Tooltip>
           {actions === 'full' && (
             <>
-              <button
-                className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
-                style={{ ...btnBase, color: liked ? 'var(--pm-text-soft)' : 'var(--pm-text-faint)' }}
-                onClick={() => {
-                  const next = !liked
-                  setLiked(next)
-                  setLikedPop(true)
-                  window.electronAPI.updateMessageMetadata(persistedMsgId, { liked: next })
-                }}
-                title={t('chatView.like')}
-                onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-              >
-                {liked ? <LikeFilled style={likedPop ? { animation: POP_ANIM } : undefined} /> : <LikeOutlined />}
-              </button>
+              {onForkFromMessage && (
+                <button
+                  className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
+                  data-testid="assistant-msg-fork"
+                  aria-label={t('chatView.forkFromHere')}
+                  style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
+                  // 悬停快分叉（2026-12-17，点赞钮让位）：与用户气泡悬停钮同语义
+                  // ——复制 [0..本条] 不带落树，落树走右键/⋯ 菜单的显式入口。
+                  onClick={() => onForkFromMessage(persistedMsgId)}
+                  title={t('chatView.forkFromHere')}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+                >
+                  <BranchesOutlined />
+                </button>
+              )}
               <button
                 className={`pm-msg-btn-fav ${PRESS_CLASS}`}
                 data-testid="knowledge-save"
@@ -1115,7 +1202,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                   rowGap: 3,
                   fontSize: 12,
                   lineHeight: 1.6,
-                  minWidth: 210
+                  minWidth: 210,
+                  padding: '5px 12px'
                 }}
               >
                 <div style={{ gridColumn: '1 / -1', fontWeight: 600, marginBottom: 2 }}>{t('chatView.turnStatsTitle')}</div>
@@ -1134,7 +1222,7 @@ export const MessageGroup = React.memo(function MessageGroup({
               </div>
             )
             return (
-              <Tooltip title={turnPanel} placement="top" mouseEnterDelay={0.12} styles={hoverCardStyles(380)}>
+              <Tooltip title={turnPanel} placement="top" mouseEnterDelay={0.12} arrow={false} styles={hoverCardStyles(380)}>
                 <span
                   style={{
                     display: 'inline-flex',

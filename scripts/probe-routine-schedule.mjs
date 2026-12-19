@@ -13,8 +13,8 @@
  *   · the weekly chips toggle the right weekdays and keep the display order
  *     in the stored config (a saved 周三、周一 reads back 周一、周三);
  *   · the selected chip wears solid ink (bg --pm-ink, ink --pm-ink-contrast);
- *   · labels/captions resolve through the CSS vars — light byte-identical to
- *     the literals they replaced (#666/#999/#cf1322), dark on the dark rungs;
+ *   · labels/captions resolve through the CSS vars — the palette's light rungs (recalibrated
+ *     2026-12-19: #5c5c5c / #707070, formerly #666/#999), dark on the dark rungs;
  *   · the time field is the antd TimePicker (review0924 M5: the probe was
  *     written against the native `input[type=time]` it replaced and crashed
  *     on HEAD) — its inner input carries the draft time and the picker
@@ -214,13 +214,13 @@ await page.waitForTimeout(300)
 let cs = await stylesOf(`${FIELD} .pm-sched-chip--active`, ['background-color', 'color'])
 check('选中胶囊 = 实心墨（浅色）', cs['background-color'] === 'rgb(0, 0, 0)' && cs.color === 'rgb(255, 255, 255)', JSON.stringify(cs))
 cs = await stylesOf(`${FIELD} .pm-sched-chip:not(.pm-sched-chip--active)`, ['color', 'border-color'])
-check('未选胶囊 = 次级墨 + 边框（浅色）', cs.color === 'rgb(102, 102, 102)', JSON.stringify(cs))
+check('未选胶囊 = 次级墨 + 边框（浅色）', cs.color === 'rgb(92, 92, 92)', JSON.stringify(cs))
 
-// ── 4. light palette stays byte-identical to the literals the vars replaced ──
+// ── 4. light rows resolve through the palette vars ──
 cs = await stylesOf(`${FIELD} span[style*="font-size: 12"]`, ['color'])
-check('行标签 #666（浅色不变）', cs.color === 'rgb(102, 102, 102)', JSON.stringify(cs))
+check('行标签 --pm-text-secondary', cs.color === 'rgb(92, 92, 92)', JSON.stringify(cs))
 cs = await stylesOf(`${FIELD} .pm-sched-hint`, ['color'])
-check('提示行 #999（浅色不变）', cs.color === 'rgb(153, 153, 153)', JSON.stringify(cs))
+check('提示行 --pm-text-muted', cs.color === 'rgb(112, 112, 112)', JSON.stringify(cs))
 // The TimePicker repaints with the app palette: antd's container colour is
 // white in light (color-scheme says nothing to a text input, so the old pin
 // was reading a property the component never had).

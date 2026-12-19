@@ -55,7 +55,7 @@ export interface SegmentViewProps {
   onResendUserMessage?: (text: string, images?: string[]) => void
   /** 从此分叉 (2026-12-13): see MessageGroup. Optional — hosts without the
    *  fork channel render exactly as before. */
-  onForkFromMessage?: (messageId: string) => void
+  onForkFromMessage?: (messageId: string, opts?: { newWorktree?: boolean }) => void
   onApproveTool: (toolUseId: string, alwaysAllow?: boolean) => void
   onRejectTool: (toolUseId: string) => void
   onKillTool?: (toolUseId: string) => void

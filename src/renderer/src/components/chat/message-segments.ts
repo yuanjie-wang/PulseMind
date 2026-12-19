@@ -419,6 +419,28 @@ export function buildSegments(input: BuildSegmentsInput): Segment[] {
     )
   }
 
+  // ── 直播账本只服务当前轮（2026-12-15 用户报告：运行中突然冒出一批「待执行」
+  // tool 行，下一拍又整批消失，每个工具轮重复一次）──
+  // 账本按 id 跨渲染累积流式 tool_use 块（OpenAI 逐 delta 的 tool_call 切片），
+  // 原本的清账时机是宿主的 `!isStreaming` effect——但自动派发路径整回合不停在
+  // 'streaming'（普通工具批从不把 agentStatus 落到 'executing'，见
+  // execution-flow.handleToolUseResponse），isStreaming 在整个回合内不翻 false，
+  // 上一轮已提交的块就以镜像里的陈旧克隆（status 冻结在 'pending'、参数可能
+  // 截到一半）留在账本里，被下一轮的直播尾重播成一批幽灵「待执行」行——该轮
+  // commit 的同一拍又整批消失。streamingBlocks 是引擎按当前请求全量重建的
+  // 集合（每个 delta 整组替换），不在其中的账面条目按定义是上一轮（或换会话
+  // 前那条会话）的残留——清掉。同轮之内 id 恒在集合里，累积行为不变。
+  if (streamingBlocks.length === 0) {
+    streamingToolAccum.clear()
+  } else {
+    const liveIds = new Set(
+      streamingBlocks.filter((b) => b.type === 'tool_use').map((b) => (b as ToolUseBlock).id),
+    )
+    for (const id of streamingToolAccum.keys()) {
+      if (!liveIds.has(id)) streamingToolAccum.delete(id)
+    }
+  }
+
   if (!isStreaming) return segs
 
   if (streamingBlocks.length > 0) {

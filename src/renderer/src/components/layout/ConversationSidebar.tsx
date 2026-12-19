@@ -7,7 +7,7 @@
 import React from 'react'
 import { useTranslation } from '../../i18n/useTranslation'
 import ConversationRows from './ConversationRows'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
+import { useConvLightsStore } from '../../stores/convLightsStore'
 import type { ConversationListItem } from '../../types/conversation'
 
 interface ConversationSidebarProps {
@@ -20,9 +20,6 @@ interface ConversationSidebarProps {
   /** Pop out into its own window (PLAN-conversation-popout); absent hides the
    *  menu item. */
   onPopout?: (key: string, label: string) => void
-  convLights?: Record<string, ConversationLight>
-  /** 每会话后台运行中任务数（PLAN-background-tasks B）——灯槽小标记。 */
-  bgRunningCounts?: Record<string, number>
 }
 
 function ConversationSidebar({
@@ -32,11 +29,13 @@ function ConversationSidebar({
   onDelete,
   onRename,
   onTogglePin,
-  onPopout,
-  convLights,
-  bgRunningCounts
+  onPopout
 }: ConversationSidebarProps): React.ReactElement {
   const { t } = useTranslation()
+  // 灯/计数自 store 订阅（引擎事件写点不经 React 渲染路径）：只有这里和
+  // ProjectSidebarList 这两个真画灯的叶子随灯变化重渲染，App 根不动。
+  const convLights = useConvLightsStore((s) => s.convLights)
+  const bgRunningCounts = useConvLightsStore((s) => s.bgRunningCounts)
 
   if (conversations.length === 0) {
     return (

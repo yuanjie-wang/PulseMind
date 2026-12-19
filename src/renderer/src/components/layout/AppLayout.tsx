@@ -13,7 +13,6 @@ import {
 import ConversationSidebar from './ConversationSidebar'
 import ProjectSidebarList from './ProjectSidebarList'
 import SidebarNav from './SidebarNav'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
 import { ViewHost } from './ViewHost'
 import { VIEW_ENTER_CLASS } from './view-motion'
 import { ProjectModal } from '../project/ProjectModal'
@@ -25,7 +24,7 @@ import type { AppView, AppViewKind } from '../../navigation/types'
 import { runSettingsLeaveGuard } from '../settings/settings-leave-guard'
 import { useNewTaskStore, type NewTaskMode } from '../../stores/newTaskStore'
 import { useProjectStore } from '../../stores/projectStore'
-import { useWorkbenchStore, conversationPrimaryOf, useConversationPrimary } from '../../stores/workbenchStore'
+import { useWorkbenchStore, useConversationPrimary } from '../../stores/workbenchStore'
 import { PRIMARY_CYCLE_ICON, PRIMARY_CYCLE_TITLE, cyclePrimaryMode } from './primary-cycle'
 import { useSidebarStore } from '../../stores/sidebarStore'
 import { isPoppedOut, routeToProjectWindow } from '../../stores/popoutWatchStore'
@@ -202,11 +201,6 @@ interface AppLayoutProps {
   importError?: string | null
   memoryManager?: MemoryManager
   knowledgeManager?: KnowledgeManager
-  /** Per-conversation sidebar light, keyed by conversation id (see
-   *  useConversationEngine's statusToLight). Absent = unlit. */
-  convLights?: Record<string, ConversationLight>
-  /** 每会话后台运行中任务数（PLAN-background-tasks B）——侧栏灯槽的小标记。 */
-  bgRunningCounts?: Record<string, number>
   /** 会话头模式循环钮的显隐（2026-11-04 裁定：仅会话界面出现，非 welcome）
    *  ——App 以「welcome 正在显示」的否定式计算（chat 优先 + 零消息 + 非流式
    *  时隐藏；浏览器任务容器零消息但 browser 优先，不是 welcome，照常显示）。
@@ -238,8 +232,6 @@ function AppLayout({
   importError,
   memoryManager,
   knowledgeManager,
-  convLights,
-  bgRunningCounts,
   activeConvShowCycle,
   children,
 }: AppLayoutProps): React.ReactElement {
@@ -354,43 +346,31 @@ function AppLayout({
   // ones live under the 项目 tab, so the two tabs never duplicate each other.
   const looseConversations = conversations.filter((c) => !c.projectId)
 
-  // 新建任务 follows the list switcher: with the 项目 tab selected it opens the
-  // welcome form on a project task, with 对话 on a plain conversation — the same
-  // 对话/项目 state the welcome page's capsule shows, so the sidebar button and
-  // that capsule cannot disagree. Nothing is created here; the first message
-  // does that (M8.4). The project pick is cleared on the way in: a fresh task is
-  // never bound to whatever project an earlier task selected, and until a card
-  // is picked the welcome composer's send button stays grey — only the
-  // project row's own 新建任务 (handleProjectNewTask) preselects, because there
-  // the user has named the project by clicking it.
+  // 新建任务（按钮本体与对话列表的 +）：固定进入普通对话形态，与侧栏
+  // 历史列表选中的 对话/项目 pill 及当前会话的主视图无关（2026-12-16 用户
+  // 裁定「与历史会话列表的选择情况脱钩，默认创建对话模式的会话」）。
+  // Nothing is created here; the first message does that (M8.4). The project
+  // pick is cleared on the way in: a fresh task is never bound to whatever
+  // project an earlier task selected — only the project row's own 新建任务
+  // (handleProjectNewTask) preselects, because there the user has named the
+  // project by clicking it. The submenu's 项目/浏览器 tiers stay explicit via
+  // handleNewTaskWithMode.
   //
   // Both named entries ride this handler — the sidebar's 新建任务 button and the
   // history list's + (chats tab, via handleTabAdd) — so the guidance shake is
-  // raised exactly here, targeted at the surface the mode is about to ask
-  // about: the composer in chat mode, the whole project picker in project mode
-  // (user 2026-09-23: 「左右摇晃」). The no-guide entries below cancel instead.
+  // raised exactly here, targeted at the composer (user 2026-09-23: 「左右摇晃」).
+  // The no-guide entries below cancel instead.
   const handleNewTask = (): void => {
-    // 「与当前模式相同」（十四期修正）：当前激活会话是浏览器任务时，本体
-    // 点击进浏览器形态 welcome（URL 表单）；其余沿用 listTab 语义。
-    const currentPrimary = conversationPrimaryOf(activeConvKey)
-    if (currentPrimary === 'browser') {
-      useNewTaskStore.getState().setMode('browser')
-      useNewTaskStore.getState().setProjectId(null)
-      useNewTaskStore.getState().requestShake('browserUrl')
-      onCreateNew()
-      return
-    }
-    const mode: NewTaskMode = listTab === 'projects' ? 'project' : 'chat'
-    useNewTaskStore.getState().setMode(mode)
+    useNewTaskStore.getState().setMode('chat')
     useNewTaskStore.getState().setProjectId(null)
-    useNewTaskStore.getState().requestShake(mode === 'project' ? 'projectPicker' : 'composer')
+    useNewTaskStore.getState().requestShake('composer')
     onCreateNew()
   }
 
   // 新建任务子菜单的档位分流（PLAN-layout-modes 十四期）：对话/项目/浏览器
   // 三档各自进对应形态的 welcome——setMode 后 welcome 切换器自动高亮同档；
-  // 浏览器档的引导面是 URL 输入框（shake 'browserUrl'）。直接点按钮本体仍走
-  // handleNewTask（listTab 语义 = 「与当前模式相同」）。
+  // 浏览器档的引导面是 URL 输入框（shake 'browserUrl'）。直接点按钮本体走
+  // handleNewTask（固定对话形态）。
   const handleNewTaskWithMode = (mode: NewTaskMode): void => {
     useNewTaskStore.getState().setMode(mode)
     useNewTaskStore.getState().setProjectId(null)
@@ -746,15 +726,12 @@ function AppLayout({
                   onRename={onRenameConversation}
                   onTogglePin={onTogglePinConversation}
                   onPopout={onPopoutConversation}
-                  convLights={convLights}
-                  bgRunningCounts={bgRunningCounts}
                 />
               )
             ) : (
               <ProjectSidebarList
                 conversations={conversations}
                 activeKey={activeChatKey}
-                convLights={convLights}
                 sortMode={projectSortMode}
                 onManualOrder={() => changeProjectSort('manual')}
                 onCreateTask={handleProjectNewTask}

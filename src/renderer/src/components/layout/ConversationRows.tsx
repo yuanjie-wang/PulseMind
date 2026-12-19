@@ -29,7 +29,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { CLOCK_TICK_MS, bucketDayByDate, describeRelativeTimeText, type DayBucket } from '../../utils/relative-time'
 import { ConversationLightDot, ConversationLightDotStyle } from './ConversationLightDot'
 import { ConversationInfoPanel } from './sidebar-info-panel'
-import { hoverCardStyles } from '../common/hover-card'
+import { hoverCardStyles, sidebarEdgeOffset } from '../common/hover-card'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { useProjectStore } from '../../stores/projectStore'
 import type { ConversationLight } from '../../hooks/useConversationEngine'
@@ -41,13 +41,6 @@ const STATUS_GUTTER_WIDTH = 10
  *  never reflows when hover trades the time for the row menu. Sized for the
  *  pin plus the longest common relative time ("N分钟前"). */
 const ACTION_SLOT_WIDTH = 72
-/** Center the hover panel on the sidebar column, not on the title span it
- *  anchors to (the span attachment itself is kept): the span sits
- *  STATUS_GUTTER_WIDTH+gap from the row's left edge and ACTION_SLOT_WIDTH+gap
- *  from its right, so its center rides 31px left of the sidebar's center —
- *  the Tooltip's align offset nudges the popup back by exactly that
- *  (rc-align offset, +x = right). */
-const PANEL_CENTER_OFFSET_X = (ACTION_SLOT_WIDTH + 6 - STATUS_GUTTER_WIDTH - 6) / 2
 
 /** Section header of a time group — the routine center's bucket-label recipe
  *  (11px grey small caps), so the app's two grouping surfaces read alike. */
@@ -241,6 +234,17 @@ function ConversationRow({
   // The active row gets the same treatment as hover: time hidden, row menu
   // revealed — the selected conversation always offers its actions.
   const revealMenu = hovered || menuOpen || active
+  // 侧栏悬停面板的边界对齐（2026-12-18）：面板左缘贴住 Sider 右缘，而不是
+  // 贴在标题 span 右缘（那会压住行尾操作槽和侧栏边缘）。宽度可拖，故在行
+  // 悬停时现量：`sidebarEdgeOffset` 返回从标题右缘到 Sider 右缘的差值，
+  // 作为 placement="right" 的 align offset（antd 默认 4px 间隙被它替换，
+  // 贴齐=0）。无 Sider 时返回 null，交回 antd 默认对齐。
+  const panelAnchorRef = useRef<HTMLSpanElement>(null)
+  const [panelOffsetX, setPanelOffsetX] = useState<number | null>(null)
+  const measurePanelOffset = (): void => {
+    const next = sidebarEdgeOffset(panelAnchorRef.current)
+    setPanelOffsetX((prev) => (prev === next ? prev : next))
+  }
   return (
     <Dropdown menu={menu} trigger={['contextMenu']}>
       <div
@@ -252,7 +256,7 @@ function ConversationRow({
         onKeyDown={onKeyDown}
         onFocus={onFocus}
         className={`${PRESS_ROW_CLASS}${enterOnMount ? ' pm-row-enter' : ''}${removing ? ' pm-row-removing' : ''}`}
-        onMouseEnter={() => onHover(true)}
+        onMouseEnter={() => { onHover(true); measurePanelOffset() }}
         onMouseLeave={() => onHover(false)}
         style={{
           display: 'flex', alignItems: 'center', gap: 6,
@@ -284,7 +288,9 @@ function ConversationRow({
       </span>
       {/* Hover info panel (2026-12-04): attached to the TITLE span, not the
           row — the row's right slot turns into the ⋯ menu on hover, and a
-          row-wide tooltip would pop while the pointer travelled there. */}
+          row-wide tooltip would pop while the pointer travelled there.
+          Placement right (2026-12-18): open into the main interaction area
+          instead of above the row, so the card overlays the chat column. */}
       <Tooltip
         title={
           <ConversationInfoPanel
@@ -296,11 +302,14 @@ function ConversationRow({
             lastActiveText={timeText}
           />
         }
+        placement="right"
         mouseEnterDelay={1}
-        align={{ offset: [PANEL_CENTER_OFFSET_X, 0] }}
+        arrow={false}
+        align={panelOffsetX == null ? undefined : { offset: [panelOffsetX, 0] }}
         styles={hoverCardStyles(420)}
       >
         <span
+          ref={panelAnchorRef}
           onDoubleClick={(e) => {
             e.preventDefault()
             e.stopPropagation()

@@ -114,7 +114,7 @@ describe('context ring wiring', () => {
     expect(app).toMatch(/pinSessionWindow\(activeConvKey, effectiveProfileId, agentStatus\.contextWindow\)/)
     expect(app).toMatch(/sessionWindowKeyOf\(activeConvKey, effectiveProfileId\)/)
     const clears = app.match(/clearSessionWindow\(activeConvKey\)/g) ?? []
-    expect(clears.length).toBe(2) // changeProfile + resetProfile，缺一即回归
+    expect(clears.length).toBe(1) // changeProfile（跟随默认重置臂已于 2026-12-16 退役），缺一即回归
   })
 })
 

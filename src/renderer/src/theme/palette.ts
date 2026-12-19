@@ -10,8 +10,11 @@
 // "probe pins stay byte-identical" contract (SURFACE_SUNK is the extension
 // panel's mirrored user bubble, INK is the welcome send circle asserted at
 // rgb(0,0,0)) now holds by construction — those constants live here and
-// tokens.ts re-exports them. Dark values are the second set; tint/danger
-// families keep their hue and lift one antd-dark step for contrast on #141414.
+// tokens.ts re-exports them. One dated exception: on 2026-12-19 the light
+// weak-ink ladder was recalibrated for legibility (user「先做1」 — see the
+// neutral-ladder note below and the contrast pin in tests/theme-palette).
+// Dark values are the second set; tint/danger families keep their hue and lift
+// one antd-dark step for contrast on #141414.
 //
 // The mode-resolution rule itself lives in src/shared/theme.ts (the main
 // process resolves the same preference for the window background and the
@@ -38,10 +41,20 @@ export const INK_HOVER = '#333333'
 export const LINK = '#1677ff'
 
 // Neutral ladder, light theme.
+// 2026-12-19 (user「先做1」): the weak-ink ladder was recalibrated for
+// legibility. The pre-dark literals put secondary→disabled at 5.74 / 4.48 /
+// 3.54 / 2.85 / 2.32 / 2.10 / 1.92 / 1.67 / 1.61 on white, while dark's
+// counterparts sat at 5.5–6.5 — so light's metadata (timestamps, counts,
+// labels) was systematically the hardest to read. The four readable rungs
+// (secondary/dim/quiet/muted) now clear 4.5:1 on white and on the #f7f7f8
+// sidebar surface (6.69 / 5.74 / 5.41 / 4.95 on white); the decorative rungs
+// keep their order and step down from 3.95 to 2.10. The frozen-light contract
+// still holds for every other literal — these values moved with a ruling and
+// are pinned in tests/theme-palette.test.ts.
 export const TEXT = '#262626'
-export const TEXT_SECONDARY = '#666666'
-export const TEXT_MUTED = '#999999'
-export const TEXT_FAINT = '#bbbbbb'
+export const TEXT_SECONDARY = '#5c5c5c'
+export const TEXT_MUTED = '#707070'
+export const TEXT_FAINT = '#999999'
 export const BORDER = '#d9d9d9'
 export const BORDER_HAIRLINE = '#f0f0f0'
 /** App shell + sidebar ground. Was a #f5f5f5 (antd layout default) under the
@@ -73,6 +86,11 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
   light: {
     '--pm-bg': '#ffffff',
     '--pm-elevated': '#ffffff',
+    // 浏览器面板的页面区底色（用户 2026-12-16「给个背景色」，同日由 #F2F2F2
+    // 修订为 #F4F4F5，取代 2026-09-17 的「面板统一为白」）：空态与原生 view
+    // 周围露出的那条底。暗色沿用面板底的暗色（页面本身永远是亮色画布，面板
+    // chrome 不跟翻转）。
+    '--pm-pane-body': '#f4f4f5',
     '--pm-surface': SURFACE,
     '--pm-sunk': SURFACE_SUNK,
     '--pm-ink': INK,
@@ -83,7 +101,7 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-text-secondary': TEXT_SECONDARY,
     '--pm-text-muted': TEXT_MUTED,
     '--pm-text-faint': TEXT_FAINT,
-    '--pm-text-disabled': '#cccccc',
+    '--pm-text-disabled': '#b3b3b3',
     '--pm-border': BORDER,
     '--pm-border-hairline': BORDER_HAIRLINE,
     // Message-layer roles (M2/T2) — light = the literal each replaced.
@@ -92,8 +110,8 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     /** A recessed text panel (the thinking block's expanded pre). */
     '--pm-fill-soft': '#f6f6f6',
     '--pm-text-body': '#555555',
-    '--pm-text-quiet': '#888888',
-    '--pm-text-soft': '#aaaaaa',
+    '--pm-text-quiet': '#6a6a6a',
+    '--pm-text-soft': '#808080',
     '--pm-separator': '#dddddd',
     /** The pane dividers in the browser/workbench chrome (#ececf0) — a cool
      *  grey a step LIGHTER than --pm-separator in light, and correspondingly
@@ -138,11 +156,17 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-ws-modified': '#895503',
     // Input-layer roles (M2/T3) — light = the literal each replaced.
     /** The composer card's frosted fill. The opaque one is `--pm-elevated`:
-     *  Windows drops the blur, so the same card is painted flat there. */
+     *  Windows drops the blur, so the same card is painted flat there.
+     *  0.85 stays the INPUT layer's glass (composer card, browser URL input):
+     *  the welcome-cards iteration (user 2026-12-18, 0.85 → 0.5 → 0.1) ended
+     *  in a split — decorative cards moved to `--pm-card-glass`, typing
+     *  surfaces keep the legible 0.85 over scrolling content. */
     '--pm-elevated-glass': 'rgba(255, 255, 255, 0.85)',
-    /** A hairline *over* an elevated surface (composer card, @-popup, KB tag).
-     *  Distinct from `--pm-veil-strong` by 5 units of blue, and that difference
-     *  is why it is not folded onto it: the light theme is frozen. */
+    /** A hairline *over* an elevated surface (browser URL input, @-popup, KB
+     *  tag). The composer card moved to `--pm-border-veil-weak` below (user
+     *  2026-12-18「减弱 composer 的边框」). Distinct from `--pm-veil-strong` by
+     *  5 units of blue, and that difference is why it is not folded onto it:
+     *  the light theme is frozen. */
     '--pm-border-veil': 'rgba(0, 0, 0, 0.08)',
     '--pm-border-veil-weak': 'rgba(0, 0, 0, 0.06)',
     /** The @-popup's highlighted row — a step fainter than `--pm-hover`. */
@@ -167,7 +191,7 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-chip-letter-a': '0.5',
     /** A rung between `--pm-text-secondary` and `--pm-text-quiet` (the
      *  deliverable row's kind glyph). */
-    '--pm-text-dim': '#777777',
+    '--pm-text-dim': '#666666',
     /** The deliverables card (M2/T3): a soft grey card inside the transcript. */
     '--pm-tile-bg': '#fafbfc',
     '--pm-tile-border': '#eceef2',
@@ -238,7 +262,7 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-text-title': '#222222',
     /** The faintest *readable* ink: a count badge, a muted marker. Below it only
      *  `--pm-text-disabled` (decorative) remains. */
-    '--pm-text-ghost': '#c8c8c8',
+    '--pm-text-ghost': '#a6a6a6',
     /** An ink that is an alpha, not a grey — antd's own `colorTextTertiary`, the
      *  nav caret. Alpha because it must sit on the sidebar's gradient. */
     '--pm-text-tertiary': 'rgba(0, 0, 0, 0.45)',
@@ -259,14 +283,13 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  card). Distinct from `--pm-elevated`/`--pm-fill`: both of those darken to
      *  `#1f1f1f`, which would make the card vanish against the editor's ground. */
     '--pm-card': '#ffffff',
-    /** The rich hover cards' ground (sidebar info panels, 本轮信息). Its own
-     *  role, not `--pm-card`: the dark column needs a rung ABOVE the sidebar's
-     *  top stop (#26282a) or the card blends into the very surface it usually
-     *  floats over. Light stays white — the card already sits on the sidebar.
-     *  Alpha .95, not opaque (user 2026-12-04「带一点点透明，0.95」): the card
-     *  is a floating overlay, a hair of the content underneath keeps it reading
-     *  as one. Text stays crisp — only the ground is translucent. */
-    '--pm-tooltip-bg': 'rgba(255, 255, 255, 0.95)',
+    /** 富文本悬停信息卡（侧栏会话/项目头、「本轮信息」）的菜单地色：
+     *  100% 不透明，学会话行「⋯」菜单的 antd `colorBgElevated`（浅色
+     *  #fff；用户 2026-12-18「背景不透明度100%」「风格学习下……那个菜单」）。 */
+    '--pm-menu-bg': '#ffffff',
+    /** 会话行「⋯」菜单的浮层阴影（antd `boxShadowSecondary`）——同一批
+     *  信息卡借菜单皮时同用。 */
+    '--pm-menu-shadow': '0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05)',
     /** antd's gold-6: a *status* dot and marker (retrying, unsaved, favourite) —
      *  not the held-approval amber, which has its own warn family. */
     '--pm-gold-accent': '#faad14',
@@ -293,6 +316,28 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  it takes the elevated rung in the dark column instead. */
     '--pm-card-soft': '#f7f7f8',
     '--pm-card-soft-hover': '#efeff1',
+    /** The welcome cards' glass tint (2026-12-18 user「灰色圆角卡片改成玻璃
+     *  质感」then「0.1」): a near-clear wash — blur(12px) is the glass, the
+     *  soft shadow the contour. Split from `--pm-elevated-glass` (which went
+     *  back to 0.85 for the typing surfaces) after the shared value made the
+     *  composer too transparent. Windows keeps the flat `--pm-elevated`. */
+    '--pm-card-glass': 'rgba(255, 255, 255, 0.1)',
+    /** The welcome page's ambient wash: three soft radial glows painted on the
+     *  welcome column's own background — blue halo top-centre (behind the
+     *  logo/greeting), warm peach low-left, violet mid-right. Being the root's
+     *  background (not an overlay element) it can never affect layout or hit
+     *  testing; the alphas ARE the design — anything stronger starts competing
+     *  with the cards. Dark needs roughly double the alpha for the same read
+     *  on the #141414 ground. */
+    '--pm-welcome-ambient':
+      'radial-gradient(520px 320px at 50% 130px, rgba(22, 119, 255, 0.06), transparent 70%), ' +
+      'radial-gradient(620px 420px at 12% 62%, rgba(255, 148, 112, 0.07), transparent 70%), ' +
+      'radial-gradient(680px 460px at 90% 34%, rgba(130, 110, 255, 0.05), transparent 70%)',
+    /** The welcome headline's ink: a quiet vertical fade — top stays
+     *  near-full ink, only the lower third relaxes — so the greeting carries a
+     *  hint of depth without becoming a gradient-title cliché. Consumed via
+     *  background-clip:text; the AI-info icon beside it stays plain ink. */
+    '--pm-welcome-title-ink': 'linear-gradient(180deg, #1f1f1f 15%, #6b6b6b 100%)',
     /** The dashed outline of the create/empty project card. Not `--pm-border`
      *  (#d9d9d9): the dash is four units cooler, and the light theme is frozen. */
     '--pm-dash-border': '#c8c8cc',
@@ -328,9 +373,9 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-seg-thumb': '#ffffff',
     '--pm-seg-thumb-ring': 'rgba(0, 0, 0, 0.06)',
     /** The muted card's detail ink — a rung between `--pm-text-soft` and
-     *  `--pm-text-faint` in both columns (#aaa < #b3b3b3 < #bbb in light, the
-     *  reverse in dark), hence its own role rather than a fold onto faint. */
-    '--pm-text-haze': '#b3b3b3',
+     *  `--pm-text-faint` in both columns (#808080 < #8c8c8c < #999999 in light,
+     *  the reverse in dark), hence its own role rather than a fold onto faint. */
+    '--pm-text-haze': '#8c8c8c',
     // Plan-graph roles (M3/T2) — the DAG's private ink ladder. Light is again
     // the literal each replaced; several are exact matches of shell roles
     // (#262626 = --pm-text, #c8c8c8 = --pm-text-ghost, #d9d9d9 = --pm-border,
@@ -388,6 +433,9 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
   dark: {
     '--pm-bg': '#141414',
     '--pm-elevated': '#1f1f1f',
+    // 暗=面板底原样（浅色的 #f4f4f5 是亮主题裁定，暗面板不跟翻——原生页面
+    // 永远是亮色画布，见 light 侧注释）。
+    '--pm-pane-body': '#141414',
     '--pm-surface': '#0f0f0f',
     // #333333, not the #262626 this was until 2026-09-21: the two built-in
     // assistants (任务助手 / 专家创建助手) render the chat transcript inside
@@ -439,15 +487,19 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-success': '#49aa19',
     // 结果状态调色板（light 表注释同源）：同色相亮一档，锚点四色照抄本表
     // link/success/warn/error 的 dark 值。
+    // 2026-12-19（同「先做1」）：紫单独再提一档到 antd purple-4 #b37feb ——
+    // 旧的 #9254de 在用户气泡的 --pm-sunk(#333333) 上只有 2.73:1，其余六色
+    // 都在 4.2 以上；#b37feb 在 #333 上 4.30、在 #141414 上 6.27。
     '--pm-verdict-0': '#4096ff',
     '--pm-verdict-1': '#49aa19',
     '--pm-verdict-2': '#d89614',
     '--pm-verdict-3': '#ff7875',
-    '--pm-verdict-4': '#9254de',
+    '--pm-verdict-4': '#b37feb',
     '--pm-verdict-5': '#13c2c2',
     '--pm-verdict-6': '#a6a6a6',
     '--pm-ws-created': '#73c991',
     '--pm-ws-modified': '#e2c08d',
+    // Input layer keeps the legible 0.85 — see the light block's split note.
     '--pm-elevated-glass': 'rgba(31, 31, 31, 0.85)',
     '--pm-border-veil': 'rgba(255, 255, 255, 0.14)',
     '--pm-border-veil-weak': 'rgba(255, 255, 255, 0.10)',
@@ -502,9 +554,10 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-border-faint': '#262626',
     '--pm-row-hover': '#1f1f1f',
     '--pm-card': '#262626',
-    /* One rung above the sidebar's top stop (#26282a), .95 veil — see the light
-     * block. */
-    '--pm-tooltip-bg': 'rgba(48, 48, 48, 0.95)',
+    // 悬停信息卡的菜单地色——对齐 antd 深色菜单的 colorBgElevated（#1f1f1f）。
+    '--pm-menu-bg': '#1f1f1f',
+    // 深色菜单的 boxShadowSecondary：浅色系微光三层（antd darkAlgorithm）。
+    '--pm-menu-shadow': '0 6px 16px 0 rgba(255, 255, 255, 0.016), 0 3px 6px -4px rgba(255, 255, 255, 0.024), 0 9px 28px 8px rgba(255, 255, 255, 0.01)',
     '--pm-gold-accent': '#d89614',
     '--pm-error-status': '#ff7875',
     /* Voice dictation, not a failure — see the light block's note. */
@@ -514,6 +567,17 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-error-bright': '#ff7875',
     '--pm-card-soft': '#1f1f1f',
     '--pm-card-soft-hover': '#262626',
+    // Welcome cards' near-clear glass — see the light block.
+    '--pm-card-glass': 'rgba(31, 31, 31, 0.1)',
+    // Welcome ambient + headline ink — see the light block. Same geometry as
+    // light at damped alphas (user 2026-12-18「深色模式下太明显，再黑一些」，
+    // 较首版 0.10/0.07/0.08 砍半): dark grounds need less colour than the
+    // 2× first guess — the glow should be a hint, not a light source.
+    '--pm-welcome-ambient':
+      'radial-gradient(520px 320px at 50% 130px, rgba(64, 150, 255, 0.05), transparent 70%), ' +
+      'radial-gradient(620px 420px at 12% 62%, rgba(255, 120, 90, 0.035), transparent 70%), ' +
+      'radial-gradient(680px 460px at 90% 34%, rgba(140, 120, 255, 0.04), transparent 70%)',
+    '--pm-welcome-title-ink': 'linear-gradient(180deg, #fafafa 15%, #9e9e9e 100%)',
     '--pm-dash-border': '#4d4d4d',
     '--pm-skeleton': '#2e2e30',
     '--pm-card-divider': '#2c2c2c',

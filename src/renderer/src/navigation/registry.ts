@@ -35,7 +35,7 @@ export const CENTERS_SUBMENU: SidebarNavItem[] = [
 ]
 
 /** 新建任务的三档子菜单（十四期）：悬浮展开，点档位进对应形态的 welcome；
- *  点按钮本体走 listTab 语义（对话/项目 pill 决定）。 */
+ *  点按钮本体固定进对话形态（与历史会话列表的选择无关）。 */
 export const NEW_TASK_SUBMENU: SidebarNavItem[] = [
   { labelKey: 'menu.newTaskChat', icon: MessageOutlined, view: 'chat', isAction: true, taskMode: 'chat' },
   { labelKey: 'menu.newTaskProject', icon: FolderOutlined, view: 'chat', isAction: true, taskMode: 'project' },

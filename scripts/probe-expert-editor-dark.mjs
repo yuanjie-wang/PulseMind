@@ -5,8 +5,8 @@
  * 依然为灰色，看不清」— ListRow carried four light-theme literals (#333 /
  * #bbb labels, #888 / #ccc icons) plus black-alpha washes (rgba(0,0,0,…)),
  * all invisible-class on a dark ground. The fix maps each literal onto the
- * palette variable whose LIGHT value is byte-identical, so light is frozen
- * and dark follows the sheet — the same move the routine editor's pane-row
+ * palette variable whose LIGHT value mirrored it at the time (the weak-ink
+ * ladder was recalibrated on 2026-12-19), so dark follows the sheet — the same move the routine editor's pane-row
  * made (its label reads --pm-text-strong / --pm-text-faint, its washes
  * --pm-hover / --pm-hover-faint).
  *
@@ -207,15 +207,15 @@ const varColor = (name) => page.evaluate((v) => window.__varColor(v), name)
 const varBg = (name) => page.evaluate((v) => window.__varBg(v), name)
 const ground = () => page.evaluate(() => getComputedStyle(document.querySelector('[data-probe-ground]')).backgroundColor)
 
-// ── 1. light — byte-identical to the pre-fix literals (the frozen contract) ──
+// ── 1. light — the palette's current light rungs (recalibrated 2026-12-19) ──
 const enabled = await rowOf('写作专家')
 const muted = await rowOf('停用专家')
 check('浅色：列表渲染了启用与停用两类行', !!enabled && !!muted)
 check('浅色：选中行加粗', enabled?.row.fontWeight === '600')
 check('浅色：启用行文字 = 旧字面量 #333', enabled?.label.color === 'rgb(51, 51, 51)', enabled?.label.color)
-check('浅色：停用行文字 = 旧字面量 #bbb', muted?.label.color === 'rgb(187, 187, 187)', muted?.label.color)
-check('浅色：启用行图标 = 旧字面量 #888', enabled?.icon.color === 'rgb(136, 136, 136)', enabled?.icon.color)
-check('浅色：停用行图标 = 旧字面量 #ccc', muted?.icon.color === 'rgb(204, 204, 204)', muted?.icon.color)
+check('浅色：停用行文字 = --pm-text-soft', muted?.label.color === 'rgb(153, 153, 153)', muted?.label.color)
+check('浅色：启用行图标 = --pm-text-quiet', enabled?.icon.color === 'rgb(106, 106, 106)', enabled?.icon.color)
+check('浅色：停用行图标 = --pm-text-disabled', muted?.icon.color === 'rgb(179, 179, 179)', muted?.icon.color)
 check('浅色：选中行背景 = --pm-hover（黑 6% 系）', enabled?.row.background === (await varBg('--pm-hover')), enabled?.row.background)
 check('浅色：未选中未悬停行背景透明', muted?.row.background === 'rgba(0, 0, 0, 0)', muted?.row.background)
 const lightGround = await ground()

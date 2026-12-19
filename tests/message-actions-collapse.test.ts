@@ -122,8 +122,9 @@ describe('collapse wiring (MessageGroup)', () => {
 
   it('the menu mirrors the inline actions (like toggles, favorite is one-way, routine is conditional)', () => {
     // Same toggle the inline button performs — the metadata write appears on
-    // both surfaces.
-    expect(groupSrc.match(/updateMessageMetadata\(persistedMsgId, \{ liked: next \}\)/g)?.length).toBe(2)
+    // every surface: inline button + ⋯ overflow + 右键菜单（2026-12-16 P0 右键四刀
+    // 的镜像面，与溢出菜单同参）。
+    expect(groupSrc.match(/updateMessageMetadata\(persistedMsgId, \{ liked: next \}\)/g)?.length).toBe(3)
     // One-way knowledge entry: already saved → disabled, never a second write.
     expect(groupSrc).toContain("label: favorited ? t('chatView.favorited') : t('chatView.favorite')")
     expect(groupSrc).toContain('disabled: favorited || savingFavorite')

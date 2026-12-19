@@ -498,7 +498,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           background: ${isWin ? 'var(--pm-elevated)' : 'var(--pm-elevated-glass)'} !important;
           ${isWin ? '' : 'backdrop-filter: blur(12px);'}
           ${isWin ? '' : '-webkit-backdrop-filter: blur(12px);'}
-          border: 1px solid var(--pm-border-veil);
+          /* 静置边框走 veil-weak（user 2026-12-18「减弱 composer 的边框」）：
+             比 veil 低一档（0.06/0.10 vs 0.08/0.14），聚焦态的 strong 不变——
+             静置越淡，聚焦的回应越分明。 */
+          border: 1px solid var(--pm-border-veil-weak);
           border-radius: 20px !important;
           /* One content column everywhere: as wide as the chat message column
              (maxWidth 1000 minus its 24px paddings) and the welcome cards. */
@@ -538,7 +541,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
            pseudo-class, and it comes later) so the red edge survives the
            focused textarea that dictation always has. */
         @keyframes pm-voice-breath {
-          0%, 100% { border-color: var(--pm-border-veil); }
+          0%, 100% { border-color: var(--pm-border-veil-weak); }
           50% { border-color: var(--pm-rec-accent); }
         }
         @keyframes pm-voice-glow {

@@ -11,7 +11,6 @@ import { useSegmentEntrance } from '../chat/use-segment-entrance'
 import { routineEntryAllowed, routineEntryTargetIndex } from '../chat/routine-entry'
 import { ChatBody, CHAT_SCROLLER_EDGE_GAP } from '../chat/ChatBody'
 import { useDeliverables } from '../../hooks/useDeliverables'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
 import { collectTurnDeliverables, segmentTurnPlacement } from '../chat/deliverables'
 import { InputArea, type SendAck } from '../chat/InputArea'
 import { projectContextUsed } from '../chat/ContextRing'
@@ -30,9 +29,13 @@ import { useBrowserPaneBinding } from '../../hooks/useBrowserPane'
 import { useBrowserPaneStore } from '../../stores/browserPaneStore'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, autoOpenTab } from '../../stores/workbenchStore'
 import { WorkbenchPane } from '../workbench/WorkbenchPane'
-import { WorkspacePane } from '../workbench/WorkspacePane'
-import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
 import { BrowserTaskStarter } from '../browser/BrowserTaskStarter'
+
+// Lazy: the file workbench (preview stack: markdown/html/xlsx/pdf/pptx +
+// parse5) and the browser chrome are secondary views — parsing them on every
+// main-window boot delayed first paint even when neither tab is open.
+const WorkspacePane = React.lazy(() => import('../workbench/WorkspacePane').then((m) => ({ default: m.WorkspacePane })))
+const BrowserPaneChrome = React.lazy(() => import('../browser/BrowserPaneChrome').then((m) => ({ default: m.BrowserPaneChrome })))
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { usePreviewPaneSync } from '../../hooks/usePreviewPaneSync'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -100,7 +103,7 @@ interface ChatViewProps {
   /** 从此分叉（2026-12-13）：消息级入口（用户气泡悬停条 / 末段 ⋯ 菜单）把
    *  该消息 id 上抛，宿主复制前缀成新会话并切过去。可选：未传的宿主不渲染
    *  入口，与旧样一致。 */
-  onForkFromMessage?: (messageId: string) => void
+  onForkFromMessage?: (messageId: string, opts?: { newWorktree?: boolean }) => void
   onCancel: () => void
   onApproveTool: (toolUseId: string) => void
   onRejectTool: (toolUseId: string) => void
@@ -113,11 +116,9 @@ interface ChatViewProps {
   onRetryLast?: () => void
   profiles?: LlmProfile[]
   activeProfileId?: string
-  /** The active conversation carries its own model choice (`profile_id`
-   *  column) — the picker then offers 跟随默认模型 to drop the pin. */
-  profilePinned?: boolean
   onSelectProfile?: (profileId: string) => void
-  onResetProfile?: () => void
+  /** Forwarded to InputArea's model menu (管理模型 entry). Absent = no entry. */
+  onManageModels?: () => void
   onExtendLoop?: () => void
   onResumeExecution?: () => void
   onStopExecution?: () => void
@@ -166,10 +167,12 @@ interface ChatViewProps {
   /** Resolved working directory of the active conversation (M8.5); shown above
    *  the message list once the main-side session creation reports back. */
   workspaceDir?: string
+  /** 悬空工作区（worktree parity，2026-12-16）+ 恢复落定回写：驱动转录底部的
+   *  恢复横幅与 composer 的退出绑树动作。 */
+  workspaceDangling?: { repoRoot: string | null }
+  onWorkspaceResolved?: (dir: string) => void
   /** Conversation list feeding the welcome page's quick entries. */
   conversations: ConversationListItem[]
-  /** Per-conversation sidebar light — the quick entries' status lights. */
-  convLights?: Record<string, ConversationLight>
   /** Switch to a conversation picked from the welcome page's quick entries. */
   onOpenConversation: (key: string) => void
   /** The active conversation's bound expert id (legacy @-summon binding);
@@ -255,17 +258,17 @@ function ChatView({
   conversationTitle,
   profiles,
   activeProfileId,
-  profilePinned,
   onSelectProfile,
-  onResetProfile,
+  onManageModels,
   greeting,
   planScrollToMsgId,
   onPlanScrollHandled,
   contextLength,
   fitLine,
   workspaceDir,
+  workspaceDangling,
+  onWorkspaceResolved,
   conversations,
-  convLights,
   onOpenConversation,
   activeExpertId,
   onUnbindExpert,
@@ -1103,21 +1106,27 @@ function ChatView({
         {/* 卡片形态的公共盒：圆角边框 + 裁切（沉浸对话卡同款，IMMERSIVE_CARD
             的镜像——那张表在 WorkspacePane，不跨文件共享样式对象）。 */}
         <div
-          style={
-            card
-              ? {
-                  flex: 1,
-                  minHeight: 0,
-                  display: 'flex',
-                  flexDirection: 'column',
+          // 氛围背景住在这里——switcher 带 + welcome 列的公共父级（2026-12-18
+          // user「切换按钮的背景还是纯色……应该是同一个大背景」）：整面
+          // interior 一张连续的底，切换器不再坐在纯色带上。backgroundColor 与
+          // backgroundImage 分开写——--pm-welcome-ambient 是逗号连接的渐变
+          // 列表，恰是 background-image 的值；卡片形态的边框/圆角/裁切原样。
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            backgroundColor: 'var(--pm-bg)',
+            backgroundImage: 'var(--pm-welcome-ambient)',
+            ...(card
+              ? ({
                   boxSizing: 'border-box',
-                  background: 'var(--pm-bg)',
                   border: '1px solid var(--pm-separator-faint)',
                   borderRadius: IMMERSIVE_CARD_RADIUS,
                   overflow: 'hidden',
-                }
-              : { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }
-          }
+                } as React.CSSProperties)
+              : {}),
+          }}
         >
           {/* Task form switcher (M8.4-rev): 对话 / 项目, its own top band so
             short windows can never slide the content over it (it used to be
@@ -1161,7 +1170,6 @@ function ChatView({
                 hasApiKey={hasApiKey}
                 animName={animName}
                 conversations={conversations}
-                convLights={convLights}
                 onOpenConversation={onOpenConversation}
                 onStarterSend={hasApiKey ? sendMessageAndPin : undefined}
               />
@@ -1194,6 +1202,8 @@ function ChatView({
                 focusToken={welcomeFocusToken}
                 gitProjectId={composerProjectId}
                 workspaceDir={workspaceDir}
+                conversationId={conversationId}
+                onWorkspaceResolved={onWorkspaceResolved}
                 sendAccentHue={composerProjectHue}
                 staging={staging}
                 isRequesting={isRequesting}
@@ -1206,9 +1216,8 @@ function ChatView({
                 onCancel={onCancel}
                 profiles={profiles}
                 activeProfileId={activeProfileId}
-                profilePinned={profilePinned}
                 onSelectProfile={onSelectProfile}
-                onResetProfile={onResetProfile}
+                onManageModels={onManageModels}
                 contextUsed={contextUsed}
                 contextLength={contextLength}
                 fitLine={fitLine}
@@ -1226,6 +1235,12 @@ function ChatView({
           .task-switch .ant-segmented-item { border-radius: 999px !important; }
           .task-switch .ant-segmented-thumb { border-radius: 999px !important; }
           .task-switch .ant-segmented-item-label { padding: 8px 34px !important; font-size: 16px; font-weight: 600; }
+          /* 浅色模式摘掉灰色胶囊轨道（user 2026-12-18）：welcome 底已是白+氛围
+             光晕，灰轨道是块多余的色块。选中态靠白 thumb 自己立住——antd 默认
+             thumb 阴影太淡，白对白会隐形，补 --pm-shadow-soft 让浮丸可读。
+             暗色轨道保留（暗底上轨道是控件的识别色，user 未点名动它）。 */
+          html:not([data-theme='dark']) .task-switch.ant-segmented { background: transparent !important; }
+          html:not([data-theme='dark']) .task-switch .ant-segmented-thumb { box-shadow: var(--pm-shadow-soft) !important; }
         `}</style>
         </div>
       </div>
@@ -1264,7 +1279,10 @@ function ChatView({
       liveTurn={liveTurn}
       renderSegment={renderSegment}
       isRequesting={isRequesting}
+      steerPhase={steerPhase}
       workspaceDir={workspaceDir}
+      workspaceDangling={workspaceDangling}
+      onWorkspaceResolved={onWorkspaceResolved}
       gitProjectId={composerProjectId}
       agentStatus={agentStatus}
       turnElapsedMs={turnElapsedMs}
@@ -1288,9 +1306,8 @@ function ChatView({
       staging={staging}
       profiles={profiles}
       activeProfileId={activeProfileId}
-      profilePinned={profilePinned}
       onSelectProfile={onSelectProfile}
-      onResetProfile={onResetProfile}
+      onManageModels={onManageModels}
       contextUsed={contextUsed}
       contextLength={contextLength}
       fitLine={fitLine}
@@ -1369,9 +1386,13 @@ function ChatView({
         {primary === 'chat' ? (
           chatBody
         ) : primary === 'files' ? (
-          <WorkspacePane conversationId={conversationId} />
+          <React.Suspense fallback={null}>
+            <WorkspacePane conversationId={conversationId} />
+          </React.Suspense>
         ) : primary === 'browser' ? (
-          <BrowserPaneChrome pane={browserPane} onAction={browserPaneBinding.action} />
+          <React.Suspense fallback={null}>
+            <BrowserPaneChrome pane={browserPane} onAction={browserPaneBinding.action} />
+          </React.Suspense>
         ) : null}
       </div>
 

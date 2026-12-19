@@ -15,18 +15,19 @@ import { useRoutineRunNow } from '../routine/RoutineRunModal'
 import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { CLOCK_TICK_MS, describeRelativeTimeText } from '../../utils/relative-time'
-import { describeCron } from '../../utils/schedule-text'
 import { isRunOverdue, pickLatestRun, pickNewestKnowledge, pickNextScheduledRoutine, pickResumeConversation } from '../../utils/welcome-slices'
 import type { Routine, RoutineRun, RoutineRunStatus } from '../../../../shared/types/routine'
 import type { KnowledgeFile } from '../../../../shared/types/knowledge'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
+import { useConvLightsStore } from '../../stores/convLightsStore'
+
+// Lazy: describeCron pulls cron-parser + luxon (~87 KB) — not worth paying in
+// the main entry chunk for a routine card's meta line.
+const CronMeta = React.lazy(() => import('./CronMeta').then((m) => ({ default: m.CronMeta })))
 
 /** Recent runs to inspect — only the newest matters, the rest is slack for filtering. */
 const RUN_FETCH_LIMIT = 5
 
 // The values ride the theme sheet (PLAN-dark-mode M3/T1), light byte-identical.
-const CARD_BG = 'var(--pm-card-soft)'
-const CARD_BG_HOVER = 'var(--pm-card-soft-hover)'
 const LINE_CLAMP: React.CSSProperties = {
   display: '-webkit-box',
   WebkitLineClamp: 2,
@@ -85,6 +86,18 @@ export function CardShell({
   children: React.ReactNode
 }): React.ReactElement {
   const activate = onClick
+  // 玻璃面随平台走（配方与平台判定见 glassSurface 一节）；探测只订阅共享
+  // promise，实例各自挂 useState 是为了探测返回后本卡重渲染。
+  const [isWin, setIsWin] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    isWindows().then((v) => {
+      if (mounted) setIsWin(v)
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
   return (
     <div
       className={activate ? 'pm-welcome-card pm-welcome-card--interactive' : 'pm-welcome-card'}
@@ -96,25 +109,19 @@ export function CardShell({
         e.preventDefault()
         activate()
       }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = activate ? CARD_BG_HOVER : CARD_BG
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = CARD_BG
-      }}
       style={{
         flex: 1,
         minWidth: 0,
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
-        background: CARD_BG,
+        ...glassSurface(isWin),
         borderRadius: 16,
         padding: flush ? '18px 0 16px 20px' : '18px 20px 16px',
         textAlign: 'left',
         userSelect: 'none',
         cursor: activate ? 'pointer' : 'default',
-        transition: 'background 0.15s ease, transform 0.16s ease',
+        transition: 'transform 0.16s ease, box-shadow 0.16s ease',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 600, color: 'var(--pm-text-muted)' }}>
@@ -137,7 +144,7 @@ function CardBody({
 }: {
   headline: string
   detail?: string | null
-  meta?: string | null
+  meta?: React.ReactNode
   muted?: boolean
 }): React.ReactElement {
   return (
@@ -168,9 +175,23 @@ function CardBody({
   )
 }
 
+// ── 玻璃卡面：配方与平台探测住在 ./glass（三卡、骨架卡、项目卡共用）──
+// hover 反馈只剩 CSS 类上的上浮：enter/leave 换底会把玻璃当场改成不透明灰。
+import { glassSurface, isWindows } from './glass'
+
 /** Loading placeholder shaped like a card, so the band doesn't jump when data
  *  lands — composed from the shared Skeleton (the app's one bar recipe). */
 function SkeletonCard(): React.ReactElement {
+  const [isWin, setIsWin] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    isWindows().then((v) => {
+      if (mounted) setIsWin(v)
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
   return (
     <Skeleton
       label="正在加载"
@@ -180,7 +201,7 @@ function SkeletonCard(): React.ReactElement {
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
-        background: CARD_BG,
+        ...glassSurface(isWin),
         borderRadius: 16,
         padding: '18px 20px 16px',
         animation: 'pm-welcome-card-in 0.18s ease-out',
@@ -206,17 +227,17 @@ interface ChatSlice {
 }
 
 export function WelcomeSuggestions({
-  convLights = {},
   onOpenConversation,
   onStarterSend,
 }: {
-  /** Per-conversation sidebar light — the card badge lights while running. */
-  convLights?: Record<string, ConversationLight>
   onOpenConversation: (key: string) => void
   /** 试试 chips 的发送通道（2026-11-04 裁定：点一下即发送）。缺省 = 整行不渲染。 */
   onStarterSend?: (text: string) => void
 }): React.ReactElement {
   const { t } = useTranslation()
+  // 卡片徽章的 running 灯自 store 订阅（布尔 selector）：只有该会话的灯翻转
+  // 才触发本组件重渲染，其余灯变化不经过这里（convLights props 时代会整树
+  // 重渲染）。
 
   const [now, setNow] = useState(() => Date.now())
   // undefined = still loading, null = nothing to suggest; the two render differently.
@@ -224,6 +245,7 @@ export function WelcomeSuggestions({
   const [routines, setRoutines] = useState<Routine[] | null | undefined>(undefined)
   const [runs, setRuns] = useState<RoutineRun[]>([])
   const [knowledge, setKnowledge] = useState<KnowledgeFile[] | null | undefined>(undefined)
+  const chatLight = useConvLightsStore((s) => s.convLights[chat?.key ?? ''])
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS)
@@ -316,7 +338,7 @@ export function WelcomeSuggestions({
       `}</style>
       {runModal}
       <div style={{ display: 'flex', gap: 14, alignItems: 'stretch', minHeight: 158 }}>
-        <ChatCard chat={chat} now={now} running={convLights[chat?.key ?? ''] === 'running'} onOpenConversation={onOpenConversation} />
+        <ChatCard chat={chat} now={now} running={chatLight === 'running'} onOpenConversation={onOpenConversation} />
         <RoutineCard routines={routines} runs={runs} now={now} onRunNow={runNow} />
         <KnowledgeCard files={knowledge} now={now} />
       </div>
@@ -455,7 +477,13 @@ function RoutineCard({
       <CardBody
         headline={`${routine.icon ? `${routine.icon} ` : ''}${routine.name}`}
         detail={scheduled && nextRun ? t('welcome.nextRun', { when: nextRun }) : t('welcome.manualOnly')}
-        meta={scheduled ? describeCron(scheduled.schedule!.cron) : null}
+        meta={
+          scheduled ? (
+            <React.Suspense fallback={null}>
+              <CronMeta cron={scheduled.schedule!.cron} />
+            </React.Suspense>
+          ) : null
+        }
       />
     </CardShell>
   )

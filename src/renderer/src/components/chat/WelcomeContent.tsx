@@ -17,7 +17,6 @@ import { ProjectCards } from '../welcome/ProjectCards'
 import { BrowserTaskPanel } from '../welcome/BrowserTaskPanel'
 import { ApiKeyGuide } from '../welcome/ApiKeyGuide'
 import { useWelcomeShake, playWelcomeEnter } from '../../utils/welcome-shake'
-import type { ConversationLight } from '../../hooks/useConversationEngine'
 import type { ConversationListItem } from '../../types/conversation'
 import pulsemindLogo from '../../assets/pulseMind-black.png'
 
@@ -55,7 +54,6 @@ export function WelcomeContent({
   hasApiKey,
   animName,
   conversations,
-  convLights = {},
   onOpenConversation,
   onBrowserTaskStart,
   onStarterSend,
@@ -64,8 +62,6 @@ export function WelcomeContent({
   hasApiKey: boolean
   animName: string
   conversations: ConversationListItem[]
-  /** Per-conversation sidebar light — the recent list's status lights. */
-  convLights?: Record<string, ConversationLight>
   onOpenConversation: (key: string) => void
   /** browser 模式的任务入口：URL 回车/点历史项（宿主铸容器会话 + 开页签）。
    *  必填（review_20261105 中1）：可选 + 空转函数兜底曾把接线缺口变成静默
@@ -109,6 +105,10 @@ export function WelcomeContent({
   }, [mode])
 
   return (
+    // The ambient wash (--pm-welcome-ambient) is painted by the HOST — ChatView's
+    // welcome card-box, the common parent of the mode switcher band and this
+    // column — so switcher and content share one continuous ground. Do not also
+    // paint it here: the two layers would stack to double alpha.
     <div style={{ textAlign: 'center', padding: '24px', width: '100%', display: 'flex', flexDirection: 'column' }}>
       <style>{`@keyframes ${animName} {
         0%   { transform: translateX(0); }
@@ -153,10 +153,20 @@ export function WelcomeContent({
       </div>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'center', gap: 6, marginBottom: 8, flexShrink: 0 }}>
         <div style={{ maxWidth: '80%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {/* Gradient ink (--pm-welcome-title-ink, background-clip:text): the
+              headline gets a quiet vertical fade; the info icon beside it is
+              outside this element and keeps its plain ink. */}
           <Typography.Title
             key={greeting || 'default-title'}
             level={2}
-            style={{ margin: 0, animation: greeting ? 'greetingIn 0.32s ease-out' : undefined }}
+            style={{
+              margin: 0,
+              animation: greeting ? 'greetingIn 0.32s ease-out' : undefined,
+              background: 'var(--pm-welcome-title-ink)',
+              WebkitBackgroundClip: 'text',
+              backgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+            }}
           >
             {greeting || t('welcome.title')}
           </Typography.Title>
@@ -199,9 +209,13 @@ export function WelcomeContent({
         }}
       >
         {mode === 'chat' ? (
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+          // padding 是玻璃卡的阴影出气口（2026-12-18 user「阴影被裁减了」）：
+          // 滚动容器的内容盒从卡片边缘起算，上/侧阴影会被 overflow 裁平——
+          // 10/12px 让 0 2px 8px 的柔影完整落在滚动区内。卡片列宽 952 不变
+          //（band 本身预留了 SCROLL_GUTTER，吃掉这圈 padding 还有余）。
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: '10px 12px' }}>
             <div style={{ maxWidth: QUICK_AREA_MAX_WIDTH, margin: '0 auto' }}>
-              <WelcomeSuggestions convLights={convLights} onOpenConversation={onOpenConversation} onStarterSend={onStarterSend} />
+              <WelcomeSuggestions onOpenConversation={onOpenConversation} onStarterSend={onStarterSend} />
             </div>
           </div>
         ) : mode === 'browser' ? (

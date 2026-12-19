@@ -24,6 +24,7 @@ import { Button, Tooltip } from 'antd'
 import { ArrowRightOutlined, CheckOutlined, EditOutlined, FolderOutlined, PlayCircleOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { StarterPrompts } from './StarterPrompts'
+import { isWindows } from './glass'
 import { useProjectStore, projectHue } from '../../stores/projectStore'
 import { useNewTaskStore } from '../../stores/newTaskStore'
 import { useWelcomeShake, playWelcomeEnter } from '../../utils/welcome-shake'
@@ -35,11 +36,10 @@ import { DEFAULT_PROJECT_ID } from '../../../../shared/types/project'
 import type { Project } from '../../../../shared/types/project'
 import type { ConversationListItem } from '../../types/conversation'
 
-/** Soft surface shared with the chat-mode cards. The values ride the theme
- *  sheet (PLAN-dark-mode M3/T1): light is byte-identical to the old literals,
- *  dark lifts the card above the ground instead of below it. */
+/** The pill buttons' hover face (更换/新建胶囊, transparent at rest). No longer
+ *  the project CARDS' paper — those went glass 2026-12-18 (./glass recipe, see
+ *  ProjectCard). The values ride the theme sheet (PLAN-dark-mode M3/T1). */
 const CARD_BG = 'var(--pm-card-soft)'
-const CARD_BG_HOVER = 'var(--pm-card-soft-hover)'
 /** The meta row's action ink — the play button — and the ink of 立即开始, the
  *  prompt that stands in the row's text slot: label and button must read as one
  *  control, so they are one constant rather than two literals that happen to
@@ -52,10 +52,9 @@ const QUOTE_INK = 'var(--pm-text-quiet)'
 const DASH_BORDER = 'var(--pm-dash-border)'
 /** Selection wears the project's identity color (the stored `colorHue`, see
  *  `projectHue`) as a diagonal wash, chip-style: near-white at one corner
- *  deepening into the hue at the other — livelier than a flat fill. Hover
- *  shifts both stops up; the check icon takes the hue at full strength. */
+ *  deepening into the hue at the other — livelier than a flat fill. The
+ *  check icon takes the hue at full strength. */
 const WASH = { from: 0.03, to: 0.2 }
-const WASH_HOVER = { from: 0.08, to: 0.28 }
 const ACCENT_S = 0.85
 const ACCENT_V = 0.9
 
@@ -154,6 +153,7 @@ function MetaLine({
             flexShrink: 0,
             fontSize: 13,
             color: ACTION_INK,
+            transition: 'color 0.15s ease',
           }}
           // Inline ink beats antd's hover rule, so the darker ink has to be
           // written here too — otherwise the icon never reacts to the pointer.
@@ -261,6 +261,44 @@ export function ProjectCards({
       data-welcome-shake="projectPicker"
       style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: selectedProject ? 'flex-end' : undefined }}
     >
+      <style>{`
+        /* Project-card hover keeps the glass surface intact: like the chat-mode
+           welcome cards, hovering lifts the card and deepens its shadow instead
+           of swapping the background (which froze the blur into a grey slab).
+           The edit affordance is always mounted in the name row and fades in on
+           hover / keyboard focus, so revealing it never reflows the title. */
+        .pm-project-card {
+          transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.09s ease;
+          --pm-project-card-shadow: var(--pm-shadow-soft);
+        }
+        .pm-project-card:hover,
+        .pm-project-card:focus-visible {
+          transform: translateY(-2px);
+          --pm-project-card-shadow: var(--pm-shadow-pop);
+        }
+        .pm-project-card-edit {
+          background: transparent;
+          color: var(--pm-text-muted);
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 0.16s ease, color 0.15s ease, background 0.15s ease, transform 0.09s ease, filter 0.09s ease;
+        }
+        .pm-project-card:hover .pm-project-card-edit,
+        .pm-project-card:focus-within .pm-project-card-edit {
+          opacity: 1;
+          pointer-events: auto;
+        }
+        .pm-project-card-edit:hover {
+          color: var(--pm-text-strong);
+          background: var(--pm-hover);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .pm-project-card { transition: none; }
+          .pm-project-card:hover,
+          .pm-project-card:focus-visible { transform: none; }
+          .pm-project-card-edit { transition: none; }
+        }
+      `}</style>
       {selectedProject ? (
         <>
           {/* 压缩形态：一条项目色横条（选中卡的 wash 配方）+ 试试 prompts，
@@ -396,8 +434,13 @@ export function ProjectCards({
               </button>
             </div>
           </div>
-          {/* Scroll region: only the cards — heading row above stays fixed. */}
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+          {/* Scroll region: only the cards — heading row above stays fixed.
+              The 10px vertical padding is the shadow's breathing room (same
+              recipe as chat mode's card box): without it the scroll container's
+              overflow clips the cards' soft shadow and the hover lift's deeper
+              one. Horizontal room already comes from the band's 24px gutter,
+              and keeping it at 0 preserves the 952px card column. */}
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: '10px 0' }}>
             <div style={{ maxWidth: CARDS_COLUMN_WIDTH, margin: '0 auto' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
                 {userProjects.map((project) => (
@@ -447,14 +490,17 @@ export function ProjectCards({
                       alignItems: 'center',
                       gap: 6,
                       color: 'var(--pm-text-secondary)',
+                      transition: 'border-color 0.16s ease, color 0.16s ease, background 0.16s ease',
                     }}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.borderColor = 'var(--pm-text-secondary)'
                       e.currentTarget.style.color = 'var(--pm-row-ink)'
+                      e.currentTarget.style.background = 'var(--pm-hover-faint)'
                     }}
                     onMouseLeave={(e) => {
                       e.currentTarget.style.borderColor = DASH_BORDER
                       e.currentTarget.style.color = 'var(--pm-text-secondary)'
+                      e.currentTarget.style.background = 'transparent'
                     }}
                   >
                     <div style={{ fontSize: 16, fontWeight: 600 }}>{t('welcome.createProjectNow')}</div>
@@ -489,14 +535,17 @@ export function ProjectCards({
                       gap: 8,
                       fontSize: 14,
                       color: 'var(--pm-text-quiet)',
+                      transition: 'border-color 0.16s ease, color 0.16s ease, background 0.16s ease',
                     }}
                     onMouseEnter={(e) => {
                       e.currentTarget.style.borderColor = 'var(--pm-text-secondary)'
                       e.currentTarget.style.color = 'var(--pm-row-ink)'
+                      e.currentTarget.style.background = 'var(--pm-hover-faint)'
                     }}
                     onMouseLeave={(e) => {
                       e.currentTarget.style.borderColor = DASH_BORDER
                       e.currentTarget.style.color = 'var(--pm-text-quiet)'
+                      e.currentTarget.style.background = 'transparent'
                     }}
                   >
                     <PlusOutlined />
@@ -570,8 +619,22 @@ function ProjectCard({
   const inProject = conversations.filter((c) => c.projectId === project.id)
   const latest = inProject.slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))[0]
   const latestKey = latest?.key
-  // The edit affordance rides card hover, alongside the background swap.
-  const [hovered, setHovered] = useState(false)
+  // 玻璃卡面（2026-12-18 user「项目卡片也要玻璃效果」，配方 ./glass 与 chat
+  // 模式三卡同源）：backgroundColor/backgroundImage 拆开写——选中态的 hue
+  // wash 以 backgroundImage 叠在玻璃上，blur 照常作用于卡后内容。hover 规矩
+  // 与 chat 三卡同一套：不换底（换底会把 blur 盖成灰板），只走 .pm-project-card
+  // 的上浮 + 阴影加深。Win 实底降级同三卡。
+  const [isWin, setIsWin] = useState(false)
+  useEffect(() => {
+    let mounted = true
+    isWindows().then((v) => {
+      if (mounted) setIsWin(v)
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
+  const glassBg = isWin ? 'var(--pm-elevated)' : 'var(--pm-card-glass)'
 
   // The meta line quotes the conversation's last user message, which the list
   // item does not carry — one lookup per card, falling back to the title while
@@ -619,7 +682,7 @@ function ProjectCard({
         ref={cardRef}
         role="button"
         tabIndex={0}
-        className={PRESS_ROW_CLASS}
+        className={`${PRESS_ROW_CLASS} pm-project-card`}
         onClick={onSelect}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
@@ -627,7 +690,11 @@ function ProjectCard({
           onSelect()
         }}
         style={{
-          background: selected ? selectedWash(hue, WASH) : CARD_BG,
+          backgroundColor: glassBg,
+          backgroundImage: selected ? selectedWash(hue, WASH) : undefined,
+          backdropFilter: isWin ? undefined : 'blur(12px)',
+          WebkitBackdropFilter: isWin ? undefined : 'blur(12px)',
+          boxShadow: 'var(--pm-project-card-shadow, var(--pm-shadow-soft))',
           borderRadius: 16,
           padding: CARD_PADDING,
           boxSizing: 'border-box',
@@ -638,14 +705,6 @@ function ProjectCard({
           flexDirection: 'column',
           gap: CARD_GAP,
           minHeight: CARD_MIN_HEIGHT,
-        }}
-        onMouseEnter={(e) => {
-          setHovered(true)
-          e.currentTarget.style.background = selected ? selectedWash(hue, WASH_HOVER) : CARD_BG_HOVER
-        }}
-        onMouseLeave={(e) => {
-          setHovered(false)
-          e.currentTarget.style.background = selected ? selectedWash(hue, WASH) : CARD_BG
         }}
       >
         {/* lineHeight pins the row so a card with an icon is the same height as
@@ -667,46 +726,35 @@ function ProjectCard({
           >
             {project.name}
           </span>
-          {/* Edit affordance: rides card hover, sits in the pinned 22px row —
-              exactly 22px tall so hover never shifts the row. Its own stopPropagation
-              keeps the click from also targeting the project. */}
-          {hovered && (
-            <button
-              type="button"
-              className={PRESS_CLASS}
-              aria-label={t('appLayout.editProject')}
-              title={t('appLayout.editProject')}
-              onClick={(e) => {
-                e.stopPropagation()
-                onEdit()
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-              style={{
-                width: 22,
-                height: 22,
-                flexShrink: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                border: 'none',
-                background: 'transparent',
-                borderRadius: 4,
-                cursor: 'pointer',
-                color: 'var(--pm-text-muted)',
-                padding: 0,
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.color = 'var(--pm-text-strong)'
-                e.currentTarget.style.background = 'var(--pm-hover)'
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.color = 'var(--pm-text-muted)'
-                e.currentTarget.style.background = 'transparent'
-              }}
-            >
-              <EditOutlined style={{ fontSize: 13 }} />
-            </button>
-          )}
+          {/* Edit affordance: always mounted in the pinned 22px row (exactly
+              22px tall so hover never shifts the row), faded in on hover / focus
+              by .pm-project-card-edit. Its own stopPropagation keeps the click
+              from also targeting the project. */}
+          <button
+            type="button"
+            className={`${PRESS_CLASS} pm-project-card-edit`}
+            aria-label={t('appLayout.editProject')}
+            title={t('appLayout.editProject')}
+            onClick={(e) => {
+              e.stopPropagation()
+              onEdit()
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+            style={{
+              width: 22,
+              height: 22,
+              flexShrink: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: 'none',
+              borderRadius: 4,
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <EditOutlined style={{ fontSize: 13 }} />
+          </button>
           {selected && <CheckOutlined style={{ fontSize: 14, color: accent, flexShrink: 0 }} />}
         </div>
         {/* Second line: the project's last conversation when there is one to

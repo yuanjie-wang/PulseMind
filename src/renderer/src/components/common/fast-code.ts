@@ -47,6 +47,15 @@ import toml from 'refractor/toml'
 import tsx from 'refractor/tsx'
 import typescript from 'refractor/typescript'
 import yaml from 'refractor/yaml'
+import csharp from 'refractor/csharp'
+import dart from 'refractor/dart'
+import kotlin from 'refractor/kotlin'
+import lua from 'refractor/lua'
+import powershell from 'refractor/powershell'
+import sass from 'refractor/sass'
+import scala from 'refractor/scala'
+import scss from 'refractor/scss'
+import swift from 'refractor/swift'
 
 type StyleObj = Record<string, string | number | undefined>
 type ThemeObj = Record<string, StyleObj | undefined>
@@ -55,7 +64,8 @@ export type { StyleObj, ThemeObj }
 /** The same registration set CodeHighlight's LANG_LOOKUP resolves into. */
 const LANGUAGES: Record<string, unknown> = {
   bash, c: cLang, cpp, css, go, java, javascript, json, jsx, markdown,
-  markup, php, python, ruby, rust, sql, toml, tsx, typescript, yaml
+  markup, php, python, ruby, rust, sql, toml, tsx, typescript, yaml,
+  csharp, dart, kotlin, lua, powershell, sass, scala, scss, swift
 }
 for (const [_name, lang] of Object.entries(LANGUAGES)) {
   try {

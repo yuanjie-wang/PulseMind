@@ -363,21 +363,22 @@ async function ensureProject(ctx, name, workspace) {
     s = await snap(ctx)
   }
   if (!s.welcome && !s.transcript) throw new Error('neither welcome nor transcript showed: ' + JSON.stringify(s).slice(0, 300))
-  // ProjectCard creation is only reachable from the welcome form's project tab:
-  // the rail's 项目 switches the sidebar list, then 新建任务 seeds mode=project
-  // from that tab (AppLayout handleNewTask). A create-project card on screen
-  // means we are already in that shape.
+  // ProjectCard creation is reachable from the welcome form's project tab.
+  // 2026-12-16: 新建任务 no longer seeds mode=project from the sidebar rail —
+  // click the welcome task switcher's 项目 tier directly.
   if (s.transcript && !s.welcome) return { alreadyBound: true }
   for (let i = 0; i < 20 && !s.projectPicker; i++) {
     if (i === 0) {
-      const rail = await clickByText(ctx, 'button', '项目')
-      if (rail !== 'clicked') throw new Error('rail 项目 button not found')
+      const hit = await ctx.wcExec(`(() => {
+        const norm = (t) => (t || '').replace(/\\s+/g, '')
+        const items = [...document.querySelectorAll('.task-switch .ant-segmented-item')]
+        const hit = items.find((el) => norm(el.textContent) === norm('项目'))
+        if (!hit) return 'not-found'
+        hit.click()
+        return 'clicked'
+      })()`)
+      if (hit !== 'clicked') throw new Error('welcome switcher 项目 item not found')
       await wait(400)
-    } else if (i === 1) {
-      // sidebar 新建任务 re-seeds the welcome form from listTab='projects'
-      const nt = await clickByText(ctx, 'button', '新建任务')
-      if (nt !== 'clicked') throw new Error('新建任务 button not found')
-      await wait(600)
     } else {
       await wait(400)
     }

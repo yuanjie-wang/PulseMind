@@ -1,5 +1,6 @@
 import React, { type ReactNode, useState, useEffect } from 'react'
-import { Tooltip } from 'antd'
+import { Dropdown, Tooltip } from 'antd'
+import type { MenuProps } from 'antd'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage, IMAGE_EXTS, getExt } from './LocalImage'
@@ -8,6 +9,8 @@ import { stringToHue } from '../../../../shared/hash-color'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
 import { PRESS_ROW_CLASS } from '../common/press'
+import { useTranslation } from '../../i18n/useTranslation'
+import { notifyFailure } from '../../utils/notify'
 
 // Match [file:/path/to/file] or [folder:/path/to/folder], optionally with |timestamp
 const FILE_REF_RE = /\[(file|folder):([^\]]+?)(?:\|([^\]]*))?\]/g
@@ -165,11 +168,53 @@ export function FileChipComponent(attrs: Record<string, any>): React.ReactElemen
   const { bg: bgGradient, hover: hoverBgGradient } = chipGradients(extToHue(ext))
   const name = getBaseName(path)
   const timeText = birthtime || dataTime
+  const { t } = useTranslation()
+
+  // ── 右键菜单（2026-12-16 P0 右键四刀）：chip 是聊天里所有路径的第一入口，
+  // 右键把「打开/定位/复制路径」带到鼠标处。打开与单击同语义（file→预览
+  // pane，folder→系统文件管理器）；reveal/copyPath 的措辞与文件页签右键同源
+  // （previewPane.* 两键），同一动作全 app 一句话。revealItem 主进程有 stat
+  // 门，文件已被删会 throw——toast 要看得见（2026-12-12 纪律）。
+  const chipMenu: MenuProps = {
+    items: [
+      {
+        key: 'open',
+        label: t('fileChip.open'),
+        onClick: () => {
+          if (dataType === 'folder') openInOs(path)
+          else openInPreviewPane(path)
+        }
+      },
+      { type: 'divider' },
+      {
+        key: 'reveal',
+        label: t('previewPane.openFileLocation'),
+        onClick: () => {
+          window.electronAPI.revealItem(path).catch((err: unknown) => {
+            notifyFailure('chip.reveal', err, t('previewPane.openInOsFailed'))
+          })
+        }
+      },
+      {
+        key: 'copyPath',
+        label: t('previewPane.copyPath'),
+        onClick: () => {
+          navigator.clipboard.writeText(path).catch((err: unknown) => {
+            notifyFailure('chip.copyPath', err, t('common.copyFailed'))
+          })
+        }
+      }
+    ]
+  }
 
   return (
+    <Dropdown menu={chipMenu} trigger={['contextMenu']}>
     <Tooltip title={path}>
       <span
         className={PRESS_ROW_CLASS}
+        // chip 菜单自己开：气泡上也挂了右键菜单，不截断传播会双开（rc-trigger
+        // 只 preventDefault 不 stopPropagation，见气泡侧注释）。
+        onContextMenu={(e) => e.stopPropagation()}
         onClick={() => {
           // Files open the in-app preview pane (PLAN-preview-pane); folders
           // still go to the system file manager.
@@ -245,6 +290,7 @@ export function FileChipComponent(attrs: Record<string, any>): React.ReactElemen
         </span>
       </span>
     </Tooltip>
+    </Dropdown>
   )
 }
 
@@ -257,11 +303,32 @@ function WebChip(attrs: Record<string, any>): React.ReactElement {
   const letter = 'W'
   const letterColor = extToColor('web')
   const { bg: bgGradient, hover: hoverBgGradient } = chipGradients(extToHue('web'))
+  const { t } = useTranslation()
+
+  // 右键菜单（同 FileChipComponent）：浏览器打开与单击同语义；「复制链接」
+  // 是外链此前完全没有的复制入口。stopPropagation 同前——防父气泡菜单双开。
+  const chipMenu: MenuProps = {
+    items: [
+      { key: 'open', label: t('fileChip.openInBrowser'), onClick: () => openUrl(url) },
+      { type: 'divider' },
+      {
+        key: 'copyLink',
+        label: t('fileChip.copyLink'),
+        onClick: () => {
+          navigator.clipboard.writeText(url).catch((err: unknown) => {
+            notifyFailure('chip.copyLink', err, t('common.copyFailed'))
+          })
+        }
+      }
+    ]
+  }
 
   return (
+    <Dropdown menu={chipMenu} trigger={['contextMenu']}>
     <Tooltip title={url}>
       <span
         className={PRESS_ROW_CLASS}
+        onContextMenu={(e) => e.stopPropagation()}
         onClick={() => openUrl(url)}
         style={{
           display: 'inline-flex',
@@ -332,6 +399,7 @@ function WebChip(attrs: Record<string, any>): React.ReactElement {
         </span>
       </span>
     </Tooltip>
+    </Dropdown>
   )
 }
 
