@@ -77,6 +77,30 @@ describe('parseTestFailures', () => {
     expect(parseTestFailures('FAIL this is not a path')).toEqual([])
     expect(parseTestFailures('FAIL  a > b')).toEqual([{ path: 'a' }])
   })
+
+  // 2026-12-15: Windows 路径常含空格（`D:\My Projects\…`、`C:\Users\John Smith\…`），
+  // 此前 push 的 /\s/ 一票否决与 go/rustc 的 \S+ 捕捉让这类锚点整行消失——失败行
+  // 不渲染、验证面板无路可点。规矩收窄为「含空白且不含路径分隔符 = 散文」。
+  it('windows space paths survive every runner branch (2026-12-15)', () => {
+    // vitest/jest: spacey path with a suite chain
+    expect(parseTestFailures(' FAIL  D:\\My Projects\\a.test.ts > suite > case one')).toEqual([
+      { path: 'D:\\My Projects\\a.test.ts' },
+    ])
+    // pytest: ::test and - msg still peel off a spacey path
+    expect(parseTestFailures('FAILED D:\\My Project X\\tests\\test_a.py::test_x - AssertionError: 1 == 2')).toEqual([
+      { path: 'D:\\My Project X\\tests\\test_a.py' },
+    ])
+    // rustc: --> path:line:col with a spacey directory
+    expect(parseTestFailures(' --> D:\\My Projects\\src\\lib.rs:10:5')).toEqual([
+      { path: 'D:\\My Projects\\src\\lib.rs', line: 10 },
+    ])
+    // go: location line under a spacey absolute directory
+    expect(
+      parseTestFailures(['--- FAIL: TestAuth (0.00s)', '    C:\\My Projects\\auth_test.go:42: token mismatch', 'FAIL'].join('\n')),
+    ).toEqual([{ path: 'C:\\My Projects\\auth_test.go', line: 42 }])
+    // prose with spaces and no separator stays rejected
+    expect(parseTestFailures('FAIL this is not a path either')).toEqual([])
+  })
 })
 
 describe('verify panel wiring', () => {

@@ -1221,7 +1221,13 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
   if (query.length > 500) return { ok: false, error: '搜索词过长（上限 500 字符）' }
   const dir = normalizeUserPath(String(input.dir ?? ''))
   const st = await stat(dir).catch(() => null)
-  if (!st || !st.isDirectory()) return { ok: false, error: `搜索目录不存在或不是目录：${dir}` }
+  if (!st) return { ok: false, error: `搜索路径不存在：${dir}` }
+  // 单文件搜索（2026-12-16 回检实锤）：模型把文件路径传 search_dir 曾占 search
+  // 失败的 160/161（真库 43 个唯一路径里 41 个至今是真实存在的文件）——rg 原生
+  // 接受文件参数（`rg pattern file`），直接放行而不是报错教学；glob 过滤对单
+  // 个文件无意义，include/exclude 与 .pulsemind 排除一并丢弃。
+  const singleFile = st.isFile()
+  if (!singleFile && !st.isDirectory()) return { ok: false, error: `搜索路径既不是文件也不是目录：${dir}` }
   const maxResults = Math.min(Math.max(Number(input.maxResults) || 200, 1), 1000)
   const rg = input.rgPath ?? getBundledRipgrepPath() ?? 'rg'
   const mode = input.outputMode === 'files_with_matches' || input.outputMode === 'count' ? input.outputMode : 'content'
@@ -1234,6 +1240,9 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
   const args = [
     '-n',
     '--no-heading',
+    // 单文件时 rg 默认省略文件名前缀（输出 `line:text`）——加 -H 保持
+    // `path:line:text` 的统一行格式（解析器与模型侧都依赖它）
+    ...(singleFile ? ['-H'] : []),
     ...(input.regex ? [] : ['-F']),
     '--max-columns',
     '200',
@@ -1243,7 +1252,7 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
     ...(input.caseSensitive ? [] : ['-i']),
     ...(mode === 'files_with_matches' ? ['-l'] : mode === 'count' ? ['--count'] : []),
     ...(context > 0 ? ['-C', String(context)] : []),
-    ...globArgs,
+    ...(singleFile ? [] : globArgs),
     '--',
     query,
     dir,

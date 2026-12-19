@@ -202,8 +202,10 @@ describe('search/find/list_dir 去壳：构建器不再为它们拼命令', () =
     // 参数走 spawn 的 argv 数组（child = spawn(rg, args, …)），没有 shell 串拼接
     expect(svc).toMatch(/spawn\(rg,\s*args/)
     expect(svc).toContain("'--',")
-    // query 以单个 argv 元素收尾进 rg（“--” 之后），任何引号/元字符都是字面量
-    expect(svc).toMatch(/const args = \[[\s\S]{0,400}'--',\s*\n\s*query,\s*\n\s*dir,\s*\n\s*\]/)
+    // query 以单个 argv 元素收尾进 rg（“--” 之后），任何引号/元字符都是字面量。
+    // 窗口放宽到 900：单文件搜索臂（2026-12-16 回检，-H/glob 裁剪的展开项）
+    // 拉长了 `const args = [` 到 `'--'` 的字面距离——argv 形状本身没变。
+    expect(svc).toMatch(/const args = \[[\s\S]{0,900}'--',\s*\n\s*query,\s*\n\s*dir,\s*\n\s*\]/)
   })
 })
 

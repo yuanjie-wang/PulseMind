@@ -5,8 +5,16 @@ function isBase64Image(s: string): boolean {
   return s.length > 1000 && (s.startsWith('/9j/') || s.startsWith('iVBOR') || s.startsWith('UklGR'))
 }
 
-/** Find absolute paths ending with image extensions in a string. Supports both Unix and Windows paths. */
-const IMAGE_PATH_RE = /((?:[A-Za-z]:)?[/\\][^\s"'`,\]}]+\.(?:png|jpg|jpeg|webp|gif))/gi
+/** Find absolute paths ending with image extensions in a string. Supports
+ *  both Unix and Windows paths — INCLUDING paths with spaces (2026-12-15:
+ *  `\s` in the excluded class made every spacey Windows path unmatchable —
+ *  `D:\My Projects\shot.png`, `C:\Users\John Smith\.pulsemind\tmp\…` — so
+ *  MCP/browser screenshots under them were never offloaded to tmp and never
+ *  rendered in chat). Spaces/tabs inside a candidate are allowed now; a
+ *  newline still ends one. A prose false match is harmless by construction:
+ *  copyFileToTmp fails silently for paths that don't exist and the text is
+ *  left untouched (the replacement map only fills on success). */
+const IMAGE_PATH_RE = /((?:[A-Za-z]:)?[/\\][^\r\n\t"'`,\]}]+\.(?:png|jpg|jpeg|webp|gif))/gi
 
 export async function saveImagesInText(text: string): Promise<string> {
   // 1. Save any base64 images

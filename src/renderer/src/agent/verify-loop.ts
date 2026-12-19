@@ -290,19 +290,25 @@ export function parseTestFailures(stdout: string): TestFailureLocation[] {
   const seen = new Set<string>()
   const push = (raw: string, line?: number): void => {
     const path = raw.trim()
-    if (!path || /\s/.test(path) || path.includes('>')) return
+    // Windows paths carry spaces (`D:\My Projects\a.test.ts`): reject a
+    // whitespace-containing candidate only when it has NO path separator —
+    // that is prose ("FAIL this is not a path"), not a spacey file (2026-12-15,
+    // the blanket /\s/ reject made every space-path row vanish on Windows).
+    if (!path || (/\s/.test(path) && !/[\\/]/.test(path)) || path.includes('>')) return
     const key = line != null ? `${path}:${line}` : path
     if (seen.has(key)) return
     seen.add(key)
     out.push(line != null ? { path, line } : { path })
   }
   // go: the location lives inside each --- FAIL: block (first 2000 chars of
-  // it, mirroring summarize's goFirstFailure window).
+  // it, mirroring summarize's goFirstFailure window). The path is captured
+  // non-greedily up to `:digits:` so spacey directories survive — `\S+` used
+  // to cut `C:\My Projects\x_test.go` at the first space.
   const goStarts = [...s.matchAll(/^--- FAIL:\s+(\S+)/gm)]
   for (let i = 0; i < goStarts.length; i++) {
     const start = goStarts[i].index ?? 0
     const end = i + 1 < goStarts.length ? (goStarts[i + 1].index ?? s.length) : s.length
-    const loc = s.slice(start, Math.min(end, start + 2000)).match(/\n\s+(\S+\.go):(\d+)/)
+    const loc = s.slice(start, Math.min(end, start + 2000)).match(/\n\s+(.+?\.go):(\d+)/)
     if (loc) push(loc[1], Number(loc[2]))
   }
   // vitest / jest / pytest: FAIL/FAILED lines name the file — same split as
@@ -315,8 +321,9 @@ export function parseTestFailures(stdout: string): TestFailureLocation[] {
       .trim()
     if (file) push(file)
   }
-  // rustc compile errors (`cargo test` failing before any test executes).
-  for (const m of s.matchAll(/^\s*-->\s+(\S+):(\d+):\d+/gm)) {
+  // rustc compile errors (`cargo test` failing before any test executes) —
+  // same non-greedy shape as the go branch, for the same reason.
+  for (const m of s.matchAll(/^\s*-->\s+(.+?):(\d+):\d+/gm)) {
     push(m[1], Number(m[2]))
   }
   return out.slice(0, MAX_TEST_FAILURES)
