@@ -4,6 +4,7 @@ import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { settingsStore } from '../storage/settings-store'
 import { isPrivateHost } from '../utils/ssrf'
 import { applyLlmRequestHook } from '../llm-hook'
+import { resolveRequestProfile } from '../llm/request-profile'
 import { dumpLlmRequest, dumpLlmResponse, isLlmDumpEnabled } from '../llm/request-dump'
 import { createChunkCoalescer } from '../llm/stream-chunk-coalescer'
 import { ensureLaunchHooks } from '../hooks-runner'
@@ -51,15 +52,9 @@ interface ApplyProfileHeadersOptions {
   sessionId?: string
 }
 
-/** True when the request URL lives under the profile's baseURL (path-boundary
- *  aligned, trailing slashes ignored): `…/v1/chat/completions` matches `…/v1`
- *  but not `…/v11`. */
-export function urlMatchesProfileBaseURL(requestUrl: string, baseURL: string): boolean {
-  const base = baseURL.trim().replace(/\/+$/, '')
-  if (!base) return false
-  const url = requestUrl.trim().replace(/\/+$/, '')
-  return url === base || url.startsWith(`${base}/`)
-}
+// URL 归属谓词与解析序单源在 src/main/llm/request-profile.ts（钩子门禁同
+// 调一份）——这里保留导出名，既有消费方（测试）零改动。
+export { urlMatchesProfileBaseURL } from '../llm/request-profile'
 
 /**
  * Resolve env vars in the request headers, then merge a profile's custom
@@ -89,20 +84,11 @@ export async function applyProfileHeaders(
     result = Object.keys(base).length ? base : headers
   } else {
     const settings = await settingsStore.get()
-    // Resolution order: explicit profileId (a loop's frozen binding) → the
-    // profile that owns the request URL (one-shot calls have no profileId and
-    // must follow the provider they post to) → the global default. When
-    // several providers sit on one host, the LONGEST baseURL wins — the more
-    // specific path prefix is the provider the URL actually belongs to.
-    const urlMatched = opts.url
-      ? settings.profiles
-          .filter((p) => urlMatchesProfileBaseURL(opts.url!, p.baseURL ?? ''))
-          .sort((a, b) => (b.baseURL ?? '').length - (a.baseURL ?? '').length)[0]
-      : undefined
-    const profile =
-      (opts.profileId ? settings.profiles.find((p) => p.id === opts.profileId) : undefined) ??
-      urlMatched ??
-      settings.profiles.find((p) => p.id === settings.activeProfileId)
+    // 与钩子门禁同调的唯一解析序（llm/request-profile.ts）：显式 profileId →
+    // URL 归属（最长 baseURL 胜）→ 活动模型。one-shot 不带 profileId，而
+    // 活动模型未必是它打往的供应商（ApplyProfileHeadersOptions.url 的
+    // conv_20260927170026 案），必须按 URL 认主。
+    const profile = resolveRequestProfile(settings, { profileId: opts.profileId, url: opts.url })
     sessionAffinityOn = profile?.sessionAffinity === true
     if (!profile?.headers) {
       result = Object.keys(base).length ? base : headers

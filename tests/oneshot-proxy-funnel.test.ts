@@ -167,9 +167,11 @@ describe('openai one-shot rides performLlmStream with URL-matched headers + hook
     expect(call!.headers['x-pulsemind-hook']).toBe('active')
     const hooks = (globalThis as { __hookCalls: Array<{ url: string; model?: string; profileId?: string }> }).__hookCalls
     expect(hooks.some(c => c.model === 'zen-model' && c.url.includes('/chat/completions'))).toBe(true)
-    // Known shape: one-shot calls carry no profileId, so the hook's ctx sees
-    // n/a there — headers/routing are already correct by URL matching.
-    expect(hooks.every(c => c.profileId === undefined)).toBe(true)
+    // 2026-12-16 翻案：one-shot 的 hook ctx 现在带上 URL 归属解析出的模型
+    // id（此前恒 undefined——脚本看不出请求属于哪个模型）。断言的是 Zen 的
+    // 条目而非 Default，钉住「最长前缀 + body.model」的解析序没有落回
+    // activeProfileId 兜底。
+    expect(hooks.every(c => c.profileId === 'model_zen')).toBe(true)
   })
 })
 

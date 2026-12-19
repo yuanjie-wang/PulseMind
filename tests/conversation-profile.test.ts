@@ -85,13 +85,20 @@ describe('desktop 模型 wiring (per conversation)', () => {
     expect(appSrc).toContain('usePendingProfileStore.getState().setProfileId(profileId)')
   })
 
-  it('offers 跟随默认 only while the conversation carries its own model', () => {
-    expect(appSrc).toContain('const profilePinned = activeConvKey ? activeConvProfileId != null : false')
+  it('the model menu carries a 管理模型 entry, not a 跟随默认 reset (2026-12-16)', () => {
     const inputSrc = readFileSync(INPUT_AREA, 'utf-8')
-    // The model menu is grouped by 供应商 now; the reset item is built inline
-    // as the trailing entry — the conditional wiring is what the scan pins.
-    expect(inputSrc).toContain('profilePinned && onResetProfile ?')
-    expect(inputSrc).toContain("t('chatView.model.followDefault')")
+    // The reset arm is retired: no follow-default item, no pin-visibility prop.
+    expect(inputSrc).not.toContain('__follow_default__')
+    expect(inputSrc).not.toContain('followDefault')
+    expect(inputSrc).not.toContain('profilePinned')
+    expect(inputSrc).not.toContain('onResetProfile')
+    // The manage entry rides below a divider and is callback-gated — hosts
+    // that cannot navigate to the settings page pass no callback.
+    expect(inputSrc).toContain('onManageModels')
+    expect(inputSrc).toContain("t('chatView.model.manage')")
+    expect(inputSrc).toContain("key: '__manage_divider__', type: 'divider' as const")
+    // The desktop host wires the callback to the settings LLM section.
+    expect(appSrc).toContain("navigate({ kind: 'settings', settingsTab: 'settings' })")
   })
 
   it('writes the column before the loop starts (the first ask resolves it)', () => {

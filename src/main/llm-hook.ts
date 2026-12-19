@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { HOOKS_DIR } from './storage/index'
 import { settingsStore } from './storage/settings-store'
 import { logMain, describeError } from './main-log'
+import { resolveRequestProfile } from './llm/request-profile'
 import type { LlmRequestHookContext, LlmRequestHookResult } from '../shared/types/hooks'
 
 const HOOK_FILE = join(HOOKS_DIR, 'llm-request.js')
@@ -75,31 +76,55 @@ export interface ApplyLlmHookOptions {
  * Failures never block the request — the original values are used.
  *
  * Per-model switch (2026-11-10): a model entry with `llmHookEnabled: false`
- * skips the script entirely. Requests without a model context (one-shot calls
- * without a profileId, inline probes) or with an unknown profileId default to
- * running the hook — absent field = enabled, so upgraded installs with a
- * deployed script keep their behavior.
+ * skips the script entirely. Absent field = enabled, so upgraded installs
+ * with a deployed script keep their behavior. Profile resolution (2026-12-16,
+ * user 实报 non-streaming 调用不看开关) follows applyProfileHeaders' order —
+ * explicit profileId → URL ownership (body.model disambiguates same-provider
+ * model entries) → the active model — because the non-streaming one-shot
+ * paths (both adapters' callNonStreaming) never carry a profileId and used to
+ * run the hook even with the switch explicitly off. Only a request that
+ * resolves to NO profile at all still runs the hook (fail-open, as before).
  */
+
+/** The parsed request body's `model` field, when it carries one as a string —
+ *  the gate's disambiguator when several model entries share one provider
+ *  host (`llmHookEnabled` is a model-entry field; the URL alone pins only the
+ *  provider). */
+function bodyModelOf(parsedBody: unknown): string | undefined {
+  if (!parsedBody || typeof parsedBody !== 'object') return undefined
+  const model = (parsedBody as Record<string, unknown>).model
+  return typeof model === 'string' && model ? model : undefined
+}
 export async function applyLlmRequestHook(
   url: string,
   headers: Record<string, string> | undefined,
   body: unknown,
   opts: ApplyLlmHookOptions,
 ): Promise<{ url: string; headers: Record<string, string> | undefined; body: unknown }> {
+  // Body JSON-parsed once, up front: the gate reads `model` to disambiguate
+  // same-provider entries and the hook context reuses the same parse.
+  let parsedBody: unknown = body
+  if (typeof body === 'string') {
+    try { parsedBody = JSON.parse(body) } catch { /* non-JSON body — pass through raw */ }
+  }
+
   // mtime 缓存的 store：命中时这是一次纯内存读，与 api-proxy 的重试码表同款。
   const settings = await settingsStore.get()
-  const profile = opts.profileId
-    ? (settings.profiles ?? []).find((p) => p.id === opts.profileId)
-    : undefined
+  // 开关门禁与 header 合并同调唯一解析序（llm/request-profile.ts，
+  // 2026-12-16）：显式 profileId → URL 归属（body.model 消歧同供应商多模型
+  // 条目）→ 活动模型。此前只认显式 profileId，而两条 non-streaming 通路
+  // （OpenAIAdapter / AnthropicAdapter 的 callNonStreaming）从不携带
+  // profileId——模型上显式关掉的「Hooks 脚本」照跑不误（user 实报）。
+  // 全然解析不出 profile 才按缺省开照跑。
+  const profile = resolveRequestProfile(settings, {
+    profileId: opts.profileId,
+    url,
+    bodyModel: bodyModelOf(parsedBody),
+  })
   if (profile?.llmHookEnabled === false) return { url, headers, body }
 
   const hook = loadHook()
   if (!hook) return { url, headers, body }
-
-  let parsedBody = body
-  if (typeof body === 'string') {
-    try { parsedBody = JSON.parse(body) } catch { /* non-JSON body — pass through raw */ }
-  }
 
   const context: LlmRequestHookContext = {
     event: 'llm-request',
@@ -107,7 +132,9 @@ export async function applyLlmRequestHook(
     url,
     headers: { ...headers },
     body: parsedBody,
-    profileId: opts.profileId,
+    // 解析出的模型 id 也进 context（one-shot 此前恒缺席）——脚本因此能
+    // 看出请求属于哪个模型，与门禁的判定同源。
+    profileId: opts.profileId ?? profile?.id,
   }
   // Session identity: keys stay ABSENT (not undefined) when the caller has no
   // session/turn, so `'taskId' in ctx` is honest in hook scripts.
