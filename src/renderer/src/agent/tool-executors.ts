@@ -88,7 +88,7 @@ import type { PipelineContract } from '../../../shared/workflow/contract'
 import { serializeScriptFences } from '../../../shared/experience/script-fence'
 import { isLivePage, type MemoryPageRecord } from '../../../shared/memory-pages'
 
-export type SpawnSubAgentFn = (config: SpawnSubAgentConfig) => SubAgentHandle
+export type SpawnSubAgentFn = (config: SpawnSubAgentConfig) => Promise<SubAgentHandle>
 export { UI_PREVIEW_MAX } from './executors/context'
 
 // ── Remaining per-tool limits ───────────────────────────────────────
@@ -935,7 +935,7 @@ export class ToolExecutor implements ToolExecContext {
         }
 
         // ── git read-only tools: execFile, no shell ───────────────────
-        if (t.name === 'git_status' || t.name === 'git_diff' || t.name === 'git_log') {
+        if (t.name === 'git_status' || t.name === 'git_diff' || t.name === 'git_log' || t.name === 'git_worktree_list') {
           await this.execGitTool(t)
           return
         }
@@ -1075,7 +1075,7 @@ export class ToolExecutor implements ToolExecContext {
   async execWorkspaceTool(t: ToolUseBlock): Promise<void> {
     t.status = 'running'; this.notify()
     try {
-      if (t.name === 'git_commit' || t.name === 'git_restore') {
+      if (t.name === 'git_commit' || t.name === 'git_restore' || t.name === 'git_worktree_add') {
         await this.execGitTool(t)
         return
       }
@@ -1148,31 +1148,50 @@ export class ToolExecutor implements ToolExecContext {
             throw new Error(`未知 op「${kind || '(缺失)'}」（${format} 的写入算子: ${[...OFFICE_EDIT_OPS[format]].join(', ')}）`)
           }
         }
-        t.output = `Editing ${fp} (${ops.length} op)...`; this.notify()
+        // dry_run (2026-12-19): the main-side engines still run (gates, checks
+        // and warnings are the preview) but nothing is written, no backup is
+        // minted and no workspace snapshot is created.
+        const dryRun = t.input.dry_run === true
+        t.output = `${dryRun ? 'Previewing' : 'Editing'} ${fp} (${ops.length} op${dryRun ? ', dry run' : ''})...`; this.notify()
         // The three office editors share one result shape; the bridge unions
         // them, so the consumer reads through this common view.
         const result = (format === 'docx'
-          ? await getHost().editDocx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir })
+          ? await getHost().editDocx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir, dryRun })
           : format === 'pptx'
-            ? await getHost().editPptx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir })
-            : await getHost().editXlsx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir })) as {
+            ? await getHost().editPptx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir, dryRun })
+            : await getHost().editXlsx({ filePath: fp, ops: ops as never, workspaceDir: this.opts.workspaceDir, dryRun })) as {
           success: boolean
           error?: string
           results?: Array<{ index: number; op: string; ok: boolean; detail: string }>
           outline?: Array<Record<string, unknown>>
           tables?: Array<{ index: number; rows: number; cols: number }>
           warnings?: string[]
+          checks?: Array<{ id: string; status: string; detail: string }>
           backup?: string
           diff?: string
           changeSummary?: string
+          dryRun?: boolean
         }
         if (result.success) {
+          const isDryRun = result.dryRun === true
           const allResults = (result.results ?? []) as Array<{ index: number; op: string; ok: boolean; detail: string }>
           const detail = allResults.filter((r) => r.ok).map((r) => r.detail).join('; ')
-          const summary = `Edited ${fp}: ${detail || 'done'}${result.backup ? ` (备份: ${result.backup})` : ''}`
+          const summary = isDryRun
+            ? `Dry run (未写入 ${fp}): ${detail || 'ok'}`
+            : `Edited ${fp}: ${detail || 'done'}${result.backup ? ` (备份: ${result.backup})` : ''}`
           // P2.5: append change summary and diff preview
           const parts = [summary]
+          if (isDryRun) parts.push('(dry run — 文件未修改，未创建备份)')
           if (result.changeSummary) parts.push(`变更摘要:\n${result.changeSummary}`)
+          // Deterministic delivery assertions from the engine (conservation /
+          // hygiene / fidelity proof) — always rendered, warnings first.
+          if ((result.warnings ?? []).length > 0) {
+            parts.push(`注意:\n${(result.warnings ?? []).map((w) => `⚠ ${w}`).join('\n')}`)
+          }
+          if ((result.checks ?? []).length > 0) {
+            const mark = (status: string): string => status === 'pass' ? '✓' : status === 'warn' ? '⚠' : 'ℹ'
+            parts.push(`交付检查:\n${(result.checks ?? []).map((c) => `${mark(c.status)} ${c.detail}`).join('\n')}`)
+          }
           // The post-edit outline rides every write batch (indexes of the
           // CURRENT state — what the next op batch edits against).
           const tables = (result.tables ?? []) as Array<{ index: number; rows: number; cols: number }>
@@ -1201,10 +1220,13 @@ export class ToolExecutor implements ToolExecContext {
             const truncated = lines.length > 80 ? `... (${lines.length - 80} 行省略)\n${lines.slice(-80).join('\n')}` : result.diff
             parts.push(`变更预览:\n${truncated}`)
           }
-          const toolText = this.noteOfficeEdit(parts.join('\n'))
-          // No delta on purpose: office diffs are the editors' own shape, not
-          // unified text, and a docx "line" is not a source line.
-          this.fileChanges.note(fp, 'modified')
+          let toolText = parts.join('\n')
+          if (!isDryRun) {
+            toolText = this.noteOfficeEdit(parts.join('\n'))
+            // No delta on purpose: office diffs are the editors' own shape, not
+            // unified text, and a docx "line" is not a source line.
+            this.fileChanges.note(fp, 'modified')
+          }
           t.output = summary
           this.addToolResult(t.id, toolText, false)
           t.exitCode = 0

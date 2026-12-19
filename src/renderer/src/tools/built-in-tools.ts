@@ -213,7 +213,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         search_dir: {
           type: 'string',
-          description: 'Directory to search in.',
+          description: 'Directory or single file to search in (a file searches just that file).',
         },
         include: {
           type: 'string',
@@ -627,13 +627,14 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // writer sets so persisted transcripts keep counting.
   {
     name: 'office_edit',
-    description: "Edit a .docx/.xlsx/.pptx file in place through structured operations — the file's extension picks the editor. Byte-faithful: untouched parts are preserved exactly. Write-only: read content and get coordinates (paragraph indexes, cell addresses, shape ids) with office_read first, then send edits. Batches are atomic — any failed op writes nothing.",
+    description: "Edit a .docx/.xlsx/.pptx file in place through structured operations — the file's extension picks the editor. Byte-faithful: untouched parts are preserved exactly. Write-only: read content and get coordinates (paragraph indexes, cell addresses, shape ids) with office_read first, then send edits. Batches are atomic — any failed op writes nothing. Receipts carry deterministic delivery checks (fidelity/conservation/hygiene) and advisory warnings (docx text budget, pptx text-box overflow, placeholder residue); set dry_run to preview everything without writing.",
     category: 'office',
     triggers: ['edit docx', 'edit word', '修改 word', '编辑文档', 'edit xlsx', 'edit excel', '修改 excel', '编辑表格', 'edit ppt', '修改 ppt', '编辑幻灯片'],
     input_schema: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'Path to the .docx/.xlsx/.pptx file (absolute or workspace-relative).' },
+        dry_run: { type: 'boolean', description: 'Preview only: run every engine gate and return the predicted per-op results, delivery checks and warnings WITHOUT writing the file, minting a backup or snapshotting the workspace. Use before a risky batch to confirm hit counts and layout risks.' },
         ops: {
           type: 'array',
           description: 'Write ops applied in order; indexes/addresses come from office_read and refer to the CURRENT state. replace_text/find match the VISIBLE text (crosses style runs automatically); deleted-revision text is never matched. docx ops: replace_text / insert_paragraph / delete_paragraph / set_paragraph_style / format_text / set_paragraph_format / insert_image / insert_table_row / delete_table_row / set_table_column_width / merge_table_cells / unmerge_table_cells / set_table_borders / set_cell_shading / set_table_header_row / set_page_setup / set_default_font / set_style. xlsx ops: set_cell / find_replace / add_row / delete_row / set_style / set_column_width / freeze_panes / add_sheet / rename_sheet / delete_sheet / move_sheet. pptx ops: replace_text / set_shape_text / format_text / set_shape_fill / set_slide_background / set_shape_geometry. See the Usage Protocols for each op\'s parameters and refusals.',
@@ -850,6 +851,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
           type: 'string',
           description:
             "Optional FOLLOW-UP: a previous Sub-Agent Result's agentId (its sub_xxx conversation id) — that agent wakes with full prior context, so follow-ups cost no re-discovery. Omit to spawn fresh. Cannot combine with subAgentId / preset / planNode.",
+        },
+        worktree: {
+          type: 'boolean',
+          description:
+            'Run this expert in its OWN git worktree (fresh dispatch only): file changes land on a separate branch for isolated review/merge, and it cannot collide with sibling experts editing the same files. Use for code tasks that write files; merge/remove stays a user action.',
         },
       },
       required: ['task'],
@@ -1135,6 +1141,57 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     availability: 'gated',
   },
 
+  // ── git_worktree_list ─────────────────────────────────────────────
+  {
+    name: 'git_worktree_list',
+    description: 'List the git worktrees of a repository: path, branch, dirty count and ahead/behind vs the main checkout.',
+    category: 'git',
+    triggers: ['worktree', '工作树', '并行分支'],
+    input_schema: {
+      type: 'object',
+      properties: {
+        cwd: {
+          type: 'string',
+          description: 'Directory inside the repository (default: workspace).',
+        },
+      },
+      required: [],
+    },
+    instructions: toolInstructions.git_worktree_list,
+    builtIn: true,
+    availability: 'gated',
+  },
+
+  // ── git_worktree_add ──────────────────────────────────────────────
+  {
+    name: 'git_worktree_add',
+    description:
+      'Create a git worktree on a NEW branch at the repo\'s default base dir, so experimental or large changes stay isolated from the user\'s checkout. Deletion/merging is a user action in the worktree manager.',
+    category: 'git',
+    triggers: ['worktree', '工作树', '实验性改动', '隔离改动'],
+    input_schema: {
+      type: 'object',
+      properties: {
+        cwd: {
+          type: 'string',
+          description: 'Directory inside the repository (default: workspace).',
+        },
+        branch: {
+          type: 'string',
+          description: 'Name of the NEW branch to create and check out in the tree (required).',
+        },
+        baseRef: {
+          type: 'string',
+          description: 'Optional starting point (branch/commit). Default: current HEAD.',
+        },
+      },
+      required: ['branch'],
+    },
+    instructions: toolInstructions.git_worktree_add,
+    builtIn: true,
+    availability: 'gated',
+  },
+
   // The page_* family used to live in this array; it is extension-only now
   // (user ruling 2026-09-20: 「页面系列工具是仅给插件用的，不用在这里管理」) and
   // is exported separately as PAGE_BUILT_IN_TOOLS at the foot of this file —
@@ -1158,7 +1215,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'browser',
     description:
-      'Drive a real web browser: open pages, read AI/ARIA snapshots, click/type/fill via locators, take screenshots and run page JS — all inside one `code` param (JS): observe → decide → act in a single call. Locate elements ONLY from domSnapshot() facts. Full manual: pick_skill(name=\'browser\') — load it before the first browser call of a session. Self-check: omit `code` to dump the live capability manifest.',
+      'Drive a real web browser in one `code` param (JS): pages, ARIA domSnapshot(), click/type/fill, screenshots, page JS — observe → decide → act per call. Locate elements ONLY from domSnapshot() facts. Browser last: static read-only → webfetch; open-page prose → tab.readText(); browser for login state, interaction, or visual judgment. Manual: pick_skill(name=\'browser\') first. Self-check: omit `code` to dump the live capability manifest.',
     category: 'browser',
     input_schema: {
       type: 'object',
@@ -1223,7 +1280,25 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
 // a toolset through, and it opens only while the session's browser-extension
 // client is bound (`opts.hostedAvailable`) — "the model must not see browser
 // tools while the extension is offline".
+//
+// Cross-tab (2026-12-18): `page_list_tabs` discovers other open tabs; every
+// other page tool takes an optional `tabId` to target one of them. Omitted =
+// the panel's own tab, so existing behaviour is unchanged.
+const PAGE_TAB_ID_PROPERTY = {
+  type: 'integer',
+  description: "Target another open tab by id from page_list_tabs (omit for this panel's tab).",
+}
+
 export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
+  {
+    name: 'page_list_tabs',
+    description:
+      "List the browser's open web tabs with their tabId, title, URL, active flag, and which tab this panel is bound to. Use it to find another tab, then pass that tabId to other page_* tools.",
+    category: 'page',
+    input_schema: { type: 'object', properties: {}, required: [] },
+    instructions: toolInstructions.page_list_tabs,
+    builtIn: true,
+  },
   {
     name: 'page_get_content',
     description:
@@ -1232,6 +1307,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         viewportExpansion: {
           type: 'integer',
           description:
@@ -1256,6 +1332,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         down: { type: 'boolean', description: 'Scroll down (default true). Set false to scroll up.' },
         pages: { type: 'number', description: 'How many viewport heights to scroll (default 1).' },
         pixels: { type: 'number', description: 'Exact pixel distance; overrides `pages` when set.' },
@@ -1276,6 +1353,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         seconds: { type: 'integer', description: 'Seconds to wait, 1–10 (default 2).' },
         selector: {
           type: 'string',
@@ -1295,6 +1373,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         index: { type: 'integer', description: 'Element index from the latest page_get_content.' },
       },
       required: ['index'],
@@ -1309,6 +1388,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         index: { type: 'integer', description: 'Element index from the latest page_get_content.' },
         text: { type: 'string', description: 'The text to enter. Replaces whatever is in the field.' },
       },
@@ -1324,6 +1404,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         index: { type: 'integer', description: 'Element index of the <select> from the latest page_get_content.' },
         option: { type: 'string', description: 'Option to select, matched against its value, text or label.' },
       },
@@ -1340,6 +1421,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         url: { type: 'string', description: 'Complete http/https address to open.' },
       },
       required: ['url'],
@@ -1351,7 +1433,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'page_back',
     description: 'Go back to the previous page in this tab.',
     category: 'page',
-    input_schema: { type: 'object', properties: {}, required: [] },
+    input_schema: { type: 'object', properties: { tabId: PAGE_TAB_ID_PROPERTY }, required: [] },
     instructions: toolInstructions.page_back,
     builtIn: true,
   },
@@ -1363,6 +1445,7 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
     input_schema: {
       type: 'object',
       properties: {
+        tabId: PAGE_TAB_ID_PROPERTY,
         script: {
           type: 'string',
           description:

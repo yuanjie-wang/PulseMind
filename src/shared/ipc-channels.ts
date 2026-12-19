@@ -56,6 +56,7 @@ export const IPC_CHANNELS = {
   CONVERSATION_UPDATE_EXPERIENCE_EXTRACTED_COUNT: 'conversation:update-experience-extracted-count',
   CONVERSATION_LIST_FOR_MEMORY: 'conversation:list-for-memory',
   CONVERSATION_TOKEN_STATS: 'conversation:token-stats',
+  CONVERSATION_USAGE_ANALYTICS: 'conversation:usage-analytics',
   CONVERSATION_TOGGLE_PIN: 'conversation:toggle-pin',
   CONVERSATION_TOUCH: 'conversation:touch',
   CONVERSATION_SAVE_SYNC: 'conversation:save-sync',
@@ -135,6 +136,11 @@ export const IPC_CHANNELS = {
   // 在文件管理器里定位并选中一项（shell.showItemInFolder）——预览 ⋯ 菜单的
   // 「打开所在文件夹」：目标是屏幕上的活动文件，Finder 打开其父目录并选中。
   SHELL_REVEAL_ITEM: 'shell:reveal-item',
+  // 输入框右键的原生编辑菜单（剪切/复制/粘贴/全选 roles）。渲染端
+  // installEditableContextMenu 是唯一调度者——只有右键落在可编辑元素上才发
+  // 这条 IPC，主进程绝不按 webContents 'context-menu' 事件自动弹（转写里有
+  // 选中文本时右键自定义菜单面会双开）。
+  CONTEXT_MENU_EDIT: 'context-menu:edit',
 
   // ── Skills ──
   SKILLS_GET_PREFERENCES: 'skills:get-preferences',
@@ -154,6 +160,9 @@ export const IPC_CHANNELS = {
   // 技能使用计数（2026-10-27）：pick_skill 记账 + 技能中心卡片展示
   SKILL_USE_RECORD: 'skill-use:record',
   SKILL_USE_LIST: 'skill-use:list',
+
+  // ── Chat slash commands (custom command files, 2026-12-17) ──
+  CHAT_COMMANDS_LIST: 'chat-commands:list',
 
   // ── Template pack (2026-11-05 一次性导入：无密钥 welcome 引导卡上的
   // 「导入模板包」。zip = 整份 settings.json + 可选 skills/ + 可选 hooks/
@@ -253,6 +262,10 @@ export const IPC_CHANNELS = {
 
   // ── Agent sessions (PLAN-0.3.5 M1.4④): engines hosted in main ──
   AGENT_SESSION_CREATE: 'agent-session:create',
+  /** spawn 软隔离（worktree parity，2026-12-16）：渲染端 spawn-manager 把子
+   *  代理的树注册进父会话的 sandbox ctx（ALS 在父层，git.service 的注册臂
+   *  覆盖不到渲染端 IPC 路径）。 */
+  AGENT_SESSION_REGISTER_WORKTREE: 'agent-session:register-worktree',
   AGENT_SESSION_ASK: 'agent-session:ask',
   AGENT_SESSION_CANCEL: 'agent-session:cancel',
   AGENT_SESSION_HISTORY: 'agent-session:history',
@@ -315,6 +328,18 @@ export const IPC_CHANNELS = {
    *  POPOUT_EVENT handler must never see this — its else-branch would drop the
    *  conversation from the popped registry. */
   POPOUT_SWITCH: 'popout:switch',
+  /** Renderer → main: the number of unsaved file drafts in this secondary
+   *  window. Non-zero arms the main-side close guard; 0 disarms it. */
+  SECONDARY_SET_DIRTY: 'secondary:set-dirty',
+  /** Main → a secondary window asking it to resolve its unsaved drafts before
+   *  closing (the window's close event was intercepted). */
+  SECONDARY_CLOSE_REQUEST: 'secondary:close-request',
+  /** Renderer → main: close this secondary window regardless of the guard
+   *  (after save-all succeeded or the user chose discard). */
+  SECONDARY_FORCE_CLOSE: 'secondary:force-close',
+  /** Main → a project window: an intercepted immersive-window shortcut
+   *  (before-input-event owns ⌘W/⌘B/… so DOM shortcuts stay predictable). */
+  SECONDARY_SHORTCUT: 'secondary:shortcut',
   // ── Hosted (reverse-RPC) page tools (PLAN-browser-extension M0.2) ──
   HOSTED_TOOL_CALL: 'hosted:tool-call',
 
@@ -368,6 +393,10 @@ export const IPC_CHANNELS = {
   PROJECT_VALIDATE_DIR: 'project:validate-dir',
   PROJECT_REORDER: 'project:reorder',
   CONVERSATION_SET_PROJECT: 'conversation:set-project',
+  // Worktree capability: binds a conversation to a git worktree by writing
+  // conversations.workspace_dir — the first-priority arm of
+  // resolveConversationWorkspace, so doCreateSession picks it up.
+  CONVERSATION_SET_WORKSPACE_DIR: 'conversation:set-workspace-dir',
   CONVERSATION_SET_EXPERT: 'conversation:set-expert',
   CONVERSATION_SET_APPROVAL_MODE: 'conversation:set-approval-mode',
   CONVERSATION_SET_PROFILE: 'conversation:set-profile',

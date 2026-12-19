@@ -6,7 +6,8 @@
 // src/renderer/src/types/electron.d.ts re-exports everything here and adds the
 // ambient `Window.electronAPI` declaration.
 
-import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from './conversation'
+import type { ImmersiveShortcutAction } from '../immersive-shortcuts'
+import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry, UsageAnalytics } from './conversation'
 import type { AppSettings } from './settings'
 import type { ToolPreferences } from './tool-types'
 import type { SkillPreferences, SkillPreferencesPatch, SkillDefinition } from './skill-types'
@@ -34,6 +35,7 @@ import type { Routine, RoutineParam, RoutineRun } from './routine'
 import type { CsvPreviewResult } from '../routine/batch'
 import type { UserTool } from './user-tool'
 import type { AgentSessionCreateOptions, StatusSnapshot } from '../agent-protocol'
+import type { ChatCommand } from '../chat-commands'
 
 /** The donor window's side-window state handed to a popout at open time
  *  (2026-10-31 ruling: 弹出携带侧边窗口的打开状态). In-memory only — main
@@ -233,8 +235,10 @@ export interface ElectronAPI {
   restoreConversation: (id: string) => Promise<boolean>
   /** 消息级分叉（2026-12-13）：把源会话 [0..upToMessageId]（含该消息）复制进
    *  一条全新会话，源会话不动。`title` 由渲染端按 locale 传入（主进程保持
-   *  语言中立）。null = 源会话/消息不存在（渲染端提示失败，不假装成功）。 */
-  forkConversation: (sourceId: string, upToMessageId: string, title?: string) => Promise<ConversationForkResult | null>
+   *  语言中立）。null = 源会话/消息不存在（渲染端提示失败，不假装成功）。
+   *  `opts.newWorktree`（worktree parity，2026-12-16）：分叉落一棵新 worktree
+   *  并把新会话改绑过去；git 失败时分叉照常成立、`worktreeNote` 带错误原文。 */
+  forkConversation: (sourceId: string, upToMessageId: string, title?: string, opts?: { newWorktree?: boolean }) => Promise<ConversationForkResult | null>
   updateConversationTitle: (id: string, title: string) => Promise<void>
   updateConversationSummary: (id: string, summary: string) => Promise<void>
   updateConversationKeywords: (id: string, keywords: string) => Promise<void>
@@ -269,6 +273,8 @@ export interface ElectronAPI {
 
   // Token Statistics
   getTokenStats: () => Promise<TokenStats>
+  /** 回检面板聚合报表（统计页升级 2026-12-16）：windowDays = 7/30，null = 全部。 */
+  getUsageAnalytics: (windowDays: number | null) => Promise<UsageAnalytics>
 
   // Settings
   getSettings: () => Promise<AppSettings>
@@ -293,6 +299,10 @@ export interface ElectronAPI {
    *  hooks/ 落盘。 */
   importTemplate: () => Promise<TemplateImportResult | null>
   listImportedSkills: () => Promise<SkillDefinition[]>
+  /** Chat slash commands for a workspace/project: built-ins plus user
+   *  (~/.pulsemind/commands) and project (<workspace>/.pulsemind/commands)
+   *  Markdown command files. */
+  listChatCommands: (input?: { workspaceDir?: string; projectId?: string }) => Promise<ChatCommand[]>
   deleteImportedSkill: (name: string) => Promise<void>
   ensureBuiltInSkills: (skills: SkillDefinition[]) => Promise<void>
   installSkill: (name: string) => Promise<SkillDefinition | null>
@@ -412,6 +422,11 @@ export interface ElectronAPI {
   /** Persist the sidebar's drag order: the full id list, display order. */
   projectReorder: (orderedIds: string[]) => Promise<void>
   setConversationProject: (id: string, projectId: string) => Promise<void>
+  /** Worktree capability: pin the conversation's own workspace_dir (first
+   *  priority in resolveConversationWorkspace). Issued right after the row is
+   *  materialized and BEFORE startLoop, so the session's very first ask
+   *  resolves its workspace to the tree. */
+  setConversationWorkspaceDir: (id: string, workspaceDir: string) => Promise<void>
   setConversationExpert: (id: string, expertId: string | null) => Promise<void>
   /** `source` marks a write that is NOT the user's choice — the tool studio's
    *  first-create seed passes 'derived' so the sticky last-used value
@@ -537,6 +552,9 @@ export interface ElectronAPI {
    *  parent folder and selects the item); the preview ⋯ menu's 「打开所在
    *  文件夹」. Throws when the item is gone (main stat-gates). */
   revealItem: (itemPath: string) => Promise<void>
+  /** 输入框右键：请主进程在光标处弹原生编辑菜单（剪切/复制/粘贴/全选）。
+   *  fire-and-forget；唯一调度者是渲染端 installEditableContextMenu。 */
+  showContextMenuEdit: () => void
   openExternal: (url: string) => Promise<void>
   getFileStat: (filePath: string) => Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null>
   /** Disk path behind a pasted/dropped `File` — sync, no IPC. Electron 33
@@ -639,16 +657,19 @@ export interface ElectronAPI {
     filePath: string
     ops: import('../office/ops').DocxToolOp[]
     workspaceDir?: string
+    dryRun?: boolean
   }) => Promise<import('../office/ops').DocxEditOutcome & { success: boolean; error?: string; backup?: string }>
   editPptx: (input: {
     filePath: string
     ops: import('../office/ops').PptxToolOp[]
     workspaceDir?: string
+    dryRun?: boolean
   }) => Promise<import('../office/ops').PptxEditOutcome & { success: boolean; error?: string; backup?: string }>
   editXlsx: (input: {
     filePath: string
     ops: import('../office/ops').XlsxToolOp[]
     workspaceDir?: string
+    dryRun?: boolean
   }) => Promise<import('../office/ops').XlsxEditOutcome & { success: boolean; error?: string; backup?: string }>
   inspectOffice: (input: { filePath: string }) => Promise<import('../office/ops').OfficeInspectResult>
   readOffice: (input: import('../office/ops').OfficeReadInput) => Promise<import('../office/ops').OfficeReadResult>
@@ -827,7 +848,15 @@ export interface ElectronAPI {
   knowledgeAbortImport: () => void
 
   // ── Agent sessions (engines hosted in main, PLAN-0.3.5 M1.4) ──
-  agentSessionCreate: (sessionId: string, opts?: AgentSessionCreateOptions) => Promise<{ sessionId: string; agentId: string; workspaceDir?: string }>
+  /** `workspaceDangling` rides the worktree-recovery face (2026-12-16): the
+   *  resolved workspace_dir is a missing `<repo>.worktrees/` path — the
+   *  renderer shows the recovery banner instead of silently recreating a
+   *  plain folder on first write. */
+  agentSessionCreate: (sessionId: string, opts?: AgentSessionCreateOptions) => Promise<{ sessionId: string; agentId: string; workspaceDir?: string; workspaceDangling?: { repoRoot: string | null } }>
+  /** spawn 软隔离（worktree parity，2026-12-16）：把 agent 建的树注册进会话
+   *  sandbox ctx 的 worktreeDirs（词法+realpath 双拼写），jail 可写根与 git
+   *  写门从下一次判定起放行。会话缺席 = no-op。 */
+  registerSessionWorktree: (sessionId: string, treePath: string) => Promise<void>
   /** `summon` is the turn's @-mention roster: one name delegates (the expert's
    *  conclusion is delivered verbatim), several enter plan mode. Absent or empty
    *  is a normal turn. `forcedSkills` is the turn's $-pinned skill names
@@ -836,7 +865,11 @@ export interface ElectronAPI {
   agentSessionAsk: (sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => Promise<void>
   agentSessionCancel: (sessionId: string) => Promise<void>
   agentSessionHistory: (sessionId: string) => Promise<{ messages: unknown[]; agentId: string }>
-  agentSessionHydrate: (sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null) => Promise<void>
+  /** 增量 hydrate（2026-12-18）：`resume` 在场 = 只送 `[fromCount..]` 尾段，
+   *  主侧拿自己的镜像前缀合并（大会话切回免整份 structured clone）；锚点对
+   *  不上（LRU 逐出/主侧重启/压缩重写）回 `{ accepted: 0, needFull: true }`
+   *  ——尾段整存会截断引擎请求史，渲染端须补发全量。 */
+  agentSessionHydrate: (sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null, resume?: { fromCount: number; lastId: string }) => Promise<{ accepted: number; needFull?: boolean }>
   agentSessionSnapshot: (
     sessionId: string,
   ) => Promise<{ messages: unknown[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: unknown; fileChanges: unknown[] } | null>
@@ -905,6 +938,16 @@ export interface ElectronAPI {
    *  this conversation (the main window clicked it). Sent targeted, never
    *  broadcast — the main window's POPOUT_EVENT handler must not see it. */
   onPopoutSwitch: (callback: (event: { sessionId: string }) => void) => () => void
+  /** Report how many unsaved file drafts this secondary window holds. Main
+   *  intercepts the window close while the count is non-zero and asks the
+   *  renderer (onSecondaryCloseRequest) to save/discard/cancel. */
+  secondarySetDirty: (count: number) => void
+  /** Force-close this secondary window after save-all or an explicit discard. */
+  secondaryForceClose: () => void
+  /** Main → this secondary window: the close was intercepted; resolve drafts. */
+  onSecondaryCloseRequest: (callback: (event: { count: number }) => void) => () => void
+  /** Main → a project (immersive) window: an intercepted editor shortcut. */
+  onSecondaryShortcut: (callback: (event: { action: ImmersiveShortcutAction }) => void) => () => void
 
   // SubAgent
   expertList: () => Promise<ExpertProfile[]>

@@ -11,7 +11,7 @@ import type {
   PaneGuestRemovePayload,
   PaneGuestTab,
 } from '../shared/browser/pane'
-import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry } from '../shared/types/conversation'
+import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry, UsageAnalytics } from '../shared/types/conversation'
 import type { ProjectCreateInput, ProjectUpdateInput } from '../shared/types/project'
 import type { AppSettings } from '../shared/types/settings'
 import type {
@@ -37,6 +37,8 @@ import type { ExpertProfile } from '../shared/types/expert'
 import type { SummonedExpert } from '../shared/expert-context'
 import type { GitAction, GitResult } from '../shared/types/git'
 import type { AgentSessionCreateOptions, StatusSnapshot } from '../shared/agent-protocol'
+import type { ChatCommand } from '../shared/chat-commands'
+import type { ImmersiveShortcutAction } from '../shared/immersive-shortcuts'
 
 const electronAPI = {
   // Window chrome. Static for the process lifetime, so the renderer can reserve room
@@ -60,6 +62,8 @@ const electronAPI = {
   projectValidateDir: (workspaceDir: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_VALIDATE_DIR, workspaceDir),
   projectReorder: (orderedIds: string[]) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_REORDER, orderedIds),
   setConversationProject: (id: string, projectId: string) => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_PROJECT, id, projectId),
+  setConversationWorkspaceDir: (id: string, workspaceDir: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, id, workspaceDir),
   setConversationExpert: (id: string, expertId: string | null) => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_EXPERT, id, expertId),
   setConversationApprovalMode: (id: string, mode: unknown, source?: 'user' | 'derived') =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_APPROVAL_MODE, id, mode, source),
@@ -186,8 +190,8 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA, msgId, data),
   deleteConversation: (id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_DELETE, id, opts),
   restoreConversation: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_RESTORE, id),
-  forkConversation: (sourceId: string, upToMessageId: string, title?: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_FORK, sourceId, upToMessageId, title),
+  forkConversation: (sourceId: string, upToMessageId: string, title?: string, opts?: { newWorktree?: boolean }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_FORK, sourceId, upToMessageId, title, opts),
   updateConversationTitle: (id: string, title: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_TITLE, id, title),
   updateConversationSummary: (id: string, summary: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_SUMMARY, id, summary),
   updateConversationKeywords: (id: string, keywords: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_KEYWORDS, id, keywords),
@@ -229,6 +233,9 @@ const electronAPI = {
 
   // Token Statistics
   getTokenStats: (): Promise<TokenStats> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_TOKEN_STATS),
+  /** 回检面板聚合报表（windowDays: 7/30，null = 全部）。 */
+  getUsageAnalytics: (windowDays: number | null): Promise<UsageAnalytics> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_USAGE_ANALYTICS, windowDays),
 
   // Settings
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
@@ -254,6 +261,7 @@ const electronAPI = {
   importSkill: (): Promise<{ imported: SkillDefinition[]; errors: string[]; warnings: string[] } | null> => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_IMPORT),
   importTemplate: (): Promise<TemplateImportResult | null> => ipcRenderer.invoke(IPC_CHANNELS.TEMPLATE_IMPORT),
   listImportedSkills: (): Promise<SkillDefinition[]> => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_LIST_IMPORTED),
+  listChatCommands: (input?: { workspaceDir?: string; projectId?: string }): Promise<ChatCommand[]> => ipcRenderer.invoke(IPC_CHANNELS.CHAT_COMMANDS_LIST, input),
   deleteImportedSkill: (name: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_DELETE_IMPORTED, name),
   ensureBuiltInSkills: (skills: SkillDefinition[]): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_ENSURE_BUILT_IN, skills),
   installSkill: (name: string): Promise<SkillDefinition | null> => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_INSTALL, name),
@@ -389,6 +397,9 @@ const electronAPI = {
   // Reveal an item in the file manager (selects it in its parent folder) —
   // the preview ⋯ menu's 「打开所在文件夹」.
   revealItem: (itemPath: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SHELL_REVEAL_ITEM, itemPath),
+  // 输入框右键：请主进程弹原生编辑菜单（剪切/复制/粘贴/全选 roles）。
+  // fire-and-forget（popup 无结果可等）；调度纪律见 CONTEXT_MENU_EDIT 的注释。
+  showContextMenuEdit: (): void => ipcRenderer.send(IPC_CHANNELS.CONTEXT_MENU_EDIT),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, url),
   getFileStat: (filePath: string): Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_STAT, filePath),
@@ -489,9 +500,9 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_PATCH_FILES, input),
   writeFile: (input: { filePath: string; content: string; append?: boolean; expectContent?: string }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_WRITE_FILE, input),
-  editDocx: (input: { filePath: string; ops: unknown; workspaceDir?: string }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_DOCX, input),
-  editPptx: (input: { filePath: string; ops: unknown; workspaceDir?: string }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_PPTX, input),
-  editXlsx: (input: { filePath: string; ops: unknown; workspaceDir?: string }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_XLSX, input),
+  editDocx: (input: { filePath: string; ops: unknown; workspaceDir?: string; dryRun?: boolean }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_DOCX, input),
+  editPptx: (input: { filePath: string; ops: unknown; workspaceDir?: string; dryRun?: boolean }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_PPTX, input),
+  editXlsx: (input: { filePath: string; ops: unknown; workspaceDir?: string; dryRun?: boolean }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_XLSX, input),
   inspectOffice: (input: { filePath: string }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_INSPECT_OFFICE, input),
   readOffice: (input: {
     filePath: string
@@ -681,15 +692,17 @@ const electronAPI = {
   expertReset: (): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_RESET),
 
   // ── Agent sessions (engines hosted in main) ──
-  agentSessionCreate: (sessionId: string, opts?: AgentSessionCreateOptions): Promise<{ sessionId: string; agentId: string; workspaceDir?: string }> =>
+  agentSessionCreate: (sessionId: string, opts?: AgentSessionCreateOptions): Promise<{ sessionId: string; agentId: string; workspaceDir?: string; workspaceDangling?: { repoRoot: string | null } }> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_CREATE, sessionId, opts),
+  registerSessionWorktree: (sessionId: string, treePath: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_REGISTER_WORKTREE, sessionId, treePath),
   agentSessionAsk: (sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_ASK, sessionId, content, summon, knowledgeBase, forcedSkills),
   agentSessionCancel: (sessionId: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_CANCEL, sessionId),
   agentSessionHistory: (sessionId: string): Promise<{ messages: unknown[]; agentId: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_HISTORY, sessionId),
-  agentSessionHydrate: (sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null): Promise<void> =>
-    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_HYDRATE, sessionId, messages, historySummary),
+  agentSessionHydrate: (sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null, resume?: { fromCount: number; lastId: string }): Promise<{ accepted: number; needFull?: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_HYDRATE, sessionId, messages, historySummary, resume),
   agentSessionSnapshot: (
     sessionId: string,
   ): Promise<{ messages: unknown[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: unknown; fileChanges: unknown[] } | null> =>
@@ -753,6 +766,27 @@ const electronAPI = {
     ipcRenderer.on(IPC_CHANNELS.POPOUT_SWITCH, listener)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.POPOUT_SWITCH, listener)
+    }
+  },
+  // ── Secondary-window dirty guard + immersive shortcuts (P0-4/P0-5) ──
+  secondarySetDirty: (count: number): void => {
+    ipcRenderer.send(IPC_CHANNELS.SECONDARY_SET_DIRTY, count)
+  },
+  secondaryForceClose: (): void => {
+    ipcRenderer.send(IPC_CHANNELS.SECONDARY_FORCE_CLOSE)
+  },
+  onSecondaryCloseRequest: (callback: (event: { count: number }) => void): (() => void) => {
+    const listener = (_e: unknown, event: { count: number }): void => callback(event)
+    ipcRenderer.on(IPC_CHANNELS.SECONDARY_CLOSE_REQUEST, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.SECONDARY_CLOSE_REQUEST, listener)
+    }
+  },
+  onSecondaryShortcut: (callback: (event: { action: ImmersiveShortcutAction }) => void): (() => void) => {
+    const listener = (_e: unknown, event: { action: ImmersiveShortcutAction }): void => callback(event)
+    ipcRenderer.on(IPC_CHANNELS.SECONDARY_SHORTCUT, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.SECONDARY_SHORTCUT, listener)
     }
   },
 }

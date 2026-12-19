@@ -15,7 +15,7 @@
  */
 
 export const BUILTIN_CATEGORY_SUMMARIES: Record<string, string> = {
-  git: 'Git operations: status, diff, log, commit, restore — branch/commit/merge workflows',
+  git: 'Git operations: status, diff, log, commit, restore, worktrees (list/create) — branch/commit/merge workflows',
   memory: 'Long-term memory: search/save memories, search past conversations and tool results',
   knowledge: 'Knowledge base: search and read compiled wiki documents',
   experience: 'Past workflow experiences: read one for its lessons, save or revise one from this conversation',

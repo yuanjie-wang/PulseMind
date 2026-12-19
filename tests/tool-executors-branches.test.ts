@@ -217,6 +217,41 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
     expect(c).toContain('变更预览:')
   })
 
+  it('office_edit 回执渲染 注意/交付检查，dry_run 不改写文件账本', async () => {
+    let h = makeHarness()
+    ;(h.host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: true,
+      results: [{ index: 0, op: 'replace_text', ok: true, detail: '替换 1 处（段落 0）' }],
+      warnings: ['版式风险：第 1 页形状 [2]「TextBox」文本预计溢出'],
+      checks: [
+        { id: 'fidelity', status: 'pass', detail: '保真：3 个未触碰部件字节一致' },
+        { id: 'placeholder', status: 'warn', detail: '疑似占位符残留 1 处：{{待填}}' },
+      ],
+    })
+    await h.executor.execWorkspaceTool(t('t1', 'office_edit', { file_path: '/a.docx', ops: [{ op: 'replace_text' }] }))
+    const c = h.results[0].content
+    expect(c).toContain('注意:')
+    expect(c).toContain('⚠ 版式风险：第 1 页形状 [2]')
+    expect(c).toContain('交付检查:')
+    expect(c).toContain('✓ 保真：3 个未触碰部件字节一致')
+    expect(c).toContain('⚠ 疑似占位符残留 1 处：{{待填}}')
+
+    h = makeHarness()
+    ;(h.host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: true,
+      dryRun: true,
+      results: [{ index: 0, op: 'replace_text', ok: true, detail: '替换 1 处（段落 0）' }],
+      checks: [{ id: 'fidelity', status: 'pass', detail: '保真：3 个未触碰部件字节一致' }],
+    })
+    await h.executor.execWorkspaceTool(t('t1', 'office_edit', { file_path: '/a.docx', ops: [{ op: 'replace_text' }], dry_run: true }))
+    expect(h.host.editDocx).toHaveBeenCalledWith(expect.objectContaining({ filePath: '/a.docx', dryRun: true }))
+    const dry = h.results[0].content
+    expect(dry).toContain('Dry run (未写入 /a.docx): 替换 1 处（段落 0）')
+    expect(dry).toContain('(dry run — 文件未修改，未创建备份)')
+    expect(dry).not.toContain('Edited /a.docx')
+    expect(dry).not.toContain('(备份:')
+  })
+
   it('xlsx / pptx 大纲分支与失败信封', async () => {
     let h = makeHarness()
     ;(h.host.editXlsx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
