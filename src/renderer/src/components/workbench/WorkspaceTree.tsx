@@ -35,6 +35,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Tree, Tooltip, Button, Input, Modal, message, Dropdown } from 'antd'
+import type { MenuProps } from 'antd'
 import { EmptyState } from '../common/EmptyState'
 import { Skeleton } from '../common/Skeleton'
 import type { DataNode, EventDataNode } from 'antd/es/tree'
@@ -335,7 +336,52 @@ function noFocusSteal(e: React.MouseEvent): void {
  *  data stays plain data. */
 function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff, diffable }: RowProps): React.ReactElement {
   const { t } = useTranslation()
+  // ── 行右键菜单（2026-12-16 P0 右键四刀）：三棵树（常驻/搜索/只看改动）
+  // 共用同一个 titleRender，一处挂菜单全覆盖。上段 = 悬停钮同款四动作
+  // （diff 沿用同一对门：仅改动模式 + diffable 行）；中段 = 复制路径 /
+  // 打开文件位置——文件页签右键（WorkspaceTabStrip tabContextMenu）的两件
+  // 标配，措辞同走 previewPane.* 两键，同一动作全 app 一句话。revealItem 的
+  // stat 门在主进程，条目已被删会 throw → toast（静默失败 = 用户以为点了
+  // 没按到，同 openInOs 的既有纪律）。
+  const rowMenu: MenuProps = {
+    items: [
+      ...(onDiff && diffable ? [{ key: 'diff', label: t('workspaceTree.diffRowTitle') }] : []),
+      { key: 'openOs', label: t('workspaceTree.openOs') },
+      { key: 'reveal', label: t('previewPane.openFileLocation') },
+      { key: 'copyPath', label: t('previewPane.copyPath') },
+      { type: 'divider' },
+      { key: 'rename', label: t('workspaceTree.rename') },
+      { key: 'delete', label: t('workspaceTree.delete'), danger: true }
+    ],
+    onClick: ({ key }) => {
+      switch (key) {
+        case 'diff':
+          onDiff?.(entry)
+          break
+        case 'openOs':
+          onOpenOs(entry)
+          break
+        case 'reveal':
+          window.electronAPI.revealItem(entry.path).catch((err: unknown) => {
+            void message.error(err instanceof Error ? err.message : t('workspaceTree.openFailed'))
+          })
+          break
+        case 'copyPath':
+          void navigator.clipboard.writeText(entry.path).catch(() => {
+            void message.error(t('common.copyFailed'))
+          })
+          break
+        case 'rename':
+          onRename(entry)
+          break
+        case 'delete':
+          onDelete(entry)
+          break
+      }
+    }
+  }
   return (
+    <Dropdown menu={rowMenu} trigger={['contextMenu']}>
     <span className="pm-ws-row" data-ws-path={entry.path}>
       <span className={mark ? `pm-ws-name pm-ws-${mark}` : 'pm-ws-name'} data-ws-mark={mark}>
         <HighlightedName name={entry.name} highlight={highlight} />
@@ -401,6 +447,7 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
         </Tooltip>
       </span>
     </span>
+    </Dropdown>
   )
 }
 

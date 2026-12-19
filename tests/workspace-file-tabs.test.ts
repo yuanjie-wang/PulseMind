@@ -176,7 +176,9 @@ describe('树行：在系统中打开（文件夹的 Finder 出口）', () => {
     expect(tree).toContain("t('workspaceTree.openOs')")
     expect(tree).toContain('onOpenOs={openInOs}')
     expect(tree).toContain('window.electronAPI.openFolder(entry.path)')
-    const btn = tree.slice(tree.indexOf("t('workspaceTree.openOs')"))
+    // 锚该标签的「最后」出现处（2026-12-16 P0 右键四刀）：TreeRow 的行右键
+    // 菜单 rowMenu 复用同标签且先于悬停钮出现，indexOf 会切到菜单。
+    const btn = tree.slice(tree.lastIndexOf("t('workspaceTree.openOs')"))
     expect(btn.slice(0, 600)).toContain('e.stopPropagation()')
     // 与 diff 按钮不同：这一颗对每个条目都渲染（文件夹也要有出口）。
     expect(tree).not.toMatch(/onOpenOs\s*&&/)

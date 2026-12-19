@@ -306,10 +306,16 @@ describe('WorkspaceTree wiring (source scan — the renderer half is probed, not
     expect(src).toContain('.ant-tree-treenode:hover .pm-ws-actions')
   })
 
-  it('routes 删除 through the guarded IPC (复制路径 removed 2026-10-31 — its clipboard pin left the suite with the button)', () => {
+  it('routes 删除 through the guarded IPC; 复制路径 lives in the row menu only', () => {
     expect(src).toContain('window.electronAPI.deletePath(entry.path)')
     expect(src).toContain('Modal.confirm')
-    expect(src).not.toContain('复制路径')
+    // 2026-12-16 P0 右键四刀把「复制路径」作为行右键菜单项请回来（i18n key
+    // previewPane.copyPath，与文件页签右键同源）；2026-10-31 移除的是悬停钮
+    // ——那个裁定仍然成立：按钮层不得复辟剪贴板动作，label 不得硬编码。
+    expect(src).toContain("key: 'copyPath', label: t('previewPane.copyPath')")
+    expect(src).not.toMatch(/label: ['"`]复制路径/)
+    const hoverIdx = src.indexOf('className="pm-ws-actions"')
+    expect(src.slice(hoverIdx, hoverIdx + 1500)).not.toContain('copyPath')
   })
 
   it('takes a deleted path out of the loaded tree and the expansion cache', () => {

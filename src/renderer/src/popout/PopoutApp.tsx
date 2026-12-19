@@ -46,8 +46,12 @@ import { useNewTaskStore } from '../stores/newTaskStore'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
 import { usePendingProfileStore } from '../stores/pendingProfileStore'
 import { projectHue, useProjectStore } from '../stores/projectStore'
+import { useConvLightsStore } from '../stores/convLightsStore'
 import { ProjectExplorer } from './ProjectExplorer'
 import { ImmersivePanels } from './ImmersivePanels'
+import { WindowCloseGuard } from './WindowCloseGuard'
+import { QuickOpenModal } from './QuickOpenModal'
+import { useImmersiveShortcuts } from './useImmersiveShortcuts'
 import { ConversationLightDot, ConversationLightDotStyle } from '../components/layout/ConversationLightDot'
 import { CONVERSATION_PAGE_SIZE } from '../components/layout/ConversationRows'
 import { resolvePlanNodeTarget, planNodeIdForSession } from '../agent/plan-node-target'
@@ -166,6 +170,10 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
   const contextLength = activeProfile?.contextLength ?? settings.profiles[0]?.contextLength ?? 128000
   const adapter = useMemo(() => createLlmAdapter(activeProfile?.provider ?? 'anthropic'), [activeProfile?.provider])
 
+  // 状态灯自 store 订阅（与主窗同一 zustand 模块、本窗口自己的实例）：本窗
+  // useConversationEngine 的事件 fold 是写侧，头部灯与切换菜单行读这张表。
+  const convLights = useConvLightsStore((s) => s.convLights)
+
   const {
     conversations,
     activeConversationKey,
@@ -175,6 +183,8 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     epochTarget,
     isRequesting,
     getWorkspaceDir,
+    getWorkspaceDangling,
+    applyWorkspaceChange,
     handleRequest,
     sendStagedNow,
     abort,
@@ -190,7 +200,6 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     clearError,
     retryLast,
     extendLoop,
-    convLights,
     updateConversationExpert,
     updateConversationApproval,
     updateConversationProfile,
@@ -463,7 +472,6 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
   const effectiveProfileId: string | undefined = activeConvKey
     ? (activeConvProfileId ?? settings.activeProfileId)
     : (pendingProfileId ?? settings.lastUsedProfileId ?? settings.activeProfileId)
-  const profilePinned = activeConvKey ? activeConvProfileId != null : false
   const clearSessionWindow = useSessionContextWindowStore((s) => s.clearConv)
   const pinSessionWindow = useSessionContextWindowStore((s) => s.pin)
   const sessionWindowKey = activeConvKey && effectiveProfileId ? sessionWindowKeyOf(activeConvKey, effectiveProfileId) : null
@@ -489,14 +497,6 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     },
     [activeConvKey, effectiveProfileId, updateConversationProfile, clearSessionWindow],
   )
-  const resetProfile = useCallback((): void => {
-    if (activeConvKey) {
-      if (settings.activeProfileId !== effectiveProfileId) clearSessionWindow(activeConvKey)
-      updateConversationProfile(activeConvKey, null)
-    } else {
-      usePendingProfileStore.getState().clearProfileId()
-    }
-  }, [activeConvKey, effectiveProfileId, settings.activeProfileId, updateConversationProfile, clearSessionWindow])
 
   // Open external links in system browser (same global click handler as App).
   useEffect(() => {
@@ -541,6 +541,11 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
   const subAgentPaused = subAgentView !== null && agentStatus.status === 'awaiting_continue'
   const subAgentPlanNode = subAgentView?.kind === 'plan' ? plan?.nodes.find((n) => n.id === subAgentView.nodeId) : null
   const wbKey = activeConvKey ?? DRAFT_CONVERSATION_KEY
+  const activeWorkspaceDir = (activeConvKey ? getWorkspaceDir(activeConvKey) : undefined) ?? (isProjectWindow ? project?.workspaceDir : undefined)
+  const [quickOpen, setQuickOpen] = useState(false)
+  const openQuickOpen = useCallback(() => setQuickOpen(true), [])
+  const closeQuickOpen = useCallback(() => setQuickOpen(false), [])
+  useImmersiveShortcuts({ enabled: isProjectWindow, conversationId: activeConvKey, onQuickOpen: openQuickOpen })
   const workbenchOpen = useWorkbenchStore((s) => s.openByConversation[wbKey] ?? false)
   const workbenchWidth = useWorkbenchWidth(wbKey)
   // 卡片形态（2026-11-04 用户裁定「弹出独立弹窗应该和主窗统一，用圆角矩形包裹
@@ -888,14 +893,14 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
       conversationTitle={activeConvTitle}
       profiles={settings.profiles}
       activeProfileId={effectiveProfileId}
-      profilePinned={profilePinned}
       onSelectProfile={changeProfile}
-      onResetProfile={resetProfile}
       planScrollToMsgId={planScrollToMsgId}
       onPlanScrollHandled={() => setPlanScrollToMsgId(null)}
       plan={plan}
       onPlanJump={setPlanScrollToMsgId}
-      workspaceDir={(activeConvKey ? getWorkspaceDir(activeConvKey) : undefined) ?? (isProjectWindow ? project?.workspaceDir : undefined)}
+      workspaceDir={activeWorkspaceDir}
+      workspaceDangling={activeConvKey ? getWorkspaceDangling(activeConvKey) : undefined}
+      onWorkspaceResolved={(dir: string) => { if (activeConvKey) applyWorkspaceChange(activeConvKey, dir) }}
       conversations={conversations.map((c: any) => ({
         key: c.key,
         label: c.label,
@@ -904,7 +909,6 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
         projectId: c.projectId,
         expertId: c.expertId,
       }))}
-      convLights={convLights}
       // The window is bound to one conversation (popout) or one project
       // (project window): a welcome-page quick entry must not silently rebind
       // it. In the project window they switch WITHIN the project.
@@ -1129,6 +1133,13 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
               </Layout>
               <InstallNotifier messages={messages} />
             </div>
+            <WindowCloseGuard />
+            <QuickOpenModal
+              open={isProjectWindow && quickOpen}
+              workspaceDir={activeWorkspaceDir}
+              conversationId={activeConvKey}
+              onClose={closeQuickOpen}
+            />
           </AntdApp>
         </ConfigProvider>
       </XProvider>

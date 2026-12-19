@@ -73,7 +73,19 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
   // 无害——结果只在 immersive 分支消费。
   const leftPanel = useSecondaryLayoutStore((s) => s.leftPanel)
   const setLeftPanel = useSecondaryLayoutStore((s) => s.setLeftPanel)
+  const treeCollapsed = useSecondaryLayoutStore((s) => s.treeCollapsed)
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
+
+  // Immersive windows default code/text files to edit mode; the workbench
+  // keeps the historical view default (user ruling: full editing lives in
+  // the immersive window, the ordinary workbench stays simple).
+  useEffect(() => {
+    const store = usePreviewPaneStore.getState()
+    store.setImmersiveDefaultEdit(!!immersive)
+    return () => {
+      usePreviewPaneStore.getState().setImmersiveDefaultEdit(false)
+    }
+  }, [immersive])
 
   // The row's live width — the clamp input for both the drag and the render.
   const rowRef = useRef<HTMLDivElement | null>(null)
@@ -131,10 +143,10 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
         <div
           data-pm-tree-column
           style={{
-            width: effTreeWidth,
+            width: treeCollapsed ? 0 : effTreeWidth,
             flexShrink: 0,
             overflow: 'hidden',
-            display: 'flex',
+            display: treeCollapsed ? 'none' : 'flex',
             flexDirection: 'column',
             // 工作台形态保持 2026-10-30 的右边框分隔；沉浸形态整卡圆角
             // （border-box：width 含边框，clamp 数学不被 +2 打破）。
@@ -230,7 +242,7 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
           onPointerCancel={drag.onPointerUp}
           style={{
             position: 'absolute',
-            left: effTreeWidth + (immersive ? IMMERSIVE_CARD_GAP / 2 : 0) - COLUMN_DRAG_HANDLE_WIDTH / 2,
+            left: treeCollapsed ? -100 : effTreeWidth + (immersive ? IMMERSIVE_CARD_GAP / 2 : 0) - COLUMN_DRAG_HANDLE_WIDTH / 2,
             top: 0,
             bottom: 0,
             width: COLUMN_DRAG_HANDLE_WIDTH,

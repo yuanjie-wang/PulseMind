@@ -115,7 +115,7 @@ describe('wiring: CodeMirrorEditor invariants', () => {
   it('updateListener emits onChange on doc change', () => {
     expect(cm).toContain('EditorView.updateListener.of')
     expect(cm).toContain('update.docChanged')
-    expect(cm).toContain('onChangeRef.current(update.state.doc.toString())')
+    expect(cm).toContain('liveCallbacks.onChange(update.state.doc.toString())')
   })
 
   it('external-value sync replaces the doc in place (no remount), outside undo history', () => {
@@ -194,7 +194,7 @@ describe('wiring: the view half rides the same instance (PLAN-codemirror-view)',
   })
 
   it('updateListener guards on listener presence (view passes none)', () => {
-    expect(cm).toContain('if (update.docChanged && onChangeRef.current) onChangeRef.current(update.state.doc.toString())')
+    expect(cm).toContain('if (update.docChanged && liveCallbacks.onChange) liveCallbacks.onChange(update.state.doc.toString())')
   })
 
   // 阴性对照（2026-11-01 实测）：删 PreviewContent 的 `readOnly={!editMode}`
@@ -241,14 +241,14 @@ describe('wiring: completion + search (user 2026-11-01, weak-IDE ruling reversed
     expect(viewBranch).not.toContain('autocompletion')
   })
 
-  it('search is global: panel on top, searchKeymap ahead of defaultKeymap; no selection-match plugin', () => {
+  it('search is global: panel on top, searchKeymap ahead of defaultKeymap; selection-match plugin is size-gated', () => {
     expect(cm).toContain('search({ top: true })')
     expect(cm).toContain('keymap.of(searchKeymap)')
     // highlightSelectionMatches() measured +20ms on the 1.6MB mount
-    // (probe-tree-click-jank §C) — deliberately out (the comment names it;
-    // the import and the extension line must not).
-    expect(cm).not.toContain('import { highlightSelectionMatches')
-    expect(cm).not.toContain('        highlightSelectionMatches(),')
+    // (probe-tree-click-jank §C) — P0-2 brings it back only under the
+    // SELECTION_MATCH_LIMIT threshold so huge files never pay the scan.
+    expect(cm).toContain('const SELECTION_MATCH_LIMIT')
+    expect(cm).toContain('initialValueRef.current.length <= SELECTION_MATCH_LIMIT ? [highlightSelectionMatches()] : []')
     expect(cm.indexOf('keymap.of(searchKeymap)')).toBeLessThan(cm.indexOf('keymap.of([...defaultKeymap, ...historyKeymap])'))
   })
 

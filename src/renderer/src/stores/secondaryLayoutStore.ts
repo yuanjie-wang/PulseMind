@@ -28,9 +28,15 @@ interface SecondaryLayoutState {
   explorerWidth: number
   leftPanel: ImmersiveLeftPanel
   rightPanel: ImmersiveRightPanel
+  treeCollapsed: boolean
+  /** Runtime-only tick the immersive shortcut layer bumps to focus the
+   *  full-text search input (leftPanel switches to 'search' in the same set). */
+  searchFocusTick: number
   setExplorerWidth: (width: number) => void
   setLeftPanel: (panel: ImmersiveLeftPanel) => void
   setRightPanel: (panel: ImmersiveRightPanel) => void
+  toggleTree: () => void
+  focusSearch: () => void
 }
 
 export const useSecondaryLayoutStore = create<SecondaryLayoutState>()(
@@ -39,9 +45,18 @@ export const useSecondaryLayoutStore = create<SecondaryLayoutState>()(
       explorerWidth: EXPLORER_DEFAULT_WIDTH,
       leftPanel: 'tree',
       rightPanel: 'chat',
+      treeCollapsed: false,
+      searchFocusTick: 0,
       setExplorerWidth: (explorerWidth) => set({ explorerWidth }),
       setLeftPanel: (leftPanel) => set({ leftPanel }),
       setRightPanel: (rightPanel) => set({ rightPanel }),
+      toggleTree: () => set((s) => ({ treeCollapsed: !s.treeCollapsed })),
+      focusSearch: () =>
+        set((s) => ({
+          leftPanel: 'search',
+          treeCollapsed: false,
+          searchFocusTick: s.searchFocusTick + 1,
+        })),
     }),
     {
       name: 'pulsemind-project-window-layout',

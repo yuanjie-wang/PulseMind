@@ -21,6 +21,8 @@ import {
   openProjectWindow,
   recordSecondaryWatchFromSender,
   focusProjectConversation,
+  setSecondaryDirtyCount,
+  forceCloseSecondaryWindow,
 } from '../popout-window'
 import type { PopoutWorkbenchSeed } from '../../shared/types/electron-bridge'
 
@@ -58,4 +60,12 @@ export function registerPopoutHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PROJECT_WINDOW_FOCUS_CONV, (_event, projectId: string, convId: string) =>
     focusProjectConversation(projectId, convId),
   )
+  // P0-4: dirty-draft reporting for the close guard, and the explicit
+  // force-close path after save-all / discard.
+  ipcMain.on(IPC_CHANNELS.SECONDARY_SET_DIRTY, (event, count: number) => {
+    setSecondaryDirtyCount(event.sender, count)
+  })
+  ipcMain.on(IPC_CHANNELS.SECONDARY_FORCE_CLOSE, (event) => {
+    forceCloseSecondaryWindow(event.sender)
+  })
 }

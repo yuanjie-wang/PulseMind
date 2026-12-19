@@ -8,6 +8,23 @@
 
 export type Eol = '\r\n' | '\n'
 
+/** Pane display mode: html carries preview / element edit / source; every
+ *  other kind uses view/source. */
+export type PreviewMode = 'view' | 'element' | 'source'
+
+/** Effective mode for a path: an explicit per-file choice wins; otherwise the
+ *  immersive window opens code/text files straight in source (edit) mode.
+ *  The workbench (immersiveDefaultEdit=false) keeps the historical view
+ *  default (2026-11-01 ruling: full editing lives in the immersive window). */
+export function effectivePreviewMode(
+  explicit: PreviewMode | undefined,
+  kind: string | null,
+  immersiveDefaultEdit: boolean,
+): PreviewMode {
+  if (explicit) return explicit
+  return immersiveDefaultEdit && kind === 'text' ? 'source' : 'view'
+}
+
 /** The file's dominant line ending: any CRLF anywhere makes it a CRLF file. */
 export function detectEol(text: string): Eol {
   return text.includes('\r\n') ? '\r\n' : '\n'

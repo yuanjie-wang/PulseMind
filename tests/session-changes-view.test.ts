@@ -84,7 +84,10 @@ describe('wiring 扫描', () => {
 
   it('TreeRow diff 按钮不抢选择/展开（stopPropagation 纪律）', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    const diffBtn = tree.slice(tree.indexOf("t('workspaceTree.diffRowTitle')"))
+    // 锚该标签的「最后」出现处（2026-12-16 P0 右键四刀）：TreeRow 现在还有
+    // 同标签的行右键菜单 rowMenu，先于悬停钮出现在文件里，indexOf 会切到
+    // 菜单——这颗钉子的对象始终是悬停按钮。
+    const diffBtn = tree.slice(tree.lastIndexOf("t('workspaceTree.diffRowTitle')"))
     expect(diffBtn.slice(0, 500)).toContain('e.stopPropagation()')
   })
 

@@ -8,7 +8,7 @@ import { message } from 'antd'
 import type { MenuProps } from 'antd'
 import { CheckOutlined, DiffOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons'
 import { detectFileKind } from '../../../../shared/preview/file-kind'
-import { isDirty } from '../../stores/preview-edit'
+import { effectivePreviewMode, isDirty } from '../../stores/preview-edit'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { openPreviewSearchPanel, parkPreviewPanelOpen } from '../preview/preview-cm-seam'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -17,6 +17,7 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   const { t } = useTranslation()
   const key = conversationId ?? DRAFT_CONVERSATION_KEY
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
+  const tabs = usePreviewPaneStore((s) => s.tabsByConversation[key])
   const drafts = usePreviewPaneStore((s) => s.drafts)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
   const oversized = usePreviewPaneStore((s) => s.oversized)
@@ -26,7 +27,8 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   // The menu targets the file ON SCREEN (the address bar's old ruling).
   const activeKind = activePath ? detectFileKind(activePath) : null
   const editableKind = activeKind === 'markdown' || activeKind === 'text' || activeKind === 'csv' || activeKind === 'html'
-  const mode = activePath ? (previewModes[activePath] ?? 'view') : 'view'
+  const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
+  const mode = activePath ? effectivePreviewMode(previewModes[activePath], activeKind, immersiveDefaultEdit) : 'view'
   const editOn = mode === 'source'
   const elementOn = mode === 'element' && activeKind === 'html'
   const dirty = !!activePath && !!drafts[activePath] && isDirty(drafts[activePath])
@@ -62,6 +64,17 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
     // The one save seam: PreviewPane owns the write sequence and both ⌘S in
     // the editor and this menu item meet at the event.
     window.dispatchEvent(new CustomEvent('pulsemind-preview-save', { detail: activePath }))
+  }
+
+  const dirtyPathSet = (tabs ?? [])
+    .map((tab) => tab.path)
+    .filter((path) => {
+      const entry = drafts[path]
+      return !!entry && isDirty(entry)
+    })
+  const saveAll = () => {
+    if (dirtyPathSet.length === 0) return
+    window.dispatchEvent(new CustomEvent('pulsemind-preview-save-all', { detail: { conversationId: conversationId ?? null } }))
   }
 
   // 查找替换（2026-11-02 合并入口）：单一入口开「查找+替换」面板，⌘F 是
@@ -132,6 +145,13 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
       label: t('previewPane.save'),
       disabled: !dirty,
       onClick: saveActive,
+    },
+    {
+      key: 'saveAll',
+      icon: <SaveOutlined style={{ fontSize: 13 }} />,
+      label: t('previewPane.saveAll'),
+      disabled: dirtyPathSet.length === 0,
+      onClick: saveAll,
     },
     {
       key: 'refresh',

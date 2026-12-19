@@ -172,6 +172,25 @@ describe('svcSearchWorkspace', () => {
     expect(res.ok).toBe(false)
     expect(res.error).toContain('不存在')
   })
+
+  // ── 单文件搜索（2026-12-16 回检实锤）：模型把文件路径传 search_dir 曾占
+  // search 失败的 160/161（43 个唯一路径里 41 个至今是真实文件）——rg 原生
+  // 接受文件参数，直接放行而不是报错教学。
+  it('a FILE path searches just that file (was 99% of search failures)', async () => {
+    const res = await svcSearchWorkspace({ query: 'gamma', dir: join(ws, 'src', 'util.ts'), rgPath: rgBin })
+    expect(res.ok).toBe(true)
+    const rows = (res.lines ?? []).map(parseSearchLine)
+    expect(rows.length).toBeGreaterThanOrEqual(1)
+    expect(rows.every((r) => r.path === join(ws, 'src', 'util.ts'))).toBe(true)
+  })
+
+  it('single-file mode ignores include/exclude globs (they cannot apply to one path)', async () => {
+    const hit = await svcSearchWorkspace({ query: 'gamma', dir: join(ws, 'src', 'util.ts'), rgPath: rgBin })
+    expect((hit.lines ?? []).length).toBeGreaterThanOrEqual(1)
+    const globbed = await svcSearchWorkspace({ query: 'gamma', dir: join(ws, 'src', 'util.ts'), rgPath: rgBin, include: ['*.md'] })
+    expect(globbed.ok).toBe(true)
+    expect((globbed.lines ?? []).length).toBeGreaterThanOrEqual(1)
+  })
 })
 
 // ── 2026-11-29 去 shell 化：svcReadFilePage / svcFindFiles / svcEditFile
@@ -829,7 +848,10 @@ describe('wiring: channels → handler → preload → bridge', () => {
     const svc = read('src/main/services/file-ops.ts')
     expect(svc).toContain('getBundledRipgrepPath()')
     // -F 仍是缺省（regex: true 才放开）——UI 搜索框的固定串语义不变
-    expect(svc).toMatch(/'--no-heading',\s*\n\s*\.\.\.\(input\.regex \? \[\] : \['-F'\]\)/)
+    expect(svc).toMatch(/'--no-heading',\s*\n\s*\/\/ 单文件时 rg 默认省略文件名前缀[\s\S]*?\.\.\.\(singleFile \? \['-H'\] : \[\]\),\s*\n\s*\.\.\.\(input\.regex \? \[\] : \['-F'\]\)/)
+    // 单文件模式（2026-12-16）：文件路径放行 + glob 丢弃——曾是 search 失败的 160/161
+    expect(svc).toMatch(/const singleFile = st\.isFile\(\)/)
+    expect(svc).toMatch(/\.\.\.\(singleFile \? \[\] : globArgs\)/)
     expect(svc).toContain("'-g',")
     expect(svc).toContain("'!.pulsemind/**'")
     expect(svc).toContain("child.kill('SIGKILL')")

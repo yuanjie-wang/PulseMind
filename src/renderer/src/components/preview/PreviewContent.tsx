@@ -32,6 +32,7 @@ import { useHtmlEditStore } from '../../stores/htmlEditStore'
 import {
   makeDraftFromDisk,
   conflictDecision,
+  effectivePreviewMode,
   isDirty,
   isEditableSize,
   MAX_EDITABLE_BYTES,
@@ -241,7 +242,9 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   const { t } = useTranslation()
   const kind = detectFileKind(path)
   const { state, reload } = usePreviewFile(path, kind, reloadTick)
-  const mode = usePreviewPaneStore((s) => s.previewModes[path] ?? 'view')
+  const explicitMode = usePreviewPaneStore((s) => s.previewModes[path])
+  const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
+  const mode = effectivePreviewMode(explicitMode, kind, immersiveDefaultEdit)
   const editMode = mode === 'source'
   // 与 PreviewPane 的开关同一个闸（review 2026-09-18 M10）：模式残留 + 文件
   // 超限时回落到只读视图，而不是带着几 MB 文本进元素模式。
@@ -307,6 +310,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
       const disk = state.status === 'ready' ? state.text : ''
       const entry = st.drafts[path] ?? makeDraftFromDisk(disk)
       st.setDraft(path, { ...entry, content: next })
+      if (st.saveStates[path]) st.setSaveState(path, null)
     },
     [path, state],
   )

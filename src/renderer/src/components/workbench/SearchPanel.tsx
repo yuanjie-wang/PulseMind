@@ -20,9 +20,10 @@
 // 诚实边界：帽截断（truncated）必须说出来——一张看起来完整的列表不能冒充
 // 全量；`--sort path` 给结果确定性（跨两次输入相同前缀时行序稳定）。
 
-import React, { useEffect, useState } from 'react'
-import { Input, Spin, Tooltip } from 'antd'
+import React, { useEffect, useRef, useState } from 'react'
+import { Input, Spin, Tooltip, type InputRef } from 'antd'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { useSecondaryLayoutStore } from '../../stores/secondaryLayoutStore'
 import { useTranslation } from '../../i18n/useTranslation'
 import { parseSearchLine, type WorkspaceSearchRow } from '../../../../shared/workspace-search'
 
@@ -71,6 +72,14 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [gen, setGen] = useState<SearchGen>(IDLE_GEN)
   const [busy, setBusy] = useState(false)
+  const inputRef = useRef<InputRef | null>(null)
+  const focusTick = useSecondaryLayoutStore((s) => s.searchFocusTick)
+
+  useEffect(() => {
+    if (focusTick <= 0) return
+    inputRef.current?.focus()
+    inputRef.current?.select?.()
+  }, [focusTick])
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), SEARCH_DEBOUNCE_MS)
@@ -140,6 +149,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
       <style>{SEARCH_CSS}</style>
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', borderBottom: '1px solid var(--pm-separator-faint)' }}>
         <Input
+          ref={inputRef}
           size="small"
           autoFocus
           aria-label={t('searchPanel.inputAria')}

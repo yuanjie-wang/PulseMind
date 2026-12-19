@@ -32,6 +32,7 @@ import { IPC_CHANNELS } from '../shared/ipc-channels'
 import { resolveThemePreference } from '../shared/theme'
 import { resolveTitleBarOptions, setTitleBarTheme } from './window-chrome'
 import { installPopupMotionGuard } from './motion-guard'
+import { attachImmersiveShortcuts } from './secondary-shortcuts'
 import { markWebviewHost } from './browser/webview-gate'
 import { safeExternalUrl } from './utils/external-url'
 import { windowIconName } from './app-icon'
@@ -62,6 +63,12 @@ const projectWindows = new Map<string, BrowserWindow>()
  *  `listPopoutConversations` unions it so the main window's mount re-sync
  *  (which rebuilds its registry empty after a renderer reload) sees them. */
 const watchedSessions = new Map<string, BrowserWindow>()
+
+/** webContents.id → unsaved draft count for a secondary window. Main intercepts
+ *  that window's close event while the count is non-zero and asks the renderer
+ *  to save/discard/cancel (P0-4). `closeAllPopouts` destroys windows directly,
+ *  so quitting the main window is never trapped by this guard. */
+const dirtySecondaryWindows = new Map<number, number>()
 
 /** Cascade offset for successive windows so two don't land exactly on top of
  *  each other. Wraps after a handful — this is a nudge, not a layout. */
@@ -144,6 +151,25 @@ function createSecondaryWindow(opts: {
   markWebviewHost(win.webContents)
   setTitleBarTheme(opts.background === '#141414' ? 'dark' : 'light', win)
   installPopupMotionGuard(win)
+  const webContentsId = win.webContents.id
+  win.on('close', (event) => {
+    if (win.isDestroyed()) return
+    const count = dirtySecondaryWindows.get(webContentsId) ?? 0
+    if (count <= 0) return
+    event.preventDefault()
+    try {
+      win.webContents.send(IPC_CHANNELS.SECONDARY_CLOSE_REQUEST, { count })
+    } catch {
+      /* window closing */
+    }
+  })
+  win.on('closed', () => {
+    dirtySecondaryWindows.delete(webContentsId)
+  })
+  win.webContents.on('render-process-gone', () => {
+    // A crashed renderer holds no live drafts — never leave a close trap behind.
+    dirtySecondaryWindows.delete(webContentsId)
+  })
   return win
 }
 
@@ -252,6 +278,24 @@ export function recordSecondaryWatch(win: BrowserWindow, sessionId: string | nul
 export function recordSecondaryWatchFromSender(sender: WebContents, sessionId: string | null): void {
   const win = BrowserWindow.fromWebContents(sender)
   if (win) recordSecondaryWatch(win, sessionId)
+}
+
+/** Renderer → main: report this window's unsaved draft count (0 disarms the
+ *  close guard). Clamped to a non-negative integer; sender-addressed so a
+ *  renderer cannot arm/disarm another window. */
+export function setSecondaryDirtyCount(sender: WebContents, count: number): void {
+  const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0
+  if (n <= 0) dirtySecondaryWindows.delete(sender.id)
+  else dirtySecondaryWindows.set(sender.id, n)
+}
+
+/** Renderer → main: force-close the sending secondary window regardless of
+ *  dirty drafts (save-all succeeded or the user chose discard). Uses destroy()
+ *  so the close guard cannot intercept it again. */
+export function forceCloseSecondaryWindow(sender: WebContents): void {
+  dirtySecondaryWindows.delete(sender.id)
+  const win = BrowserWindow.fromWebContents(sender)
+  if (win && !win.isDestroyed()) win.destroy()
 }
 
 /**
@@ -436,6 +480,9 @@ export async function openProjectWindow(projectId: string, name?: string): Promi
   })
 
   attachNavigationGates(win)
+  // P0-5: immersive windows own the editor shortcut layer (⌘W closes a file
+  // tab, ⌘S saves, ⌘P opens Quick Open, ⌘B toggles the tree, …).
+  attachImmersiveShortcuts(win)
   if (name) pinTitle(win)
 
   win.once('ready-to-show', () => {

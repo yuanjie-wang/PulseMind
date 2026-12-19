@@ -15,6 +15,51 @@ let activeView: EditorView | null = null
 let openPanel: ((view: EditorView) => void) | null = null
 let pendingOpen = false
 
+/** Live cursor/selection snapshot for the preview status bar. Pure data,
+ *  zero runtime imports — the lazy editor chunk writes here on every update. */
+export interface PreviewCmStatus {
+  line: number
+  column: number
+  selectedChars: number
+  selectedLines: number
+  totalLines: number
+  langId: string | null
+}
+
+let activeStatus: PreviewCmStatus | null = null
+const statusListeners = new Set<() => void>()
+
+export function reportPreviewCmStatus(next: PreviewCmStatus | null): void {
+  // Cheap identity guard: cursor moves produce a fresh object, document edits
+  // too; only a null↔stale transition or actual value change wakes listeners.
+  if (activeStatus === next) return
+  if (
+    activeStatus &&
+    next &&
+    activeStatus.line === next.line &&
+    activeStatus.column === next.column &&
+    activeStatus.selectedChars === next.selectedChars &&
+    activeStatus.selectedLines === next.selectedLines &&
+    activeStatus.totalLines === next.totalLines &&
+    activeStatus.langId === next.langId
+  ) {
+    return
+  }
+  activeStatus = next
+  for (const fn of statusListeners) fn()
+}
+
+export function getPreviewCmStatus(): PreviewCmStatus | null {
+  return activeStatus
+}
+
+export function subscribePreviewCmStatus(fn: () => void): () => void {
+  statusListeners.add(fn)
+  return () => {
+    statusListeners.delete(fn)
+  }
+}
+
 /** Called by CodeMirrorEditor on mount (cleanup on unmount). Only one
  *  preview editor is mounted per window — PreviewContent keys the content
  *  subtree to the active path — so one slot is a faithful registry. */

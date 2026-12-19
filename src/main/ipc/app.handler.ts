@@ -1,4 +1,4 @@
-import { ipcMain, shell, BrowserWindow } from 'electron'
+import { ipcMain, shell, BrowserWindow, Menu } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { platform, release, arch } from 'node:os'
 import { stat } from 'node:fs/promises'
@@ -195,6 +195,26 @@ export function registerAppHandlers(): void {
     const safe = safeExternalUrl(url, DATA_DIR)
     if (!safe) throw new Error(`blocked external URL (scheme not allowed): ${String(url).slice(0, 120)}`)
     await shell.openExternal(safe)
+  })
+
+  ipcMain.on(IPC_CHANNELS.CONTEXT_MENU_EDIT, (event) => {
+    // 输入框右键的原生编辑菜单（剪切/复制/粘贴/全选）：Electron 对可编辑元素
+    // 右键默认什么都不弹，⌘C/⌘V 走应用菜单的 Edit roles 可用、右键一直是死
+    // 的。渲染端 installEditableContextMenu 是唯一调度者（右键落在可编辑元素
+    // 才发这条 IPC，发之前已 focus 目标——roles 作用于焦点元素）；这里只负责
+    // 弹。绝不挂 webContents 'context-menu' 自动弹出：该事件无视渲染端的
+    // preventDefault，转写里有选中文本时右键会话行/页签会与 antd 自定义菜单
+    // 双开。菜单模板与 menu.ts 的 Edit 子菜单同族；popup 缺省在光标处弹出。
+    const menu = Menu.buildFromTemplate([
+      { role: 'undo' },
+      { role: 'redo' },
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      { role: 'selectAll' }
+    ])
+    menu.popup({ window: BrowserWindow.fromWebContents(event.sender) ?? undefined })
   })
 
   ipcMain.handle(IPC_CHANNELS.FILE_STAT, async (_event, filePath: string): Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null> => {

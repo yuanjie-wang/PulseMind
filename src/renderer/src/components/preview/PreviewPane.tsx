@@ -19,8 +19,10 @@ import { EmptyState } from '../common/EmptyState'
 import { FONT_SIZE } from '../../theme/tokens'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { useHtmlEditStore } from '../../stores/htmlEditStore'
-import { serializeDraft } from '../../stores/preview-edit'
+import { effectivePreviewMode, isDirty, serializeDraft } from '../../stores/preview-edit'
+import { detectFileKind } from '../../../../shared/preview/file-kind'
 import { PreviewContent } from './PreviewContent'
+import { EditorStatusBar } from './EditorStatusBar'
 
 /** How quickly the user must click again for the switches to count as a BURST
  *  (2026-10-31, user: 快速连续点击多个文件会卡顿，和文件大小无关). Each preview
@@ -76,65 +78,118 @@ interface Props {
   conversationId: string | undefined
 }
 
+/** Dirty draft paths in the store. `all=true` walks every draft (window close
+ *  guard + Save All); otherwise only tabs open in the conversation. */
+export function dirtyDraftPaths(conversationId?: string | null, all = false): string[] {
+  const store = usePreviewPaneStore.getState()
+  if (all || conversationId === undefined) {
+    return Object.keys(store.drafts).filter((path) => {
+      const entry = store.drafts[path]
+      return !!entry && isDirty(entry)
+    })
+  }
+  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  return (store.tabsByConversation[key] ?? [])
+    .map((tab) => tab.path)
+    .filter((path) => {
+      const entry = store.drafts[path]
+      return !!entry && isDirty(entry)
+    })
+}
+
+/** The one save path (D5): draft → serialize (EOL/BOM restored) → writeFile →
+ *  adopt as new baseline → bumpReload. The html iframe's key={reloadTick}
+ *  remounts it, so no special-casing there. A source-mode save also drops any
+ *  element-edit session — the session's file text no longer matches the disk,
+ *  and it would re-initialize from the new text on the next entry. Exported so
+ *  the close guard and shortcut layer share the exact same write sequence. */
+export async function savePreviewDraft(path: string): Promise<boolean> {
+  const store = usePreviewPaneStore.getState()
+  const entry = store.drafts[path]
+  if (!entry) return true
+  store.setSaveState(path, 'saving')
+  try {
+    // expectContent = the disk text EXACTLY as the draft last saw it — the
+    // normalized `baseline` never equals a CRLF/BOM disk file, which used to
+    // refuse every save of such files with "文件已被外部修改" (H8). The
+    // serialized content below restores EOL/BOM, so the written bytes and
+    // this gate compare against the same shape. If the disk moved under the
+    // draft, the main side refuses the overwrite and bumpReload re-reads.
+    const serialized = serializeDraft(entry)
+    const res = await window.electronAPI.writeFile({
+      filePath: path,
+      content: serialized,
+      expectContent: entry.diskText ?? entry.baseline,
+    })
+    if (res && res.success === false) {
+      store.setSaveState(path, 'error')
+      void message.error(res.error || 'Save failed')
+      store.bumpReload(path)
+      return false
+    }
+    store.setDraft(path, { ...entry, baseline: entry.content, diskText: serialized })
+    store.clearExternalChange(path)
+    // The user's own text just replaced the disk — any staged/resolved
+    // agent review diff is stale against it (2026-11-01).
+    store.clearAgentDiffBase(path)
+    store.clearAgentDiffCapture(path)
+    useHtmlEditStore.getState().forgetFile(path)
+    store.setSaveState(path, 'saved')
+    store.bumpReload(path)
+    return true
+  } catch (err) {
+    store.setSaveState(path, 'error')
+    void message.error(err instanceof Error ? err.message : 'Save failed')
+    return false
+  }
+}
+
+/** Save every dirty draft matched by the scope. Resolves true only when no
+ *  dirty drafts remain in that scope (a conflict/refusal leaves the modal or
+ *  status bar honest instead of closing). */
+export async function saveAllPreviewDrafts(conversationId?: string | null, all = false): Promise<boolean> {
+  const paths = dirtyDraftPaths(conversationId, all)
+  if (paths.length === 0) return true
+  const results = await Promise.all(paths.map((path) => savePreviewDraft(path)))
+  return results.every(Boolean) && dirtyDraftPaths(conversationId, all).length === 0
+}
+
 export function PreviewPane({ conversationId }: Props): React.ReactElement {
   const key = conversationId ?? DRAFT_CONVERSATION_KEY
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const reloadTicks = usePreviewPaneStore((s) => s.reloadTicks)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
+  const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   // Edit/element intent on the ACTIVE path skips the burst debounce (see
   // useDeferredPreviewPath) — the body must never trail into an editor.
-  const activeMode = activePath ? (previewModes[activePath] ?? 'view') : 'view'
+  const activeMode = activePath
+    ? effectivePreviewMode(previewModes[activePath], detectFileKind(activePath), immersiveDefaultEdit)
+    : 'view'
   const displayPath = useDeferredPreviewPath(activePath, activeMode !== 'view')
-  const displayMode = displayPath ? (previewModes[displayPath] ?? 'view') : 'view'
+  const displayMode = displayPath
+    ? effectivePreviewMode(previewModes[displayPath], detectFileKind(displayPath), immersiveDefaultEdit)
+    : 'view'
 
-  // ── The one save path (D5): draft → serialize (EOL/BOM restored) →
-  // writeFile → adopt as new baseline → bumpReload. The html iframe's
-  // key={reloadTick} remounts it, so no special-casing there. A source-mode
-  // save also drops any element-edit session — the session's file text no
-  // longer matches the disk, and it would re-initialize from the new text
-  // on the next entry. ──
   useEffect(() => {
-    const saveDraft = async (path: string) => {
-      const store = usePreviewPaneStore.getState()
-      const entry = store.drafts[path]
-      if (!entry) return
-      try {
-        // expectContent = the disk text EXACTLY as the draft last saw it — the
-        // normalized `baseline` never equals a CRLF/BOM disk file, which used to
-        // refuse every save of such files with "文件已被外部修改" (H8). The
-        // serialized content below restores EOL/BOM, so the written bytes and
-        // this gate compare against the same shape. If the disk moved under the
-        // draft, the main side refuses the overwrite and bumpReload re-reads.
-        const serialized = serializeDraft(entry)
-        const res = await window.electronAPI.writeFile({
-          filePath: path,
-          content: serialized,
-          expectContent: entry.diskText ?? entry.baseline,
-        })
-        if (res && res.success === false) {
-          void message.error(res.error || 'Save failed')
-          store.bumpReload(path)
-          return
-        }
-        store.setDraft(path, { ...entry, baseline: entry.content, diskText: serialized })
-        store.clearExternalChange(path)
-        // The user's own text just replaced the disk — any staged/resolved
-        // agent review diff is stale against it (2026-11-01).
-        store.clearAgentDiffBase(path)
-        store.clearAgentDiffCapture(path)
-        useHtmlEditStore.getState().forgetFile(path)
-        store.bumpReload(path)
-      } catch (err) {
-        void message.error(err instanceof Error ? err.message : 'Save failed')
-      }
-    }
     const onSaveRequest = (e: Event) => {
       const path = (e as CustomEvent<string>).detail
-      void saveDraft(path)
+      void savePreviewDraft(path)
+    }
+    const onSaveAllRequest = (e: Event) => {
+      const detail = (e as CustomEvent<{ conversationId?: string | null; all?: boolean; resolve?: (ok?: boolean) => void }>).detail ?? {}
+      const all = detail.all === true
+      const targetConv = detail.conversationId === undefined ? key : detail.conversationId
+      void saveAllPreviewDrafts(all ? undefined : targetConv, all)
+        .then((ok) => detail.resolve?.(ok))
+        .catch(() => detail.resolve?.(false))
     }
     window.addEventListener('pulsemind-preview-save', onSaveRequest)
-    return () => window.removeEventListener('pulsemind-preview-save', onSaveRequest)
-  }, [])
+    window.addEventListener('pulsemind-preview-save-all', onSaveAllRequest)
+    return () => {
+      window.removeEventListener('pulsemind-preview-save', onSaveRequest)
+      window.removeEventListener('pulsemind-preview-save-all', onSaveAllRequest)
+    }
+  }, [key])
 
   if (!activePath) {
     return (
@@ -169,6 +224,7 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
       <div style={{ flex: 1, minHeight: 0, overflow: displayMode === 'view' ? 'auto' : 'hidden' }}>
         {displayPath ? <PreviewContent key={displayPath} path={displayPath} reloadTick={reloadTicks[displayPath] ?? 0} /> : null}
       </div>
+      <EditorStatusBar conversationId={conversationId} />
     </div>
   )
 }

@@ -45,7 +45,21 @@ export const LANG_LOOKUP: Record<string, string> = {
   cxx: 'cpp',
   hpp: 'cpp',
   'c++': 'cpp',
-  toml: 'toml'
+  toml: 'toml',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  kotlin: 'kotlin',
+  swift: 'swift',
+  cs: 'csharp',
+  csharp: 'csharp',
+  lua: 'lua',
+  dart: 'dart',
+  scss: 'scss',
+  sass: 'sass',
+  scala: 'scala',
+  ps1: 'powershell',
+  powershell: 'powershell',
+  mdx: 'markdown'
 }
 
 /** Resolve a file extension, path, or fence info-string alias to a Prism

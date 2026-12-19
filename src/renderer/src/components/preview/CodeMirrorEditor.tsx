@@ -63,20 +63,27 @@ import {
 import {
   Decoration,
   EditorView,
+  crosshairCursor,
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  rectangularSelection,
   type DecorationSet,
 } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from '@codemirror/commands'
-import { HighlightStyle, bracketMatching, indentUnit, syntaxHighlighting } from '@codemirror/language'
-import { autocompletion } from '@codemirror/autocomplete'
-import { closeSearchPanel, openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleComment } from '@codemirror/commands'
+import { HighlightStyle, bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language'
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { unifiedMergeView } from '@codemirror/merge'
 import { tags } from '@lezer/highlight'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
-import { registerPreviewCmView, takePreviewPanelOpen, unregisterPreviewCmView } from './preview-cm-seam'
+import {
+  registerPreviewCmView,
+  reportPreviewCmStatus,
+  takePreviewPanelOpen,
+  unregisterPreviewCmView,
+} from './preview-cm-seam'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useThemeMode } from '../../theme/mode'
 import { extensionOf } from '../../../../shared/preview/file-kind'
@@ -106,6 +113,54 @@ export interface CodeMirrorEditorProps {
    *  half is the user's own typing — no diff there, user ruling); null drops
    *  the merge extension entirely. */
   viewDiffBase?: string | null
+}
+
+/** Selection-match highlighting scans the doc on every selection change —
+ *  measured +20ms on a 1.6MB mount. Threshold it so small/medium files get
+ *  the feature and huge files stay snappy. */
+const SELECTION_MATCH_LIMIT = 200_000
+
+/** Per-file editor state cache (P0-2): tab switches unmount the CM view
+ *  (PreviewContent keys the subtree per path), so keep the last EditorState +
+ *  scroll offset per path to preserve undo history, cursor and scroll. Bound
+ *  the map so a long session cannot retain unbounded docs; entries are only
+ *  reused when their document still equals the incoming value. */
+const EDITOR_STATE_CACHE_LIMIT = 12
+interface CachedEditorState {
+  state: EditorState
+  scrollTop: number
+}
+const editorStateCache = new Map<string, CachedEditorState>()
+/** Stable callback slots read by cached/keymap closures: the closures live in
+ *  the EditorState, which outlives a single React component instance. */
+const liveCallbacks: {
+  onChange?: (next: string) => void
+  onSave?: () => void
+} = {}
+
+function rememberEditorState(path: string | undefined, state: EditorState, scrollTop: number): void {
+  if (!path) return
+  editorStateCache.delete(path)
+  editorStateCache.set(path, { state, scrollTop })
+  while (editorStateCache.size > EDITOR_STATE_CACHE_LIMIT) {
+    const oldest = editorStateCache.keys().next().value
+    if (oldest === undefined) break
+    editorStateCache.delete(oldest)
+  }
+}
+
+function reportViewStatus(state: EditorState, langId: string | null): void {
+  const sel = state.selection.main
+  const line = state.doc.lineAt(sel.head)
+  const hasSelection = sel.to > sel.from
+  reportPreviewCmStatus({
+    line: line.number,
+    column: sel.head - line.from + 1,
+    selectedChars: hasSelection ? sel.to - sel.from : 0,
+    selectedLines: hasSelection ? state.doc.lineAt(sel.to).number - line.number + 1 : 0,
+    totalLines: state.doc.lines,
+    langId,
+  })
 }
 
 const MONO_STACK = "'SF Mono', 'Menlo', 'Consolas', 'Courier New', monospace"
@@ -430,6 +485,7 @@ function modeGroup(isView: boolean, onSave: () => void): Extension[] {
       { key: 'Mod-s', run: () => { onSave(); return true } },
       { key: 'Tab', run: indentMore },
       { key: 'Shift-Tab', run: indentLess },
+      { key: 'Mod-/', run: toggleComment },
     ]),
   ]
 }
@@ -506,10 +562,13 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
   const modeRef = useRef(mode)
   const initialValueRef = useRef(value)
   const initialReadOnlyRef = useRef(!!readOnly)
+  const pathRef = useRef(path)
   useEffect(() => {
     onChangeRef.current = onChange
     onSaveRef.current = onSave
     modeRef.current = mode
+    liveCallbacks.onChange = onChange
+    liveCallbacks.onSave = onSave
   }, [onChange, onSave, mode])
 
   // Mount once per editor lifetime; the grammar is fixed to the mount path
@@ -517,39 +576,65 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    liveCallbacks.onChange = onChangeRef.current
+    liveCallbacks.onSave = onSaveRef.current
     const grammar = langId ? cmLangFor(langId) : null
-    const state = EditorState.create({
-      doc: initialValueRef.current,
-      extensions: [
-        lineNumbers(),
-        bracketMatching(),
-        indentUnit.of('  '),
-        history(),
-        // Search (user 2026-11-01, with completion): ⌘F panel (top, next to
-        // the address bar), ⌘G/⇧⌘G next/prev, ⌘D select-next-occurrence,
-        // ⌥⌘G go-to-line. Global — searching while READING is the main use,
-        // hence the view half's tabindex (modeGroup). Before defaultKeymap so
-        // its Escape (panel scope) wins over simplifySelection. NOT
-        // highlightSelectionMatches(): measured +20ms on the 1.6MB mount
-        // (probe-tree-click-jank §C 81→100ms) for a nicety nobody asked for.
-        search({ top: true }),
-        keymap.of(searchKeymap),
-        localeComp.of(EditorState.phrases.of(searchPhrases(t))),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
-        modeComp.of(modeGroup(initialReadOnlyRef.current, () => onSaveRef.current?.())),
-        highlightComp.of(syntaxHighlighting(modeRef.current === 'dark' ? HIGHLIGHT_DARK : HIGHLIGHT_LIGHT)),
-        revealField,
-        revealTheme,
-        uiTheme,
-        mergeComp.of([]),
-        ...(grammar ? [grammar] : []),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged && onChangeRef.current) onChangeRef.current(update.state.doc.toString())
-        }),
-      ],
-    })
+    const cached = path ? editorStateCache.get(path) : undefined
+    const reusable = cached && cached.state.doc.toString() === initialValueRef.current ? cached : null
+    if (reusable) {
+      // Refresh LRU position on reuse.
+      editorStateCache.delete(path as string)
+      editorStateCache.set(path as string, reusable)
+    }
+    const state = reusable
+      ? reusable.state
+      : EditorState.create({
+          doc: initialValueRef.current,
+          extensions: [
+            lineNumbers(),
+            bracketMatching(),
+            indentUnit.of('  '),
+            history(),
+            foldGutter(),
+            codeFolding(),
+            keymap.of(foldKeymap),
+            indentOnInput(),
+            closeBrackets(),
+            keymap.of(closeBracketsKeymap),
+            rectangularSelection(),
+            crosshairCursor(),
+            // Search (user 2026-11-01, with completion): ⌘F panel (top, next to
+            // the address bar), ⌘G/⇧⌘G next/prev, ⌘D select-next-occurrence,
+            // ⌥⌘G go-to-line. Global — searching while READING is the main use,
+            // hence the view half's tabindex (modeGroup). Before defaultKeymap so
+            // its Escape (panel scope) wins over simplifySelection.
+            search({ top: true }),
+            keymap.of(searchKeymap),
+            ...(initialValueRef.current.length <= SELECTION_MATCH_LIMIT ? [highlightSelectionMatches()] : []),
+            localeComp.of(EditorState.phrases.of(searchPhrases(t))),
+            keymap.of([...defaultKeymap, ...historyKeymap]),
+            modeComp.of(modeGroup(initialReadOnlyRef.current, () => liveCallbacks.onSave?.())),
+            highlightComp.of(syntaxHighlighting(modeRef.current === 'dark' ? HIGHLIGHT_DARK : HIGHLIGHT_LIGHT)),
+            revealField,
+            revealTheme,
+            uiTheme,
+            mergeComp.of([]),
+            ...(grammar ? [grammar] : []),
+            EditorView.updateListener.of((update) => {
+              if (update.docChanged && liveCallbacks.onChange) liveCallbacks.onChange(update.state.doc.toString())
+              reportViewStatus(update.state, langId)
+            }),
+          ],
+        })
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
+    if (reusable && reusable.scrollTop > 0) {
+      view.scrollDOM.scrollTop = reusable.scrollTop
+      requestAnimationFrame(() => {
+        if (viewRef.current === view) view.scrollDOM.scrollTop = reusable.scrollTop
+      })
+    }
+    reportViewStatus(view.state, langId)
     // Menu seam (preview-cm-seam): the ⋯ menu's 搜索/替换 act on the
     // on-screen editor through the zero-import registry.
     registerPreviewCmView(view, openSearchPanel)
@@ -561,9 +646,11 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
     // reconstructible from contenteditable's textContent (per-line divs).
     ;(window as unknown as { __pmPreviewCM?: unknown }).__pmPreviewCM = view
     return () => {
+      rememberEditorState(pathRef.current, view.state, view.scrollDOM.scrollTop)
       view.destroy()
       viewRef.current = null
       unregisterPreviewCmView(view)
+      reportPreviewCmStatus(null)
       delete (window as unknown as { __pmPreviewCM?: unknown }).__pmPreviewCM
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time mount; later value/mode changes are separate effects
@@ -596,7 +683,7 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
     const view = viewRef.current
     if (!view) return
     view.dispatch({
-      effects: modeComp.reconfigure(modeGroup(!!readOnly, () => onSaveRef.current?.())),
+      effects: modeComp.reconfigure(modeGroup(!!readOnly, () => liveCallbacks.onSave?.())),
     })
     if (!readOnly && takePreviewPanelOpen()) {
       closeSearchPanel(view)

@@ -31,6 +31,11 @@ import { yaml } from '@codemirror/lang-yaml'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { ruby } from '@codemirror/legacy-modes/mode/ruby'
 import { toml } from '@codemirror/legacy-modes/mode/toml'
+import { csharp, dart, kotlin, scala } from '@codemirror/legacy-modes/mode/clike'
+import { swift } from '@codemirror/legacy-modes/mode/swift'
+import { lua } from '@codemirror/legacy-modes/mode/lua'
+import { sass } from '@codemirror/legacy-modes/mode/sass'
+import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
 
 export type CmGrammar = LanguageSupport | StreamLanguage<unknown> | null
 
@@ -56,7 +61,16 @@ const GRAMMAR_FACTORIES: Record<string, () => CmGrammar> = {
   php: () => php(),
   c: () => cpp(),
   cpp: () => cpp(),
-  toml: () => StreamLanguage.define(toml)
+  toml: () => StreamLanguage.define(toml),
+  kotlin: () => StreamLanguage.define(kotlin),
+  swift: () => StreamLanguage.define(swift),
+  csharp: () => StreamLanguage.define(csharp),
+  lua: () => StreamLanguage.define(lua),
+  dart: () => StreamLanguage.define(dart),
+  scss: () => StreamLanguage.define(sass),
+  sass: () => StreamLanguage.define(sass),
+  scala: () => StreamLanguage.define(scala),
+  powershell: () => StreamLanguage.define(powerShell)
 }
 
 /** Every Prism id this table knows about — the coverage universe the wiring

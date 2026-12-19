@@ -21,10 +21,14 @@ import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previe
 import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { useTranslation } from '../../i18n/useTranslation'
 import { MOTION } from '../../theme/tokens'
-import { BrowserPaneChrome } from '../browser/BrowserPaneChrome'
-import { PlanGraphView } from './PlanGraphView'
-import { WorkspacePane } from './WorkspacePane'
 import type { Plan } from '../../types/agent'
+
+// Lazy tabs: WorkbenchPane mounts on every boot but returns early while closed;
+// these three chunks (preview stack / browser chrome / plan graph) are only
+// fetched when a tab is actually shown.
+const WorkspacePane = React.lazy(() => import('./WorkspacePane').then((m) => ({ default: m.WorkspacePane })))
+const BrowserPaneChrome = React.lazy(() => import('../browser/BrowserPaneChrome').then((m) => ({ default: m.BrowserPaneChrome })))
+const PlanGraphView = React.lazy(() => import('./PlanGraphView').then((m) => ({ default: m.PlanGraphView })))
 
 const TAB_STRIP_HEIGHT = 32
 
@@ -358,18 +362,20 @@ export function WorkbenchPane({
 
       {/* Active tool view */}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {activeTab === 'workspace' && <WorkspacePane conversationId={conversationId} />}
-        {activeTab === 'browser' && <BrowserPaneChrome pane={browserPane} onAction={onBrowserAction} />}
-        {activeTab === 'plan' && (
-          <PlanGraphView
-            plan={plan}
-            onJumpToStep={onPlanJump}
-            onOpenPlanNode={onOpenPlanNode}
-            canOpenNode={canOpenNode}
-            onOpenNodeReport={onOpenNodeReport}
-            highlightNodeId={highlightPlanNodeId}
-          />
-        )}
+        <React.Suspense fallback={null}>
+          {activeTab === 'workspace' && <WorkspacePane conversationId={conversationId} />}
+          {activeTab === 'browser' && <BrowserPaneChrome pane={browserPane} onAction={onBrowserAction} />}
+          {activeTab === 'plan' && (
+            <PlanGraphView
+              plan={plan}
+              onJumpToStep={onPlanJump}
+              onOpenPlanNode={onOpenPlanNode}
+              canOpenNode={canOpenNode}
+              onOpenNodeReport={onOpenNodeReport}
+              highlightNodeId={highlightPlanNodeId}
+            />
+          )}
+        </React.Suspense>
         {/* 视图模式的对话 tab：内容 = ChatView 注入的 ChatBody 节点（浮动
             Composer 锚 WorkbenchPane 根的 absolute 盒，几何与主卡同构）。 */}
         {activeTab === 'chat' && chatSlot}

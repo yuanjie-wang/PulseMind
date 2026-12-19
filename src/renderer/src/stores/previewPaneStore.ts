@@ -9,6 +9,7 @@
 // preview-tabs.ts (pure, unit-tested).
 
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 import { openTabInList, closeTabInList, closeManyInList, reorderTabsInList, type PreviewTab } from './preview-tabs'
 import { resolvePreviewPath } from '../../../shared/preview/file-kind'
 import { autoOpenTab } from './workbenchStore'
@@ -19,7 +20,8 @@ import type { EditRevealTarget } from '../../../shared/tool-display/edit-reveal'
 /** Pane display mode per path (PLAN-html-element-edit M3): html carries all
  *  three — preview / element editing / the advanced source editor (D2 of the
  *  element-edit plan); every other kind only ever uses view/source. */
-export type PreviewMode = 'view' | 'element' | 'source'
+import type { PreviewMode } from './preview-edit'
+export type { PreviewMode }
 import { touchRecord } from '../utils/lru-record'
 
 /** Key for conversations that have no id yet (new-task draft). */
@@ -29,6 +31,17 @@ export const DRAFT_CONVERSATION_KEY = '__draft__'
 const MAX_CONVERSATION_MAPS = 10
 
 interface PreviewPaneState {
+  /** Immersive window default: code/text files open in source (edit) mode.
+   *  Runtime-only (per window); the workbench keeps view as its default. */
+  immersiveDefaultEdit: boolean
+  setImmersiveDefaultEdit: (on: boolean) => void
+  /** Per-conversation stack of recently closed tabs (P0-3 reopen). */
+  closedTabsByConversation: Record<string, PreviewTab[]>
+  /** Reopen the most recently closed tab for the conversation. */
+  reopenClosedTab: (conversationId: string | null) => void
+  /** Per-path in-flight save marks (status bar). */
+  saveStates: Record<string, 'saving' | 'saved' | 'error'>
+  setSaveState: (path: string, state: 'saving' | 'saved' | 'error' | null) => void
   activeConversationId: string | null
   /** Resolved working directory of the conversation currently on screen —
    *  entry points resolve tool-relative paths against it before opening. */
@@ -113,9 +126,14 @@ interface PreviewPaneState {
 
 const convKey = (id: string | null) => id ?? DRAFT_CONVERSATION_KEY
 
-export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
+export const usePreviewPaneStore = create<PreviewPaneState>()(
+  persist(
+    (set, get) => ({
   activeConversationId: null,
   workspaceDir: null,
+  immersiveDefaultEdit: false,
+  closedTabsByConversation: {},
+  saveStates: {},
   tabsByConversation: {},
   activeByConversation: {},
   reloadTicks: {},
@@ -143,13 +161,18 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
       delete drafts[path]
       return { drafts }
     }),
-  setPreviewMode: (path, mode) =>
+  setImmersiveDefaultEdit: (on) => {
+    if (get().immersiveDefaultEdit === on) return
+    set({ immersiveDefaultEdit: on })
+  },
+  setSaveState: (path, state) =>
     set((s) => {
-      const previewModes = { ...s.previewModes }
-      if (mode !== 'view') previewModes[path] = mode
-      else delete previewModes[path]
-      return { previewModes }
+      if (state === null) return { saveStates: omitKey(s.saveStates, path) }
+      return { saveStates: { ...s.saveStates, [path]: state } }
     }),
+  // Explicit choice wins over the immersive default — storing 'view' is what
+  // lets a user turn editing off in the immersive window.
+  setPreviewMode: (path, mode) => set((s) => ({ previewModes: { ...s.previewModes, [path]: mode } })),
   markExternalChange: (path) => set((s) => ({ externalChanges: { ...s.externalChanges, [path]: true } })),
   setOversized: (path, on) =>
     set((s) => {
@@ -207,6 +230,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
     const tabs = get().tabsByConversation[key] ?? []
     const activePath = get().activeByConversation[key] ?? null
     const result = closeTabInList(tabs, path, activePath)
+    const closedEntry = tabs.find((t) => t.path === path)
     // Closing a tab drops its edit session with it (PLAN-preview-edit D4)
     // and the element-edit session with it (PLAN-html-element-edit M3).
     useHtmlEditStore.getState().forgetFile(path)
@@ -222,6 +246,13 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
       agentDiffCaptures: omitKey(s.agentDiffCaptures, path),
       agentDiffBases: omitKey(s.agentDiffBases, path),
       revealTargets: omitKey(s.revealTargets, path),
+      saveStates: omitKey(s.saveStates, path),
+      closedTabsByConversation: closedEntry
+        ? {
+            ...s.closedTabsByConversation,
+            [key]: [...(s.closedTabsByConversation[key] ?? []), closedEntry].slice(-20),
+          }
+        : s.closedTabsByConversation,
     }))
     // No fold-back when the strip empties: the preview lives beside the 工作区
     // tree now, and closing the last tab just returns the tree to full width —
@@ -234,6 +265,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
     const activePath = get().activeByConversation[key] ?? null
     const result = closeManyInList(tabs, paths, activePath)
     if (result.closed.length === 0) return
+    const closedEntries = tabs.filter((t) => result.closed.includes(t.path))
     for (const path of result.closed) useHtmlEditStore.getState().forgetFile(path)
     set((s) => ({
       tabsByConversation: { ...s.tabsByConversation, [key]: result.tabs },
@@ -247,7 +279,31 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
       agentDiffCaptures: omitKeys(s.agentDiffCaptures, result.closed),
       agentDiffBases: omitKeys(s.agentDiffBases, result.closed),
       revealTargets: omitKeys(s.revealTargets, result.closed),
+      saveStates: omitKeys(s.saveStates, result.closed),
+      closedTabsByConversation: {
+        ...s.closedTabsByConversation,
+        [key]: [...(s.closedTabsByConversation[key] ?? []), ...closedEntries].slice(-20),
+      },
     }))
+  },
+
+  reopenClosedTab: (conversationId) => {
+    const key = convKey(conversationId)
+    const stack = get().closedTabsByConversation[key] ?? []
+    const entry = stack[stack.length - 1]
+    if (!entry) return
+    set((s) => {
+      const rest = stack.slice(0, -1)
+      const closedTabsByConversation = { ...s.closedTabsByConversation }
+      if (rest.length > 0) closedTabsByConversation[key] = rest
+      else delete closedTabsByConversation[key]
+      const tabs = openTabInList(s.tabsByConversation[key] ?? [], entry.path)
+      return {
+        closedTabsByConversation,
+        tabsByConversation: touch(s.tabsByConversation, key, tabs),
+        activeByConversation: { ...s.activeByConversation, [key]: entry.path },
+      }
+    })
   },
 
   reorderTab: (conversationId, path, toIndex) => {
@@ -288,6 +344,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
       return {
         tabsByConversation: Object.fromEntries(Object.entries(s.tabsByConversation).filter(([k]) => k !== conversationId)),
         activeByConversation: Object.fromEntries(Object.entries(s.activeByConversation).filter(([k]) => k !== conversationId)),
+        closedTabsByConversation: Object.fromEntries(Object.entries(s.closedTabsByConversation).filter(([k]) => k !== conversationId)),
         drafts: omitKeys(s.drafts, paths),
         previewModes: omitKeys(s.previewModes, paths),
         externalChanges: omitKeys(s.externalChanges, paths),
@@ -297,10 +354,23 @@ export const usePreviewPaneStore = create<PreviewPaneState>()((set, get) => ({
         agentDiffCaptures: omitKeys(s.agentDiffCaptures, paths),
         agentDiffBases: omitKeys(s.agentDiffBases, paths),
         revealTargets: omitKeys(s.revealTargets, paths),
+        saveStates: omitKeys(s.saveStates, paths),
       }
     })
   },
-}))
+    }),
+    {
+      name: 'pulsemind-preview-pane',
+      // P0-4: persist open preview tabs + active path per conversation so a
+      // window reload / restart restores the file surface. Drafts stay
+      // in-memory (dirty edits are guarded on close instead of replayed).
+      partialize: (s) => ({
+        tabsByConversation: s.tabsByConversation,
+        activeByConversation: s.activeByConversation,
+      }) as PreviewPaneState,
+    },
+  ),
+)
 
 /** Copy of `map` without `key` (no-op identity when the key is absent). */
 function omitKey<T>(map: Record<string, T>, key: string): Record<string, T> {
