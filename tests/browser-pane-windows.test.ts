@@ -337,6 +337,37 @@ describe('窗口大小与缩放（pane display）', () => {
     expect(chrome).not.toContain('data-pm-zoom-step')
     expect(chrome).not.toContain('customRowOpen')
   })
+
+  it('面板底色与乐观地址栏（用户 2026-12-16 卡顿裁定）：页面区走 --pm-pane-body，导航当帧显目标', async () => {
+    const { readFileSync } = await import('node:fs')
+    const chrome = readFileSync('src/renderer/src/components/browser/BrowserPaneChrome.tsx', 'utf8')
+    // 面板底：2026-09-17 的「统一为白」被 12-16 的 #F4F4F5 裁定取代（同日由
+    // #F2F2F2 修订），值在 palette 的 --pm-pane-body（暗色不跟翻，理由与钉值
+    // 在 theme-palette.test）。
+    expect(chrome).toContain("background: 'var(--pm-pane-body)'")
+    // 空态 recents 卡片跟着翻白：#f7f8fa 会被 #f4f4f5 底吃掉，锚 data-pm-empty-recents
+    // 之后的样式块，负扫旧值。
+    const cardBlock = chrome.slice(chrome.indexOf('data-pm-empty-recents'), chrome.indexOf('data-pm-empty-recents') + 800)
+    expect(cardBlock).toContain("'var(--pm-elevated)'")
+    expect(cardBlock).not.toContain('--pm-wash-cool')
+    // 乐观地址栏：navigateTo（历史/收藏/下拉行共用）与 navigateDraft（地址栏
+    // 回车）都把目标留在草稿里——权威更新要等主进程 goto commit，清空草稿会
+    // 回落旧 URL，慢站点上就是一拍「点了没反应」。
+    expect(chrome).toContain('setDraft({ tabId: activeId, text: target })')
+    expect(chrome).toContain('setDraft({ tabId: activeId, text: activeTab ? url : typed })')
+    // 主进程侧：navigate 在 entry 落定后、ensureLivePage/goto 之前推一次 pane
+    // 状态——新建页签铸造完（~300-700ms）页签条就得见到，不等页面 commit。
+    const svc = readFileSync('src/main/browser/BrowserService.ts', 'utf8')
+    const nav = svc.match(
+      /const entry = action\.tabId \? this\.resolveTab\(action\.tabId, scope\) : \(this\.activePaneEntry\(scope\) \?\? \(await this\.createUserPaneTab\(scope, win\.id\)\)\)([\s\S]{0,900})/,
+    )
+    expect(nav).toBeTruthy()
+    const seg = nav![1]
+    const pushAt = seg.indexOf('this.syncPane()')
+    expect(pushAt).toBeGreaterThanOrEqual(0)
+    expect(pushAt).toBeLessThan(seg.indexOf('ensureLivePage'))
+    expect(pushAt).toBeLessThan(seg.indexOf('page.goto'))
+  })
 })
 
 // ── 后台标签页自动激活（2026-11-13 四轮实测的阻断级问题）──────────────

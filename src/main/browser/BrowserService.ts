@@ -7,11 +7,12 @@
 // in PlaywrightCommands, launching in the backend adapters.
 
 import { prefixedId } from '../utils/id'
+import { notify } from '../system/notify'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, shell, webContents, type WebContents } from 'electron'
-import type { BrowserContext } from 'playwright-core'
+import type { BrowserContext, Page } from 'playwright-core'
 import {
   assertAllowedUrl,
   browserError,
@@ -52,6 +53,7 @@ import { DATA_DIR, WORKSPACE_DIR } from '../storage'
 import { resolveScreenshotSave, writeScreenshotFile } from './screenshot-save'
 import { prepareInlineScreenshot } from './screenshot-emit'
 import { captureAppViewScreenshot } from './app-view-screenshot'
+import { runOcrSnapshot } from './ocr-snapshot'
 import { auditStore } from '../storage/audit-store'
 import { browserHistoryStore } from '../storage/browser-history-store'
 import { settingsStore } from '../storage/settings-store'
@@ -125,6 +127,10 @@ const MUTATING_METHODS = new Set([
  *  their own target=_blank clicks) silently. */
 const POPUP_TABS_PER_SCOPE = 12
 const POPUP_MIN_INTERVAL_MS = 1000
+
+/** 折叠通知的模块级冷却：BrowserService 可能每窗口一份，节流必须跨实例。 */
+const FOLD_NOTIFY_COOLDOWN_MS = 60_000
+let lastFoldNotifyAt = 0
 
 interface ServiceTab {
   /** The tab's last AI-mode snapshot tree + its url (PLAN-browser-snapshot-ai
@@ -531,6 +537,12 @@ export class BrowserService {
         // the pane update landed, or one the agent opened — is reused rather
         // than duplicated, so the resolution is the same one the pane uses.
         const entry = action.tabId ? this.resolveTab(action.tabId, scope) : (this.activePaneEntry(scope) ?? (await this.createUserPaneTab(scope, win.id)))
+        // 点击即回显（用户 2026-12-16「点历史记录打开页面有卡顿感」）：页签
+        // 落定（新建页签铸造完）就推一次 pane 状态，页签条/空态不再等 goto 的
+        // commit 回调——那一等在慢站点上是数秒的「毫无反应」。真正的页面切换
+        // 由 did-navigate 的活动推送（freshness 翻转 + 节流推送）接手；已有
+        // 页签且无变化的推送被 paneUpdateEquals 门吃掉，零成本。
+        this.syncPane()
         await this.ensureLivePage(entry)
         auditStore.record({ scope: 'browser', actor: scope, action: 'browser.paneNavigate', target: url, decision: 'allowed' })
         const beforeUrl = entry.tab.page.url()
@@ -1085,6 +1097,33 @@ export class BrowserService {
     }
   }
 
+  /** Capture a PNG of the tab (viewport or selector/fullPage). App-view pages
+   *  are laid out at the 1280 design width and shrunk by page zoom;
+   *  Playwright's CDP screenshot mixes the zoomed layout viewport with
+   *  CSS-sized clips and returns a mostly-white canvas (2026-11-11
+   *  「截图有问题」), so that backend captures in document DIP through
+   *  app-view-screenshot.ts. Managed pages have no zoom and keep Playwright's
+   *  own screenshot. Shared by screenshot() and ocrSnapshot(). */
+  private async captureTabPng(
+    entry: ServiceTab,
+    page: Page,
+    opts: { selector?: string; fullPage: boolean },
+  ): Promise<Buffer> {
+    if (entry.backendId === 'app-view') {
+      const view = this.viewOfTab(entry.id)
+      if (!view || view.webContents.isDestroyed()) {
+        throw new Error('截图失败：应用窗格标签页已关闭')
+      }
+      return captureAppViewScreenshot(page, {
+        zoom: view.webContents.getZoomFactor(),
+        selector: opts.selector,
+        fullPage: opts.fullPage,
+      })
+    }
+    if (opts.selector) return page.locator(opts.selector).screenshot()
+    return page.screenshot({ fullPage: opts.fullPage })
+  }
+
   /** The tab-command switch, unchanged in behaviour. `cmd` stays the union so
    *  every case still narrows on `cmd.method` exactly as it did inline. */
   private async runTabCommand(
@@ -1127,22 +1166,10 @@ export class BrowserService {
         // (2026-11-11 「截图有问题」). That path captures in document DIP —
         // see app-view-screenshot.ts. Managed pages have no zoom and keep
         // Playwright's own screenshot.
-        let buffer: Buffer
-        if (entry.backendId === 'app-view') {
-          const view = this.viewOfTab(entry.id)
-          if (!view || view.webContents.isDestroyed()) {
-            throw new Error('截图失败：应用窗格标签页已关闭')
-          }
-          buffer = await captureAppViewScreenshot(page, {
-            zoom: view.webContents.getZoomFactor(),
-            selector: cmd.selector,
-            fullPage: cmd.fullPage,
-          })
-        } else {
-          buffer = cmd.selector
-            ? await page.locator(cmd.selector).screenshot()
-            : await page.screenshot({ fullPage: cmd.fullPage })
-        }
+        const buffer = await this.captureTabPng(entry, page, {
+          selector: cmd.selector,
+          fullPage: cmd.fullPage === true,
+        })
         // The INLINE copy is the token-cost channel (model + transcript): fit
         // inside 1024/4096 and re-encode JPEG q75 (screenshot-emit.ts). The
         // `save` file below still writes the untouched PNG the user asked for.
@@ -1180,6 +1207,22 @@ export class BrowserService {
           shot.path = await writeScreenshotFile(dest, buffer)
         }
         return browserOk(shot)
+      }
+      case 'ocrSnapshot': {
+        // Canvas visual fallback: one visible-viewport screenshot → OCR →
+        // structured element list in viewport CSS px (shared/ocr-snapshot).
+        // Same capture path as screenshot() so app-view zoom/DPR is already
+        // baked into the image; mapping image→CSS is proportional.
+        const metrics = (await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))) as {
+          width?: unknown
+          height?: unknown
+        }
+        const viewport = { width: Number(metrics?.width) || 0, height: Number(metrics?.height) || 0 }
+        if (viewport.width <= 0 || viewport.height <= 0) {
+          throw new Error('OCR 快照失败：视口为 0×0（浏览器窗格折叠中）——请切回浏览器面板后重试')
+        }
+        const buffer = await this.captureTabPng(entry, page, { fullPage: false })
+        return browserOk(await runOcrSnapshot(buffer, viewport))
       }
       case 'evaluate':
         return browserOk(await page.evaluate(cmd.expression))
@@ -1278,6 +1321,7 @@ export class BrowserService {
     'waitFor',
     'evaluate',
     'playwright',
+    'ocrSnapshot',
   ])
 
   private decorateTabResult(
@@ -1840,6 +1884,7 @@ export class BrowserService {
     'waitFor',
     'playwright',
     'screenshot',
+    'ocrSnapshot',
     'navigate',
     'back',
     'forward',
@@ -1860,6 +1905,7 @@ export class BrowserService {
   private static readonly VIEWPORT_COMMANDS = new Set([
     'playwright',
     'screenshot',
+    'ocrSnapshot',
     'waitFor',
     'mouseClick',
     'mouseMove',
@@ -1901,11 +1947,23 @@ export class BrowserService {
       .evaluate(() => window.innerWidth > 0 && window.innerHeight > 0)
       .catch(() => true)
     if (!viewable) {
+      this.notifyPaneFolded()
       throw new Error(
         '该标签页的视口为 0×0：浏览器窗格当前处于折叠状态（界面上没有显示浏览器面板），交互类命令需要可见视口。' +
           '请在应用里把面板切回浏览器页签后重试；只想读内容时可用 evaluate()（不依赖布局），导航类命令（navigate）也不受影响。',
       )
     }
+  }
+
+  /** 折叠通知（2026-12-16 回检实锤）：窗格折叠的 fail-fast 错误在 7 个会话里
+   *  只有 1 个恢复——错误文案说「请用户切回面板」，但用户往往不在场（面板被
+   *  切走恰恰因为用户在看别处）。桌面通知把人叫回来；60s 模块级冷却防重试
+   *  连发（模型在折叠态反复重试交互命令时逐次 throw）。 */
+  notifyPaneFolded(): void {
+    const now = Date.now()
+    if (now - lastFoldNotifyAt < FOLD_NOTIFY_COOLDOWN_MS) return
+    lastFoldNotifyAt = now
+    notify('Agent 需要浏览器面板', '浏览器窗格当前被折叠，交互类浏览器操作会失败——请切回浏览器视图后重试。')
   }
 
   private async tabInfo(entry: ServiceTab): Promise<BrowserTabInfo> {

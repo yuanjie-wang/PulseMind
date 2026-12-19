@@ -76,6 +76,9 @@ export type BrowserCommand =
    *  folders are created and existing files are never overwritten (see
    *  screenshot-save.ts). */
   | { method: 'screenshot'; tabId: string; fullPage?: boolean; selector?: string; save?: boolean | string }
+  /** Canvas visual fallback: OCR the visible viewport into a structured
+   *  element list with viewport-CSS boxes/centers (ocr-snapshot.ts). */
+  | { method: 'ocrSnapshot'; tabId: string }
   | { method: 'evaluate'; tabId: string; expression: PageExpression }
   | { method: 'playwright'; tabId: string; selector: string; op: string; arg?: string; timeoutMs?: number }
   | { method: 'playwrightWaitForTimeout'; tabId: string; ms: number }

@@ -16,6 +16,7 @@ import { playwrightSugar, type LocatorSugar } from './playwright-sugar'
 import { pmRefSelector, resolveSelectorArg, snapshotRefToken } from './pm-refs'
 import { matchTabForUrl } from './selection'
 import type { ReadTextResult } from './read-text'
+import type { OcrSnapshotResult } from './ocr-snapshot'
 import { documentationText, getDocument, listDocuments } from './documentation'
 import { AGENT_PLAYWRIGHT_HINT, PLAYWRIGHT_SURFACE_HINT, guardCallable, guardMembers } from './member-guard'
 
@@ -71,6 +72,12 @@ export interface TabApi {
     mime: string
     path?: string
   }>
+  /** Canvas visual fallback — OCR the visible viewport into a STRUCTURED
+   *  element list (text/score/box/center in viewport CSS pixels), so the model
+   *  addresses canvas text via `tab.mouse.click(item.center.x, item.center.y)`
+   *  instead of guessing coordinates from a screenshot. Read-only, no image
+   *  emission. */
+  ocrSnapshot: () => Promise<OcrSnapshotResult>
   /** A page-realm expression: source text or a function (Playwright calls the
    *  latter). Both are legitimate idioms — `() => document.title` is what a
    *  model writes first, and forcing it to a string by hand is the trap. */
@@ -440,6 +447,7 @@ export function createBrowserFacade(deps: BrowserFacadeDeps): BrowserFacade {
           deps.emitImage({ mime: shot.mime, base64: shot.base64 })
           return { emitted: true, mime: shot.mime, ...(shot.path ? { path: shot.path } : {}) }
         },
+        ocrSnapshot: async () => (await invoke({ method: 'ocrSnapshot', tabId: id })) as OcrSnapshotResult,
         evaluate: async (expression: string | (() => unknown)) => {
           // Fail at the entry, in the model's own vocabulary: a number/null
           // reaching page.evaluate surfaces as a Playwright-internal TypeError

@@ -60,7 +60,15 @@ export function WebviewTabHost() {
   const activeTabId = update?.tabs.find((t) => t.active)?.id ?? null
   const visible = !!slot && update?.webviewVisible !== false && activeTabId != null
 
+  // The mount-once effect below calls layoutEntries from listener callbacks
+  // that outlive their render — read the latest layout inputs through a ref
+  // instead of a stale closure (a stale `visible`/`activeTabId` would leave a
+  // hidden guest hit-testable over the whole window). Synced in the layout
+  // effect, which runs before any later listener callback.
+  const layoutRef = useRef({ activeTabId, visible, slot, update })
+
   const geometry = (): { box: PaneBox; zoom: number } => {
+    const { slot, update } = layoutRef.current
     const vw = update?.viewportW ?? PANE_DEFAULT_VIEWPORT.w
     const vh = update?.viewportH ?? PANE_DEFAULT_VIEWPORT.h
     if (!slot) {
@@ -71,6 +79,7 @@ export function WebviewTabHost() {
   }
 
   const layoutEntries = () => {
+    const { activeTabId, visible } = layoutRef.current
     const { box } = geometry()
     const width = Math.max(1, Math.round(box.width))
     const height = Math.max(1, Math.round(box.height))
@@ -85,7 +94,12 @@ export function WebviewTabHost() {
       style.width = `${width}px`
       style.height = `${height}px`
       style.zIndex = active ? '2' : '1'
-      style.pointerEvents = active ? 'auto' : 'none'
+      // A guest with pointerEvents:auto still hit-tests through an ancestor
+      // whose pointerEvents is none (CSS inherits but an explicit `auto` wins,
+      // and the native guest surface ignores ancestor opacity). Gate the
+      // active guest on host visibility too, or a folded/hidden browser layer
+      // swallows every click on the window.
+      style.pointerEvents = visible && active ? 'auto' : 'none'
       style.display = 'flex'
       style.background = 'transparent'
     }
@@ -226,9 +240,10 @@ export function WebviewTabHost() {
   }, [])
 
   useEffect(() => {
+    layoutRef.current = { activeTabId, visible, slot, update }
     layoutEntries()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTabId, slot?.x, slot?.y, slot?.width, slot?.height, update?.viewportW, update?.viewportH, update?.zoom])
+  }, [activeTabId, visible, slot?.x, slot?.y, slot?.width, slot?.height, update?.viewportW, update?.viewportH, update?.zoom])
 
   const rootStyle: CSSProperties = {
     position: 'fixed',

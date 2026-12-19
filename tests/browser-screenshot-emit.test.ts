@@ -79,4 +79,16 @@ describe('wiring — BrowserService splits the two channels', () => {
     expect(service).toContain('ref: (cmd as { ref?: string }).ref')
     expect(service).toContain('takeDomSnapshot(page, prev, { full:') // the scoped arm rides the same call
   })
+
+  // ── 折叠通知（2026-12-16 回检：7 个折叠失败会话仅 1 个恢复——错误文案说
+  // 「请用户切回面板」，但用户往往不在场；桌面通知把人叫回来）──
+  it('the folded-pane fast-fail fires a throttled desktop notification before throwing', () => {
+    // 抛错前先通知（顺序钉：通知在 throw 之前）
+    expect(service).toMatch(/if \(!viewable\) \{\s*\n\s*this\.notifyPaneFolded\(\)\s*\n\s*throw new Error\(\s*\n\s*'该标签页的视口为 0×0/)
+    // 节流是模块级的（BrowserService 可能每窗口一份，实例字段压不住跨实例连发）
+    expect(service).toMatch(/const FOLD_NOTIFY_COOLDOWN_MS = 60_000/)
+    expect(service).toMatch(/let lastFoldNotifyAt = 0/)
+    expect(service).toMatch(/if \(now - lastFoldNotifyAt < FOLD_NOTIFY_COOLDOWN_MS\) return/)
+    expect(service).toContain("import { notify } from '../system/notify'")
+  })
 })

@@ -8,6 +8,16 @@
 
 import { describe, expect, it } from 'vitest'
 import { BROWSER_SKILL_PROMPT } from '../src/renderer/src/skills/built-in/browser'
+import { toolInstructions } from '../src/renderer/src/tools/tool-instructions'
+import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
+import { documentationText, getDocument } from '../src/shared/browser-client/documentation'
+import type { BackendDescriptor } from '../src/shared/browser-client/protocol'
+
+const managed: BackendDescriptor = {
+  id: 'managed',
+  type: 'managed',
+  capabilities: { browser: ['open', 'tabs', 'network', 'cookies', 'storage'], tab: ['navigate', 'snapshot'] },
+}
 
 describe('browser skill manual content', () => {
   it('teaches the readText reading channel with the read-vs-act split', () => {
@@ -44,6 +54,42 @@ describe('browser skill manual content', () => {
   it('favorites positional args and per-conversation login state', () => {
     expect(BROWSER_SKILL_PROMPT).toContain('POSITIONAL arguments')
     expect(BROWSER_SKILL_PROMPT).toContain('Login state is shared across ONE conversation')
+  })
+
+  it('teaches browser-last routing across skill, pointer, tool description and docs', () => {
+    // P1 (2026-12-19): cheapest channel first — webfetch → readText → browser.
+    expect(BROWSER_SKILL_PROMPT).toContain('Cheapest channel first (browser last)')
+    expect(BROWSER_SKILL_PROMPT).toContain('static read-only content → `webfetch`')
+    expect(BROWSER_SKILL_PROMPT).toContain("a rendered page's prose → `tab.readText()`")
+    expect(BROWSER_SKILL_PROMPT).toContain("login state, multi-step interaction, or pixel-level judgment")
+    expect(toolInstructions.browser).toContain('Browser last:')
+    expect(toolInstructions.browser).toContain('webfetch')
+    expect(toolInstructions.browser).toContain('tab.readText()')
+    const tool = BUILT_IN_TOOLS.find((t) => t.name === 'browser')!
+    expect(tool.description).toContain('Browser last:')
+    expect(tool.description).toContain('webfetch')
+    expect(tool.description).toContain('tab.readText()')
+    const workflow = getDocument('workflow', managed)!
+    expect(workflow).toContain('Cheapest channel first')
+    expect(workflow).toContain('webfetch')
+    expect(documentationText(managed)).toContain('Cheapest channel first')
+  })
+
+  it('teaches canvas OCR fallback and long-task progress/reuse memory', () => {
+    // P2a: structured visual fallback — OCR viewport → clickable centers.
+    expect(BROWSER_SKILL_PROMPT).toContain('tab.ocrSnapshot()')
+    expect(BROWSER_SKILL_PROMPT).toContain('item.center')
+    expect(BROWSER_SKILL_PROMPT).toContain('viewport CSS px')
+    const realInput = getDocument('real-input', managed)!
+    expect(realInput).toContain('tab.ocrSnapshot()')
+    expect(realInput).toContain('item.center.x, item.center.y')
+    expect(realInput).toContain('truncated')
+    // P2b: long-task progress note + re-verify live state + reusable playbook.
+    expect(BROWSER_SKILL_PROMPT).toContain('progress note')
+    expect(BROWSER_SKILL_PROMPT).toContain('re-verify live state')
+    expect(BROWSER_SKILL_PROMPT).toContain('memory_save')
+    expect(getDocument('workflow', managed)!).toContain('progress note')
+    expect(getDocument('workflow', managed)!).toContain('re-verify live state')
   })
 
   it('the prompt never ends with a trailing newline (seed round-trip stays lossless)', () => {

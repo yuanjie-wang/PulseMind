@@ -51,6 +51,19 @@ describe('pane tabs ride an isolated persistent session', () => {
     expect(gate).toContain('params.partition !== PANE_SESSION_PARTITION')
   })
 
+  it('the pane canvas stays the ruled #F4F4F5 (DOM pane body behind transparent host)', () => {
+    // 用户裁定 2026-12-16「给个背景色」（同日由 #F2F2F2 修订为 #F4F4F5）：
+    // webview pivot 后没有原生 WebContentsView 画布；BrowserPaneChrome 的
+    // --pm-pane-body 垫在透明 WebviewTabHost 之下，guest 挂载/首绘前露出的
+    // 仍是裁定底色（值在 palette，两主题各一份）。
+    const chrome = readFileSync(join(ROOT, 'src/renderer/src/components/browser/BrowserPaneChrome.tsx'), 'utf-8')
+    const palette = readFileSync(join(ROOT, 'src/renderer/src/theme/palette.ts'), 'utf-8')
+    expect(chrome).toContain("background: 'var(--pm-pane-body)'")
+    expect(palette).toMatch(/'--pm-pane-body': '#f4f4f5'/)
+    expect(host).toContain("style.background = 'transparent'")
+    expect(host).toContain("background: 'transparent'")
+  })
+
   it('download routing rides the pane session, not defaultSession', () => {
     expect(backend).toContain("session.fromPartition(PANE_SESSION_PARTITION).on('will-download'")
     expect(backend).not.toContain("session.defaultSession.on('will-download'")

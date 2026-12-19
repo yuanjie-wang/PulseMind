@@ -471,7 +471,7 @@ describe('BrowserService wiring (source scan — the service imports electron)',
     const setSrc = serviceSrc.match(/NOTE_VISIBLE_COMMANDS = new Set\(\[([\s\S]*?)\]\)/)
     expect(setSrc).not.toBeNull()
     const members = (setSrc![1].match(/'([^']+)'/g) ?? []).map((s) => s.slice(1, -1)).sort()
-    expect(members).toEqual(['evaluate', 'getState', 'playwright', 'readText', 'snapshot', 'waitFor'])
+    expect(members).toEqual(['evaluate', 'getState', 'ocrSnapshot', 'playwright', 'readText', 'snapshot', 'waitFor'])
     // watching first (a user tab says nothing), then the facade-discard gate,
     // then the two cursors, then the append.
     const body = serviceSrc.slice(serviceSrc.indexOf('private decorateTabResult'))

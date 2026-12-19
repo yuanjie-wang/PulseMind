@@ -8,8 +8,22 @@
 // same `sessionId` back. No Electron `webContents.debugger` is involved so the
 // transport is independent of the guest's owning WebContents lifecycle.
 
-import WebSocket from 'ws'
+import type WebSocket from 'ws'
 import type { WebContents } from 'electron'
+
+type WebSocketCtor = typeof WebSocket
+let wsCtor: WebSocketCtor | null = null
+/** Lazy: `ws` is only needed once a raw-CDP guest connection is opened, not
+ *  when the browser stack is imported at main-bundle evaluation. */
+function getWebSocketCtor(): WebSocketCtor {
+  if (!wsCtor) {
+    const mod = require('ws') as unknown
+    const loaded = typeof mod === 'function' ? mod : (mod as { default?: WebSocketCtor } | undefined)?.default
+    wsCtor = loaded as WebSocketCtor
+  }
+  return wsCtor
+}
+const WS_OPEN = 1
 
 export interface CdpAttachedTarget {
   sessionId: string
@@ -56,7 +70,8 @@ export class RawCdpConnection {
   static connect(webSocketUrl: string, timeoutMs = 8_000): Promise<RawCdpConnection> {
     return new Promise<RawCdpConnection>((resolve, reject) => {
       let settled = false
-      const ws = new WebSocket(webSocketUrl, { perMessageDeflate: false })
+      const WebSocketImpl = getWebSocketCtor()
+      const ws = new WebSocketImpl(webSocketUrl, { perMessageDeflate: false })
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
@@ -87,7 +102,7 @@ export class RawCdpConnection {
   }
 
   isOpen(): boolean {
-    return !this.closed && this.socket.readyState === WebSocket.OPEN
+    return !this.closed && this.socket.readyState === WS_OPEN
   }
 
   close(): void {
@@ -129,7 +144,7 @@ export class RawCdpConnection {
     params: Record<string, unknown> = {},
     options: { sessionId?: string; timeoutMs?: number } = {},
   ): Promise<unknown> {
-    if (this.closed || this.socket.readyState !== WebSocket.OPEN) {
+    if (this.closed || this.socket.readyState !== WS_OPEN) {
       return Promise.reject(new Error(this.closeReason))
     }
     const id = this.nextId++

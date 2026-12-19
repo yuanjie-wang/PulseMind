@@ -181,6 +181,11 @@ export const BROWSER_API_MANIFEST: BrowserApiManifest = {
           summary:
             "Screenshot emitted inline in the same call — never returned as bytes; save: true (or a bare filename) writes an auto-named/named PNG to Downloads, while any path — ~/Desktop/名称.png, absolute, or a portable desktop/ documents/ downloads/ pictures/ token — writes exactly there. Missing folders are created, existing files are never overwritten; returns the absolute path",
         },
+        ocrSnapshot: {
+          signature: 'ocrSnapshot(): Promise<{items: Array<{index, text, score, box, center}>, viewport, image, coordinateSpace, totalLines, truncated, note?}>',
+          summary:
+            'Canvas visual fallback: OCR the visible viewport into structured items (text + box + click-ready center in viewport CSS px). Click item.center with tab.mouse.click(x, y) instead of guessing; clipboard.read() still reads values. Viewport only (scroll/re-run)',
+        },
         evaluate: { signature: 'evaluate(expression): Promise<unknown>', summary: 'Run JS in the page (page context, not the kernel)' },
         playwright: {
           signature: "playwright(ref | selector | locator, op, arg?, { timeoutMs }?): Promise<unknown>",

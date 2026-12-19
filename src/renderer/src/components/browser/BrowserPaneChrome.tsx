@@ -142,7 +142,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     // carries no tabId and the chrome keeps showing what was typed until the
     // new tab reports its own URL.
     onAction(activeTab ? { op: 'navigate', tabId: activeTab.id, url } : { op: 'navigate', url })
-    setDraft({ tabId: activeId, text: activeTab ? null : typed })
+    // 乐观地址栏（2026-12-16）：已有页签时目标留在草稿里——权威更新要等主进程
+    // goto commit，回车当帧就显目标（navigateTo 同一刀）；无页签的 typed 沿用
+    // 原语义，草稿键在 '' 上，页签铸造完的权威推送自然接管。
+    setDraft({ tabId: activeId, text: activeTab ? url : typed })
   }
 
   // ── Address-bar history dropdown (PLAN-browser-pane-ux T3.5) ──
@@ -293,7 +296,12 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   const navigateTo = (url: string) => {
     const target = normalizeAddressBarInput(url)
     onAction(activeTab ? { op: 'navigate', tabId: activeTab.id, url: target } : { op: 'navigate', url: target })
-    setDraft({ tabId: activeId, text: null })
+    // 乐观地址栏（2026-12-16「点历史记录打开页面有卡顿感」）：目标 URL 留在
+    // 草稿里，地址栏点击当帧就显示要去的地方——真浏览器的 omnibox 同款；此前
+    // 清空草稿会回落到旧 URL，权威更新要等主进程 goto 的 commit 回调才到，
+    // 慢站点上就是一拍「点了没反应」。导航失败有 toast 兜底，草稿可编辑。
+    // 草稿按 activeId 键控：空态铸新页签的场景 push 到达即换权威值。
+    setDraft({ tabId: activeId, text: target })
   }
 
   const openSuggestion = (s: MergedSuggestion) => {
@@ -540,9 +548,11 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       data-pm-pane
       style={{
         height: '100%',
-        // 面板底色统一为白（用户裁定 2026-09-17）：两条 chrome 行本就 #fff，
-        // 这里原来是 #f7f8fa，只在折叠态（空态/无页面）露出来。
-        background: 'var(--pm-bg)',
+        // 面板底色（用户裁定 2026-12-16「给个背景色」，同日由 #F2F2F2 修订为
+        // #F4F4F5，取代 2026-09-17 的「面板统一为白」）：两条 chrome 行仍是
+        // --pm-bg 白，这条底只在折叠态（空态/无页面）与原生 view 周围的留白
+        // 处露出。值在 palette 的 --pm-pane-body（暗色主题不跟翻，理由见彼处）。
+        background: 'var(--pm-pane-body)',
         display: 'flex',
         flexDirection: 'column',
       }}
@@ -904,9 +914,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   maxWidth: 280,
                   // 边框盒，否则 6px 内边距会把卡片整体撑到 292 宽。
                   boxSizing: 'border-box',
-                  // 近白浅灰（沿用面板转白前那档底色）：白底上刚好读出一层卡，
-                  // 再深就成了灰块——用户裁定 2026-09-17「再浅一些」。
-                  background: 'var(--pm-wash-cool)',
+                  // 面板底转灰（2026-12-16，取代 2026-09-17 的白底裁定）后
+                  // 卡片翻成白：灰底白卡才读得出层次，原来的 #f7f8fa 会被
+                  // #f4f4f5 底吃掉。
+                  background: 'var(--pm-elevated)',
                   borderRadius: 10,
                   padding: 6,
                 }}

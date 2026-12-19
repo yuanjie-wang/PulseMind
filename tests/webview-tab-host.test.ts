@@ -254,21 +254,36 @@ describe('WebviewTabHost — layout & visibility', () => {
     expect(w.style.width).toBe(before.width)
     expect(w.style.height).toBe(before.height)
     expect(w.style.display).toBe('flex')
+    // The active guest must not hit-test through the hidden host: an explicit
+    // `pointer-events: auto` on the webview overrides the host's `none` and the
+    // native guest surface ignores ancestor opacity — the whole window froze.
+    expect(w.style.pointerEvents).toBe('none')
+
+    await pushUpdate(makeUpdate([{ id: 't1', active: true }], { webviewVisible: true }))
+    expect(w.style.pointerEvents).toBe('auto')
   })
 
-  it('no measured slot or no active tab keeps the host invisible', async () => {
+  it('no measured slot or no active tab keeps the host invisible and all guests inert', async () => {
     manifest.mockResolvedValueOnce([makeTab('t1', true)])
     await mount()
     // no slot yet
     expect(hostEl().style.opacity).toBe('0')
     expect(hostEl().style.pointerEvents).toBe('none')
+    expect(webviewFor(0).style.pointerEvents).toBe('none')
 
     await pushSlot({ x: 0, y: 0, width: 640, height: 360 })
     await pushUpdate(makeUpdate([{ id: 't1', active: true }]))
     expect(hostEl().style.opacity).toBe('1')
+    expect(webviewFor(0).style.pointerEvents).toBe('auto')
 
+    await pushSlot(null)
+    expect(hostEl().style.opacity).toBe('0')
+    expect(webviewFor(0).style.pointerEvents).toBe('none')
+
+    await pushSlot({ x: 0, y: 0, width: 640, height: 360 })
     await pushUpdate(makeUpdate([]))
     expect(hostEl().style.opacity).toBe('0')
+    expect(webviewFor(0).style.pointerEvents).toBe('none')
   })
 })
 
