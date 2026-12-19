@@ -14,12 +14,13 @@
 // + workspace top-level names) is gathered fresh per click.
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Button, Input, Modal, Space } from 'antd'
+import { Button, Input, Modal, Space, Switch } from 'antd'
 import { notify } from '../../utils/notify'
 import { FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { Project, ProjectCreateInput, ProjectUpdateInput } from '../../../../shared/types/project'
 import { PROJECT_OVERVIEW_MAX_LENGTH } from '../../../../shared/types/project'
 import { basenameOfPath, checkWorkspacePathFormat } from '../../../../shared/workspace-path'
+import { defaultWorktreePath } from '../../../../shared/worktree-base'
 import { useSettings } from '../../hooks/SettingsContext'
 import { createLlmAdapter } from '../../llm'
 import { ProjectOverviewAgent } from '../../agent/one-shot-agent'
@@ -52,6 +53,15 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   const [dirError, setDirError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
+  // Worktree-as-workspace (worktree capability, create mode only): the project
+  // jails its conversations to workspaceDir — pointing that jail at a fresh
+  // worktree means the agent's changes never touch the user's checkout. The
+  // tree is created BEFORE projectCreate so the stored dir is the tree itself
+  // (frozen at creation, exactly the project model's contract).
+  const [asWorktree, setAsWorktree] = useState(false)
+  const [wtBranch, setWtBranch] = useState('')
+  const [wtRoot, setWtRoot] = useState<string | null>(null)
+  const [wtProbing, setWtProbing] = useState(false)
   const probeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The probe result of an earlier keystroke must not label a newer input —
   // only the value this ref still points at may write dirError.
@@ -81,9 +91,41 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       latestDirRef.current = editing?.workspaceDir ?? ''
       summarizeTokenRef.current++ // a summarize left in flight by the last open is now stale
       setSummarizing(false)
+      setAsWorktree(false)
+      setWtBranch('')
+      setWtRoot(null)
+      setWtProbing(false)
       clearProbe()
     }
   }
+
+  // Repo-root probe for the worktree preview: the base dir anchors on the
+  // repo root (rev-parse), not the project dir — a nested project dir must
+  // preview the same landing spot git.service will actually create. All
+  // setState lives in the async callback (sync setState in the effect body is
+  // the red牌 the react-hooks lint enforces); `alive` keeps a stale probe from
+  // writing over a newer input.
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      if (!asWorktree || editing || !workspaceDir.trim()) {
+        setWtRoot(null)
+        setWtProbing(false)
+        return
+      }
+      setWtProbing(true)
+      try {
+        const r = await window.electronAPI.gitInvoke({ action: 'repo_root', cwd: workspaceDir.trim() })
+        if (!alive) return
+        setWtRoot(r.ok ? (r.data as { root: string | null }).root : null)
+      } finally {
+        if (alive) setWtProbing(false)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [asWorktree, editing, workspaceDir])
 
   /** One entry point for every workspace write (typed or dialog-picked):
    *  format verdict immediately, main-side probe once typing goes quiet. */
@@ -170,7 +212,20 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   const save = async (): Promise<void> => {
     if (!name.trim() || (!editing && !workspaceDir.trim())) return
     setSaving(true)
+    let effectiveDir = workspaceDir
     try {
+      if (!editing && asWorktree) {
+        // Create the tree first: the project's stored (frozen) workspaceDir is
+        // the tree path itself. UI creation is an explicit user action — the
+        // path may leave the default base (same trust as picking a dir).
+        if (!wtRoot) throw new Error(t('projectModal.wtNotRepo'))
+        const branch = wtBranch.trim()
+        const treePath = defaultWorktreePath(wtRoot, branch)
+        const r = await window.electronAPI.gitInvoke({ action: 'worktree_add', cwd: wtRoot, path: treePath, branch })
+        if (!r.ok) throw new Error(r.error?.message ?? 'unknown git error')
+        notify.success(t('projectModal.wtCreated', { branch }))
+        effectiveDir = treePath
+      }
       if (editing) {
         // workspaceDir is fixed at creation — name/overview only. The overview
         // always rides the patch so clearing it (empty string) clears the
@@ -183,14 +238,14 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
         // against an occupied directory would silently fork its conversations,
         // so adopt the existing project instead.
         const projects = await window.electronAPI.projectList()
-        const existing = projects.find((p) => p.id !== 'default' && p.workspaceDir === workspaceDir)
+        const existing = projects.find((p) => p.id !== 'default' && p.workspaceDir === effectiveDir)
         if (existing) {
           notify.info(t('projectModal.dirTaken', { name: existing.name }))
           onSaved(existing)
           onClose()
           return
         }
-        const input: ProjectCreateInput = { name, workspaceDir, overview: overview.trim() || undefined }
+        const input: ProjectCreateInput = { name, workspaceDir: effectiveDir, overview: overview.trim() || undefined }
         const project = await window.electronAPI.projectCreate(input)
         onSaved(project)
       }
@@ -203,7 +258,10 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
     }
   }
 
-  const canSubmit = Boolean(name.trim() && (editing || (workspaceDir.trim() && !dirError)))
+  const wtPreviewPath = !editing && asWorktree && wtRoot ? defaultWorktreePath(wtRoot, wtBranch.trim() || 'worktree') : null
+  const canSubmit = Boolean(
+    name.trim() && (editing || (workspaceDir.trim() && !dirError && (!asWorktree || (wtRoot !== null && wtBranch.trim() !== '')))),
+  )
 
   return (
     <Modal
@@ -237,6 +295,34 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
               <Button icon={<FolderOpenOutlined />} onClick={pickDir} />
             </Space.Compact>
             {dirError && <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pm-error-status)' }}>{dirError}</div>}
+          </div>
+        )}
+        {!editing && (
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <Switch size="small" checked={asWorktree} onChange={setAsWorktree} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13 }}>{t('projectModal.wtToggle')}</div>
+              <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', marginTop: 2 }}>{t('projectModal.wtHint')}</div>
+              {asWorktree && (
+                <div style={{ marginTop: 8 }}>
+                  <Input
+                    size="small"
+                    value={wtBranch}
+                    placeholder={t('projectModal.wtBranchPlaceholder')}
+                    onChange={(e) => setWtBranch(e.target.value)}
+                  />
+                  {wtPreviewPath && (
+                    <div style={{ fontSize: 11, color: 'var(--pm-text-quiet)', marginTop: 6, wordBreak: 'break-all' }}>
+                      {t('projectModal.wtPreview')}
+                      <code style={{ marginLeft: 4 }}>{wtPreviewPath}</code>
+                    </div>
+                  )}
+                  {!wtProbing && wtRoot === null && (
+                    <div style={{ fontSize: 11, color: 'var(--pm-error-status)', marginTop: 6 }}>{t('projectModal.wtNotRepo')}</div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
         <div>

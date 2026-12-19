@@ -118,14 +118,14 @@ describe('git branch picker actions', () => {
     commit(d, 'first')
     git(d, 'branch', 'feat/x')
     const r = await sessionSandbox.run(
-      { sessionId: 's1', workspaceDir: other, execAllowlist: new Set(), backgroundPids: new Set() },
+      { sessionId: 's1', workspaceDir: other, execAllowlist: new Set(), backgroundPids: new Set(), worktreeDirs: [] },
       () => invokeGitAction({ action: 'switch', cwd: d, name: 'feat/x' }),
     )
     expect(r.ok).toBe(false)
     expect(r.error?.message).toContain('blocked by sandbox')
     // Read actions stay geography-free, same as status/diff/log.
     const read = await sessionSandbox.run(
-      { sessionId: 's1', workspaceDir: other, execAllowlist: new Set(), backgroundPids: new Set() },
+      { sessionId: 's1', workspaceDir: other, execAllowlist: new Set(), backgroundPids: new Set(), worktreeDirs: [] },
       () => invokeGitAction({ action: 'branch_list', cwd: d }),
     )
     expect(read.ok).toBe(true)

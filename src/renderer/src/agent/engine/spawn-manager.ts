@@ -9,6 +9,7 @@ import type { SubAgentResult, SpawnSubAgentConfig, SubAgentHandle } from '../age
 import { agentMessagesToConversation } from '../../utils/message-utils'
 import { getLoopIterationLimit } from '../agent-utils'
 import { getHost } from '../host'
+import { worktreeSlug } from '../../../../shared/worktree-base'
 import type { EngineCore } from './engine-core'
 
 /** 续聊注册表的 LRU 帽（2026-10-28 续聊原语）：每条目是一个完整子引擎（含
@@ -33,12 +34,28 @@ export class SpawnManager {
   }
 
 
-  spawnSubAgent(config: SpawnSubAgentConfig): SubAgentHandle {
+  async spawnSubAgent(config: SpawnSubAgentConfig): Promise<SubAgentHandle> {
     const id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
     const subConvId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
 
+    // 落树软隔离（worktree parity，2026-12-16，user 裁定软隔离）：config.worktree
+    // 时先建树再铸子引擎。建树/绑定/注册任何一步失败都放弃隔离、带 note 照常
+    // 派发——降级是「共享工作区 + 诚实注记」，绝不让 spawn 因此失败（诚实降级
+    // 的反义是静默换语义，不是失败重试）。
+    let worktree: { path: string; branch: string } | null = null
+    let worktreeNote: string | undefined
+    if (config.worktree) {
+      const prepared = await this.prepareSpawnWorktree(subConvId, config.title)
+      worktree = prepared.worktree
+      worktreeNote = prepared.note
+    }
+
     const subOpts: AgentEngineOptions = {
       ...this.engine.opts,
+      // 子代理的树就是子引擎的 workspaceDir（env 块、相对路径、exec cwd 全部
+      // 随它走）；jail 侧树已注册进父 ctx 的 worktreeDirs（见 prepareSpawnWorktree
+      // ——ALS 在父层，这是软隔离与硬隔离的分界：子代理保留继承的完整访问面）。
+      ...(worktree ? { workspaceDir: worktree.path } : {}),
       conversationId: subConvId,
       // The expert budget belongs to the SESSION, not to the expert's own
       // sub-conversation: without this the child looks like a brand-new session
@@ -108,8 +125,12 @@ export class SpawnManager {
       }
     }
 
-    // Set spawn state (consumed by continueLoop)
-    engine.spawnSystemPrompt = config.systemPrompt
+    // Set spawn state (consumed by continueLoop). 落树隔离时给子引擎的提示词
+    // 补一段工作区语境——红线措辞与 git-tools 格式化器同一套（不得宣称已
+    // 合并/已删除），让它知道自己的产出在哪棵树上等用户审查。
+    engine.spawnSystemPrompt = worktree
+      ? `${config.systemPrompt}\n\n[Worktree] 你在自己的 git worktree 中工作：${worktree.path}（分支 ${worktree.branch}）。改动只落进这棵树；合并或删除 worktree 是用户动作（Worktree 管理），完成后如实报告，绝不宣称已合并/已删除。`
+      : config.systemPrompt
     // The one true spawn discriminator (see the field's comment on AgentEngine):
     // the assistants share spawnSystemPrompt via their pinned override, but only
     // a spawned agent lacks a user channel for ask_user to park on.
@@ -146,17 +167,26 @@ export class SpawnManager {
       detachWatchdog()
       this.engine.activeSubAgents.delete(id)
     }
+    // 清理让出一个宏任务（worktree parity 刀引入 async spawn 后的时序不变量）：
+    // 0 轮上限的 spawn 在 spawnSubAgent 的同步段就结算，cleanup 若跑微任务，
+    // 会抢在「await spawnSubAgent 拿到 handle、回读 activeSubAgents」之前把
+    // 注册删掉——handle 交到任何调用方手里时注册必须还在。延迟一拍无害
+    // （saver/watchdog 多活一个 tick，活跃表晚清一格）。
+    const scheduleCleanup = (): void => {
+      setTimeout(cleanup, 0)
+    }
     // 续聊注册表（2026-10-28）：settle 不再等于丢弃——结算把引擎保留进
     // completedSubAgents（LRU 帽），spawn_agent 的 agentId 从这里唤醒同一个
     // 引擎带全部上下文继续；重新派发从零开始的老二选一之外多了第三条路。
     engine.completionPromise!.then(() => {
       this.retainCompleted(subConvId, engine, config.title)
-      cleanup()
-    }, cleanup)
+      scheduleCleanup()
+    }, scheduleCleanup)
 
     const handle: SubAgentHandle = {
       id,
       subConvId,
+      ...(worktreeNote ? { worktreeNote } : {}),
       get messages() { return engine.messages },
       get agentStatus() { return engine.agentStatus },
       abort: () => engine.cancelLoop(),
@@ -165,6 +195,36 @@ export class SpawnManager {
 
     this.engine.activeSubAgents.set(id, engine)
     return handle
+  }
+
+  /** 落树三步（worktree parity，2026-12-16）：建树（path:'' 结构性强制默认
+   *  基目录，恒新分支 sub/<slug>-<HHmmss>）→ DB 绑定子会话行（stub-insert，
+   *  让 per-scope 的显式门以树为界）→ 注册进**父**会话 sandbox ctx 的
+   *  worktreeDirs（ALS 在父层：主进程托管的子代理工具调用解析到父 ctx，不
+   *  注册则子代理写自己的树会被 jail 拒）。主进程托管的引擎经 mainHost 直连
+   *  同两扇门（registerSessionWorktree 同名 IPC 面）。 */
+  private async prepareSpawnWorktree(subConvId: string, title?: string): Promise<{ worktree: { path: string; branch: string } | null; note?: string }> {
+    const repoDir = this.engine.opts.workspaceDir
+    if (!repoDir) return { worktree: null, note: '父会话没有工作区目录，无法落 worktree' }
+    try {
+      const now = new Date()
+      const hhmmss = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, '0')).join('')
+      // 同秒同名（计划波次并发专家）会撞同一个 sub/<slug>-HHmmss 分支，后到者
+      // 静默退回共享工作区——加随机后缀让两棵树都建得起来（2026-12-17）。
+      const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, '0')
+      const slug = worktreeSlug(title?.trim() || 'expert')
+      const branch = `sub/${slug.slice(0, 40)}-${hhmmss}-${suffix}`
+      const r = await getHost().gitInvoke({ action: 'worktree_add', cwd: repoDir, path: '', branch })
+      if (!r.ok) throw new Error(r.error?.message ?? 'git invoke failed')
+      const tree = r.data as { path: string; branch: string | null }
+      const treePath = tree.path
+      getHost().setConversationWorkspaceDir(subConvId, treePath)
+      const parentSessionId = this.engine.opts.conversationId
+      if (parentSessionId) await getHost().registerSessionWorktree(parentSessionId, treePath)
+      return { worktree: { path: treePath, branch: tree.branch ?? branch } }
+    } catch (err) {
+      return { worktree: null, note: err instanceof Error ? err.message : String(err) }
+    }
   }
 
   /** Simplified loop entry for spawned agents — skips session/hooks/userMsg setup. */

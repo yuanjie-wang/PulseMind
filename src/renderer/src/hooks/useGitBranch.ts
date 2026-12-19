@@ -4,7 +4,7 @@
 // the picker never mounts a git call for them.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useProjectStore } from '../stores/projectStore'
-import type { GitBranchList, GitStatusInfo } from '../../../shared/types/git'
+import type { GitBranchList, GitStatusInfo, GitWorktreeList } from '../../../shared/types/git'
 
 interface GitBranchState {
   status: GitStatusInfo | null
@@ -19,7 +19,7 @@ export function useGitBranch(
   gitProjectId: string | undefined,
   workspaceDir: string | undefined,
   open: boolean,
-): GitBranchState & { cwd: string | null; refresh: () => Promise<void> } {
+): GitBranchState & { cwd: string | null; worktrees: GitWorktreeList | null; refresh: () => Promise<void>; refreshWorktrees: () => Promise<void> } {
   const projectDir = useProjectStore((s) =>
     gitProjectId ? s.projects.find((p) => p.id === gitProjectId)?.workspaceDir : undefined,
   )
@@ -76,5 +76,26 @@ export function useGitBranch(
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
 
-  return { cwd, ...state, refresh }
+  // Worktrees ride a separate, lazier channel: each probe runs a status in
+  // EVERY tree, so it must not join the focus-refresh heartbeat above — only
+  // an open picker (or an explicit refresh after a manager mutation) pays it.
+  const [worktrees, setWorktrees] = useState<GitWorktreeList | null>(null)
+  const wtSeq = useRef(0)
+  const refreshWorktrees = useCallback(async (): Promise<void> => {
+    if (!cwd) return
+    const id = ++wtSeq.current
+    try {
+      const r = await window.electronAPI.gitInvoke({ action: 'worktree_list', cwd })
+      if (id !== wtSeq.current) return
+      if (!r.ok) throw new Error(r.error?.message ?? 'git invoke failed')
+      setWorktrees(r.data as GitWorktreeList)
+    } catch {
+      if (id === wtSeq.current) setWorktrees(null)
+    }
+  }, [cwd])
+  useEffect(() => {
+    if (open) void refreshWorktrees()
+  }, [open, refreshWorktrees])
+
+  return { cwd, ...state, worktrees, refresh, refreshWorktrees }
 }

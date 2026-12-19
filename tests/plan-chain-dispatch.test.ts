@@ -85,7 +85,10 @@ function stubChainSpawn(engine: AgentEngine) {
   let resolveRun!: (r: SubAgentResult) => void
   let releaseStarted!: () => void
   const started = new Promise<void>((res) => { releaseStarted = res })
-  engine.toolExecutor.spawnSubAgent = (_config: SpawnSubAgentConfig): SubAgentHandle => {
+  // completion promise 先铸、resolve 函数先拿到（async execSpawnAgent 的
+  // await 让 waitForCompletion 的首次调用晚一拍——finish() 必须随时可用）。
+  const completion = new Promise<SubAgentResult>((resolve) => { resolveRun = resolve })
+  engine.toolExecutor.spawnSubAgent = async (_config: SpawnSubAgentConfig): Promise<SubAgentHandle> => {
     releaseStarted()
     return {
       id: 'sub_n2',
@@ -93,7 +96,7 @@ function stubChainSpawn(engine: AgentEngine) {
       messages: [],
       agentStatus: { status: 'idle' } as AgentStatus,
       abort: () => {},
-      waitForCompletion: () => new Promise<SubAgentResult>((resolve) => { resolveRun = resolve }),
+      waitForCompletion: () => completion,
     }
   }
   return {

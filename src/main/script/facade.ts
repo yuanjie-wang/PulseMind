@@ -227,12 +227,15 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
 
   const git = guardMembers({
     status: async (cwd?: string) => s.gitInvoke({ action: 'status', cwd: cwd ?? requireWorkspaceDir() }),
-    diff: async (cwd?: string, opts?: { files?: string[]; staged?: boolean; statOnly?: boolean }) =>
-      s.gitInvoke({ action: 'diff', cwd: cwd ?? requireWorkspaceDir(), files: opts?.files, staged: opts?.staged, statOnly: opts?.statOnly }),
+    diff: async (cwd?: string, opts?: { files?: string[]; staged?: boolean; statOnly?: boolean; fromRef?: string; toRef?: string }) =>
+      s.gitInvoke({ action: 'diff', cwd: cwd ?? requireWorkspaceDir(), files: opts?.files, staged: opts?.staged, statOnly: opts?.statOnly, fromRef: opts?.fromRef, toRef: opts?.toRef }),
     log: async (cwd?: string, n?: number) => s.gitInvoke({ action: 'log', cwd: cwd ?? requireWorkspaceDir(), n }),
     commit: async (message: string, cwd?: string, files?: string[]) =>
       s.gitInvoke({ action: 'commit', cwd: cwd ?? requireWorkspaceDir(), message, files }),
     restore: async (files: string[], cwd?: string) => s.gitInvoke({ action: 'restore', cwd: cwd ?? requireWorkspaceDir(), files }),
+    worktreeList: async (cwd?: string) => s.gitInvoke({ action: 'worktree_list', cwd: cwd ?? requireWorkspaceDir() }),
+    worktreeAdd: async (branch: string, cwd?: string, baseRef?: string) =>
+      s.gitInvoke({ action: 'worktree_add', cwd: cwd ?? requireWorkspaceDir(), path: '', branch, baseRef }),
   }, 'agent.git')
 
   const browserFacade = createBrowserFacade({

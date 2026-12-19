@@ -28,6 +28,13 @@ export function registerAgentSessionHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_CREATE, (_event, sessionId: string, opts: AgentSessionCreateOptions = {}) =>
     agentSessionManager.createSession(sessionId, opts))
 
+  // spawn 软隔离（worktree parity，2026-12-16）：子代理的树由 spawn-manager
+  // 经 gitInvoke 创建（path:'' 默认基目录），但 git.service 的注册臂只在 ALS
+  // 下运行——渲染端 IPC 路径没有 ALS，这里按 id 补注册（词法 + realpath 双
+   // 拼写 push），父 jail 的可写根与 git 写门从下一次判定起放行这棵树。
+  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_REGISTER_WORKTREE, (_event, sessionId: string, treePath: string) =>
+    agentSessionManager.registerSessionWorktree(sessionId, treePath))
+
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_ASK, async (_event, sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
     await agentSessionManager.ask(sessionId, content, undefined, summon, knowledgeBase, forcedSkills)
   })
@@ -40,8 +47,8 @@ export function registerAgentSessionHandlers(): void {
     return agentSessionManager.history(sessionId)
   })
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_HYDRATE, (_event, sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null) => {
-    agentSessionManager.hydrate(sessionId, messages as never, historySummary ?? null)
+  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_HYDRATE, (_event, sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null, resume?: { fromCount: number; lastId: string }) => {
+    return agentSessionManager.hydrate(sessionId, messages as never, historySummary ?? null, resume)
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_SNAPSHOT, (_event, sessionId: string) => {

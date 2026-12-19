@@ -38,7 +38,7 @@ import { settingsStore } from '../storage/settings-store'
 import { toolPreferencesStore } from '../storage/tool-preferences-store'
 import { skillStore } from '../storage/skill-store'
 import { SKILLS_DIR, WORKSPACE_DIR } from '../storage'
-import { updateConversationOrigin, setConversationProject, getConversationProjectId, getConversationExpertId, getConversationApprovalMode, setConversationApprovalMode, getConversationProfileId, setConversationProfile, deriveConvType, listMemorySweepCandidates, getConversation, updateMessageStats, getLastCompaction, setLastCompaction } from '../storage/conversation.db'
+import { updateConversationOrigin, setConversationProject, getConversationProjectId, getConversationExpertId, getConversationApprovalMode, setConversationApprovalMode, getConversationProfileId, setConversationProfile, deriveConvType, listMemorySweepCandidates, getConversation, updateMessageStats, getLastCompaction, setLastCompaction, setConversationWorkspaceDir, getConversationWorkspaceDir, rebindConversationsFromWorkspaceDir as rebindConversationsInDb, addSessionWorktree, listSessionWorktrees, removeSessionWorktreePath } from '../storage/conversation.db'
 import { judgeSweepCandidate, nextSweepDelayMs, sweepIntervalMs, SWEEP_ACTIVE_WINDOW_MS, SWEEP_BATCH_LIMIT, SWEEP_MIN_DELTA } from '../../shared/memory-sweep'
 import { setMemorySweepTrigger, setSopDistillTrigger } from '../ipc/memory.handler'
 import { distillSop as runSopDistill, isSopDistilling } from './sop-runner'
@@ -46,7 +46,7 @@ import { judgeSopCandidate, sortBySopPriority, SOP_SWEEP_BATCH } from '../../sha
 import { isLivePage } from '../../shared/memory-pages'
 import { listMemoryPages } from '../storage/memory-pages-store'
 import { migrateExperiencesToPages, listFlatMemoriesForMigration, fallbackFlatMemoryOps, applyFlatMemoryMigration } from '../services/memory-migration'
-import { resolveConversationWorkspace, ensureHostedConversationWorkspace } from '../storage/conversation-workspace'
+import { resolveConversationWorkspace, ensureHostedConversationWorkspace, classifyWorkspaceDirStatus } from '../storage/conversation-workspace'
 import { projectStore } from '../storage/project-store'
 import { expertStore } from '../storage/expert-store'
 import { serverManager } from '../mcp/MCPServerManager'
@@ -55,7 +55,8 @@ import type { SummonedExpert } from '../../shared/expert-context'
 import type { ExpertProfile, ExpertRuntimeContext } from '../../shared/types/expert'
 import type { PipelineContract } from '../../shared/workflow/contract'
 import type { StageFinishConfig } from '../../shared/workflow/finish-tool'
-import { sessionSandbox, setSessionBackgroundExitListener, type SessionSandboxContext } from '../sandbox/session-context'
+import { sessionSandbox, setSessionBackgroundExitListener, setSessionWorktreeGrantListener, type SessionSandboxContext } from '../sandbox/session-context'
+import { resolveRealTarget } from '../sandbox/real-path'
 import { svcReapBackgroundPids as reapBackgroundPids, svcReapSessionShells as reapSessionShells, svcExecLogs, svcIsBackgroundPidAlive } from '../services/terminal'
 import { agentClientRegistry } from './client-registry'
 import { browserService } from '../browser/BrowserService'
@@ -253,8 +254,14 @@ export class AgentSessionManagerImpl {
       try {
         this.emit(sessionId, { type: 'background_task', phase: 'exit', pid, code })
       } catch (err) {
-        console.warn(`[AgentSession] background exit event failed (${sessionId} pid=${pid}):`, err)
+        console.warn(`[AgentSession] background exit event failed (${sessionId}):`, err)
       }
+    })
+    // Worktree grant persistence (worktree follow-up, 2026-12-17): git.service
+    // reports agent-created trees here (it cannot import the storage layer
+    // without dragging the Electron-ABI SQLite chain into plain-Node tests).
+    setSessionWorktreeGrantListener((sessionId, treePath) => {
+      addSessionWorktree(sessionId, treePath)
     })
   }
 
@@ -852,7 +859,106 @@ export class AgentSessionManagerImpl {
     const ctx = this.sandboxContexts.get(sessionId)
     const dir = await ensureHostedConversationWorkspace(sessionId)
     if (ctx && ctx.workspaceDir !== dir) ctx.workspaceDir = dir
+    const entry = this.sessions.get(sessionId)
+    if (entry && entry.engine.opts.workspaceDir !== dir) entry.engine.opts.workspaceDir = dir
     return dir
+  }
+
+  /** Workspace rebind（worktree parity，2026-12-16；engine opts 补齐 2026-12-17）：
+   *  渲染端的 CONVERSATION_SET_WORKSPACE_DIR 原先只写列——对已经跑起来的会话，
+   *  「退出绑树 / 恢复到主检出」要等重启才生效。这里持久化 + 就地补丁一次完成：
+   *  sandbox ctx 管 jail 判定，engine.opts.workspaceDir 管引擎侧的相对路径解析、
+   *  git 默认 cwd、verify 探测与 instructions 路径判定（两者缺一都会让改绑只生效
+   *  一半：jail 放行而引擎仍指着旧树）。首消息绑定路径在 ctx 存在前调用——补丁臂
+   *  天然 no-op，时序纪律（issue-before-await、startLoop 前落列）不变。 */
+  rebindSessionWorkspace(sessionId: string, workspaceDir: string): void {
+    setConversationWorkspaceDir(sessionId, workspaceDir)
+    const ctx = this.sandboxContexts.get(sessionId)
+    if (ctx && ctx.workspaceDir !== workspaceDir) ctx.workspaceDir = workspaceDir
+    const entry = this.sessions.get(sessionId)
+    if (entry && entry.engine.opts.workspaceDir !== workspaceDir) entry.engine.opts.workspaceDir = workspaceDir
+  }
+
+  /** Worktree removal rebind（worktree follow-up, 2026-12-17）：git.handler
+   *  used to call the DB UPDATE directly, leaving live sessions' ctx AND
+   *  engine opts pointing at the deleted tree path — the next write would
+   *  mkdir -p it back as a plain git-less directory. This runs the same DB
+   *  rebind, then: (a) follows the row for live sessions whose workspace was
+   *  the removed tree (rebindSessionWorkspace patches ctx + engine opts; the
+   *  project-bound rows the DB helper deliberately leaves alone are skipped),
+   *  (b) strips the removed path from every live session's worktreeDirs
+   *  (a stale grant would likewise let a later write resurrect the tree), and
+   *  (c) deletes persisted grants for the path in both spellings. */
+  async rebindConversationsFromWorkspaceDir(fromDir: string, toDir: string): Promise<number> {
+    // Both spellings of the removed path reach the DB UPDATE: rows may store
+    // the lexical form (UI creation) or the realpath form (git worktree list
+    // normalizes its paths, and startHere binds entry.path from that list).
+    const fromSpellings = await this.dirSpellings(fromDir)
+    const toSpellings = await this.dirSpellings(toDir)
+    let rebound = 0
+    for (const spelling of new Set([fromDir, ...fromSpellings])) rebound += rebindConversationsInDb(spelling, toDir)
+    for (const spelling of fromSpellings) removeSessionWorktreePath(spelling)
+    for (const [sessionId, ctx] of this.sandboxContexts) {
+      if (ctx.worktreeDirs.length) {
+        ctx.worktreeDirs = ctx.worktreeDirs.filter((d) => !fromSpellings.includes(d))
+      }
+      if (!fromSpellings.includes(ctx.workspaceDir)) continue
+      const rowDir = getConversationWorkspaceDir(sessionId)
+      if (rowDir && (rowDir === toDir || toSpellings.includes(rowDir))) {
+        this.rebindSessionWorkspace(sessionId, rowDir)
+      }
+    }
+    return rebound
+  }
+
+  /** Lexical + realpath spellings of a directory (works even when the path
+   *  itself is gone: resolveRealTarget anchors the nearest existing ancestor). */
+  private async dirSpellings(dir: string): Promise<string[]> {
+    if (!dir) return []
+    const r = await resolveRealTarget(dir).catch(() => null)
+    const real = r && r.status === 'resolved' ? r.path : null
+    return real && real !== dir ? [dir, real] : [dir]
+  }
+
+  /** Re-hydrate persisted worktree grants for a session being rebuilt
+   *  (worktree follow-up, 2026-12-17): trees the conversation created stay
+   *  writable after a restart; missing directories are dropped from the DB so
+   *  a grant can never resurrect a tree that was removed externally. */
+  private async loadPersistedWorktreeDirs(sessionId: string): Promise<string[]> {
+    const paths = listSessionWorktrees(sessionId)
+    if (!paths.length) return []
+    const { access, realpath } = await import('node:fs/promises')
+    const out: string[] = []
+    for (const p of paths) {
+      const alive = await access(p).then(() => true, () => false)
+      if (!alive) {
+        removeSessionWorktreePath(p)
+        continue
+      }
+      const real = await realpath(p).catch(() => null)
+      for (const spelling of real ? [p, real] : [p]) {
+        if (!out.includes(spelling)) out.push(spelling)
+      }
+    }
+    return out
+  }
+
+  /** Register an agent/git-created worktree into the session's sandbox ctx by
+   *  id (spawn 软隔离，2026-12-16)：子代理的树由 spawn-manager 经 host 创建，
+   *  不经过 git.service 的 ALS 注册臂——这里补同款注册（词法 + realpath 双
+   *  拼写），父会话 jail 的可写根与 git 写门从下一次判定起放行这棵树。
+   *  The grant is also persisted (worktree follow-up, 2026-12-17) so a
+   *  restart of the same session re-hydrates it. */
+  async registerSessionWorktree(sessionId: string, treePath: string): Promise<void> {
+    if (!sessionId || !treePath) return
+    addSessionWorktree(sessionId, treePath)
+    const ctx = this.sandboxContexts.get(sessionId)
+    if (!ctx) return
+    const { realpath } = await import('node:fs/promises')
+    const real = await realpath(treePath).catch(() => null)
+    for (const spelling of real ? [treePath, real] : [treePath]) {
+      if (!ctx.worktreeDirs.includes(spelling)) ctx.worktreeDirs.push(spelling)
+    }
   }
 
   /** 阶段会话最近一次合法 `finish_stage`（2026-11-11 完成协议）。
@@ -883,15 +989,28 @@ export class AgentSessionManagerImpl {
     }
   }
 
-  async createSession(sessionId: string, opts: AgentSessionCreateOptions = {}): Promise<{ sessionId: string; agentId: string; workspaceDir?: string }> {
+  /** Create-result payload for the IPC bridge. `workspaceDangling` rides the
+   *  worktree-recovery face (2026-12-16): the resolved workspace_dir points at
+   *  a missing directory under a `<repo>.worktrees/` base — reported so the
+   *  renderer can offer the honest recovery banner instead of letting the
+   *  first file write silently recreate a plain, git-less folder. */
+  private async createSessionReport(sessionId: string): Promise<{ sessionId: string; agentId: string; workspaceDir?: string; workspaceDangling?: { repoRoot: string | null } }> {
+    const agentId = this.sessions.get(sessionId)!.agentId
+    const workspaceDir = this.sandboxContexts.get(sessionId)?.workspaceDir
+    if (!workspaceDir) return { sessionId, agentId }
+    const st = await classifyWorkspaceDirStatus(workspaceDir)
+    if (st.state !== 'missing-worktree') return { sessionId, agentId, workspaceDir }
+    return { sessionId, agentId, workspaceDir, workspaceDangling: { repoRoot: st.repoRoot } }
+  }
+
+  async createSession(sessionId: string, opts: AgentSessionCreateOptions = {}): Promise<{ sessionId: string; agentId: string; workspaceDir?: string; workspaceDangling?: { repoRoot: string | null } }> {
     if (this.sessions.has(sessionId)) {
-      const existing = this.sessions.get(sessionId)!
-      return { sessionId, agentId: existing.agentId, workspaceDir: this.sandboxContexts.get(sessionId)?.workspaceDir }
+      return this.createSessionReport(sessionId)
     }
     const pending = this.pendingCreates.get(sessionId)
     if (pending) {
       await pending
-      return { sessionId, agentId: this.sessions.get(sessionId)!.agentId, workspaceDir: this.sandboxContexts.get(sessionId)?.workspaceDir }
+      return this.createSessionReport(sessionId)
     }
     const creation = this.doCreateSession(sessionId, opts)
     this.pendingCreates.set(sessionId, creation)
@@ -901,7 +1020,7 @@ export class AgentSessionManagerImpl {
     } finally {
       this.pendingCreates.delete(sessionId)
     }
-    return { sessionId, agentId: this.sessions.get(sessionId)!.agentId, workspaceDir: this.sandboxContexts.get(sessionId)?.workspaceDir }
+    return this.createSessionReport(sessionId)
   }
 
   /** Wait for an in-flight creation, then return the entry (throws if absent). */
@@ -1066,8 +1185,13 @@ export class AgentSessionManagerImpl {
     // point (ask / engineCall) so the file-ops and terminal services can
     // adjudicate against the right workspace (PLAN-0.4.0 M3.5). The exec
     // allowlist and background-pid registry are per-session mutable state that
-    // dies with this object — a new session never inherits either.
-    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, approvalMode, execAllowlist: new Set(), backgroundPids: new Set() })
+    // dies with this object — a new session never inherits any of them. Worktree
+    // grants are the exception (worktree follow-up, 2026-12-17): trees the
+    // conversation created via git_worktree_add are persisted in
+    // session_worktrees and re-hydrated here (dead paths dropped), so continuing
+    // the same conversation after a restart can still write its own tree.
+    const persistedWorktreeDirs = await this.loadPersistedWorktreeDirs(sessionId)
+    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, approvalMode, execAllowlist: new Set(), backgroundPids: new Set(), worktreeDirs: persistedWorktreeDirs })
     try { updateConversationOrigin(sessionId, opts.clientId ?? 'local', opts.tabKey) } catch { /* origin is best-effort */ }
     if (opts.projectId && opts.projectId !== DEFAULT_PROJECT_ID) {
       try { setConversationProject(sessionId, opts.projectId) } catch { /* best-effort */ }
@@ -1082,10 +1206,11 @@ export class AgentSessionManagerImpl {
   }
 
   /** Drop the create-time tool whitelist (extension→desktop handoff): a
-   *  hosted session is born pinned to `PAGE_SESSION_ALLOWED_TOOLS` (ws-server
-   *  sessionCreate), and handoff moves the conversation to the desktop, whose
-   *  continuation must carry the full desktop toolset again. Both halves must
-   *  go: `pinned.allowedTools` is what refreshOptions re-attaches, and the
+   *  hosted session is born pinned to `PAGE_SESSION_ALLOWED_TOOLS` (page
+   *  tools + read-only desktop tools + ask_user; ws-server sessionCreate), and
+   *  handoff moves the conversation to the desktop, whose continuation must
+   *  carry the full desktop toolset again. Both halves must go:
+   *  `pinned.allowedTools` is what refreshOptions re-attaches, and the
    *  engine's derived set is constructor-only state that updateOptions never
    *  rebuilds. */
   releaseToolWhitelist(sessionId: string): void {
@@ -1246,9 +1371,35 @@ export class AgentSessionManagerImpl {
     return { messages: entry.engine.messages as unknown[], agentId: entry.agentId }
   }
 
-  /** Seed a restored conversation's history into the main-hosted engine. */
-  async hydrate(sessionId: string, messages: AgentMessage[], historySummary?: { text: string; firstKeptId: string } | null): Promise<void> {
+  /** Seed a restored conversation's history into the main-hosted engine.
+   *  增量形态（2026-12-18）：`resume` 在场时调用方只送 `[fromCount..]` 的尾
+   *  段，主侧用自己的镜像前缀合并——大会话切回不再把整份转录过一遍
+   *  structured clone。锚点（fromCount + 前缀末条 id）对不上（会话被 LRU
+   *  逐出/主侧重启/压缩重写）时**不能**拿尾段整存——那会截断引擎的请求史
+   *  ——回 `needFull` 让渲染端补发全量。返回 accepted 数供渲染端记账。 */
+  async hydrate(
+    sessionId: string,
+    messages: AgentMessage[],
+    historySummary?: { text: string; firstKeptId: string } | null,
+    resume?: { fromCount: number; lastId: string },
+  ): Promise<{ accepted: number; needFull?: boolean }> {
     const entry = await this.ensureEntry(sessionId)
+    if (resume) {
+      const prefix = entry.engine.messages
+      const anchorOk = resume.fromCount > 0
+        && resume.fromCount <= prefix.length
+        && prefix[resume.fromCount - 1]?.id === resume.lastId
+      if (!anchorOk) return { accepted: 0, needFull: true }
+      const merged = [...prefix.slice(0, resume.fromCount), ...messages]
+      entry.engine.loadConversation(merged)
+      if (historySummary) {
+        entry.engine.seedHistorySummary(historySummary.text, historySummary.firstKeptId)
+      }
+      entry.engine.loadPlan(sessionId)
+      this.lastSentLen.set(sessionId, merged.length)
+      this.messageContentRegistry.set(sessionId, new Map(merged.map(message => [message.id, messageContentSignature(message)])))
+      return { accepted: merged.length }
+    }
     entry.engine.loadConversation(messages)
     if (historySummary) {
       entry.engine.seedHistorySummary(historySummary.text, historySummary.firstKeptId)
@@ -1256,6 +1407,7 @@ export class AgentSessionManagerImpl {
     entry.engine.loadPlan(sessionId)
     this.lastSentLen.set(sessionId, messages.length)
     this.messageContentRegistry.set(sessionId, new Map(messages.map(message => [message.id, messageContentSignature(message)])))
+    return { accepted: messages.length }
   }
 
   /** UI snapshot for (re)activating a session. */
@@ -1343,6 +1495,9 @@ export class AgentSessionManagerImpl {
       // 图片附件（PLAN-0.5.3 二）：发送前暂存到引擎，prepareTurn 消费进下一条
       // 用户消息（与 stagedKnowledgeBaseScope 同款 one-turn 语义）。
       case 'setTurnImages': engine.setTurnImages(args[0] as ImageBlock[]); return undefined
+      // 自定义 `/` 命令的展开模板可能长于 4K 输入帽（OpenSpec 约 4-6KB）：
+      // 发送方 stage 一次豁免，prepareTurn 消费即清。
+      case 'setTurnAllowsOverInputCap': engine.setTurnAllowsOverInputCap(args[0] === true); return undefined
       // 运行中「转入后台」（PLAN-background-tasks A）：把一个在飞的前台 exec
       // 迁到 pid 键控后台通道。审批发生在工具派发之前，转后台不新增也不放松
       // 任何门（background:true 与转后台都买不到绕过 write 门——同一不变量）。

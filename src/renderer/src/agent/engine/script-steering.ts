@@ -46,6 +46,8 @@ const FAMILY_OF_TOOL: Record<string, ScriptFamily> = {
   git_log: 'git',
   git_commit: 'git',
   git_restore: 'git',
+  git_worktree_list: 'git',
+  git_worktree_add: 'git',
   browser: 'browser',
 }
 

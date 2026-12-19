@@ -32,6 +32,7 @@ import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import type { Segment } from './message-segments'
 import { getSegmentKey, liveTurnAwaitingFirstOutput } from './message-segments'
 import { ErrorDisplay } from './ErrorDisplay'
+import { WorktreeDanglingBanner } from './WorktreeDanglingBanner'
 import { ExtensionPrompt, SubAgentStopPrompt } from './ExtensionPrompt'
 import { ComposerGround } from './ComposerGround'
 import { TurnDeliverablesCard } from './TurnDeliverablesCard'
@@ -56,9 +57,11 @@ import type { CacheHitRate } from '../../../../shared/agent-session/cache-hit-ra
 // only ~1px actually scrolled and every grab became a window resize; with the
 // workbench open the pane's 6px col-resize drag handle sits flush against the
 // scrollbar's right edge, one stray pixel into a pane-width drag. The gap
-// clears both. (Lives here now — both hosts' scrollers need it, and ChatView's
-// welcome region imports it from this module.)
-export const CHAT_SCROLLER_EDGE_GAP = 10
+// clears both, and 6 is the floor the 6px pane drag handle allows — keep it
+// there so the thumb sits as close to the edge as it can stay grabbable.
+// (Lives here now — both hosts' scrollers need it, and ChatView's welcome
+// region imports it from this module.)
+export const CHAT_SCROLLER_EDGE_GAP = 6
 
 /** Breathing room between the newest message's bottom and the top edge of the
  *  floating composer slot. The slot is measured, so this is NOT a guess at its
@@ -100,7 +103,19 @@ interface ChatBodyProps {
   liveTurn: number | undefined
   renderSegment: (seg: Segment, index: number, aboveActions?: React.ReactNode) => React.ReactNode
   isRequesting: boolean
+  /** 转向相位（PLAN-mid-stream-steer M2，2026-12-16 接线补全）：ChatView 按
+   *  `status ∈ {streaming, executing, retrying}` 算好传入，转发给主 composer 的
+   *  InputArea——M2 只接了 welcome 臂，缺了这根线主 composer 的工具期
+   *  Ctrl+Enter 插嘴回落 isStreaming，到不了引擎缓冲。 */
+  steerPhase?: boolean
   workspaceDir?: string
+  /** 悬空工作区（worktree parity，2026-12-16）：workspace_dir 指向一棵已被
+   *  外部删除的 `<repo>.worktrees/` 树时，由 session create 回报点亮恢复横幅
+   *  ——赶在下一次文件写入把树路径静默重建为普通空目录之前给用户出路。 */
+  workspaceDangling?: { repoRoot: string | null }
+  /** 恢复动作落定后的本地回写（更新缓存 workspaceDir、清悬空标记），并随
+   *  composer 的 GitBranchButton 下行（退出绑树共用同一回写）。 */
+  onWorkspaceResolved?: (dir: string) => void
   /** Id of the project this composer belongs to. The git branch picker uses
    *  it to resolve the PROJECT's directory (not the conversation's timestamped
    *  workspace); undefined for plain conversations keeps the picker hidden. */
@@ -137,9 +152,9 @@ interface ChatBodyProps {
   staging?: Staging
   profiles?: LlmProfile[]
   activeProfileId?: string
-  profilePinned?: boolean
   onSelectProfile?: (profileId: string) => void
-  onResetProfile?: () => void
+  /** Forwarded to InputArea's model menu (管理模型 entry). Absent = no entry. */
+  onManageModels?: () => void
   contextUsed?: number
   contextLength?: number
   /** Forwarded verbatim to InputArea → ContextRing (压缩线 T，方案 A / D9)。
@@ -179,6 +194,7 @@ export
 function ChatBody({
   welcome,
   isRequesting,
+  steerPhase,
   scrollRef,
   onScroll,
   tail,
@@ -189,6 +205,8 @@ function ChatBody({
   liveTurn,
   renderSegment,
   workspaceDir,
+  workspaceDangling,
+  onWorkspaceResolved,
   gitProjectId,
   agentStatus,
   turnElapsedMs,
@@ -213,9 +231,8 @@ function ChatBody({
   staging,
   profiles,
   activeProfileId,
-  profilePinned,
   onSelectProfile,
-  onResetProfile,
+  onManageModels,
   contextUsed,
   contextLength,
   fitLine,
@@ -445,9 +462,8 @@ function ChatBody({
               onCancel={onCancel}
               profiles={profiles}
               activeProfileId={activeProfileId}
-              profilePinned={profilePinned}
               onSelectProfile={onSelectProfile}
-              onResetProfile={onResetProfile}
+              onManageModels={onManageModels}
               contextUsed={contextUsed}
               contextLength={contextLength}
               fitLine={fitLine}
@@ -668,6 +684,21 @@ function ChatBody({
               ——它标记「文字还在流」，不是运行态；TranscriptView 宿主（工具
               studio / 表单助手 / 例行转写，无徽章）仍用脚部光标。 */}
 
+          {/* Dangling-worktree banner (worktree parity, 2026-12-16): the bound
+              tree was deleted outside the app — resolve BEFORE the first write
+              silently recreates a plain, git-less folder on the tree path.
+              挂在转录底部（ErrorDisplay 同带），恢复动作不随滚动丢失。 */}
+          {workspaceDangling && workspaceDir && conversationId && (
+            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+              <WorktreeDanglingBanner
+                convId={conversationId}
+                workspaceDir={workspaceDir}
+                dangling={workspaceDangling}
+                onResolved={(dir) => onWorkspaceResolved?.(dir)}
+              />
+            </div>
+          )}
+
           {/* Error state */}
           {isError && (
             <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
@@ -745,10 +776,13 @@ function ChatBody({
         hidden={hideComposer}
         gitProjectId={gitProjectId}
         workspaceDir={workspaceDir}
+        conversationId={conversationId}
+        onWorkspaceResolved={onWorkspaceResolved}
         quoteRequest={activeQuoteRequest}
         onQuoteConsumed={handleQuoteConsumed}
         isRequesting={isRequesting}
         isStreaming={agentStatus.status === 'streaming'}
+        steerPhase={steerPhase}
         isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
         isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
         hasMessages={hasMessages}
@@ -763,9 +797,8 @@ function ChatBody({
         onCancel={onCancel}
         profiles={profiles}
         activeProfileId={activeProfileId}
-        profilePinned={profilePinned}
         onSelectProfile={onSelectProfile}
-        onResetProfile={onResetProfile}
+        onManageModels={onManageModels}
         contextUsed={contextUsed}
         contextLength={contextLength}
         fitLine={fitLine}

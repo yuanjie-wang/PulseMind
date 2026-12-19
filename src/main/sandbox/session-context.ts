@@ -30,6 +30,19 @@ export interface SessionSandboxContext {
    *  process exits on its own — exec_logs must still read its log tail to
    *  discover the `[exited code=N]` line. */
   backgroundPids: Set<number>
+  /** Absolute paths of git worktrees THIS session created via the agent tool
+   *  face (`git_worktree_add`, worktree capability 2026-12-15), registered by
+   *  git.service at creation time. They join the write jail (guard's
+   *  extraWritableRoots) and the git write gate as extra roots — the model
+   *  works inside the tree while its workspace (the user's checkout) stays
+   *  untouched. Runtime list, but NOT runtime-only since worktree parity
+   *  follow-up (2026-12-17): grants are persisted per session in
+   *  `session_worktrees` (via the grant listener below) and re-hydrated when
+   *  the session is rebuilt, so a conversation that created a tree keeps
+   *  write access to it across restarts; missing directories are dropped on
+   *  load. Conversations bound to a tree through the session/project face need
+   *  no registration — the tree IS their workspaceDir. */
+  worktreeDirs: string[]
 }
 
 export const sessionSandbox = new AsyncLocalStorage<SessionSandboxContext>()
@@ -62,4 +75,25 @@ export function notifySessionBackgroundExit(sessionId: string, pid: number, code
   try {
     backgroundExitListener?.(sessionId, pid, code)
   } catch { /* the process is dead either way; the log tail still reports it */ }
+}
+
+// ── Worktree grant persistence (worktree follow-up, 2026-12-17) ──
+// git.service is below the storage layer (it must stay importable without the
+// better-sqlite3 Electron-ABI chain — tests/git-worktree.test.ts runs in plain
+// Node), so it cannot write the session_worktrees table itself. Same registry
+// shape as the background-exit listener: session-manager subscribes and owns
+// the DB write. A failed persistence must never break the tree creation — the
+// in-memory grant still works for this process.
+type WorktreeGrantListener = (sessionId: string, treePath: string) => void
+
+let worktreeGrantListener: WorktreeGrantListener | null = null
+
+export function setSessionWorktreeGrantListener(fn: WorktreeGrantListener | null): void {
+  worktreeGrantListener = fn
+}
+
+export function notifySessionWorktreeGrant(sessionId: string, treePath: string): void {
+  try {
+    worktreeGrantListener?.(sessionId, treePath)
+  } catch { /* persistence is best-effort; the live ctx grant already exists */ }
 }

@@ -15,6 +15,7 @@ import { auditStore } from '../../storage/audit-store'
 /** Wall-clock budgets per hosted tool. The same value rides inside `tool.call`
  *  so the client can race its own side; the proxy enforces it authoritatively. */
 export const HOSTED_TOOL_TIMEOUT_MS: Record<string, number> = {
+  page_list_tabs: 10_000,
   page_get_content: 20_000,
   page_scroll: 10_000,
   page_wait: 15_000,

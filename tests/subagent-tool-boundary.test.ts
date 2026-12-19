@@ -146,7 +146,8 @@ describe('the narrow parent-plan bridge on real engines (v2 R6)', () => {
     }
     engine.planManager.beginNodeExecution('n1', 'attempt_parent')
 
-    const handle = engine.spawnSubAgent({
+    // async 链（worktree parity，2026-12-16）
+    const handle = await engine.spawnSubAgent({
       systemPrompt: 'do a thing',
       initialMessages: [],
       title: '子代理: split bridge',
@@ -185,7 +186,8 @@ describe('the narrow parent-plan bridge on real engines (v2 R6)', () => {
     }
     engine.planManager.beginNodeExecution('n1', 'attempt_live')
 
-    const handle = engine.spawnSubAgent({
+    // async 链（worktree parity，2026-12-16）
+    const handle = await engine.spawnSubAgent({
       systemPrompt: 'x', initialMessages: [], title: '子代理: stale',
       maxTokens: 128, maxLoopIterations: 1,
       planSplit: { nodeRef: 'n1', attemptId: 'attempt_STALE', createdIds: [] },

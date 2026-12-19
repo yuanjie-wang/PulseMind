@@ -31,11 +31,8 @@ import { applyPageOps, listMemoryPages, searchMemoryPages, touchMemoryPage } fro
 import { listExperienceRecords } from '../storage/experience-records'
 import { recordSkillUse } from '../storage/skill-use-store'
 import { MEMORY_MD_PATH } from '../storage'
-import * as svcDocx from '../services/docx-ops'
-import * as svcPptx from '../services/pptx-ops'
-import * as svcXlsx from '../services/xlsx-ops'
-import * as svcExport from '../services/office-export'
 import { invokeGitAction } from '../git/git.service'
+import { agentSessionManager } from './session-manager'
 import { serverManager } from '../mcp/MCPServerManager'
 import { persistCustomServers, validateMcpConfig } from '../ipc/mcp.handler'
 import { performLlmStream, performSimpleFetch, abortLlmStream } from '../ipc/api-proxy.handler'
@@ -235,6 +232,13 @@ export const mainHost: PulseHost = {
 
   // ── Git ──
   gitInvoke: (action) => invokeGitAction(action),
+  // spawn 软隔离（worktree parity，2026-12-16；2026-12-17 起走 rebind 单源）：
+  // rebindSessionWorkspace 就是那条列写路径（stub-insert 同款），活 ctx / engine
+  // opts 缺席时补丁臂天然 no-op——渲染宿主 IPC 与主进程 host 同一扇门。
+  setConversationWorkspaceDir: async (id, workspaceDir) => {
+    agentSessionManager.rebindSessionWorkspace(id, workspaceDir)
+  },
+  registerSessionWorktree: (sessionId, treePath) => agentSessionManager.registerSessionWorktree(sessionId, treePath),
 
   // ── MCP ──
   mcpListServers: async () => serverManager.listServers().map((s) => ({ ...s })),
@@ -362,17 +366,17 @@ export const mainHost: PulseHost = {
   knowledgeSetFileBase: async (id: string, baseId: string) => kq.svcSetFileBase(id, baseId),
   knowledgeSetFilesBase: async (ids: string[], baseId: string) => kq.svcSetFilesBase(ids, baseId),
   knowledgeReextract: (id: string) => kq.svcReextract(id),
-  editDocx: async (input: { filePath: string; ops: any[] }) =>
-    svcDocx.svcEditDocx(input as { filePath: string; ops: never[] }) as Promise<
+  editDocx: async (input: { filePath: string; ops: any[]; workspaceDir?: string; dryRun?: boolean }) =>
+    (await import('../services/docx-ops')).svcEditDocx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean }) as Promise<
       import('../../shared/office/ops').DocxEditOutcome & { success: boolean; error?: string; backup?: string; diff?: string; changeSummary?: string }
     >,
-  editPptx: async (input: { filePath: string; ops: any[] }) =>
-    svcPptx.svcEditPptx(input as { filePath: string; ops: never[] }) as Promise<
+  editPptx: async (input: { filePath: string; ops: any[]; workspaceDir?: string; dryRun?: boolean }) =>
+    (await import('../services/pptx-ops')).svcEditPptx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean }) as Promise<
       import('../../shared/office/ops').PptxEditOutcome & { success: boolean; error?: string; backup?: string; diff?: string; changeSummary?: string }
     >,
-  editXlsx: async (input: { filePath: string; ops: any[] }) =>
-    svcXlsx.svcEditXlsx(input as { filePath: string; ops: never[] }) as Promise<
-      import('../../shared/office/ops').XlsxEditOutcome & { success: boolean; error?: string; backup?: string }
+  editXlsx: async (input: { filePath: string; ops: any[]; workspaceDir?: string; dryRun?: boolean }) =>
+    (await import('../services/xlsx-ops')).svcEditXlsx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean }) as Promise<
+      import('../../shared/office/ops').XlsxEditOutcome & { success: boolean; error?: string; backup?: string; diff?: string; changeSummary?: string }
     >,
   inspectOffice: async (input: { filePath: string }) => (await import('../services/office-inspect')).svcInspectOffice(input),
   readOffice: async (input: import('../../shared/office/ops').OfficeReadInput) => (await import('../services/office-read')).svcReadOffice(input),
@@ -384,7 +388,7 @@ export const mainHost: PulseHost = {
     htmlPath?: string
     fontSize?: number
     filePath: string
-  }) => svcExport.svcExportDocument(input),
+  }) => (await import('../services/office-export')).svcExportDocument(input),
   knowledgeWriteExperience: (data) => Promise.resolve(kq.svcWriteExperience(data)),
 
   // ── Memory store + conversation counters ──

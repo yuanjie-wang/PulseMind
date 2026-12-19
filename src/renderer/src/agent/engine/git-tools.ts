@@ -5,7 +5,7 @@
 import { getHost } from '../host'
 import type { ToolUseBlock } from '../../types/agent'
 import type { AgentEngineOptions } from '../AgentEngine'
-import type { GitAction, GitResult, GitStatusInfo, GitDiffResult, GitLogEntry, GitCommitResult, GitRestorePreview } from '../../../../shared/types/git'
+import type { GitAction, GitResult, GitStatusInfo, GitDiffResult, GitLogEntry, GitCommitResult, GitRestorePreview, GitWorktreeList, GitWorktreeMutation } from '../../../../shared/types/git'
 
 export interface GitToolDeps {
   opts: AgentEngineOptions
@@ -49,9 +49,17 @@ export function buildGitAction(name: string, input: Record<string, unknown>, cwd
         return { action: 'commit', cwd, message: String(input.message || ''), files }
       case 'git_restore':
         return { action: 'restore', cwd, files: Array.isArray(input.files) ? input.files.map(String) : [], confirm: input.confirm === true }
+      case 'git_worktree_list':
+        return { action: 'worktree_list', cwd }
+      case 'git_worktree_add': {
+        const branch = String(input.branch || '').trim()
+        if (!branch) throw new Error('git_worktree_add requires `branch`')
+        const baseRef = typeof input.baseRef === 'string' && input.baseRef.trim() ? input.baseRef.trim() : undefined
+        return { action: 'worktree_add', cwd, path: '', branch, baseRef }
+      }
       default:
         throw new Error(`Unknown git tool: ${name}`)
-    }
+  }
   }
 
   /** Render a GitResult into readable text for the model and the tool card. */
@@ -94,6 +102,27 @@ export function formatGitResult(name: string, result: GitResult): string {
         }
         const restored = (data as { restored?: string[] } | undefined)?.restored ?? []
         return `Restored ${restored.length} file(s): ${restored.join(', ')}`
+      }
+      case 'git_worktree_list': {
+        const data = result.data as GitWorktreeList | undefined
+        if (!data?.isRepo) return '(not a git repository — nothing to report)'
+        return data.worktrees
+          .map((w) => {
+            const name = w.path.split('/').filter(Boolean).pop() ?? w.path
+            const bits = [`${w.path === data.main ? '* ' : '  '}${name}`, w.detached ? '(detached)' : w.branch ?? '?', `dirty:${w.dirty}`]
+            if (w.ahead !== null && w.ahead > 0) bits.push(`ahead:${w.ahead}`)
+            if (w.behind !== null && w.behind > 0) bits.push(`behind:${w.behind}`)
+            return `${bits.join('  ')}\n      ${w.path}`
+          })
+          .join('\n') || '(no worktrees)'
+      }
+      case 'git_worktree_add': {
+        const data = result.data as GitWorktreeMutation | undefined
+        return [
+          `Worktree created at ${data?.path}`,
+          `Branch: ${data?.branch}`,
+          'Work in it via absolute paths under that directory (write/edit/read/exec/git_commit all admit it). When done, report the path + branch and tell the user to review/merge in the Worktree manager — you cannot merge or remove it.',
+        ].join('\n')
       }
       default:
         return JSON.stringify(result, null, 2)

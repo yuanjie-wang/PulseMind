@@ -32,7 +32,6 @@ import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTab
 import { useBrowserPaneStore } from './stores/browserPaneStore'
 import { clampPaneWidth, WORKBENCH_CARD_MARGIN } from '../../shared/browser/pane'
 import { IMMERSIVE_CARD_RADIUS } from '../../shared/ui/layout-widths'
-import { SubAgentSessionView } from './components/subagent/SubAgentSessionView'
 import { resolvePlanNodeTarget, planNodeIdForSession } from './agent/plan-node-target'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from './stores/previewPaneStore'
 import { InstallNotifier } from './components/chat/InstallNotifier'
@@ -52,6 +51,8 @@ import { TranslationProvider, useTranslation } from './i18n/useTranslation'
 import { usePendingApprovalStore } from './stores/pendingApprovalStore'
 import { usePendingProfileStore } from './stores/pendingProfileStore'
 import { usePopoutWatchStore, isPoppedOut, routeToProjectWindow } from './stores/popoutWatchStore'
+import { useNewTaskStore } from './stores/newTaskStore'
+import { useNavigationStore } from './stores/navigationStore'
 import { conversationKeyOf } from '../../shared/conversation-key'
 import type { PopoutWorkbenchSeed } from '../../shared/types/electron-bridge'
 import { resolvePreviewPath } from '../../shared/preview/file-kind'
@@ -65,6 +66,12 @@ import { applyThemeAttr, readThemeMirror, writeThemeMirror } from './theme/dom'
 import { setThemeMode } from './theme/mode'
 
 import { DEFAULT_APPROVAL_MODE, type SandboxApprovalMode } from '../../shared/sandbox/policy'
+
+// Lazy: the sub-agent transcript view is only reachable from a plan node /
+// spawn card — keep its transcript machinery out of the main entry chunk.
+const SubAgentSessionView = React.lazy(() =>
+  import('./components/subagent/SubAgentSessionView').then((m) => ({ default: m.SubAgentSessionView })),
+)
 
 function App(): React.ReactElement {
   return (
@@ -210,6 +217,8 @@ function AppContent(): React.ReactElement {
     isRequesting,
     createNewConversation,
     getWorkspaceDir,
+    getWorkspaceDangling,
+    applyWorkspaceChange,
     deleteConversation,
     renameConversation,
     setActiveConversationKey,
@@ -244,8 +253,6 @@ function AppContent(): React.ReactElement {
     refreshSkillsFromDisk,
     memoryManager,
     knowledgeManager,
-    convLights,
-    bgRunningCounts,
     togglePin,
     reloadConversations,
     updateConversationExpert,
@@ -418,7 +425,6 @@ function AppContent(): React.ReactElement {
   const effectiveProfileId: string | undefined = activeConvKey
     ? (activeConvProfileId ?? settings.activeProfileId)
     : (pendingProfileId ?? settings.lastUsedProfileId ?? settings.activeProfileId)
-  const profilePinned = activeConvKey ? activeConvProfileId != null : false
   // 溢出重瞄准的活体窗口（2026-10-24 harness review B8）：retrying 状态捎来
   // 的会话实报窗口钉进外部 store（utils/context-window.ts，与
   // pendingProfileStore 同款），分母取 min(profile 解析值, 会话实报值)——
@@ -426,8 +432,8 @@ function AppContent(): React.ReactElement {
   // 实际跑满窗口时显示 45%。pin 键带 profileId（review_20261025 中1）：重
   // 瞄准属于产生它的那个模型，引擎侧换 profile 即丢弃（AgentEngine.
   // updateOptions 的 profileId 分支），这里键失配即回落 profile 解析值；
-  // changeProfile/resetProfile 再显式 clearConv，拦住 P1→P2→P1 往返对旧键
-  // 的重新命中。换会话不失效——引擎的 reaim 本就随会话存续。
+  // changeProfile 再显式 clearConv，拦住 P1→P2→P1 往返对旧键的重新命中。
+  // 换会话不失效——引擎的 reaim 本就随会话存续。
   const pinSessionWindow = useSessionContextWindowStore((s) => s.pin)
   const clearSessionWindow = useSessionContextWindowStore((s) => s.clearConv)
   const sessionWindowKey = activeConvKey && effectiveProfileId ? sessionWindowKeyOf(activeConvKey, effectiveProfileId) : null
@@ -468,15 +474,13 @@ function AppContent(): React.ReactElement {
     },
     [activeConvKey, effectiveProfileId, updateConversationProfile, clearSessionWindow],
   )
-  const resetProfile = useCallback((): void => {
-    if (activeConvKey) {
-      // 解除钉选后会话回落到全局默认模型——解析值变化才清（同上，镜像引擎）。
-      if (settings.activeProfileId !== effectiveProfileId) clearSessionWindow(activeConvKey)
-      updateConversationProfile(activeConvKey, null)
-    } else {
-      usePendingProfileStore.getState().clearProfileId()
-    }
-  }, [activeConvKey, effectiveProfileId, settings.activeProfileId, updateConversationProfile, clearSessionWindow])
+  // 模型选择菜单的「管理模型」入口：跳设置页的模型分区（LlmSettings）。
+  // 导航走全局 store（AppLayout 的 ViewHost 渲染 SettingsPage）；settings
+  // 未挂载时无草稿可守，不需要 AppLayout 的 guardedNavigateKind。
+  const navigate = useNavigationStore((s) => s.navigate)
+  const openModelSettings = useCallback((): void => {
+    navigate({ kind: 'settings', settingsTab: 'settings' })
+  }, [navigate])
 
   // 进入 welcome（没有任何会话打开）时刷新一次设置快照：welcome composer 的
   // 授权/模型回退读 settings.lastUsed*，而插件面板等其他表面的修改只落在主
@@ -811,6 +815,19 @@ function AppContent(): React.ReactElement {
     regenerateGreeting()
   }, [createNewConversation, regenerateGreeting])
 
+  // Worktree start-here (worktree capability): the branch picker planted a
+  // tree pin + bumped the seq; landing on a fresh conversation here means the
+  // pin is consumed by the very next materialization (the first message) —
+  // never idling under a stale draft. Main window only; the pin itself is
+  // one-shot so a popout planting it degrades to "next new conversation".
+  const worktreeStartSeq = useNewTaskStore((s) => s.worktreeStartSeq)
+  const appliedWorktreeStartRef = useRef(worktreeStartSeq)
+  useEffect(() => {
+    if (worktreeStartSeq === appliedWorktreeStartRef.current) return
+    appliedWorktreeStartRef.current = worktreeStartSeq
+    handleCreateNew()
+  }, [worktreeStartSeq, handleCreateNew])
+
   const handlePopoutConversation = useCallback(
     (key: string, label: string) => {
       void window.electronAPI.popoutOpen(key, label, popoutSeedFor(key))
@@ -871,8 +888,6 @@ function AppContent(): React.ReactElement {
               importError={importError}
               memoryManager={memoryManager}
               knowledgeManager={knowledgeManager}
-              convLights={convLights}
-              bgRunningCounts={bgRunningCounts}
             >
               {/* The drill-in is a display layer over the chat pane, not a
                 replacement for it (AppLayout's own view swap is the precedent):
@@ -927,15 +942,16 @@ function AppContent(): React.ReactElement {
                     conversationTitle={activeConvTitle}
                     profiles={settings.profiles}
                     activeProfileId={effectiveProfileId}
-                    profilePinned={profilePinned}
                     onSelectProfile={changeProfile}
-                    onResetProfile={resetProfile}
+                    onManageModels={openModelSettings}
                     greeting={greeting}
                     planScrollToMsgId={planScrollToMsgId}
                     onPlanScrollHandled={() => setPlanScrollToMsgId(null)}
                     plan={plan}
                     onPlanJump={setPlanScrollToMsgId}
                     workspaceDir={activeConvKey ? getWorkspaceDir(activeConvKey) : undefined}
+                    workspaceDangling={activeConvKey ? getWorkspaceDangling(activeConvKey) : undefined}
+                    onWorkspaceResolved={(dir: string) => { if (activeConvKey) applyWorkspaceChange(activeConvKey, dir) }}
                     conversations={conversations.map((c: any) => ({
                       key: c.key,
                       label: c.label,
@@ -944,7 +960,6 @@ function AppContent(): React.ReactElement {
                       projectId: c.projectId,
                       expertId: c.expertId,
                     }))}
-                    convLights={convLights}
                     onOpenConversation={(key) => {
                       // Welcome quick entries: a popped conversation is raised, never
                       // reopened in this window (ruling 2026-10-30). Same for a
@@ -994,18 +1009,20 @@ function AppContent(): React.ReactElement {
                       overflow: 'hidden',
                     }}
                   >
-                    <SubAgentSessionView
-                      subConvId={subAgentView.subConvId}
-                      title={subAgentView.title}
-                      live={subAgentLive}
-                      paused={subAgentPaused}
-                      reportPath={subAgentPlanNode?.reportPath}
-                      declaredStatus={subAgentPlanNode?.declaredStatus}
-                      onOpenReport={() => {
-                        if (subAgentView.kind === 'plan') onOpenNodeReport(subAgentView.nodeId)
-                      }}
-                      onBack={() => setSubAgentView(null)}
-                    />
+                    <React.Suspense fallback={null}>
+                      <SubAgentSessionView
+                        subConvId={subAgentView.subConvId}
+                        title={subAgentView.title}
+                        live={subAgentLive}
+                        paused={subAgentPaused}
+                        reportPath={subAgentPlanNode?.reportPath}
+                        declaredStatus={subAgentPlanNode?.declaredStatus}
+                        onOpenReport={() => {
+                          if (subAgentView.kind === 'plan') onOpenNodeReport(subAgentView.nodeId)
+                        }}
+                        onBack={() => setSubAgentView(null)}
+                      />
+                    </React.Suspense>
                   </div>
                 )}
               </div>

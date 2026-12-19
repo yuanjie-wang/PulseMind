@@ -1,5 +1,5 @@
 import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message } from '../../shared/types/conversation'
-import type { ContentBlock, ImageBlock, ToolResultBlock } from '../../shared/types/agent'
+import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
 import type { CompactionEvent } from '../../shared/agent-protocol/payloads'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
@@ -8,6 +8,7 @@ import { conversationKeyOf } from '../../shared/conversation-key'
 import { buildSearchNeedles } from '../../shared/memory-pages'
 import { escapeLikePattern } from '../../shared/memory/like-pattern'
 import { getDb, isDbHealthy } from './database'
+import { invalidateUsageReport } from './usage-report'
 import { perfTime } from '../perf/perf-log'
 
 /** Guard for the setters below.
@@ -209,18 +210,21 @@ export function listConversationsByOrigin(
   }))
 }
 
-/** Batch-persist tool results (called before nanoCompact / by the agent host). */
-export function persistToolResults(convId: string, results: Array<{ ref_id: string; conversation_id: string; message_id: string; block_index: number; tool_use_id: string; content: string; is_error: number }>): void {
+/** Batch-persist tool results (called before nanoCompact / by the agent host).
+ *  条目带可选 tool_name（渲染端从配对的 tool_use 块取，见
+ *  engine/memory-extraction.ts）；缺席写 NULL，交给启动回填兜底。 */
+export function persistToolResults(convId: string, results: Array<{ ref_id: string; conversation_id: string; message_id: string; block_index: number; tool_use_id: string; content: string; is_error: number; tool_name?: string | null }>): void {
   if (results.length === 0) return
   const database = getDb()
   // Ensure conversation exists (may be a new conversation not yet saved)
   database.prepare('INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at, type, rect_id) VALUES (?, ?, ?, ?, ?, ?)').run(convId, '', new Date().toISOString(), new Date().toISOString(), deriveConvType(convId), deriveRectId(convId))
   const stmt = database.prepare(
-    'INSERT OR IGNORE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error, tool_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   )
   database.transaction(() => {
-    for (const r of results) stmt.run(r.ref_id, convId, r.message_id, r.block_index, r.tool_use_id, r.content, r.is_error)
+    for (const r of results) stmt.run(r.ref_id, convId, r.message_id, r.block_index, r.tool_use_id, r.content, r.is_error, r.tool_name ?? null)
   })()
+  invalidateUsageReport()
 }
 
 /** Extract rect_id from canvas conversation IDs (canvas_<rectId>_<ts>_<rand>). */
@@ -232,12 +236,29 @@ export function deriveRectId(id: string): string | null {
 
 // ── Tool result helpers ──
 
+/** tool_use_id → 工具名（2026-12-16 性能刀）：tool_results 行落库即带名字，
+ *  统计侧的 script ROI（`tool_name='script'`）与工具榜（`GROUP BY tool_name`）
+ *  才能免掉 json_each 全库解析。tool_use 块长在 assistant 消息上、tool_result
+ *  块在其后的 user 消息上，所以名字要在保存的消息集合里按 id 找。 */
+function toolNameIndex(messages: ReadonlyArray<Message>): (toolUseId: string) => string | undefined {
+  const byId = new Map<string, string>()
+  for (const msg of messages) {
+    if (msg.role !== 'assistant') continue
+    for (const block of msg.contentBlocks ?? []) {
+      const tu = block as ToolUseBlock
+      if (block.type === 'tool_use' && tu.id && tu.name && !byId.has(tu.id)) byId.set(tu.id, tu.name)
+    }
+  }
+  return (toolUseId: string) => byId.get(toolUseId)
+}
+
 /** Extract tool_result blocks into tool_results table. Returns sanitized blocks for content_blocks JSON. */
 function sanitizeToolResults(
   blocks: ContentBlock[] | undefined,
   convId: string,
   msgId: string,
-  insertToolResult: (refId: string, convId: string, msgId: string, blockIndex: number, toolUseId: string, content: string, isError: number) => void
+  nameOf: (toolUseId: string) => string | undefined,
+  insertToolResult: (refId: string, convId: string, msgId: string, blockIndex: number, toolUseId: string, content: string, isError: number, toolName: string | null) => void
 ): ContentBlock[] | undefined {
   if (!blocks) return blocks
   let modified = false
@@ -250,7 +271,7 @@ function sanitizeToolResults(
       // Don't write placeholder text to the table. Both glyphs: the current
       // ⟨archived: …⟩ nano form and the legacy bracket form (pre-2026-10-26).
       if (trBlock.content && !trBlock.content.startsWith('⟨archived:') && !trBlock.content.startsWith('[tool_result_id:')) {
-        insertToolResult(trBlock.tool_result_id, convId, msgId, idx, trBlock.tool_use_id, trBlock.content, trBlock.is_error ? 1 : 0)
+        insertToolResult(trBlock.tool_result_id, convId, msgId, idx, trBlock.tool_use_id, trBlock.content, trBlock.is_error ? 1 : 0, nameOf(trBlock.tool_use_id) ?? null)
       }
       return { type: 'tool_result' as const, tool_use_id: trBlock.tool_use_id, tool_result_id: trBlock.tool_result_id, content: '' }
     }
@@ -262,7 +283,7 @@ function sanitizeToolResults(
     // not the live renderer block.
     modified = true
     const toolResultId = `${msgId}_${trBlock.tool_use_id}`
-    insertToolResult(toolResultId, convId, msgId, idx, trBlock.tool_use_id, trBlock.content, trBlock.is_error ? 1 : 0)
+    insertToolResult(toolResultId, convId, msgId, idx, trBlock.tool_use_id, trBlock.content, trBlock.is_error ? 1 : 0, nameOf(trBlock.tool_use_id) ?? null)
     // Mutate the original block so subsequent saves in this session detect it
     trBlock.tool_result_id = toolResultId
     return { type: 'tool_result' as const, tool_use_id: trBlock.tool_use_id, tool_result_id: toolResultId, content: '' }
@@ -446,8 +467,9 @@ function saveConversationInner(conversation: Conversation): void {
     'INSERT OR REPLACE INTO token_usage (id, input_tokens, output_tokens, cached_tokens, created_at) VALUES (?, ?, ?, ?, ?)'
   )
   const insertToolResult = database.prepare(
-    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error, tool_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   )
+  const nameOf = toolNameIndex(conversation.messages || [])
   // P3-c (PLAN-security-hardening): a full save is the authority on what this
   // conversation holds, so rows it omits are residue — compaction truncation
   // and message deletion used to leave them forever (saveConversation is a
@@ -479,8 +501,8 @@ function saveConversationInner(conversation: Conversation): void {
     const savedIds: string[] = []
     for (const msg of conversation.messages || []) {
       const msgId = msg.id || `msg_${conversation.id}_${now}_${savedIds.length}`
-      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, conversation.id, msgId, (refId, convId, msgId2, blockIdx, toolUseId, content, isErr) => {
-        insertToolResult.run(refId, convId, msgId2, blockIdx, toolUseId, content, isErr)
+      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, conversation.id, msgId, nameOf, (refId, convId, msgId2, blockIdx, toolUseId, content, isErr, toolName) => {
+        insertToolResult.run(refId, convId, msgId2, blockIdx, toolUseId, content, isErr, toolName)
       }))
       upsertMsg.run(
         msgId,
@@ -505,6 +527,7 @@ function saveConversationInner(conversation: Conversation): void {
     deleteToolResultsNotIn.run(conversation.id, savedIdsJson)
   })
   save()
+  invalidateUsageReport()
 }
 
 /** Append-only save: upserts conversation + only the specified messages (not all). */
@@ -538,14 +561,15 @@ export function appendConversationMessages(
     'INSERT OR REPLACE INTO token_usage (id, input_tokens, output_tokens, cached_tokens, created_at) VALUES (?, ?, ?, ?, ?)'
   )
   const insertToolResult = database.prepare(
-    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error, tool_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   )
 
+  const nameOf = toolNameIndex(messages)
   const save = database.transaction(() => {
     upsertConv.run(convId, title || '新对话', now, newestMessageAt(messages, now), deriveConvType(convId), deriveRectId(convId))
     for (const msg of messages) {
-      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, convId, msg.id, (refId, convId2, msgId, blockIdx, toolUseId, content, isErr) => {
-        insertToolResult.run(refId, convId2, msgId, blockIdx, toolUseId, content, isErr)
+      const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, convId, msg.id, nameOf, (refId, convId2, msgId, blockIdx, toolUseId, content, isErr, toolName) => {
+        insertToolResult.run(refId, convId2, msgId, blockIdx, toolUseId, content, isErr, toolName)
       }))
       upsertMsg.run(
         msg.id,
@@ -563,6 +587,7 @@ export function appendConversationMessages(
     }
   })
   save()
+  invalidateUsageReport()
 }
 
 /** Targeted metadata update for like/favorite toggles. */
@@ -753,6 +778,52 @@ export function setConversationWorkspaceDir(id: string, workspaceDir: string): v
   }
 }
 
+/** Worktree 清理改绑（worktree parity，2026-12-16）：管理器删除一棵树后，
+ *  普通会话里还指着这棵树的 workspace_dir 改绑到主检出——目录已不存在，
+ *  留着只会让首次写入把树路径重建为脱离 git 的普通空目录。项目绑定行不动：
+ *  它们的语义锚在 projects.workspace_dir，这里改了会跟项目面分叉，悬空
+ *  横幅按行逐个给恢复动作。返回改绑行数（0 = 无行引用或参数退化）。 */
+export function rebindConversationsFromWorkspaceDir(fromDir: string, toDir: string): number {
+  if (!fromDir || !toDir || fromDir === toDir) return 0
+  const r = getDb()
+    .prepare('UPDATE conversations SET workspace_dir = ? WHERE workspace_dir = ? AND deleted_at IS NULL AND project_id IS NULL')
+    .run(toDir, fromDir)
+  return r.changes
+}
+
+// ── Worktree grants (worktree follow-up, 2026-12-17) ──
+// Per-session write grants for trees the session created via the agent face.
+// Persisted so a restart re-hydrates worktreeDirs (the in-memory ctx grant
+// used to die with the process and the same conversation lost write access to
+// its own tree). Best-effort like the other metadata helpers: a DB failure
+// must never break tool execution or tree creation.
+export function addSessionWorktree(sessionId: string, treePath: string): void {
+  if (!sessionId || !treePath) return
+  try {
+    getDb().prepare('INSERT OR IGNORE INTO session_worktrees (session_id, path) VALUES (?, ?)').run(sessionId, treePath)
+  } catch (err) {
+    console.warn('[worktree] failed to persist session worktree grant:', err)
+  }
+}
+
+export function listSessionWorktrees(sessionId: string): string[] {
+  try {
+    const rows = getDb().prepare('SELECT path FROM session_worktrees WHERE session_id = ?').all(sessionId) as Array<{ path: string }>
+    return rows.map((r) => r.path).filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+/** Drop a tree path from every session's persisted grants (called after the
+ *  user removes the tree; both lexical and realpath spellings may be stored). */
+export function removeSessionWorktreePath(treePath: string): void {
+  if (!treePath) return
+  try {
+    getDb().prepare('DELETE FROM session_worktrees WHERE path = ?').run(treePath)
+  } catch { /* best-effort cleanup */ }
+}
+
 /** One-time repair (2026-09-17): the positional stub-insert in
  *  setConversationProject bound the project id into `type` and 'normal' into
  *  `project_id`, so every project-mode conversation whose row it stubbed fell
@@ -779,6 +850,7 @@ export function repairSwappedProjectBindings(): void {
 export function deleteConversation(id: string): void {
   const database = getDb()
   database.transaction(() => {
+    database.prepare('DELETE FROM session_worktrees WHERE session_id = ?').run(id)
     database.prepare('DELETE FROM tool_results WHERE conversation_id = ?').run(id)
     database.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id)
     database.prepare('DELETE FROM conversations WHERE id = ?').run(id)
@@ -820,9 +892,18 @@ export function restoreConversation(id: string): boolean {
 //      否则分叉要么撞主键，要么让工具结果永远指向源会话的行；
 //   2. workspace_dir 原样共享（文件语境跟随就是分叉的意义）——删除守卫见
 //      conversation-workspace.ts 的共享引用检查；
-//   3. 只复制前缀消息。last_compaction / plan / token_usage 不带（新会话的引擎
-//      水位与计费从零开始）；history_summary 仅当 frontier 也在前缀内才带，且
-//      frontier 必须重映射到新消息 id——带一份指错的摘要比没有更糟。
+//   3. 只复制前缀消息，且「计费从零开始」必须贯穿到全量保存：last_compaction /
+//      plan / token_usage 不带，消息行上的计费三列（input/output/cached_tokens）
+//      与 compressed_ids 也置空——全量保存会按消息计费列重播计费行
+//      （saveConversationInner），列不清空＝分叉历史在用量统计里翻倍
+//      （2026-12-17 实锤）；compressed_ids 引用源会话的消息 id，随行只会悬空。
+//      history_summary 仅当 frontier 也在前缀内才带，且 frontier 必须重映射到
+//      新消息 id——带一份指错的摘要比没有更糟；
+//   4. 切割点做边界修补（2026-12-17）：前缀可能停在工具交换中间——尾部
+//      assistant 的 tool_use 能配对的「纯 tool_result」后随消息并入（模型动作
+//      与结果成对进分叉），仍悬空的（源会话被打断、结果从未落库）剥块、剥空的
+//      消息整条丢弃。否则分叉继承悬空 tool_use，下次请求被
+//      adapter.reconcileMessages 合成「失败回执」，转写凭空多出一条假错误。
 export function forkConversation(
   sourceId: string,
   upToMessageId: string,
@@ -853,7 +934,56 @@ export function forkConversation(
   }>
   const cut = rows.findIndex((r) => r.id === upToMessageId)
   if (cut === -1) return null
-  const kept = rows.slice(0, cut + 1)
+
+  // Blocks parse once up front: the boundary repair below and the copy loop's
+  // tool_result rewrite read the same parse. Malformed / non-array JSON maps to
+  // null and the row is copied verbatim (the renderer tolerates it; no such
+  // row is produced by any writer).
+  const blocksOf = new Map<string, ContentBlock[] | null>()
+  for (const m of rows) {
+    if (!m.content_blocks) { blocksOf.set(m.id, null); continue }
+    try {
+      const parsed: unknown = JSON.parse(m.content_blocks)
+      blocksOf.set(m.id, Array.isArray(parsed) ? (parsed as ContentBlock[]) : null)
+    } catch {
+      blocksOf.set(m.id, null)
+    }
+  }
+
+  let kept = rows.slice(0, cut + 1)
+
+  // ── 边界修补（2026-12-17）：前缀切割可能停在工具交换中间 ──
+  // 尾部 assistant 消息带 tool_use 而结果落在后一条 user 伪消息里时：能配对的
+  // 「纯 tool_result」消息一并纳入（模型动作与结果必须成对进分叉）；一混用户
+  // 文本就停——之后的语境不属于这个分叉点。仍悬空的调用剥块，剥空的整条丢弃。
+  const resolved = new Set<string>()
+  const scanResults = (blocks: ContentBlock[] | null): void => {
+    if (!blocks) return
+    for (const b of blocks) {
+      if (b.type === 'tool_result') resolved.add((b as ToolResultBlock).tool_use_id)
+    }
+  }
+  for (const m of kept) scanResults(blocksOf.get(m.id) ?? null)
+  let cursor = cut + 1
+  while (cursor < rows.length) {
+    const nextRow = rows[cursor]
+    const blocks = blocksOf.get(nextRow.id) ?? null
+    const pureResults = nextRow.role === 'user' && !!blocks && blocks.length > 0
+      && blocks.every((b) => b.type === 'tool_result')
+    if (!pureResults) break
+    if (!blocks!.some((b) => b.type === 'tool_result' && !resolved.has((b as ToolResultBlock).tool_use_id))) break
+    kept.push(nextRow)
+    scanResults(blocks)
+    cursor++
+  }
+  kept = kept.filter((m) => {
+    const blocks = blocksOf.get(m.id)
+    if (!blocks) return true
+    const filtered = blocks.filter((b) => !(b.type === 'tool_use' && !resolved.has((b as ToolUseBlock).id)))
+    if (filtered.length === 0) return false
+    if (filtered.length !== blocks.length) blocksOf.set(m.id, filtered)
+    return true
+  })
 
   const now = new Date().toISOString()
   // conv_<yyyyMMddHHmmss>，同秒再分叉加 -2/-3 —— 形态与渲染端铸造的会话 id
@@ -877,13 +1007,17 @@ export function forkConversation(
     : null
   const keepSummary = Boolean(source.history_summary && mappedFrontier)
 
-  const readToolResult = database.prepare('SELECT content, is_error FROM tool_results WHERE ref_id = ?')
+  const readToolResult = database.prepare('SELECT content, is_error, tool_name FROM tool_results WHERE ref_id = ?')
   const insertToolResult = database.prepare(
-    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT OR REPLACE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error, tool_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   )
+  // 计费三列（input/output/cached_tokens）与 compressed_ids 有意不在列清单里：
+  // 分叉的计费从零开始，而全量保存会按消息上的计费列重播计费行
+  // （saveConversationInner）——列不清空＝分叉历史在用量统计里翻倍；
+  // compressed_ids 引用源会话的消息 id，置空（字段已无生产者）。
   const insertMsg = database.prepare(
-    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, auto_summary)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
 
   database.transaction(() => {
@@ -904,36 +1038,31 @@ export function forkConversation(
     for (const m of kept) {
       const newMsgId = newIdOf.get(m.id)!
       let blocksJson = m.content_blocks
-      if (m.content_blocks) {
-        try {
-          const blocks = JSON.parse(m.content_blocks) as ContentBlock[]
-          let rewritten = false
-          const nextBlocks = blocks.map((b, idx) => {
-            if (b.type !== 'tool_result') return b
-            const tr = b as ToolResultBlock
-            const oldRef = tr.tool_result_id
-            const newRef = `${newMsgId}_${tr.tool_use_id}`
-            const data = oldRef ? readToolResult.get(oldRef) as { content: string; is_error: number } | undefined : undefined
-            if (data) insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, data.content, data.is_error)
-            // Dangling reference (no result row): repoint anyway — the inline copy
-            // is already '' in stored rows, so the old ref names nothing usable.
-            rewritten = true
-            return { ...tr, tool_result_id: newRef }
-          })
-          if (rewritten) blocksJson = JSON.stringify(nextBlocks)
-        } catch {
-          // Malformed JSON in a stored row: copy verbatim (the renderer tolerates
-          // it; no such row is produced by any writer).
-        }
+      const blocks = blocksOf.get(m.id)
+      if (blocks) {
+        let rewritten = false
+        const nextBlocks = blocks.map((b, idx) => {
+          if (b.type !== 'tool_result') return b
+          const tr = b as ToolResultBlock
+          const oldRef = tr.tool_result_id
+          const newRef = `${newMsgId}_${tr.tool_use_id}`
+          const data = oldRef ? readToolResult.get(oldRef) as { content: string; is_error: number; tool_name: string | null } | undefined : undefined
+          if (data) insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, data.content, data.is_error, data.tool_name ?? null)
+          // Dangling reference (no result row): repoint anyway — the inline copy
+          // is already '' in stored rows, so the old ref names nothing usable.
+          rewritten = true
+          return { ...tr, tool_result_id: newRef }
+        })
+        if (rewritten) blocksJson = JSON.stringify(nextBlocks)
       }
       insertMsg.run(
         newMsgId, newId, m.role, m.content, blocksJson, m.created_at,
-        m.liked, m.favorited, m.processing_ms, m.input_tokens, m.output_tokens, m.cached_tokens,
-        m.auto_summary, m.compressed_ids
+        m.liked, m.favorited, m.processing_ms, m.auto_summary
       )
     }
   })()
 
+  invalidateUsageReport()
   return {
     id: newId,
     title: finalTitle,

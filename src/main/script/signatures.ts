@@ -91,6 +91,14 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     sig: '(files, cwd?) → 丢弃改动',
     example: "await agent.git.restore(['src/a.ts'])",
   },
+  'git.worktreeList': {
+    sig: '(cwd?) → [{ path, branch, detached, dirty, ahead, behind }]（ahead=0 即已合并可清理）',
+    example: 'const wts = await agent.git.worktreeList()',
+  },
+  'git.worktreeAdd': {
+    sig: "(branch, cwd?, baseRef?) → { path, branch }（新分支；落在默认基目录；写/提交直接用返回的 path）",
+    example: "const wt = await agent.git.worktreeAdd('feat/exp'); await agent.workspace.write(`${wt.path}/notes.md`, '…')",
+  },
   'mcp.listServers': {
     sig: "() → [{ id, name, status, requireApproval, tools: [{ name, description }] }]（只有 status === 'connected' 可调）",
     example: 'const servers = await agent.mcp.listServers()',

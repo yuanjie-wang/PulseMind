@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
-import { access, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve } from 'node:path'
-import { currentSessionSandbox } from '../sandbox/session-context'
+import { access, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { currentSessionSandbox, notifySessionWorktreeGrant } from '../sandbox/session-context'
+import { resolveRealTarget } from '../sandbox/real-path'
 import { isSubpath } from '../../shared/sandbox/path-jail'
+import { defaultWorktreeBase, worktreeSlug } from '../../shared/worktree-base'
 import type {
   GitAction,
   GitBranchEntry,
@@ -11,9 +13,13 @@ import type {
   GitCommitResult,
   GitDiffResult,
   GitLogEntry,
+  GitMergeResult,
   GitResult,
   GitRestorePreview,
   GitStatusInfo,
+  GitWorktreeEntry,
+  GitWorktreeList,
+  GitWorktreeMutation,
 } from '../../shared/types/git'
 
 const GIT_MAX_BUFFER = 32 * 1024 * 1024 // 32MB
@@ -194,8 +200,28 @@ export async function gitStatus(cwd: string): Promise<GitStatusInfo> {
   }
 }
 
-export async function gitDiff(cwd: string, files?: string[], staged?: boolean, statOnly?: boolean): Promise<GitDiffResult> {
-  const args = ['diff', ...(staged ? ['--cached'] : []), ...(statOnly ? ['--stat'] : ['-U80'])]
+export async function gitDiff(
+  cwd: string,
+  files?: string[],
+  staged?: boolean,
+  statOnly?: boolean,
+  fromRef?: string,
+  toRef?: string,
+): Promise<GitDiffResult> {
+  // Review ranges (worktree manager): `A...B` = merge-base(A,B) → B. The refs
+  // are validated individually — the range dots are composed HERE, never
+  // accepted from a caller, so `..` can't smuggle a range through one ref.
+  let range: string | null = null
+  if (fromRef) {
+    assertRevRef(fromRef)
+    range = toRef ? `${fromRef}...${assertRevRef(toRef)}` : fromRef
+  }
+  const args = [
+    'diff',
+    ...(staged ? ['--cached'] : []),
+    ...(statOnly ? ['--stat'] : ['-U80']),
+    ...(range ? [range] : []),
+  ]
   if (files?.length) args.push('--', ...files)
   try {
     const { stdout } = await execGit(args, cwd)
@@ -349,8 +375,311 @@ export async function gitBranchCreate(cwd: string, name: string, from?: string):
   return { name, previous }
 }
 
+/** User-side branch removal (worktree manager). `-d` refuses unmerged branches
+ *  — that refusal IS the safety; `-D` is the explicit override behind a UI
+ *  confirm. A branch checked out in any worktree is refused by git itself. */
+export async function branchDelete(cwd: string, name: string, force?: boolean): Promise<GitBranchMutation> {
+  assertRefName(name)
+  const previous = await currentBranchName(cwd)
+  await execGit(['branch', force ? '-D' : '-d', name], cwd)
+  return { name, previous }
+}
+
+// ── worktrees (worktree capability, 2026-12-15) ──────────────────────
+
+/** Diff-range refs are wider than branch names (HEAD~1, origin/main@{yesterday}
+ *  would fail assertRefName's charset) but the red lines hold: no leading dash
+ *  (execFile has no shell, yet git would still parse it as an option), no `..`
+ *  (range syntax is composed by the caller of this guard, never passed through). */
+function assertRevRef(name: string): string {
+  if (!name || name.startsWith('-') || name.includes('..') || !/^[A-Za-z0-9._/@~^-]+$/.test(name)) {
+    throw new GitExecError(1, `invalid ref: ${name}`, '')
+  }
+  return name
+}
+
+/** `git worktree list --porcelain` + per-tree enrichment: a status probe for
+ *  `dirty` and, when the caller names a compareRef (the main checkout's
+ *  current branch), left-right rev-list counts for `ahead`/`behind`. The main
+ *  worktree is always listed first; that path is the review baseline. */
+export async function gitWorktreeList(cwd: string, compareRef?: string): Promise<GitWorktreeList> {
+  if (!(await checkIsRepo(cwd))) return { isRepo: false, main: null, worktrees: [] }
+  if (compareRef) assertRevRef(compareRef)
+  const { stdout } = await execGit(['worktree', 'list', '--porcelain'], cwd)
+  const worktrees: GitWorktreeEntry[] = []
+  let current: Partial<GitWorktreeEntry> & { path?: string } = {}
+  const flush = (): void => {
+    if (!current.path) return
+    worktrees.push({
+      path: current.path,
+      head: current.head ?? null,
+      branch: current.branch ?? null,
+      detached: current.detached ?? false,
+      bare: current.bare ?? false,
+      locked: current.locked ?? false,
+      dirty: 0,
+      ahead: null,
+      behind: null,
+    })
+    current = {}
+  }
+  for (const line of stdout.split('\n')) {
+    if (!line) {
+      flush()
+      continue
+    }
+    if (line.startsWith('worktree ')) {
+      flush()
+      current.path = line.slice('worktree '.length)
+    } else if (line.startsWith('HEAD ')) {
+      current.head = line.slice('HEAD '.length)
+    } else if (line.startsWith('branch ')) {
+      current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '')
+    } else if (line === 'detached') {
+      current.detached = true
+    } else if (line === 'bare') {
+      current.bare = true
+    } else if (line === 'locked' || line.startsWith('locked ')) {
+      current.locked = true
+    }
+    // `prunable <reason>` (stale admin entry) needs no field — its status
+    // probe below fails and honest -1 flows to the UI.
+  }
+  flush()
+  const [main] = worktrees
+  await Promise.all(
+    worktrees.map(async (entry) => {
+      // Normalize to the real spelling: git prints the realpath form
+      // (/var → /private/var on macOS) while callers may hold the lexical
+      // one — matching UI rows by path must not fork on that seam. A stale
+      // (prunable) tree keeps its printed path.
+      const real = await resolveRealTarget(entry.path).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null)
+      if (real) entry.path = real
+      if (entry.bare) return
+      const dirty = await gitStatus(entry.path)
+        .then((s) => s.staged.length + s.unstaged.length + s.untracked.length + s.conflict.length)
+        .catch(() => -1)
+      entry.dirty = dirty
+      if (compareRef && entry.branch && !entry.detached) {
+        const counts = await execGit(['rev-list', '--left-right', '--count', `${compareRef}...${entry.branch}`], entry.path)
+          .then((r) => r.stdout.trim().split('\t').map(Number))
+          .catch(() => null)
+        entry.behind = counts && Number.isFinite(counts[0]) ? counts[0] : null
+        entry.ahead = counts && Number.isFinite(counts[1]) ? counts[1] : null
+      }
+    }),
+  )
+  return { isRepo: true, main: main?.path ?? null, worktrees }
+}
+
+/** Remove the admin metadata of ONE stale worktree (directory already gone)
+ *  without touching sibling entries. `git worktree prune` is repo-wide and
+ *  would drop the branch hints of every OTHER missing tree in the same repo —
+ *  deleting the whole `<repo>.worktrees/` folder then recovering one tree used
+ *  to strand the rest (their banners could no longer read the branch name).
+ *  The admin entry lives at `<git-common-dir>/worktrees/<name>/gitdir` and
+ *  contains the path to `<tree>/.git`; we match that path against the target
+ *  (both spellings) and only delete entries whose directory is really gone.
+ *  Returns whether a stale entry was removed. */
+async function removeStaleWorktreeMeta(repoDir: string, treePath: string): Promise<boolean> {
+  const { stdout } = await execGit(['rev-parse', '--git-common-dir'], repoDir)
+  const commonDir = resolve(repoDir, stdout.trim())
+  const metaRoot = join(commonDir, 'worktrees')
+  const entries = await readdir(metaRoot, { withFileTypes: true }).catch(() => [])
+  if (!entries.length) return false
+  const target = resolve(treePath)
+  const targetReal = await resolveRealTarget(target).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null)
+  const targets = new Set(targetReal ? [target, targetReal] : [target])
+  let removed = false
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue
+    const entryDir = join(metaRoot, ent.name)
+    const raw = await readFile(join(entryDir, 'gitdir'), 'utf-8').catch(() => '')
+    const pointedGit = raw.trim()
+    if (!pointedGit) continue
+    const pointedTree = dirname(resolve(commonDir, pointedGit))
+    const pointedReal = await resolveRealTarget(pointedTree).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null)
+    if (!targets.has(pointedTree) && !(pointedReal && targets.has(pointedReal))) continue
+    // A live tree is never stale — leave its admin entry alone.
+    const alive = await access(pointedTree).then(() => true, () => false)
+    if (alive) continue
+    await rm(entryDir, { recursive: true, force: true })
+    removed = true
+  }
+  return removed
+}
+
+/** Create a tree on a NEW branch (always `-b` — see GitAction). Agent sessions
+ *  (ALS in place) may only land trees under the repo's default base dir
+ *  (<parent>/<repo>.worktrees/, shared/worktree-base.ts); the renderer's
+ *  manager UI has no session context and may pick any directory (an explicit
+ *  user action, same trust level as choosing a project workspace). On success
+ *  the tree is registered into the session's worktreeDirs so the write jail
+ *  and the git gate admit it from the next judgment on; the grant is also
+ *  persisted per session (notifySessionWorktreeGrant) so a restart re-hydrates
+ *  access to the trees the conversation created. */
+export async function gitWorktreeAdd(cwd: string, path: string, branch: string, baseRef?: string): Promise<GitWorktreeMutation> {
+  assertRefName(branch)
+  if (baseRef) assertRevRef(baseRef)
+  const root = await repoRoot(cwd)
+  if (!root) throw new GitExecError(128, `not a git repository: ${cwd}`, '')
+  // Default siting (agent flow passes `path: ''`): the shared base-dir rule,
+  // with the same -2/-3 collision suffixing as createTimestampedWorkspaceDir.
+  // An explicit path (UI flow) colliding is the caller's own intent — git
+  // refuses a non-empty target and the error surfaces verbatim.
+  const slug = worktreeSlug(branch)
+  let treePath = path ? resolve(path) : join(defaultWorktreeBase(root), slug)
+  if (!path) {
+    for (let n = 2; n < 100; n++) {
+      const taken = await access(treePath).then(
+        () => true,
+        () => false,
+      )
+      if (!taken) break
+      treePath = join(defaultWorktreeBase(root), `${slug}-${n}`)
+    }
+  }
+  const sandbox = currentSessionSandbox()
+  if (sandbox) {
+    // 双拼写判定（jail 同款纪律）：git 报告的 root 是 realpath 拼写
+    // （macOS /var → /private/var），调用方给的 treePath 可能是词法拼写、
+    // 且树尚不存在——realpath 锚到最近存在祖先（resolveRealTarget）。
+    // 两个拼写任一落在基目录内即放行。
+    const [rootReal, landing] = await Promise.all([
+      resolveRealTarget(root).then((r) => (r.status === 'resolved' ? r.path : root)),
+      resolveRealTarget(treePath).then((r) => (r.status === 'resolved' ? r.path : treePath)),
+    ])
+    const base = defaultWorktreeBase(rootReal)
+    if (!isSubpath(base, landing) && !isSubpath(base, treePath)) {
+      throw new GitExecError(
+        1,
+        `worktree path blocked by sandbox: ${treePath} is outside the default worktree base (${base}) — omit \`path\` to use the default location`,
+        '',
+      )
+    }
+  }
+  // git creates the leaf dir; the parent chain must exist (a fresh
+  // <repo>.worktrees/ base does not, on first use). Remember whether the
+  // target already existed: a failed `git worktree add` must not leave the
+  // empty dir we created behind — it would occupy the deterministic slug path
+  // and push every later attempt to `-2`, `-3`… for nothing.
+  const existed = await access(treePath).then(() => true, () => false)
+  await mkdir(treePath, { recursive: true })
+  try {
+    await execGit(['worktree', 'add', '-b', branch, treePath, ...(baseRef ? [baseRef] : [])], cwd)
+  } catch (err) {
+    if (!existed) await rm(treePath, { recursive: true, force: true }).catch(() => {})
+    throw err
+  }
+  if (sandbox) {
+    const real = await realpath(treePath).catch(() => null)
+    for (const spelling of real ? [treePath, real] : [treePath]) {
+      if (!sandbox.worktreeDirs.includes(spelling)) sandbox.worktreeDirs.push(spelling)
+    }
+    notifySessionWorktreeGrant(sandbox.sessionId, treePath)
+  }
+  return { path: treePath, branch }
+}
+
+/** User-side tree removal (worktree manager; agent sessions are refused at the
+ *  gate below). Without `force` a dirty tree is refused with the real counts —
+ *  discarding uncommitted work must be a typed, deliberate act. A tree whose
+ *  directory was already deleted externally (manager shows dirty === -1) is
+ *  cleaned by removing its stale admin metadata — otherwise git refuses the
+ *  removal and the stale entry has no exit in the UI. */
+export async function gitWorktreeRemove(cwd: string, path: string, force?: boolean): Promise<GitWorktreeMutation> {
+  if (!path) throw new GitExecError(1, 'worktree path is required', '')
+  const treePath = resolve(path)
+  const exists = await access(treePath).then(() => true, () => false)
+  if (!exists) {
+    const removedStale = await removeStaleWorktreeMeta(cwd, treePath)
+    if (removedStale) return { path: treePath, branch: null }
+    // Not a stale entry we can identify — fall through so git reports honestly.
+  } else if (!force) {
+    const st = await gitStatus(treePath).catch(() => null)
+    const dirty = st ? st.staged.length + st.unstaged.length + st.untracked.length + st.conflict.length : 0
+    if (dirty > 0) {
+      throw new GitExecError(1, `worktree has ${dirty} uncommitted change(s) — discard them explicitly with force`, '')
+    }
+  }
+  await execGit(['worktree', 'remove', ...(force ? ['--force'] : []), treePath], cwd)
+  const sandbox = currentSessionSandbox()
+  if (sandbox) {
+    const real = await realpath(treePath).catch(() => treePath)
+    sandbox.worktreeDirs = sandbox.worktreeDirs.filter((d) => d !== treePath && d !== real)
+  }
+  return { path: treePath, branch: null }
+}
+
+/** Merge a worktree branch back (worktree manager; user-side only). A true
+ *  merge must not open an editor inside execFile — `--no-edit` keeps git on
+ *  the default message. Conflicts surface from stdout, not stderr. */
+export async function gitMerge(cwd: string, branch: string): Promise<GitMergeResult> {
+  assertRefName(branch)
+  try {
+    const { stdout } = await execGit(['merge', '--no-edit', branch], cwd)
+    return { branch, fastForward: /fast-forward/i.test(stdout) }
+  } catch (err) {
+    if (err instanceof GitExecError && /conflict/i.test(err.stdout)) {
+      throw new GitExecError(err.code, `merge conflict — resolve it in the terminal, then commit: ${err.stdout.split('\n').filter((l) => l.startsWith('CONFLICT')).join('; ') || 'see git status'}`, err.stdout)
+    }
+    throw err
+  }
+}
+
+/** Recreate a tree whose directory was deleted outside the app (worktree
+ *  recovery, 2026-12-16; targeted stale cleanup 2026-12-17). The branch never
+ *  died — only the working dir did — so this checks the EXISTING branch out
+ *  (`git worktree add` without `-b`) at the same path after removing ONLY the
+ *  stale admin entry for this tree (removeStaleWorktreeMeta). The old
+ *  repo-wide `git worktree prune` wiped every other missing tree's metadata in
+ *  the same repo, stranding their recovery banners (the branch name became
+ *  undiscoverable) — a fallback prune+retry survives only for an unusual
+ *  layout where the targeted match missed. A live tree on the same branch is
+ *  still refused honestly by git. User-action face like worktree_remove —
+ *  invokeGitAction refuses it under ALS, so no sandbox registration branch
+ *  here. */
+export async function gitWorktreeRecreate(cwd: string, path: string, branch: string): Promise<GitWorktreeMutation> {
+  assertRefName(branch)
+  if (!path) throw new GitExecError(1, 'worktree path is required', '')
+  const treePath = resolve(path)
+  const root = await repoRoot(cwd)
+  if (!root) throw new GitExecError(128, `not a git repository: ${cwd}`, '')
+  await removeStaleWorktreeMeta(root, treePath)
+  try {
+    await execGit(['worktree', 'add', treePath, branch], root)
+  } catch (err) {
+    if (err instanceof GitExecError && /already (?:registered|checked out|exists)|missing but already/i.test(err.message)) {
+      // Targeted cleanup missed (unusual metadata layout): fall back to git's
+      // own prune once, then retry. Only reached on collision/registration errors.
+      await execGit(['worktree', 'prune'], root)
+      await execGit(['worktree', 'add', treePath, branch], root)
+    } else {
+      throw err
+    }
+  }
+  return { path: treePath, branch }
+}
+
 export async function invokeGitAction(action: GitAction): Promise<GitResult> {
   try {
+    // Lifecycle ruling (worktree capability, 2026-12-15): the review flow keeps
+    // the tree for the USER — removal, merge-back and branch deletion are
+    // management-UI actions. Agent tool surface only offers list/add; this
+    // gate is the defense in depth that makes the ruling a jail property
+    // rather than a teaching choice. Renderer panels have no session context
+    // and stay usable.
+    if (action.action === 'worktree_remove' || action.action === 'worktree_recreate' || action.action === 'merge' || action.action === 'branch_delete') {
+      if (currentSessionSandbox()) {
+        return {
+          ok: false,
+          error: {
+            code: 1,
+            message: `git ${action.action} is a user action — handle it in the worktree manager UI (agent sessions may only add/list worktrees)`,
+          },
+        }
+      }
+    }
     // git 写动作与文件写同一坐标系（audit 2026-10-10 #3）：文件写被 path-jail
     // 锁在会话 workspace（+ 额外可写根）内，git_commit/git_restore 却曾对磁盘
     // 上任意 cwd 生效——同一回合里一条被放行的 restore 能在任何仓库丢弃未提交
@@ -361,19 +690,25 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
     // Branch mutations are writes too: `git switch` rewrites HEAD and the work
     // tree, so they ride the same cwd gate as commit/restore (P2 of the same
     // audit). They carry no pathspec, so the file loop below is a no-op.
+    // worktree_add joins the gate (worktree capability): the tree operation
+    // itself runs against the repo (cwd), while its `path` has its own
+    // base-dir gate inside gitWorktreeAdd — agent sessions may only land
+    // trees under the repo's default base dir.
     if (
       action.action === 'commit' ||
       action.action === 'restore' ||
       action.action === 'switch' ||
-      action.action === 'branch_create'
+      action.action === 'branch_create' ||
+      action.action === 'worktree_add'
     ) {
       const sandbox = currentSessionSandbox()
       if (sandbox) {
-        const [cwdReal, wsReal] = await Promise.all([
+        const [cwdReal, wsReal, ...wtReals] = await Promise.all([
           realpath(action.cwd).catch(() => null),
           realpath(sandbox.workspaceDir).catch(() => null),
+          ...sandbox.worktreeDirs.map((d) => realpath(d).catch(() => null)),
         ])
-        const roots = [sandbox.workspaceDir, wsReal].filter((r): r is string => !!r)
+        const roots = [sandbox.workspaceDir, wsReal, ...sandbox.worktreeDirs, ...wtReals].filter((r): r is string => !!r)
         const targets = [resolve(action.cwd), cwdReal].filter((t): t is string => !!t)
         const inside = targets.some((t) => roots.some((r) => isSubpath(r, t)))
         if (!inside) {
@@ -432,7 +767,7 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
     // structural, not textual: one pre-check arms all three. The cwd
     // existence check comes first so a missing directory is not mislabeled a
     // repo question.
-    if (action.action === 'status' || action.action === 'diff' || action.action === 'log' || action.action === 'branch_list') {
+    if (action.action === 'status' || action.action === 'diff' || action.action === 'log' || action.action === 'branch_list' || action.action === 'worktree_list') {
       const st = await stat(resolve(action.cwd)).catch(() => null)
       if (!st || !st.isDirectory()) {
         return { ok: false, error: { code: 1, message: `cwd 不存在或不是目录：${resolve(action.cwd)} — 先确认路径，或用 exec ls 查看` } }
@@ -443,6 +778,7 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
         }
         if (action.action === 'diff') return { ok: true, data: { isRepo: false } }
         if (action.action === 'branch_list') return { ok: true, data: EMPTY_BRANCH_LIST }
+        if (action.action === 'worktree_list') return { ok: true, data: { isRepo: false, main: null, worktrees: [] } }
         return { ok: false, error: { code: 128, message: `not a git repository: ${action.cwd} — run git init first, or compare files without git` } }
       }
     }
@@ -451,12 +787,16 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
         const data = { isRepo: await checkIsRepo(action.cwd) }
         return { ok: true, data }
       }
+      case 'repo_root': {
+        const data = { root: await repoRoot(action.cwd) }
+        return { ok: true, data }
+      }
       case 'status': {
         const data = await gitStatus(action.cwd)
         return { ok: true, data }
       }
       case 'diff': {
-        const data = await gitDiff(action.cwd, action.files, action.staged, action.statOnly)
+        const data = await gitDiff(action.cwd, action.files, action.staged, action.statOnly, action.fromRef, action.toRef)
         return { ok: true, data }
       }
       case 'log': {
@@ -483,6 +823,30 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
       }
       case 'branch_create': {
         const data = await gitBranchCreate(action.cwd, action.name, action.from)
+        return { ok: true, data }
+      }
+      case 'branch_delete': {
+        const data = await branchDelete(action.cwd, action.name, action.force)
+        return { ok: true, data }
+      }
+      case 'merge': {
+        const data = await gitMerge(action.cwd, action.branch)
+        return { ok: true, data }
+      }
+      case 'worktree_list': {
+        const data = await gitWorktreeList(action.cwd, action.compareRef)
+        return { ok: true, data }
+      }
+      case 'worktree_add': {
+        const data = await gitWorktreeAdd(action.cwd, action.path, action.branch, action.baseRef)
+        return { ok: true, data }
+      }
+      case 'worktree_remove': {
+        const data = await gitWorktreeRemove(action.cwd, action.path, action.force)
+        return { ok: true, data }
+      }
+      case 'worktree_recreate': {
+        const data = await gitWorktreeRecreate(action.cwd, action.path, action.branch)
         return { ok: true, data }
       }
       default: {

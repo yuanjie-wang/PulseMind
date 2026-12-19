@@ -25,13 +25,14 @@ export const READ_TIER_TOOLS = new Set([
   'git_status',
   'git_diff',
   'git_log',
+  'git_worktree_list',
   'office_inspect',
   'office_read',
   'office_search',
   'ocr',
 ])
 /** Built-in tools that change the workspace on disk. */
-export const WRITE_TIER_TOOLS = new Set(['write', 'edit', 'git_commit', 'git_restore', 'office_edit', 'office_export', 'export_document']) // export_document: retired name (→ office_export) kept for hydrated transcripts' card display
+export const WRITE_TIER_TOOLS = new Set(['write', 'edit', 'git_commit', 'git_restore', 'git_worktree_add', 'office_edit', 'office_export', 'export_document']) // export_document: retired name (→ office_export) kept for hydrated transcripts' card display
 
 /** Tier of a page tool, or null when the name is not one. `page_execute_js`
  *  runs arbitrary code in the page, so it sits on the exec rung (held at

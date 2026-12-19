@@ -43,9 +43,10 @@ describe('composer git branch picker wiring', () => {
     // ChatBody: its welcome InputArea + transcript InputArea.
     expect(chatBody.match(/gitProjectId=\{gitProjectId\}/g)?.length).toBe(2)
     expect(chatBody).toContain('gitProjectId?: string')
-    // Three total: the two InputArea hosts plus the pre-existing
-    // TurnDeliverablesCard, which has always taken the conversation workspace.
-    expect(chatBody.match(/workspaceDir=\{workspaceDir\}/g)?.length).toBe(3)
+    // Four total: the two InputArea hosts, the pre-existing
+    // TurnDeliverablesCard (always took the conversation workspace), and the
+    // dangling-worktree banner (worktree parity, 2026-12-16).
+    expect(chatBody.match(/workspaceDir=\{workspaceDir\}/g)?.length).toBe(4)
   })
 
   it('reads and writes both ride GIT_INVOKE, never the terminal channel', () => {
@@ -65,9 +66,14 @@ describe('composer git branch picker wiring', () => {
     }
     // A switch rewrites HEAD + work tree, so it must be inside the same cwd
     // gate as commit/restore — not just a new case in the dispatch.
-    const jail = service.slice(service.indexOf('currentSessionSandbox()') - 400, service.indexOf('currentSessionSandbox()'))
-    expect(jail).toContain("action.action === 'switch'")
-    expect(jail).toContain("action.action === 'branch_create'")
+    // (2026-12-15 worktree capability: the gate list grew `worktree_add`, and
+    // worktree_add/remove helpers earlier in the file hold earlier sandbox
+    // reads — match the write-gate condition block itself, not "the first
+    // sandbox read".)
+    const gate = /if \(\s*action\.action === 'commit'[\s\S]*?\) \{/.exec(service)?.[0] ?? ''
+    expect(gate).toContain("action.action === 'switch'")
+    expect(gate).toContain("action.action === 'branch_create'")
+    expect(gate).toContain("action.action === 'worktree_add'")
     // Empty repo "## No commits yet on main" must not become the branch name.
     expect(service).toContain('No commits yet on')
   })

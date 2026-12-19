@@ -259,6 +259,12 @@ export interface SpawnSubAgentConfig {
    *  its envelope. attemptId is the parent-minted dispatch id the merge
    *  CASes on. */
   planSplit?: { nodeRef: string; attemptId: string; createdIds: string[] }
+  /** 落树软隔离（worktree parity，2026-12-16）：spawn-manager 在铸子引擎前
+   *  建一棵 worktree（默认基目录、恒新分支 sub/<slug>-<HHmmss>）并把子引擎
+   *  的 workspaceDir 指过去。软隔离=改动落在各自的树里可分别审查/合并，子
+   *  代理保留继承的完整访问面（树注册进父 ctx 的 worktreeDirs）。创建失败
+   *  照常派发（共享工作区），note 经 handle.worktreeNote 上浮。 */
+  worktree?: boolean
   maxTokens?: number
   maxLoopIterations?: number
   onProgress?: (summary: string) => void
@@ -300,6 +306,9 @@ export function classifyStopReason(raw: string | null): import('../types/agent')
 export interface SubAgentHandle {
   id: string
   subConvId: string
+  /** 落树失败时的诚实降级注记（worktree parity，2026-12-16）：隔离未生效，
+   *  专家将在共享工作区运行——父工具卡必须把这句话说出来。 */
+  worktreeNote?: string
   readonly messages: import('../types/agent').AgentMessage[]
   readonly agentStatus: import('../types/agent').AgentStatus
   abort(): void

@@ -415,7 +415,8 @@ describe('parallel expert cap at dispatch (five per session)', () => {
 
   it('a spawned engine spends its parent session’s budget', async () => {
     const engine = makeEngine('conv_cap_nested')
-    const handle = engine.spawnSubAgent({
+    // spawnSubAgent 自落树软隔离起为 async（worktree parity，2026-12-16）
+    const handle = await engine.spawnSubAgent({
       systemPrompt: 'do a thing',
       initialMessages: [],
       title: '子代理: nested',
@@ -480,7 +481,8 @@ describe('sub-agent loop limit settles for real (T8)', () => {
   it('a spawned engine crossing its loop limit errors out and settles its completion', async () => {
     // 父引擎带 apiKey：上限分支在 no-key 守卫之后，空 key 会先撞守卫、测不到它。
     const parent = makeEngine('conv_limit_real', 'test-key')
-    const handle = parent.spawnSubAgent({
+    // async 链（worktree parity，2026-12-16）
+    const handle = await parent.spawnSubAgent({
       systemPrompt: 'do a thing',
       initialMessages: [],
       title: '子代理: limit',

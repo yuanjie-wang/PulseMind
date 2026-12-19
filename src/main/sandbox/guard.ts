@@ -130,6 +130,17 @@ export async function guardFsTarget(target: string, operation: GuardOperation): 
   const tmpRoot = join(homedir(), '.pulsemind', 'tmp')
   const tmpResolved = await resolveRealTarget(tmpRoot)
   const tmpReal = tmpResolved.status === 'resolved' ? tmpResolved.path : null
+  // Worktree roots (worktree capability, 2026-12-15): trees the session created
+  // via git_worktree_add join the write jail — the model works inside the tree
+  // while its workspace (the user's checkout) stays untouched. Two spellings
+  // like every root; a tree deleted out from under the session degrades to its
+  // lexical spelling (the workspace-root exemption in guardPath does the same).
+  const worktreeRoots = await Promise.all(
+    (ctx?.worktreeDirs ?? []).map(async (dir) => ({
+      dir,
+      real: await resolveRealTarget(dir).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null),
+    })),
+  )
   // Browser downloads (2026-11-11, same audit as tmp): agent-origin page
   // downloads land in ~/.pulsemind/workspace/downloads/<conversationId>/ —
   // a SIBLING of the conversation's own timestamped workspace dir, and
@@ -163,6 +174,7 @@ export async function guardFsTarget(target: string, operation: GuardOperation): 
     workspaceReal,
     realTarget: real.path,
     extraWritableRoots: [
+      ...worktreeRoots,
       { dir: skillsRoot, real: skillsReal },
       { dir: truncRoot, real: truncReal },
       { dir: readCacheRoot, real: readCacheReal },

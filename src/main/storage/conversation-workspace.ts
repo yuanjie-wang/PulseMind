@@ -209,6 +209,13 @@ export async function deleteConversationWithWorkspace(convId: string): Promise<v
   deleteConversation(convId)
 }
 
+// ── 悬空工作区检测（worktree parity，2026-12-16）──
+// 检测本体在 ./workspace-status（独立叶子模块：conversation-workspace 拖
+// better-sqlite3 链，classify 要进 vitest 单测就必须不碰 DB）。这里只保留
+// 再导出，既有 import 面（session-manager 等）不改也能用。
+
+export { classifyWorkspaceDirStatus, type WorkspaceDirStatus } from './workspace-status'
+
 // ── 软删除保留期（2026-12-12 Nielsen 审查 P0-2）──
 // CONVERSATION_DELETE 现在只打 deleted_at 标记（conversation.db.ts）；真删收敛
 // 到这里：过了保留期的软删行先删 minted 工作区目录（守卫照旧：项目绑定行、

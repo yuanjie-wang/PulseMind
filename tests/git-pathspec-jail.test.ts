@@ -10,7 +10,7 @@ import { join } from 'node:path'
 // call, zero preconditions. The gate now checks every file against the same
 // two-coordinate roots (lexical + realpath) the cwd check uses.
 
-let sandbox: { workspaceDir: string; execAllowlist: Set<string> } | null = null
+let sandbox: { workspaceDir: string; execAllowlist: Set<string>; worktreeDirs: string[] } | null = null
 
 vi.mock('../src/main/sandbox/session-context', () => ({
   currentSessionSandbox: () => sandbox,
@@ -28,7 +28,7 @@ writeFileSync(join(repoDir, 'user-work.js'), 'const user = 1\n', 'utf-8')
 writeFileSync(join(workspaceDir, 'in-ws.js'), 'const inWs = 1\n', 'utf-8')
 
 beforeEach(() => {
-  sandbox = { workspaceDir, execAllowlist: new Set() }
+  sandbox = { workspaceDir, execAllowlist: new Set(), worktreeDirs: [] }
 })
 
 describe('invokeGitAction — pathspec rides the same jail as cwd (M8-F1)', () => {

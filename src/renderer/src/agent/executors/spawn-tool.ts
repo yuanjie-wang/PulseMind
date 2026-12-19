@@ -486,7 +486,7 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
         : undefined
       // 可用能力白名单：有专家包就原样给出（空数组 = 一个都不许用）；
       // 没有专家包（通用子代理）才留 undefined，表示不限制。
-      const handle = ex.spawnSubAgent!({
+      const handle = await ex.spawnSubAgent!({
         ...(planSplitConfig ? { planSplit: planSplitConfig } : {}),
         systemPrompt,
         initialMessages: [{
@@ -496,6 +496,10 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
           createdAt: new Date().toISOString(),
         }],
         title: `${profile?.name || '子代理'}: ${task.slice(0, 60)}`,
+        // 落树软隔离（worktree parity，2026-12-16）：模型显式要 worktree 才
+        // 隔离——树的创建在 spawn-manager（subConvId 在那里铸），失败的降级
+        // 注记经 handle.worktreeNote 回到下方工具卡，模型与用户都看得到。
+        ...(t.input?.worktree === true ? { worktree: true } : {}),
         allowedSkills: profile ? profile.skillNames ?? [] : undefined,
         allowedMcpServers: profile ? profile.mcpServerIds ?? [] : undefined,
         // explore 预设的只读工具集白名单；undefined = 不限制（普通派发原样）。
@@ -529,6 +533,16 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
       // reaches a client only through the tool_status diff — spawn-tool runs in
       // the main process, and the message snapshot was shipped before this point.
       t.subConvId = handle.subConvId
+      // 落树失败的诚实注记（worktree parity，2026-12-16）：隔离未生效——专家
+      // 将在共享工作区运行。写进活动日志（模型可见、用户可见、随块落库），
+      // 静默降级是 Nielsen 审查红线。
+      if (handle.worktreeNote) {
+        const note = `[worktree] 落树失败，专家将在共享工作区运行：${handle.worktreeNote}`
+        const lines = (t.output || '').split('\n')
+        lines.push(note)
+        while (lines.length > 8) lines.shift()
+        t.output = lines.join('\n')
+      }
       if (planNode) {
         // Plan linkage marker (UI/telemetry hook): which plan node this spawn implements.
         t.planNodeId = planNode.id

@@ -55,7 +55,9 @@ describe('parent-owned plan execution, separate from acceptance', () => {
     const f = fixture()
     const promise = execSpawnAgent(f.ex, tool())
     expect(f.node().execution?.status).toBe('queued')
-    await Promise.resolve()
+    // async spawn 链（worktree parity，2026-12-16）：'running' 标记在 await
+    // spawn 之后落——按状态轮询而非数微任务拍数（拍数随实现漂移）。
+    for (let i = 0; i < 20 && f.node().execution?.status !== 'running'; i++) await Promise.resolve()
     expect(f.node().execution?.status).toBe('running')
     expect(f.node().subConvId).toBe('sub_1')
     f.finish(); await promise
@@ -102,7 +104,10 @@ describe('parent-owned plan execution, separate from acceptance', () => {
 
   it('refuses a replay while the attempt is live; a retry gets distinct attempts and a straggler cannot overwrite', async () => {
     const f = fixture()
-    const first = execSpawnAgent(f.ex, tool()); await Promise.resolve()
+    const first = execSpawnAgent(f.ex, tool())
+    // async spawn 链（worktree parity，2026-12-16）：'running' 在 await spawn
+    // 之后落——按状态轮询，不数微任务拍数。
+    for (let i = 0; i < 20 && f.node().execution?.status !== 'running'; i++) await Promise.resolve()
     const oldId = f.node().execution!.attemptId
     expect(f.node().execution?.status).toBe('running')
 
@@ -128,7 +133,8 @@ describe('parent-owned plan execution, separate from acceptance', () => {
     expect(f.node().subConvId).toBeUndefined() // beginNodeExecution resets the link for the new attempt
     // The superseded attempt's straggler cannot write onto the live one.
     expect(updateNodeExecution(f.manager.plan!, 1, oldId, 'running', 'late')).toBe(false)
-    await Promise.resolve()
+    // async spawn 链（worktree parity，2026-12-16）：按状态轮询到 'running'
+    for (let i = 0; i < 20 && f.node().execution?.status !== 'running'; i++) await Promise.resolve()
     expect(f.node().execution?.status).toBe('running')
     expect(f.node().subConvId).toBe('sub_2')
     f.finish(1); await second

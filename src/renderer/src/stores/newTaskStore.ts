@@ -35,17 +35,37 @@ interface NewTaskState {
   mode: NewTaskMode
   /** Selected project for project mode; null = nothing picked yet. */
   projectId: string | null
+  /** Pending worktree binding (worktree capability): planted by the branch
+   *  picker's start-here entries (existing tree row or a freshly created one).
+   *  Consumed once when handleRequest materializes the conversation row —
+   *  conversations.workspace_dir is written BEFORE startLoop so the session's
+   *  very first ask resolves its workspace to the tree. A one-shot pin like
+   *  projectId: an abandoned draft simply leaves the tree unbound (it stays
+   *  visible in the worktree manager for cleanup). Lives here rather than a
+   *  persistence ref because the planter is deep UI (GitBranchButton), not
+   *  createNewConversation. */
+  worktreeDir: string | null
+  /** Monotone signal for "start a conversation IN this worktree": App.tsx
+   *  watches it and runs its new-conversation path, so the pin is consumed by
+   *  the very next materialization instead of idling under a stale draft. */
+  worktreeStartSeq: number
   shake: NewTaskShake
   setMode: (mode: NewTaskMode) => void
   setProjectId: (projectId: string | null) => void
+  setWorktreeDir: (treePath: string | null) => void
+  requestWorktreeStart: (treePath: string) => void
   requestShake: (target: NewTaskShakeTarget | null) => void
 }
 
 export const useNewTaskStore = create<NewTaskState>((set) => ({
   mode: 'chat',
   projectId: null,
+  worktreeDir: null,
+  worktreeStartSeq: 0,
   shake: { target: null, seq: 0, at: 0 },
   setMode: (mode) => set({ mode }),
   setProjectId: (projectId) => set({ projectId }),
+  setWorktreeDir: (treePath) => set({ worktreeDir: treePath }),
+  requestWorktreeStart: (treePath) => set((s) => ({ worktreeDir: treePath, worktreeStartSeq: s.worktreeStartSeq + 1 })),
   requestShake: (target) => set((s) => ({ shake: { target, seq: s.shake.seq + 1, at: target === null ? 0 : Date.now() } })),
 }))

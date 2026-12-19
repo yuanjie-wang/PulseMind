@@ -59,6 +59,11 @@ export const HOST_METHOD_KEYS = [
   'prepareImageForModel',
   // git
   'gitInvoke',
+  // spawn 软隔离（worktree parity，2026-12-16）：spawn-manager 建树后把子会话
+  // 绑定 DB 行（stub-insert）+ 注册进父会话 sandbox ctx。setConversationWorkspaceDir
+  // 走既有 IPC；registerSessionWorktree 是 agent-session 面（main-host 直连）。
+  'setConversationWorkspaceDir',
+  'registerSessionWorktree',
   // mcp
   'mcpListServers',
   'mcpStartServer',

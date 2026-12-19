@@ -23,7 +23,7 @@ function makeRepo(): string {
   return dir
 }
 
-const SANDBOX = { sessionId: 'conv_jail', workspaceDir: '/definitely/not/a/ws', execAllowlist: new Set<string>(), backgroundPids: new Set<number>() }
+const SANDBOX = { sessionId: 'conv_jail', workspaceDir: '/definitely/not/a/ws', execAllowlist: new Set<string>(), backgroundPids: new Set<number>(), worktreeDirs: [] }
 
 describe('invokeGitAction — 写动作的会话 workspace jail', () => {
   it.runIf(process.platform !== 'win32')('会话在场 + cwd 在 workspace 外 → 拒绝，git 未被调用', async () => {

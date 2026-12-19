@@ -34,8 +34,8 @@ const LABEL_KEYS: ReadonlySet<string> = new Set([
   // Retired office tool names (merged into office_edit, 2026-10-04) — they
   // stay so hydrated transcripts' old cards keep their human labels.
   'docx_edit', 'xlsx_edit', 'pptx_edit',
-  'git_status', 'git_diff', 'git_log', 'git_commit', 'git_restore',
-  'page_get_content', 'page_scroll', 'page_wait', 'page_click', 'page_input', 'page_select', 'page_back', 'page_execute_js',
+  'git_status', 'git_diff', 'git_log', 'git_commit', 'git_restore', 'git_worktree_list', 'git_worktree_add',
+  'page_list_tabs', 'page_get_content', 'page_scroll', 'page_wait', 'page_click', 'page_input', 'page_select', 'page_navigate', 'page_back', 'page_execute_js',
   'browser', 'ask_user',
   'script',
 ])
@@ -100,6 +100,7 @@ export function toolObjectSummary(block: ToolUseBlock): string {
       try { return new URL(input.url as string).host } catch { return (input.url as string) || '' }
     }
     case 'git_commit': return firstLine(input.message, 60)
+    case 'git_worktree_add': return firstLine(input.branch, 60)
     case 'create_plan': return firstLine(input.objective, 60)
     case 'todo_write': {
       const items = Array.isArray(input.items) ? input.items : []

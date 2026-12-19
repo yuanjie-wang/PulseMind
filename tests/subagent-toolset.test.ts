@@ -66,7 +66,8 @@ describe('sub-agent toolset excludes page_* (T9)', () => {
       hostedAvailable: true, // 扩展在线的会话形态
     })
 
-    const handle = parent.spawnSubAgent({
+    // async 链（worktree parity，2026-12-16）
+    const handle = await parent.spawnSubAgent({
       systemPrompt: 'do a thing',
       initialMessages: [],
       title: '子代理: page',

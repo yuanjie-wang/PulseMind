@@ -5,11 +5,14 @@
 // agent's git tools and this UI share one service, one jail and one audit path.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Input, Modal, Popover, Spin, Tooltip } from 'antd'
-import { BranchesOutlined, CheckOutlined, DownOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { ApartmentOutlined, BranchesOutlined, CheckOutlined, DownOutlined, ExportOutlined, PlusOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import { useGitBranch } from '../../hooks/useGitBranch'
-import type { GitAction, GitBranchEntry } from '../../../../shared/types/git'
+import { useNewTaskStore } from '../../stores/newTaskStore'
+import { WorktreeManagerModal } from './WorktreeManagerModal'
+import { WorktreeCreateModal } from './WorktreeCreateModal'
+import type { GitAction, GitBranchEntry, GitWorktreeEntry } from '../../../../shared/types/git'
 
 // InputArea owns UNRESTRICTED_COLOR but importing it here would be a cycle.
 // Keep the literal in step with InputArea.tsx:63.
@@ -41,6 +44,12 @@ interface Props {
   workspaceDir?: string
   /** A running turn gets its own confirmation before a switch. */
   isRequesting: boolean
+  /** The active conversation's id — enables the 退出绑树 action (worktree
+   *  parity, 2026-12-16): rebind THIS conversation to the main checkout.
+   *  Absent (draft) = rows keep startHere only. */
+  conversationId?: string
+  /** 恢复/改绑落定后的本地回写（更新镜像缓存 workspaceDir、清悬空标记）。 */
+  onWorkspaceResolved?: (dir: string) => void
 }
 
 interface ConfirmOpts {
@@ -49,13 +58,17 @@ interface ConfirmOpts {
   okText: string
 }
 
-export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Props): React.ReactElement | null {
+export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting, conversationId, onWorkspaceResolved }: Props): React.ReactElement | null {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const { cwd, status, branches, loading, refresh } = useGitBranch(gitProjectId, workspaceDir, open)
+  const { cwd, status, branches, loading, worktrees, refresh, refreshWorktrees } = useGitBranch(gitProjectId, workspaceDir, open)
+  const [busyExit, setBusyExit] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const [remoteOpen, setRemoteOpen] = useState(false)
+  const [wtSectionOpen, setWtSectionOpen] = useState(false)
+  const [managerOpen, setManagerOpen] = useState(false)
+  const [createWtOpen, setCreateWtOpen] = useState(false)
   const [newName, setNewName] = useState('')
   const [busy, setBusy] = useState(false)
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -187,6 +200,59 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
     }
   }
 
+  // Start-here (session face): confirm the isolation story once, plant the pin
+  // + bump the start signal, and the App lands on a fresh conversation whose
+  // first message writes conversations.workspace_dir before startLoop.
+  // (Above the early return — hooks order is unconditional.)
+  const startHere = useCallback(async (path: string): Promise<void> => {
+    const ok = await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: t('chatView.gitWorktree.startHere'),
+        content: t('chatView.gitWorktree.startHereBody'),
+        okText: t('chatView.gitWorktree.startHere'),
+        cancelText: t('common.cancel'),
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!ok) return
+    useNewTaskStore.getState().requestWorktreeStart(path)
+    notify.info(t('chatView.gitWorktree.bindPending', { path }))
+    setOpen(false)
+  }, [t])
+
+  // 退出绑树（worktree parity，2026-12-16）：Enter/Exit 对称的 Exit 半边——
+  // startHere 把新会话绑到树上，这里把**当前会话**改绑回主检出。目标是
+  // worktree_list 的 main（首个条目=主检出，diff 审查的同一基线）。IPC 走
+  // rebindSessionWorkspace（列写 + 活 sandbox ctx 就地补丁），正在跑的回合
+  // 下一判定即用新根；树本身保留（生命周期裁定：收尾归用户的管理器）。
+  const exitTree = useCallback(async (): Promise<void> => {
+    const main = worktrees?.main
+    if (!conversationId || !main || busyExit) return
+    const ok = await new Promise<boolean>((resolve) => {
+      Modal.confirm({
+        title: t('chatView.gitWorktree.exitTree'),
+        content: t('chatView.gitWorktree.exitTreeBody', { main }),
+        okText: t('chatView.gitWorktree.exitTree'),
+        cancelText: t('common.cancel'),
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      })
+    })
+    if (!ok) return
+    setBusyExit(true)
+    try {
+      await window.electronAPI.setConversationWorkspaceDir(conversationId, main)
+      notify.success(t('chatView.gitWorktree.exitTreeDone', { main }))
+      onWorkspaceResolved?.(main)
+      setOpen(false)
+    } catch (err) {
+      notify.error(t('chatView.gitWorktree.failed', { message: err instanceof Error ? err.message : String(err) }))
+    } finally {
+      setBusyExit(false)
+    }
+  }, [conversationId, worktrees, busyExit, t, onWorkspaceResolved])
+
   if (!cwd || !status?.isRepo || !branches?.isRepo) return null
 
   // The outer chip shows ONLY the branch name (user ruling 2026-11-21).
@@ -228,6 +294,58 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
       )}
     </div>
   )
+
+  const wtEntries = worktrees?.worktrees ?? []
+
+  const renderWorktreeRow = (w: GitWorktreeEntry): React.ReactNode => {
+    const name = w.path.split('/').filter(Boolean).pop() ?? w.path
+    const isMain = w.path === worktrees?.main
+    // 本会话正绑在这棵树上：workspace_dir 是词法拼写、列表已归一 realpath
+    // 拼写——相等或树内前缀（两种分隔符）都算绑定行。主检出行不给退出
+    // （它已经是退出目标）。
+    const sep = workspaceDir && workspaceDir.includes('\\') && !workspaceDir.includes('/') ? '\\' : '/'
+    const isBound = !!workspaceDir && (workspaceDir === w.path || workspaceDir.startsWith(w.path + sep))
+    const canExit = isBound && !isMain && !!conversationId && !!worktrees?.main
+    return (
+      <div
+        key={w.path}
+        role="button"
+        tabIndex={-1}
+        className="pm-git-branch-row"
+        title={w.path}
+        style={{ padding: '5px 8px', cursor: 'pointer' }}
+        onClick={() => void startHere(w.path)}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12 }}>
+          <span className="pm-git-branch-row-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {isMain && <CheckOutlined style={{ fontSize: 11, marginRight: 4 }} />}
+            {name}
+          </span>
+          <span style={{ flexShrink: 0, fontSize: 11, color: 'var(--pm-text-quiet)', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            {w.dirty > 0 && `● ${w.dirty}`}
+            {canExit && (
+              <Tooltip title={t('chatView.gitWorktree.exitTree')}>
+                <Button
+                  type="text"
+                  size="small"
+                  loading={busyExit}
+                  icon={<ExportOutlined style={{ fontSize: 11 }} />}
+                  aria-label={t('chatView.gitWorktree.exitTree')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void exitTree()
+                  }}
+                />
+              </Tooltip>
+            )}
+          </span>
+        </div>
+        <div className="pm-git-branch-row-sub" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {w.detached ? `${t('chatView.gitBranch.detached')}${w.head ? `@${w.head.slice(0, 7)}` : ''}` : w.branch ?? '—'}
+        </div>
+      </div>
+    )
+  }
 
   const panel = (
     <div style={{ width: 300 }}>
@@ -301,8 +419,44 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
             {remoteOpen && filteredRemote.map((b, idx) => renderRow(b, idx, true))}
           </>
         )}
+        {wtEntries.length > 0 && (
+          <>
+            <div
+              role="button"
+              tabIndex={-1}
+              onClick={() => setWtSectionOpen((v) => !v)}
+              style={{ fontSize: 11, color: 'var(--pm-text-quiet)', padding: '8px 8px 4px', cursor: 'pointer' }}
+            >
+              {t('chatView.gitWorktree.sectionTitle')} ({wtEntries.length}){' '}{wtSectionOpen ? <DownOutlined /> : <RightOutlined />}
+            </div>
+            {wtSectionOpen && wtEntries.map(renderWorktreeRow)}
+            {wtSectionOpen && (
+              <div
+                role="button"
+                tabIndex={-1}
+                className="pm-git-branch-row"
+                style={{ padding: '5px 8px', cursor: 'pointer', fontSize: 12, color: 'var(--pm-link)' }}
+                onClick={() => setCreateWtOpen(true)}
+              >
+                <PlusOutlined style={{ fontSize: 11, marginRight: 4 }} />
+                {t('chatView.gitWorktree.startHereCreate')}
+              </div>
+            )}
+          </>
+        )}
       </div>
-      <div style={{ borderTop: '1px solid var(--pm-border-veil)', marginTop: 8, paddingTop: 9, display: 'flex', gap: 6 }}>
+      <div style={{ borderTop: '1px solid var(--pm-border-veil)', marginTop: 8, paddingTop: 9, display: 'flex', gap: 6, alignItems: 'center' }}>
+        <Button
+          type="text"
+          size="small"
+          icon={<ApartmentOutlined />}
+          onClick={() => {
+            setOpen(false)
+            setManagerOpen(true)
+          }}
+        >
+          {t('chatView.gitWorktree.manage')}
+        </Button>
         <Input
           size="small"
           value={newName}
@@ -346,6 +500,29 @@ export function GitBranchButton({ gitProjectId, workspaceDir, isRequesting }: Pr
           <DownOutlined className="pm-branch-label" style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
         </Button>
       </Popover>
+      {/* Manager mutations (merge/remove/create) change the tree roster the
+          picker section shows — refreshWorktrees re-probes when the popover
+          reopens, and the rows live on the open-gated lazy channel. */}
+      {cwd && (
+        <WorktreeManagerModal
+          open={managerOpen}
+          onClose={() => setManagerOpen(false)}
+          cwd={cwd}
+          onChanged={() => refreshWorktrees()}
+        />
+      )}
+      {cwd && (
+        <WorktreeCreateModal
+          open={createWtOpen}
+          onClose={() => setCreateWtOpen(false)}
+          repoDir={cwd}
+          onCreated={(treePath) => {
+            useNewTaskStore.getState().requestWorktreeStart(treePath)
+            notify.info(t('chatView.gitWorktree.bindPending', { path: treePath }))
+            setOpen(false)
+          }}
+        />
+      )}
     </>
   )
 }
