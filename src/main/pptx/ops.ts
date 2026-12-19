@@ -72,19 +72,26 @@ function innerSpanOf(run: RunInfo): { start: number; end: number; raw: string } 
 }
 
 function findMatchesInModel(model: SlideModel, find: string) {
-  const matches: Array<{ paragraph: ParagraphInfo; start: number; end: number }> = []
+  const matches: Array<{ shape: { id: string }; paragraph: ParagraphInfo; start: number; end: number }> = []
   for (const shape of model.shapes) {
     for (const paragraph of shape.paragraphs) {
       let from = 0
       for (;;) {
         const at = paragraph.text.indexOf(find, from)
         if (at < 0) break
-        matches.push({ paragraph, start: at, end: at + find.length })
+        matches.push({ shape, paragraph, start: at, end: at + find.length })
         from = at + find.length
       }
     }
   }
   return matches
+}
+
+/** Hit locations for a receipt: unique shape ids a match set touched. */
+function describeShapeHits(matches: Array<{ shape: { id: string } }>): string {
+  const unique = [...new Set(matches.map((m) => m.shape.id))]
+  const shown = unique.slice(0, 8).join('、')
+  return unique.length > 8 ? `（形状 ${shown}…等 ${unique.length} 个）` : `（形状 ${shown}）`
 }
 
 /** replace_text over one slide: cross-run spans rebuild from the original
@@ -112,7 +119,7 @@ function applyReplaceText(xml: string, model: SlideModel, op: Extract<PptxOp, { 
       replacements.push({ start: rawStart, end: rawEnd, text: middle })
     })
   }
-  return { xml: splice(xml, replacements), message: `替换 ${matches.length} 处`, replaced: matches.length }
+  return { xml: splice(xml, replacements), message: `替换 ${matches.length} 处${describeShapeHits(matches)}`, replaced: matches.length }
 }
 
 /** set_shape_text: replace the WHOLE paragraph sequence of one shape's txBody.
@@ -268,14 +275,14 @@ function applyFormatText(xml: string, model: SlideModel, op: Extract<PptxOp, { o
   if (op.shape_id !== undefined && shapes.length === 0) {
     throw new Error(`format_text: 形状 id「${op.shape_id}」不存在 — 先 outline`)
   }
-  const matches: Array<{ paragraph: ParagraphInfo; start: number; end: number }> = []
+  const matches: Array<{ shape: { id: string }; paragraph: ParagraphInfo; start: number; end: number }> = []
   for (const shape of shapes) {
     for (const paragraph of shape.paragraphs) {
       let from = 0
       for (;;) {
         const at = paragraph.text.indexOf(op.find, from)
         if (at < 0) break
-        matches.push({ paragraph, start: at, end: at + op.find.length })
+        matches.push({ shape, paragraph, start: at, end: at + op.find.length })
         from = at + op.find.length
       }
     }
@@ -313,7 +320,7 @@ function applyFormatText(xml: string, model: SlideModel, op: Extract<PptxOp, { o
       replacements.push({ start: runEl.start, end: runEl.end, text: parts.join('') })
     }
   }
-  return { xml: splice(xml, replacements), message: `样式化 ${matches.length} 处` }
+  return { xml: splice(xml, replacements), message: `样式化 ${matches.length} 处${describeShapeHits(matches)}` }
 }
 
 /** set_shape_fill: replace/insert the shape's spPr fill (and optionally the

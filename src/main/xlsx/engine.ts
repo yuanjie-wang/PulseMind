@@ -5,9 +5,11 @@
 // .xls, encryption) and a per-op READ-BACK that refuses silent divergence.
 // This is NOT the docx contract and no text may blur the two.
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { markFullCalcOnLoad } from './calc-pr'
 import { validateSheetName, rewriteSheetRefs, referencesSheet } from './sheet-refs'
+import { buildXlsxChecks } from './delivery-checks'
 
 export interface XlsxScanResult {
   ok: boolean
@@ -26,7 +28,7 @@ export function scanXlsx(buffer: Buffer): XlsxScanResult {
   }
   let zip: AdmZip
   try {
-    zip = new AdmZip(buffer)
+    zip = createAdmZip(buffer)
   } catch {
     return { ok: false, reason: '无法读取工作簿包' }
   }
@@ -173,6 +175,7 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
         const replace = String(op.replace ?? '')
         const includeFormulas = op.include_formulas === true
         let count = 0
+        const addresses: string[] = []
         ws.eachRow((row) => {
           row.eachCell({ includeEmpty: false }, (cell) => {
             const isFormula = typeof cell.formula === 'string' && cell.formula.length > 0
@@ -196,6 +199,7 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
               const next = (typeof v === 'string' ? v : text).split(find).join(replace)
               cell.value = next
               count++
+              addresses.push(cell.address)
             }
           })
         })
@@ -203,7 +207,8 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
         if (count !== expected) {
           throw new Error(`find_replace: 替换了 ${count} 个单元格（expected_count=${expected}）`)
         }
-        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格${includeFormulas ? '（含公式）' : ''}` })
+        const addrDesc = addresses.length > 0 ? `（${addresses.slice(0, 8).join('、')}${addresses.length > 8 ? `…等 ${addresses.length} 个` : ''}）` : ''
+        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格${includeFormulas ? '（含公式）' : ''}${addrDesc}` })
         continue
       }
       if (kind === 'add_row') {
@@ -513,7 +518,14 @@ export async function editXlsx(buffer: Buffer, ops: Array<Record<string, unknown
   }
 
   const outline = reloaded.worksheets.map((ws) => ({ sheet: ws.name, usedRange: `${ws.rowCount} 行 × ${ws.columnCount} 列` }))
-  return { buffer: outBuffer, results, outline, warnings }
+  const checks = buildXlsxChecks({
+    beforeBuffer: buffer,
+    afterBuffer: outBuffer,
+    beforeSheets,
+    afterSheets: reloadedSheets,
+    path: 'exceljs',
+  })
+  return { buffer: outBuffer, results, outline, warnings, checks }
 }
 
 export class XlsxBatchError extends Error {

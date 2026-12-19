@@ -31,7 +31,7 @@ export interface XlsxEditResult extends Partial<XlsxEditOutcome> {
   changeSummary?: string
 }
 
-export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<string, unknown>>; workspaceDir?: string }): Promise<XlsxEditResult> {
+export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<string, unknown>>; workspaceDir?: string; dryRun?: boolean }): Promise<XlsxEditResult> {
   try {
     // The ops payload cap the docx engine enforces internally (MAX_OPS_CHARS):
     // applied HERE so both the exceljs and the OOXML-direct path honor it (M4).
@@ -44,6 +44,8 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
     return await withPathLock(safePath, async (): Promise<XlsxEditResult> => {
       const original = await pReadFile(safePath)
       const useOOXML = needsOOXMLPath(original)
+      // dry_run (2026-12-19): preview only — no backup, no snapshot, no write.
+      const dryRun = input.dryRun === true
 
       if (useOOXML) {
         // OOXML direct-edit path: bypass exceljs for chart/drawing/theme workbooks
@@ -53,11 +55,13 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
           const result = await editXlsxOOXML(original, [{ op: 'inspect' }])
           return { success: true, results: [{ index: 0, op: 'inspect', ok: true, detail: '' }], outline: result.outline, warnings: [] }
         }
-        const { backup, warning } = await backupOfficeOriginal(safePath)
+        const { backup, warning } = dryRun ? { backup: undefined, warning: undefined } : await backupOfficeOriginal(safePath)
         // P2.5: snapshot to conversation workspace .versions/ (renderer-driven
         // sessions carry their workspaceDir in the payload — see docx-ops, M7)
-        const sandbox = currentSessionSandbox()
-        await snapshotToWorkspace(safePath, sandbox?.workspaceDir ?? input.workspaceDir)
+        if (!dryRun) {
+          const sandbox = currentSessionSandbox()
+          await snapshotToWorkspace(safePath, sandbox?.workspaceDir ?? input.workspaceDir)
+        }
         let outcome: XlsxEditOutcome
         try {
           outcome = await editXlsxOOXML(original, input.ops)
@@ -67,15 +71,17 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
           }
           return { success: false, error: err instanceof Error ? err.message : String(err), warnings: warning ? [warning] : [] }
         }
-        const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
-        await pWriteFile(tmpPath, outcome.buffer)
-        await pRename(tmpPath, safePath)
         // P2.5: generate diff and change summary
         let diff: string | undefined
         let changeSummary: string | undefined
-        if (backup) {
-          diff = await generateOfficeDiff(backup, safePath)
-          changeSummary = buildChangeSummary(outcome.results)
+        if (!dryRun) {
+          const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
+          await pWriteFile(tmpPath, outcome.buffer)
+          await pRename(tmpPath, safePath)
+          if (backup) {
+            diff = await generateOfficeDiff(backup, safePath)
+            changeSummary = buildChangeSummary(outcome.results)
+          }
         }
         return {
           ...outcome,
@@ -84,6 +90,7 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
           backup,
           diff,
           changeSummary,
+          dryRun: dryRun || undefined,
         }
       }
 
@@ -96,10 +103,12 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
         return { success: true, results: [{ index: 0, op: 'inspect', ok: true, detail: '' }], outline: await xlsxOutline(original), warnings: [] }
       }
 
-      const { backup, warning } = await backupOfficeOriginal(safePath)
+      const { backup, warning } = dryRun ? { backup: undefined, warning: undefined } : await backupOfficeOriginal(safePath)
       // P2.5: snapshot to conversation workspace .versions/ (see M7 above)
-      const sandbox2 = currentSessionSandbox()
-      await snapshotToWorkspace(safePath, sandbox2?.workspaceDir ?? input.workspaceDir)
+      if (!dryRun) {
+        const sandbox2 = currentSessionSandbox()
+        await snapshotToWorkspace(safePath, sandbox2?.workspaceDir ?? input.workspaceDir)
+      }
       let outcome: XlsxEditOutcome
       try {
         outcome = await editXlsx(original, input.ops)
@@ -109,15 +118,17 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
         }
         return { success: false, error: err instanceof Error ? err.message : String(err), warnings: warning ? [warning] : [] }
       }
-      const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
-      await pWriteFile(tmpPath, outcome.buffer)
-      await pRename(tmpPath, safePath)
       // P2.5: generate diff and change summary
       let diff: string | undefined
       let changeSummary: string | undefined
-      if (backup) {
-        diff = await generateOfficeDiff(backup, safePath)
-        changeSummary = buildChangeSummary(outcome.results)
+      if (!dryRun) {
+        const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
+        await pWriteFile(tmpPath, outcome.buffer)
+        await pRename(tmpPath, safePath)
+        if (backup) {
+          diff = await generateOfficeDiff(backup, safePath)
+          changeSummary = buildChangeSummary(outcome.results)
+        }
       }
       return {
         ...outcome,
@@ -126,6 +137,7 @@ export async function svcEditXlsx(input: { filePath: string; ops: Array<Record<s
         backup,
         diff,
         changeSummary,
+        dryRun: dryRun || undefined,
       }
     })
   } catch (err) {

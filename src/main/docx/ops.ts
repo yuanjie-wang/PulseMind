@@ -183,6 +183,15 @@ function findMatches(model: ReturnType<typeof buildDocumentModel>, find: string,
   return matches
 }
 
+/** Hit locations for a receipt (dry_run preview / post-edit feedback): the
+ *  unique paragraph indexes a match set touched, capped so a document-wide
+ *  replace doesn't flood the detail line. */
+function describeParagraphHits(matches: Array<{ paragraph: { index: number } }>): string {
+  const unique = [...new Set(matches.map((m) => m.paragraph.index))]
+  const shown = unique.slice(0, 8).join('、')
+  return unique.length > 8 ? `（段落 ${shown}…等 ${unique.length} 段）` : `（段落 ${shown}）`
+}
+
 function requireParagraph(model: ReturnType<typeof buildDocumentModel>, index: number) {
   const paragraph = model.paragraphs[index]
   if (!paragraph) throw new Error(`段落 ${index} 不存在（文档共 ${model.paragraphs.length} 段）`)
@@ -878,7 +887,7 @@ function applyOne(
           if (cursor < run.text.length) parts.push(untouchedRun(run.text.slice(cursor)))
           replacements.push({ start: runEl.start, end: runEl.end, text: parts.join('') })
         }
-        message = `修订替换 ${matches.length} 处`
+        message = `修订替换 ${matches.length} 处${describeParagraphHits(matches)}`
       } else {
         for (const match of matches) {
           const segments = segmentsFor(match.paragraph, match.start, match.end)
@@ -896,7 +905,7 @@ function applyOne(
             replacements.push({ start: rawStart, end: rawEnd, text: middle })
           })
         }
-        message = `替换 ${matches.length} 处`
+        message = `替换 ${matches.length} 处${describeParagraphHits(matches)}`
       }
       break
     }
@@ -1030,7 +1039,7 @@ function applyOne(
           }
         }
       }
-      message = `格式化 ${matches.length} 处`
+      message = `格式化 ${matches.length} 处${describeParagraphHits(matches)}`
       break
     }
     case 'insert_image': {

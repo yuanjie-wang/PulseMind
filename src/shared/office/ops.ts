@@ -228,6 +228,18 @@ export interface OfficeOpResult {
   detail: string
 }
 
+/** Deterministic delivery assertion appended to a successful office_edit
+ *  (2026-12-19). Not a gate (the gates already refused a broken write) — the
+ *  receipt is SELF-REPORTING proof of what held: conservation (counts before
+ *  → after), hygiene (placeholder residue, emptied shapes / paragraphs), and
+ *  fidelity (untouched OOXML parts kept byte-identical). `warn` marks
+ *  something worth a human look, never a failed edit. */
+export interface OfficeEditCheck {
+  id: string
+  status: 'pass' | 'info' | 'warn'
+  detail: string
+}
+
 /** Engine-shaped outcome; the services wrap it in a success/error envelope. */
 export interface DocxEditOutcome {
   results: OfficeOpResult[]
@@ -235,12 +247,17 @@ export interface DocxEditOutcome {
   /** Body-level tables (M4): the executor prints 表 N：R 行 × C 列. */
   tables?: Array<{ index: number; rows: number; cols: number }>
   warnings: string[]
+  checks?: OfficeEditCheck[]
+  /** True on a dry_run preview — nothing was written or backed up. */
+  dryRun?: boolean
 }
 
 export interface PptxEditOutcome {
   results: OfficeOpResult[]
   outline: Array<{ slide: number; shapes: Array<{ shapeId: string; name: string; phType?: string; text: string }> }>
   warnings: string[]
+  checks?: OfficeEditCheck[]
+  dryRun?: boolean
 }
 
 export interface XlsxEditOutcome {
@@ -248,6 +265,8 @@ export interface XlsxEditOutcome {
   results: OfficeOpResult[]
   outline: Array<{ sheet: string; usedRange: string }>
   warnings: string[]
+  checks?: OfficeEditCheck[]
+  dryRun?: boolean
 }
 
 // ── office_read (PLAN-office-read) ── paged, structure-faithful reads in the

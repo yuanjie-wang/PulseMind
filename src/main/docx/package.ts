@@ -4,19 +4,22 @@
 // what the gates check. All-or-nothing: the gates run on in-memory buffers
 // and a failure means nothing is ever written.
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { structuralCheck } from './xml-splice'
 import { applyOps, validateOpsPayload, type DocxOp, type OpResult } from './ops'
 import { applyStyleOps, isStyleOp, type StyleOp } from './styles'
-import { buildDocumentModel, outlineOf } from './model'
+import { buildDocumentModel, outlineOf, GAP_CHAR } from './model'
 import { prepareImage, type ImageBatchState, type PreparedImage } from './image'
-import type { DocxEditOutcome } from '../../shared/office/ops'
+import type { DocxEditOutcome, OfficeEditCheck } from '../../shared/office/ops'
+import { findPlaceholders } from '../../shared/office/hygiene'
 
 export type { DocxOp }
 
 export interface EditDocxResult extends DocxEditOutcome {
   buffer: Buffer
   editedParts: string[]
+  checks?: OfficeEditCheck[]
 }
 
 const DOCUMENT_PART = 'word/document.xml'
@@ -29,7 +32,7 @@ export function openDocxPackage(buffer: Buffer): AdmZip {
   if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
     throw new Error('这不是 .docx（OOXML）文件——可能是 .doc 旧格式或已加密文档，请先另存为 .docx')
   }
-  const zip = new AdmZip(buffer)
+  const zip = createAdmZip(buffer)
   const entry = zip.getEntry(DOCUMENT_PART)
   if (!entry) throw new Error('包内缺少 word/document.xml — 不是有效的 Word 文档')
   const text = (zip.readFile(DOCUMENT_PART) as Buffer).toString('utf8')
@@ -137,7 +140,7 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
 
   // Rebuild the package: untouched entries keep their ORIGINAL bytes. The
   // image half adds media parts and replaces rels/[Content_Types].
-  const out = new AdmZip()
+  const out = createAdmZip()
   const editedParts: string[] = []
   const editedSet = new Set<string>([DOCUMENT_PART])
   if (stylesChanged) editedSet.add(STYLES_PART)
@@ -174,12 +177,74 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
   // catches future refactors that might re-encode. The EDITED set (document +
   // an image batch's media/rels/CT) is skipped — gate① generalized from
   // "only document.xml" to the set of parts the ops actually touched.
-  const checkZip = new AdmZip(out.toBuffer())
+  const checkZip = createAdmZip(out.toBuffer())
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory || editedSet.has(entry.entryName)) continue
     const before = zip.readFile(entry.entryName) as Buffer
     const after = checkZip.readFile(entry.entryName) as Buffer
     if (!before.equals(after)) throw new Error(`门禁①未通过：未编辑部件 ${entry.entryName} 的内容发生了变化`)
+  }
+
+  // Delivery assertions (2026-12-19): deterministic facts about the result
+  // the model can trust without re-reading the whole file — untouched-part
+  // fidelity, paragraph/table conservation, empty-paragraph hygiene and
+  // placeholder residue. Warnings (text budget / placeholders) are advisory
+  // and never block the write.
+  const beforeModel = buildDocumentModel(originalXml)
+  const afterModel = buildDocumentModel(outcome.xml)
+  const checks: OfficeEditCheck[] = []
+  const untouchedCount = zip.getEntries().filter((e) => !e.isDirectory && !editedSet.has(e.entryName)).length
+  checks.push({
+    id: 'fidelity',
+    status: 'pass',
+    detail: `保真：${untouchedCount} 个未触碰部件字节一致（改写 ${editedParts.length} 个：${editedParts.join('、') || '无'}）`,
+  })
+  checks.push({
+    id: 'paragraphs',
+    status: 'pass',
+    detail: `段落数 ${beforeModel.paragraphs.length} → ${afterModel.paragraphs.length}`,
+  })
+  if (beforeModel.tables.length > 0 || afterModel.tables.length > 0) {
+    checks.push({
+      id: 'tables',
+      status: 'pass',
+      detail: `表格数 ${beforeModel.tables.length} → ${afterModel.tables.length}`,
+    })
+  }
+  const emptyParagraphs = (m: typeof beforeModel): number =>
+    m.paragraphs.filter((p) => p.text.replace(new RegExp(GAP_CHAR, 'g'), '').trim() === '').length
+  const emptyBefore = emptyParagraphs(beforeModel)
+  const emptyAfter = emptyParagraphs(afterModel)
+  if (emptyAfter > emptyBefore) {
+    checks.push({
+      id: 'hygiene',
+      status: 'warn',
+      detail: `卫生：空段落数 ${emptyBefore} → ${emptyAfter}（新增 ${emptyAfter - emptyBefore} 个空段落）`,
+    })
+  } else {
+    checks.push({ id: 'hygiene', status: 'pass', detail: `卫生：未新增空段落（共 ${emptyAfter} 个）` })
+  }
+
+  const warnings: string[] = []
+  const afterTexts = afterModel.paragraphs.map((p) => p.text)
+  const placeholders = findPlaceholders(afterTexts)
+  if (placeholders.length > 0) {
+    checks.push({
+      id: 'placeholder',
+      status: 'warn',
+      detail: `疑似占位符残留 ${placeholders.length} 处：${placeholders.join('、')}`,
+    })
+  } else {
+    checks.push({ id: 'placeholder', status: 'pass', detail: '未发现占位符残留（{{…}} / 待补充）' })
+  }
+
+  const charCount = (m: typeof beforeModel): number => m.paragraphs.reduce((n, p) => n + p.text.length, 0)
+  const beforeChars = charCount(beforeModel)
+  const afterChars = charCount(afterModel)
+  if (beforeChars > 0 && afterChars > Math.ceil(beforeChars * 1.1)) {
+    warnings.push(
+      `篇幅风险：正文总字数 ${beforeChars} → ${afterChars}（+${Math.round(((afterChars - beforeChars) / beforeChars) * 100)}%）——确认不是替换误命中或内容膨胀`,
+    )
   }
 
   return {
@@ -188,7 +253,8 @@ export function editDocx(buffer: Buffer, ops: DocxOp[], opts?: { resolveImageByt
     outline: outcome.outline.length > 0 ? outcome.outline : outlineOf(buildDocumentModel(originalXml)),
     tables: outcome.tables,
     editedParts,
-    warnings: [],
+    warnings,
+    checks,
   }
 }
 

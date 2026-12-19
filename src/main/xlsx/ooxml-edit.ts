@@ -8,11 +8,12 @@
 // original XML string via targeted replacements. Never re-serialize from tree
 // (that loses namespace declarations and breaks ExcelJS read-back).
 
-import AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import type { XlsxEditOutcome } from '../../shared/office/ops'
 import { XlsxBatchError } from './engine'
 import { markFullCalcOnLoad } from './calc-pr'
 import { referencesSheet, rewriteSheetRefs, validateSheetName } from './sheet-refs'
+import { buildXlsxChecks } from './delivery-checks'
 
 // ── Detection ──
 
@@ -25,7 +26,7 @@ const OOXML_REQUIRED_PATTERNS: Array<[RegExp, string]> = [
 export function needsOOXMLPath(buffer: Buffer): boolean {
   if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) return false
   try {
-    const zip = new AdmZip(buffer)
+    const zip = createAdmZip(buffer)
     const names = zip.getEntries().map((e) => e.entryName)
     return OOXML_REQUIRED_PATTERNS.some(([pattern]) => names.some((n) => pattern.test(n)))
   } catch {
@@ -244,7 +245,7 @@ interface OOXMLSheetState {
 }
 
 export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, unknown>>): Promise<XlsxEditOutcome> {
-  const zip = new AdmZip(buffer)
+  const zip = createAdmZip(buffer)
   const rawEntries = zip.getEntries()
   const entries = rawEntries.map((e) => e.entryName)
 
@@ -324,6 +325,7 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
     }
   }
   rebuildWorkbookIndex()
+  const beforeSheets = [...sheetOrder]
 
   const collectRows = (tree: XmlNode): Map<number, XmlNode> => {
     const rows = new Map<number, XmlNode>()
@@ -719,6 +721,7 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
         if (!find) throw new Error('find_replace: find 不能为空')
         const replace = String(op.replace ?? '')
         let count = 0
+        const addresses: string[] = []
 
         // Shared strings are addressed by INDEX, so the rewrite is per CELL
         // (converted to an inline string), never a rewrite of the
@@ -740,6 +743,7 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
               if (!textNode || textNode.start === undefined || textNode.end === undefined) continue
               queueReplacement(state, textNode.start, textNode.end, escapeXmlText(text.split(find).join(replace)))
               count++
+              addresses.push(getAttr(c, 'r') ?? '?')
               continue
             }
             if (tAttr !== 's') continue
@@ -755,6 +759,7 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
             const newText = escapeXmlText(text.split(find).join(replace))
             queueReplacement(state, c.start!, c.end!, `<c r="${getAttr(c, 'r')}"${sAttr} t="inlineStr"><is><t>${newText}</t></is></c>`)
             count++
+            addresses.push(getAttr(c, 'r') ?? '?')
           }
         }
 
@@ -762,7 +767,8 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
         if (count !== expected) {
           throw new Error(`find_replace: 替换了 ${count} 个单元格（expected_count=${expected}）`)
         }
-        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格（OOXML 直改模式）` })
+        const addrDesc = addresses.length > 0 ? `（${addresses.slice(0, 8).join('、')}${addresses.length > 8 ? `…等 ${addresses.length} 个` : ''}）` : ''
+        results.push({ index, op: kind, ok: true, detail: `替换 ${count} 个单元格（OOXML 直改模式）${addrDesc}` })
         continue
       }
 
@@ -1237,5 +1243,12 @@ export async function editXlsxOOXML(buffer: Buffer, ops: Array<Record<string, un
     outline.push({ sheet: name, usedRange: `${maxRow} 行 × ${maxCol} 列` })
   }
 
-  return { buffer: outBuffer, results, outline, warnings }
+  const checks = buildXlsxChecks({
+    beforeBuffer: buffer,
+    afterBuffer: outBuffer,
+    beforeSheets,
+    afterSheets: sheetOrder,
+    path: 'ooxml',
+  })
+  return { buffer: outBuffer, results, outline, warnings, checks }
 }

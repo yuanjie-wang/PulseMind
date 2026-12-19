@@ -12,7 +12,7 @@ import { promisify } from 'node:util'
 import { guardFsTarget } from '../sandbox/guard'
 import { withPathLock } from '../sandbox/write-lock'
 import { editDocx, openDocxPackage, OpBatchError, type EditDocxResult } from '../docx/package'
-import type { DocxToolOp } from '../../shared/office/ops'
+import type { DocxToolOp, OfficeEditCheck } from '../../shared/office/ops'
 import { outlineOf, buildDocumentModel } from '../docx/model'
 import { resolveWritablePath } from './file-ops'
 import { backupOfficeOriginal } from './office-backup'
@@ -30,12 +30,14 @@ export interface DocxEditResult {
   outline?: Array<{ index: number; style: string | null; text: string }>
   tables?: Array<{ index: number; rows: number; cols: number }>
   warnings?: string[]
+  checks?: OfficeEditCheck[]
   backup?: string
   diff?: string
   changeSummary?: string
+  dryRun?: boolean
 }
 
-export async function svcEditDocx(input: { filePath: string; ops: DocxToolOp[]; workspaceDir?: string }): Promise<DocxEditResult> {
+export async function svcEditDocx(input: { filePath: string; ops: DocxToolOp[]; workspaceDir?: string; dryRun?: boolean }): Promise<DocxEditResult> {
   try {
     const guard = await guardFsTarget(input.filePath, 'write')
     if (!guard.ok) return { success: false, error: guard.reason }
@@ -54,13 +56,19 @@ export async function svcEditDocx(input: { filePath: string; ops: DocxToolOp[]; 
           return { success: false, error: err instanceof Error ? err.message : String(err) }
         }
       }
-      const { backup, warning } = await backupOfficeOriginal(safePath)
+      // dry_run (2026-12-19): the engine still runs (gates + checks + warnings
+      // are the preview), but the file is never written, no backup is minted
+      // and no workspace snapshot/version is created.
+      const dryRun = input.dryRun === true
+      const { backup, warning } = dryRun ? { backup: undefined, warning: undefined } : await backupOfficeOriginal(safePath)
       // P2.5: snapshot to conversation workspace .versions/. A renderer-driven
       // session (the desktop chat) has no AsyncLocalStorage context, so the
       // caller's workspaceDir rides the IPC payload as the fallback (M7) —
       // without it the snapshot silently never happened on the main battlefield.
-      const sandbox = currentSessionSandbox()
-      await snapshotToWorkspace(safePath, sandbox?.workspaceDir ?? input.workspaceDir)
+      if (!dryRun) {
+        const sandbox = currentSessionSandbox()
+        await snapshotToWorkspace(safePath, sandbox?.workspaceDir ?? input.workspaceDir)
+      }
       // M3 (PLAN-office-expressiveness): op 只带工作区路径，服务层读字节
       // （IPC 载荷保持 JSON 安全）——扩展名白名单与 deck 同源。applyOps 的
       // 读图回调是同步契约：异步 reader 会把 Promise 塞进打包器（insert_image
@@ -95,15 +103,17 @@ export async function svcEditDocx(input: { filePath: string; ops: DocxToolOp[]; 
         return { success: false, error: err instanceof Error ? err.message : String(err), warnings: warning ? [warning] : [] }
       }
       // Atomic replace: write tmp sibling then rename over the target.
-      const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
-      await pWriteFile(tmpPath, outcome.buffer)
-      await pRename(tmpPath, safePath)
-      // P2.5: generate diff and change summary for the tool result
       let diff: string | undefined
       let changeSummary: string | undefined
-      if (backup) {
-        diff = await generateOfficeDiff(backup, safePath)
-        changeSummary = buildChangeSummary(outcome.results)
+      if (!dryRun) {
+        const tmpPath = join(dirname(safePath), `.${basename(safePath)}.pm-tmp`)
+        await pWriteFile(tmpPath, outcome.buffer)
+        await pRename(tmpPath, safePath)
+        // P2.5: generate diff and change summary for the tool result
+        if (backup) {
+          diff = await generateOfficeDiff(backup, safePath)
+          changeSummary = buildChangeSummary(outcome.results)
+        }
       }
       return {
         success: true,
@@ -111,9 +121,11 @@ export async function svcEditDocx(input: { filePath: string; ops: DocxToolOp[]; 
         outline: outcome.outline,
         tables: outcome.tables,
         warnings: warning ? [warning, ...outcome.warnings] : outcome.warnings,
+        checks: outcome.checks,
         backup,
         diff,
         changeSummary,
+        dryRun: dryRun || undefined,
       }
     })
   } catch (err) {

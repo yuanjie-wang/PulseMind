@@ -27,13 +27,6 @@ import {
   svcFindFiles,
   svcListDirectory,
 } from '../services/file-ops'
-import { svcExportDocument } from '../services/office-export'
-import { svcEditDocx } from '../services/docx-ops'
-import { svcEditPptx } from '../services/pptx-ops'
-import { svcEditXlsx } from '../services/xlsx-ops'
-import { svcInspectOffice } from '../services/office-inspect'
-import { svcReadOffice } from '../services/office-read'
-import { svcSearchOffice } from '../services/office-search'
 import { registerPreviewNonce } from '../preview/nonce-registry'
 import { measurePreviewFrame } from '../preview/frame-measure'
 import { exportHtmlCardImage } from '../preview/html-card-capture'
@@ -157,36 +150,51 @@ export function registerFileOpsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.UTIL_WRITE_FILE, (_event, input: WriteFileInput): Promise<WriteFileResult> => svcWriteFile(input))
   ipcMain.handle(
     IPC_CHANNELS.UTIL_EDIT_DOCX,
-    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string }) =>
-      svcEditDocx(input as { filePath: string; ops: never[]; workspaceDir?: string }),
-    ),
+    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string; dryRun?: boolean }) => {
+      const { svcEditDocx } = await import('../services/docx-ops')
+      return svcEditDocx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean })
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_EDIT_PPTX,
-    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string }) =>
-      svcEditPptx(input as { filePath: string; ops: never[]; workspaceDir?: string }),
-    ),
+    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string; dryRun?: boolean }) => {
+      const { svcEditPptx } = await import('../services/pptx-ops')
+      return svcEditPptx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean })
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_EDIT_XLSX,
-    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string }) =>
-      svcEditXlsx(input as { filePath: string; ops: never[]; workspaceDir?: string }),
-    ),
+    withRawResponse(async (input: { filePath: string; ops: unknown[]; workspaceDir?: string; dryRun?: boolean }) => {
+      const { svcEditXlsx } = await import('../services/xlsx-ops')
+      return svcEditXlsx(input as { filePath: string; ops: never[]; workspaceDir?: string; dryRun?: boolean })
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_INSPECT_OFFICE,
-    withRawResponse(async (input: { filePath: string }) => svcInspectOffice(input)),
+    withRawResponse(async (input: { filePath: string }) => {
+      const { svcInspectOffice } = await import('../services/office-inspect')
+      return svcInspectOffice(input)
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_READ_OFFICE,
-    withRawResponse(async (input: import('../../shared/office/ops').OfficeReadInput) => svcReadOffice(input)),
+    withRawResponse(async (input: import('../../shared/office/ops').OfficeReadInput) => {
+      const { svcReadOffice } = await import('../services/office-read')
+      return svcReadOffice(input)
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_SEARCH_OFFICE,
-    withRawResponse(async (input: import('../../shared/office/ops').OfficeSearchInput) => svcSearchOffice(input)),
+    withRawResponse(async (input: import('../../shared/office/ops').OfficeSearchInput) => {
+      const { svcSearchOffice } = await import('../services/office-search')
+      return svcSearchOffice(input)
+    }),
   )
   ipcMain.handle(
     IPC_CHANNELS.UTIL_EXPORT_DOCUMENT,
-    withRawResponse(async (input: import('../services/office-export').ExportDocumentInput) => svcExportDocument(input)),
+    withRawResponse(async (input: import('../services/office-export').ExportDocumentInput) => {
+      const { svcExportDocument } = await import('../services/office-export')
+      return svcExportDocument(input)
+    }),
   )
 }

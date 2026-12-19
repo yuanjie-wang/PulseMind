@@ -3,10 +3,14 @@
 //  the edited slide parts. All-or-nothing: gates run on in-memory buffers and
 //  a failure means nothing is ever written.
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { structuralCheck } from '../docx/xml-splice'
 import { validateOpsPayload, applySlideOps, type PptxOp, type OpResult, type PptxSlideOp } from './ops'
 import { buildSlideModel, slidePartNames, outlineOf, GAP_CHAR, type SlideOutline } from './model'
+import { layoutRiskWarnings } from './layout-risk'
+import type { OfficeEditCheck } from '../../shared/office/ops'
+import { findPlaceholders } from '../../shared/office/hygiene'
 
 export type { PptxOp }
 
@@ -16,6 +20,7 @@ export interface EditPptxResult {
   outline: SlideOutline[]
   editedParts: string[]
   warnings: string[]
+  checks?: OfficeEditCheck[]
 }
 
 const PRESENTATION_PART = 'ppt/presentation.xml'
@@ -28,7 +33,7 @@ export function openPptxPackage(buffer: Buffer): AdmZip {
   if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
     throw new Error('这不是 .pptx（OOXML）文件——可能是 .ppt 旧格式或已加密文档，请先在 PowerPoint/WPS 中另存为 .pptx')
   }
-  const zip = new AdmZip(buffer)
+  const zip = createAdmZip(buffer)
   const entry = zip.getEntry(PRESENTATION_PART)
   if (!entry) throw new Error('包内缺少 ppt/presentation.xml — 不是有效的 PowerPoint 文档')
   const text = (zip.readFile(PRESENTATION_PART) as Buffer).toString('utf8')
@@ -118,16 +123,20 @@ export function editPptx(buffer: Buffer, ops: PptxOp[]): EditPptxResult {
   // edit is computable exactly (docx twin's formula); set_shape_text — the
   // target shape's text IS the new text and other shapes' paragraph counts
   // are unchanged.
+  const warnings: string[] = []
+  const slideModels: Array<{ slide: number; before: ReturnType<typeof buildSlideModel>; after: ReturnType<typeof buildSlideModel> }> = []
   for (const [part, xml] of editedXml) {
     const slide = slideNames.indexOf(part) + 1
     const slideOps = perSlide.get(slide)!
     const after = buildSlideModel(xml)
     const before = buildSlideModel((zip.readFile(part) as Buffer).toString('utf8'))
     verifySemantic(before, after, slideOps)
+    slideModels.push({ slide, before, after })
+    warnings.push(...layoutRiskWarnings(before, after, slide))
   }
 
   // Rebuild the package: untouched entries keep their ORIGINAL bytes.
-  const out = new AdmZip()
+  const out = createAdmZip()
   const editedParts: string[] = []
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) { out.addFile(`${entry.entryName}/`, Buffer.alloc(0)); continue }
@@ -142,7 +151,7 @@ export function editPptx(buffer: Buffer, ops: PptxOp[]): EditPptxResult {
 
   // Gate ① (content identity of untouched parts) — by construction above the
   // bytes are copied verbatim; the check makes the contract explicit.
-  const checkZip = new AdmZip(out.toBuffer())
+  const checkZip = createAdmZip(out.toBuffer())
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory || editedXml.has(entry.entryName)) continue
     const before = zip.readFile(entry.entryName) as Buffer
@@ -150,12 +159,59 @@ export function editPptx(buffer: Buffer, ops: PptxOp[]): EditPptxResult {
     if (!before.equals(after)) throw new Error(`门禁①未通过：未编辑部件 ${entry.entryName} 的内容发生了变化`)
   }
 
+  // Delivery assertions (2026-12-19): untouched-part fidelity, slide-set
+  // conservation, emptied-shape hygiene and placeholder residue. Warnings
+  // (layout estimates / placeholders) are advisory and never block the write.
+  const checks: OfficeEditCheck[] = []
+  const untouchedCount = zip.getEntries().filter((e) => !e.isDirectory && !editedXml.has(e.entryName)).length
+  checks.push({
+    id: 'fidelity',
+    status: 'pass',
+    detail: `保真：${untouchedCount} 个未触碰部件字节一致（改写 ${editedParts.length} 个：${editedParts.join('、') || '无'}）`,
+  })
+  checks.push({ id: 'slides', status: 'pass', detail: `幻灯片数 ${slideNames.length}（同编辑前）` })
+
+  const emptyShapes = (m: ReturnType<typeof buildSlideModel>): number =>
+    m.shapes.filter((sh) => sh.paragraphs.every((p) => p.text.replace(new RegExp(GAP_CHAR, 'g'), '').trim() === '')).length
+  const emptyBefore = slideModels.reduce((n, x) => n + emptyShapes(x.before), 0)
+  const emptyAfter = slideModels.reduce((n, x) => n + emptyShapes(x.after), 0)
+  if (emptyAfter > emptyBefore) {
+    checks.push({
+      id: 'hygiene',
+      status: 'warn',
+      detail: `卫生：空文本框数 ${emptyBefore} → ${emptyAfter}（新增 ${emptyAfter - emptyBefore} 个）`,
+    })
+  } else {
+    checks.push({ id: 'hygiene', status: 'pass', detail: `卫生：未新增空文本框（共 ${emptyAfter} 个）` })
+  }
+
+  // Scan every slide AFTER the edit (untouched slides re-read from the
+  // package), so a pre-existing placeholder elsewhere is still surfaced.
+  const allTexts: string[] = []
+  for (const part of slideNames) {
+    const xml = editedXml.get(part) ?? (zip.readFile(part) as Buffer).toString('utf8')
+    for (const shape of buildSlideModel(xml).shapes) {
+      for (const p of shape.paragraphs) allTexts.push(p.text)
+    }
+  }
+  const placeholders = findPlaceholders(allTexts)
+  if (placeholders.length > 0) {
+    checks.push({
+      id: 'placeholder',
+      status: 'warn',
+      detail: `疑似占位符残留 ${placeholders.length} 处：${placeholders.join('、')}`,
+    })
+  } else {
+    checks.push({ id: 'placeholder', status: 'pass', detail: '未发现占位符残留（{{…}} / 待补充）' })
+  }
+
   return {
     buffer: out.toBuffer(),
     results,
     outline: outlines,
     editedParts,
-    warnings: [],
+    warnings,
+    checks,
   }
 }
 
