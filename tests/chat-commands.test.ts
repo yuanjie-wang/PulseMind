@@ -1,17 +1,55 @@
-// 输入框指令自动匹配（2026-11-08）：`/` 指令（init/compact）· `@` 专家 · `$` 技能。
-// Pure pieces (command registry, $-mention parser, Forced Skills section) are
-// tested directly; the per-turn forcedSkills lifecycle and the composer popup
-// are source-scanned — vitest here is node-env, neither the engine nor the
-// composer can be mounted.
+// 输入框指令注册器与自定义命令文件（2026-12-17）：`
+// `/` 指令（内置 init/compact/new + 用户/项目 .md 命令）· `@` 专家 · `$` 技能。
+// Pure pieces (registry, matching, template expansion, markdown parser, merge,
+// directory loader) are tested directly; the composer popup and send-path
+// wiring are source-scanned — vitest here is node-env, neither the engine nor
+// the composer can be mounted.
 
 import { readFileSync } from 'node:fs'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { CHAT_COMMANDS, buildInitPrompt, commandArgument, matchChatCommand } from '../src/renderer/src/agent/chat-commands'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  BUILTIN_CHAT_COMMANDS,
+  buildInitPrompt,
+  commandArgument,
+  commandNameFromRelPath,
+  expandCommandTemplate,
+  matchChatCommand,
+  mergeChatCommands,
+  parseCommandArguments,
+  parseCommandMarkdown,
+  type ChatCommand,
+} from '../src/shared/chat-commands'
+import { loadChatCommands } from '../src/renderer/src/agent/chat-commands'
+import { loadChatCommandsFromDirs, scanCommandDir } from '../src/main/services/chat-command-files'
 import { formatForcedSkillsForPrompt, parseSkillMentions } from '../src/shared/expert-context'
 
 const ROOT = join(__dirname, '..')
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf-8')
+
+const tempDirs: string[] = []
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'pulsemind-cmds-'))
+  tempDirs.push(dir)
+  return dir
+}
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+})
+
+const promptCmd = (name: string, extra: Partial<ChatCommand> = {}): ChatCommand => ({
+  name,
+  scope: 'user',
+  kind: 'prompt',
+  description: `${name} desc`,
+  template: 'Do $ARGUMENTS',
+  ...extra,
+})
 
 describe('matchChatCommand', () => {
   it('matches a bare command and one followed by an argument', () => {
@@ -30,13 +68,23 @@ describe('matchChatCommand', () => {
     expect(matchChatCommand('')).toBeNull()
   })
 
-  it('the registry holds init, compact and new, each with an i18n description key', () => {
-    expect(CHAT_COMMANDS.map((c) => c.name)).toEqual(['init', 'compact', 'new'])
-    for (const c of CHAT_COMMANDS) {
+  it('matches custom commands, namespaces and the longest prefix', () => {
+    const commands = [promptCmd('review'), promptCmd('git'), promptCmd('git:commit')]
+    expect(matchChatCommand('/review src/app.ts 焦点', commands)?.name).toBe('review')
+    expect(matchChatCommand('/git status', commands)?.name).toBe('git')
+    expect(matchChatCommand('/git:commit 修复', commands)?.name).toBe('git:commit')
+    expect(matchChatCommand('/git:unknown', commands)).toBeNull()
+  })
+
+  it('the built-in registry holds init, compact and new, each with an i18n description key', () => {
+    expect(BUILTIN_CHAT_COMMANDS.map((c) => c.name)).toEqual(['init', 'compact', 'new'])
+    expect(BUILTIN_CHAT_COMMANDS.every((c) => c.kind === 'builtin' && c.scope === 'builtin')).toBe(true)
+    for (const c of BUILTIN_CHAT_COMMANDS) {
       expect(c.descKey).toMatch(/^chatView\.command\./)
-      expect(read('src/renderer/src/i18n/locales/zh.ts')).toContain(c.descKey.split('.').pop()!)
-      expect(read('src/renderer/src/i18n/locales/en.ts')).toContain(c.descKey.split('.').pop()!)
+      expect(read('src/renderer/src/i18n/locales/zh.ts')).toContain(c.descKey!.split('.').pop()!)
+      expect(read('src/renderer/src/i18n/locales/en.ts')).toContain(c.descKey!.split('.').pop()!)
     }
+    expect(BUILTIN_CHAT_COMMANDS.find((c) => c.name === 'compact')?.requiresConversation).toBe(true)
   })
 
   it('commandArgument returns the trimmed rest', () => {
@@ -44,17 +92,142 @@ describe('matchChatCommand', () => {
     expect(commandArgument('/init', 'init')).toBe('')
     expect(matchChatCommand('/new 帮我写周报')?.name).toBe('new')
     expect(commandArgument('/new 帮我写周报', 'new')).toBe('帮我写周报')
+    expect(commandArgument('/git:commit 修复登录', 'git:commit')).toBe('修复登录')
+  })
+})
+
+describe('command argument parsing and template expansion', () => {
+  it('splits words with quotes grouping and quotes removed', () => {
+    expect(parseCommandArguments('src/app.ts "two words" \'single quoted\'')).toEqual(['src/app.ts', 'two words', 'single quoted'])
+    expect(parseCommandArguments('  ')).toEqual([])
+    expect(parseCommandArguments('""')).toEqual([''])
+  })
+
+  it('expands $ARGUMENTS, $ARGUMENTS[N] and positional $N', () => {
+    expect(expandCommandTemplate('Review $ARGUMENTS now', '  src/a.ts "a b" ')).toBe('Review src/a.ts "a b" now')
+    expect(expandCommandTemplate('file=$1 note=$2 missing=$3', 'src/a.ts note')).toBe('file=src/a.ts note=note missing=')
+    expect(expandCommandTemplate('all=$ARGUMENTS second=$ARGUMENTS[2]', 'one "two words" three')).toBe('all=one "two words" three second=two words')
+  })
+
+  it('appends ARGUMENTS when the template has no placeholder; leaves escaped dollars literal', () => {
+    expect(expandCommandTemplate('Run the tests', 'only unit')).toBe('Run the tests\n\nARGUMENTS: only unit')
+    expect(expandCommandTemplate('Run the tests', '   ')).toBe('Run the tests')
+    expect(expandCommandTemplate('Costs \\$1 and $1', 'x')).toBe('Costs $1 and x')
+  })
+
+  it('missing positional placeholders become empty strings', () => {
+    expect(expandCommandTemplate('[$2]', 'one')).toBe('[]')
+  })
+})
+
+describe('parseCommandMarkdown', () => {
+  it('parses frontmatter description/argument-hint plus body', () => {
+    const parsed = parseCommandMarkdown('---\ndescription: "Review a change"\nargument-hint: <path> [focus]\n---\n\nReview $ARGUMENTS carefully.\n')
+    expect(parsed).toEqual({
+      description: 'Review a change',
+      argumentHint: '<path> [focus]',
+      template: 'Review $ARGUMENTS carefully.',
+    })
+  })
+
+  it('accepts a body without frontmatter and normalizes CRLF', () => {
+    const parsed = parseCommandMarkdown('Line one\r\nLine two\r\n')
+    expect(parsed?.template).toBe('Line one\nLine two')
+    expect(parsed?.description).toBeUndefined()
+  })
+
+  it('rejects empty bodies, unclosed frontmatter and oversized templates', () => {
+    expect(parseCommandMarkdown('---\ndescription: x\n---\n   \n')).toBeNull()
+    expect(parseCommandMarkdown('---\ndescription: x\nbody without close')).toBeNull()
+    expect(parseCommandMarkdown('x'.repeat(33_000))).toBeNull()
+  })
+})
+
+describe('command names and registry merge', () => {
+  it('derives names from paths and namespaces subdirectories with a colon', () => {
+    expect(commandNameFromRelPath('deploy.md')).toBe('deploy')
+    expect(commandNameFromRelPath('git/commit.md')).toBe('git:commit')
+    expect(commandNameFromRelPath('team/release/notes.md')).toBe('team:release:notes')
+    expect(commandNameFromRelPath('Deploy.MD')).toBe('deploy')
+    expect(commandNameFromRelPath('bad name.md')).toBeNull()
+    expect(commandNameFromRelPath('notes.txt')).toBeNull()
+    expect(commandNameFromRelPath('a/b/c/d.md')).toBeNull()
+  })
+
+  it('merges project > user over built-ins and keeps built-in names reserved', () => {
+    const user = [promptCmd('review', { description: 'user review' }), promptCmd('init', { description: 'shadow init' })]
+    const project = [promptCmd('review', { description: 'project review', scope: 'project' }), promptCmd('deploy', { scope: 'project' })]
+    const merged = mergeChatCommands(user, project)
+    expect(merged.map((c) => c.name)).toEqual(['init', 'compact', 'new', 'deploy', 'review'])
+    expect(merged.find((c) => c.name === 'review')?.description).toBe('project review')
+    expect(merged.find((c) => c.name === 'review')?.scope).toBe('project')
+    expect(merged.find((c) => c.name === 'init')?.kind).toBe('builtin')
+  })
+})
+
+describe('command file loader', () => {
+  it('scans nested markdown files and skips hidden/symlink/reserved/non-md/invalid', async () => {
+    const root = await makeTempDir()
+    const outside = await makeTempDir()
+    await writeFile(join(outside, 'secret.md'), 'SECRET')
+    await mkdir(join(root, 'git'), { recursive: true })
+    await mkdir(join(root, '.hidden'), { recursive: true })
+    await writeFile(join(root, 'review.md'), '---\ndescription: Review code\nargument-hint: <path>\n---\nReview $1')
+    await writeFile(join(root, 'git', 'commit.md'), 'Write a commit message for $ARGUMENTS')
+    await writeFile(join(root, 'init.md'), 'cannot shadow builtin')
+    await writeFile(join(root, 'readme.txt'), 'ignore')
+    await writeFile(join(root, '.hidden', 'x.md'), 'hidden')
+    await writeFile(join(root, 'bad name.md'), 'invalid name')
+    await writeFile(join(root, 'empty.md'), '   ')
+    try {
+      await symlink(join(outside, 'secret.md'), join(root, 'link.md'))
+    } catch {
+      /* symlink unsupported on this FS — other assertions still hold */
+    }
+
+    const res = await scanCommandDir(root, 'user')
+    expect(res.commands.map((c) => c.name)).toEqual(['git:commit', 'review'])
+    const review = res.commands.find((c) => c.name === 'review')!
+    expect(review).toMatchObject({
+      scope: 'user',
+      kind: 'prompt',
+      description: 'Review code',
+      argumentHint: '<path>',
+      template: 'Review $1',
+    })
+    expect(review.sourcePath).toBe(join(root, 'review.md'))
+    expect(res.warnings.some((w) => w.includes('init.md'))).toBe(true)
+    expect(res.warnings.some((w) => w.includes('empty.md'))).toBe(true)
+  })
+
+  it('merges user and project directories with project taking precedence', async () => {
+    const userDir = await makeTempDir()
+    const projectDir = await makeTempDir()
+    await writeFile(join(userDir, 'review.md'), 'user body')
+    await writeFile(join(userDir, 'deploy.md'), 'user deploy')
+    await writeFile(join(projectDir, 'review.md'), 'project body')
+    await writeFile(join(projectDir, 'ship.md'), 'project ship')
+
+    const loaded = await loadChatCommandsFromDirs({ userDir, projectDir })
+    expect(loaded.commands.map((c) => c.name)).toEqual(['init', 'compact', 'new', 'deploy', 'review', 'ship'])
+    expect(loaded.commands.find((c) => c.name === 'review')).toMatchObject({ scope: 'project', template: 'project body' })
+    expect(loaded.commands.find((c) => c.name === 'deploy')).toMatchObject({ scope: 'user', template: 'user deploy' })
+  })
+
+  it('the renderer loader falls back to built-ins without an IPC bridge', async () => {
+    const list = await loadChatCommands()
+    expect(list.map((c) => c.name)).toEqual(['init', 'compact', 'new'])
   })
 })
 
 describe('/new send-path wiring (source scan)', () => {
   const ctrl = read('src/renderer/src/hooks/useChatController.ts')
-  const block = ctrl.slice(ctrl.indexOf("newCommand?.name === 'new'"), ctrl.indexOf("initCommand?.name === 'init'"))
+  const block = ctrl.slice(ctrl.indexOf("activeCommand?.name === 'new'"), ctrl.indexOf("activeCommand?.name === 'init'"))
 
   it('sits after /compact and before the /init rewrite and the mention parses', () => {
     expect(block.length).toBeGreaterThan(0)
-    expect(ctrl.indexOf("trimmedContent === '/compact'")).toBeLessThan(ctrl.indexOf("newCommand?.name === 'new'"))
-    expect(ctrl.indexOf("newCommand?.name === 'new'")).toBeLessThan(ctrl.indexOf('parseExpertMentions(content'))
+    expect(ctrl.indexOf("activeCommand?.name === 'compact'")).toBeLessThan(ctrl.indexOf("activeCommand?.name === 'new'"))
+    expect(ctrl.indexOf("activeCommand?.name === 'new'")).toBeLessThan(ctrl.indexOf('parseExpertMentions(content'))
   })
 
   it('picks the same kind: browser task → browser form, project → that project preselected, else chat', () => {
@@ -181,8 +354,11 @@ describe('forcedSkills per-turn wiring (source scan)', () => {
 
   it('the send path rewrites /init, parses $ after experts, chains claimed spans and passes the pins', () => {
     const ctrl = read('src/renderer/src/hooks/useChatController.ts')
-    expect(ctrl).toContain("initCommand?.name === 'init'")
+    expect(ctrl).toContain("activeCommand?.name === 'init'")
     expect(ctrl).toContain("buildInitPrompt(commandArgument(content, 'init'))")
+    expect(ctrl).toContain("activeCommand?.kind === 'prompt'")
+    expect(ctrl).toContain('expandCommandTemplate(activeCommand.template, commandArgument(content, activeCommand.name))')
+    expect(ctrl).toContain('loadChatCommands({')
     expect(ctrl.indexOf('parseExpertMentions(content')).toBeLessThan(ctrl.indexOf('parseSkillMentions(content'))
     expect(ctrl.indexOf('parseSkillMentions(content')).toBeLessThan(ctrl.indexOf('parseKnowledgeBaseMention(content'))
     expect(ctrl).toContain('[...mentions.spans, ...skillMentions.spans]')
@@ -190,7 +366,7 @@ describe('forcedSkills per-turn wiring (source scan)', () => {
     expect(ctrl).toContain('startLoop(content, knowledgeBase, forcedSkills)')
     expect(ctrl).toContain('startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)')
     // /compact stays intercepted BEFORE the /init rewrite — it is never a turn.
-    expect(ctrl.indexOf("trimmedContent === '/compact'")).toBeLessThan(ctrl.indexOf("initCommand?.name === 'init'"))
+    expect(ctrl.indexOf("activeCommand?.name === 'compact'")).toBeLessThan(ctrl.indexOf("activeCommand?.name === 'init'"))
   })
 })
 
@@ -204,10 +380,18 @@ describe('composer trigger popup (source scan)', () => {
     expect(inputArea).toContain('Math.max(slashIdx, atIdx, dollarIdx)')
   })
 
-  it('reads commands from the shared registry and skills from disk minus the disabled list', () => {
-    expect(inputArea).toContain("import { CHAT_COMMANDS } from '../../agent/chat-commands'")
+  it('loads commands through the async loader and skills from disk minus the disabled list', () => {
+    expect(inputArea).toContain("import { BUILTIN_CHAT_COMMANDS, loadChatCommands, type ChatCommand } from '../../agent/chat-commands'")
+    expect(inputArea).toContain('loadChatCommands({ workspaceDir, projectId: gitProjectId })')
     expect(inputArea).toContain('listImportedSkills()')
     expect(inputArea).toContain('prefs?.disabledSkills')
+  })
+
+  it('renders custom command descriptions with scope tags and argument hints', () => {
+    expect(inputArea).toContain("chatView.command.scopeProject")
+    expect(inputArea).toContain("chatView.command.scopeUser")
+    expect(inputArea).toContain('c.argumentHint')
+    expect(inputArea).toContain('.filter((c) => byPrefix(c.name))')
   })
 
   it('skills and commands are full-chat features (reuse sites pass a features object without them)', () => {

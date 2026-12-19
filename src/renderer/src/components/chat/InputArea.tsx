@@ -13,6 +13,7 @@ import {
   RobotOutlined,
   AudioOutlined,
   LoadingOutlined,
+  CheckOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { ContextRing } from './ContextRing'
@@ -38,7 +39,7 @@ import { MAX_TURN_IMAGES } from '../../agent/engine/engine-constants'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { notify, notifyFailure } from '../../utils/notify'
-import { CHAT_COMMANDS } from '../../agent/chat-commands'
+import { BUILTIN_CHAT_COMMANDS, loadChatCommands, type ChatCommand } from '../../agent/chat-commands'
 import { GitBranchButton } from './GitBranchButton'
 import { PRESS_CLASS } from '../common/press'
 
@@ -151,8 +152,9 @@ function InputAreaImpl({
   onChangeApprovalMode,
   gitProjectId,
   workspaceDir,
-  profilePinned,
-  onResetProfile,
+  conversationId,
+  onWorkspaceResolved,
+  onManageModels,
   features,
   lastCompaction,
   staging,
@@ -163,8 +165,8 @@ function InputAreaImpl({
 }: {
   isRequesting: boolean
   isStreaming: boolean
-  /** 转向相位（PLAN-mid-stream-steer M2，2026-12-13）：新鲜 Enter 的转向语义
-   *  在此为 true 时生效——宿主按 `status ∈ {streaming, executing, retrying}`
+  /** 转向相位（PLAN-mid-stream-steer M2，2026-12-13）：⌘/Ctrl+Enter 的转向
+   *  语义在此为 true 时生效——宿主按 `status ∈ {streaming, executing, retrying}`
    *  计算传入。缺省回落 isStreaming，既有调用方（工具 studio 等无 onSteer 的
    *  宿主）行为不变。 */
   steerPhase?: boolean
@@ -183,12 +185,13 @@ function InputAreaImpl({
   /** 返回 `{ ok: false }` = 这次提交没被收下，草稿（文本+附件+引用）留在输入框，
    *  不再像从前那样无条件 clear。返回 `void` 的宿主按旧语义处理。 */
   onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
-  /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：streaming 相位下提交
-   *  语义改为转向——Enter 承担（antd-x Sender 在 loading 态吞 Enter，但
-   *  onKeyDown 会透传进 textarea），提交钮保持停止钮（2026-09-29 单停止按钮
-   *  裁定不破）。resolve false = 引擎拒绝（回合恰好收尾/相位已变），文本
-   *  回落暂存/发送，不丢字。images 是随行图片路径（2026-11-29）——引擎侧
-   *  转成 ImageBlock 并与新回合发送共用 vision 门与张数帽。
+  /** 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）：steering 相位下提交
+   *  语义改为转向——⌘/Ctrl+Enter 承担（2026-12-16 键位反转，裸 Enter = 排队；
+   *  antd-x Sender 在 loading 态吞 Enter，但 onKeyDown 会透传进 textarea），
+   *  提交钮保持停止钮（2026-09-29 单停止按钮裁定不破）。resolve false = 引擎
+   *  拒绝（回合恰好收尾/相位已变），文本回落暂存/发送，不丢字。images 是随行
+   *  图片路径（2026-11-29）——引擎侧转成 ImageBlock 并与新回合发送共用 vision
+   *  门与张数帽。
    *  M2（2026-12-13）：steerPhase 还包含 executing/retrying——引擎缓冲受理、
    *  工具批后生效；ok 的 `buffered` 标记由控制器的 toast 表达。 */
   onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
@@ -247,16 +250,19 @@ function InputAreaImpl({
    *  has not loaded yet. */
   gitProjectId?: string
   workspaceDir?: string
+  /** 活会话 id + 恢复/改绑回写（worktree parity，2026-12-16）：传了才在
+   *  worktree 行上出「退出绑树」（改绑到主检出）。缺省 = 草稿，行保持只有
+   *  startHere。 */
+  conversationId?: string
+  onWorkspaceResolved?: (dir: string) => void
   /** How tool calls are approved for this conversation — the effective mode,
    *  i.e. the project's policy when the conversation belongs to one. */
   approvalMode?: SandboxApprovalMode
   /** Pick a different level. */
   onChangeApprovalMode?: (mode: SandboxApprovalMode) => void
-  /** The active conversation carries its own model choice — the picker then
-   *  also offers 跟随默认模型, so the pin is reversible. */
-  profilePinned?: boolean
-  /** Drop the conversation's own model choice (follow the global default). */
-  onResetProfile?: () => void
+  /** Open the model management surface (设置 → 模型设置). Provided only by
+   *  hosts that can navigate there — absent = the menu carries no entry. */
+  onManageModels?: () => void
   /** Feature chrome subset for reuse outside the main chat (e.g. the routine
    *  run workspace). Omit for the full chat; a partial object exposes only the
    *  listed features. */
@@ -576,6 +582,23 @@ function InputAreaImpl({
       .catch(() => {})
   }, [showSkills])
 
+  // ── Slash commands (built-ins + custom command files) ──
+  // The registry is loaded through IPC when the `/` token is active, so a
+  // command file created mid-session appears without a restart and the main
+  // process stays the only disk reader. Built-ins are the immediate fallback.
+  const [commands, setCommands] = useState<ChatCommand[]>(() => [...BUILTIN_CHAT_COMMANDS])
+  const slashActive = showCommands && inputValue.startsWith('/') && !/\s/.test(inputValue)
+  useEffect(() => {
+    if (!showCommands || !slashActive) return
+    let cancelled = false
+    void loadChatCommands({ workspaceDir, projectId: gitProjectId }).then((list) => {
+      if (!cancelled) setCommands(list)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [showCommands, slashActive, workspaceDir, gitProjectId])
+
   // ── Trigger popup: `/` commands · `@` experts · `$` skills ──
   // ONE list, three sections (用户 2026-11-08: 三类合并为一个列表分类展示，定位
   // 于用户输入的那一类). `/` only arms at the very start of the box and only
@@ -626,12 +649,23 @@ function InputAreaImpl({
     const rowsOf = (kind: TriggerKind): TriggerRow[] => {
       if (kind === 'command') {
         if (!showCommands || !atStart) return []
-        return CHAT_COMMANDS.filter((c) => byPrefix(c.name)).map((c) => ({
-          key: `command:${c.name}`,
-          title: `/${c.name}`,
-          description: t(c.descKey),
-          select: () => insertTriggerToken(`/${c.name}`),
-        }))
+        return commands
+          .filter((c) => byPrefix(c.name))
+          .map((c) => {
+            const desc = c.descKey ? t(c.descKey) : c.description ?? ''
+            const scopeTag = c.scope === 'project'
+              ? t('chatView.command.scopeProject')
+              : c.scope === 'user'
+                ? t('chatView.command.scopeUser')
+                : ''
+            const detail = [desc, c.argumentHint].filter(Boolean).join(' · ')
+            return {
+              key: `command:${c.name}`,
+              title: `/${c.name}`,
+              description: [scopeTag, detail].filter(Boolean).join(' · ') || undefined,
+              select: () => insertTriggerToken(`/${c.name}`),
+            }
+          })
       }
       if (kind === 'expert') {
         if (!showExperts) return []
@@ -649,7 +683,7 @@ function InputAreaImpl({
     // insertTriggerToken closes over inputValue/triggerIdx, both covered by
     // the explicit inputValue dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerKind, triggerQuery, skills, summonableExperts, inputValue, showCommands, showExperts, showSkills, t])
+  }, [triggerKind, triggerQuery, skills, summonableExperts, commands, inputValue, showCommands, showExperts, showSkills, t])
   const triggerRows = useMemo(() => triggerSections.flatMap((s) => s.rows), [triggerSections])
   const popupOpen = triggerRows.length > 0
   // Flat index of the triggered section's first row — where the highlight
@@ -989,18 +1023,46 @@ function InputAreaImpl({
   // Grouped by 供应商 (providerName) when more than one provider is in play —
   // a flat list of model ids no longer says whose they are once a provider
   // carries several models. One provider stays flat: a lone group header is
-  // noise. A pinned conversation's reset item rides below every group, only
-  // shown while pinned (or it offers to undo nothing).
+  // noise. The manage entry rides below every entry behind a divider — hosts
+  // that cannot navigate to the settings page simply don't pass the callback
+  // and the menu stays model-only. minWidth: model names read as one ragged
+  // column at content width once the check column exists, and the pinned
+  // check needs a stable right edge (the approval menu's 268 is sized for its
+  // two-line labels; single-line model names sit fine at 240).
   const modelItems = (() => {
     const flat = (profiles ?? []).map((p) => ({
       key: p.id,
       label: modelLabel(p),
       provider: p.providerName ?? '',
     }))
-    const resetItem = profilePinned && onResetProfile ? [{ key: '__follow_default__', label: t('chatView.model.followDefault'), onClick: onResetProfile }] : []
+    const manageItem = onManageModels
+      ? [
+          { key: '__manage_divider__', type: 'divider' as const },
+          { key: '__manage__', label: t('chatView.model.manage'), onClick: onManageModels },
+        ]
+      : []
+    // The selected model's check rides at the row's right edge (space-between;
+    // the name ellipsizes first if an unusually long id meets the cap). antd's
+    // selectable row only tints the background — the check is what the user
+    // reads as "this one is in force" at a glance.
     const toMenuItem = ({ key, label }: { key: string; label: string }) => ({
       key,
-      label,
+      label: (
+        <span
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+            minWidth: 0,
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+          {key === activeProfileId && (
+            <CheckOutlined style={{ fontSize: 12, color: 'var(--pm-text-strong)', flexShrink: 0 }} />
+          )}
+        </span>
+      ),
       onClick: () => onSelectProfile?.(key),
     })
     const providerNames: string[] = []
@@ -1008,7 +1070,7 @@ function InputAreaImpl({
       if (!providerNames.includes(item.provider)) providerNames.push(item.provider)
     }
     if (providerNames.length <= 1) {
-      return [...flat.map(toMenuItem), ...resetItem]
+      return [...flat.map(toMenuItem), ...manageItem]
     }
     return [
       ...providerNames.map((name) => ({
@@ -1017,7 +1079,7 @@ function InputAreaImpl({
         type: 'group' as const,
         children: flat.filter((item) => item.provider === name).map(toMenuItem),
       })),
-      ...resetItem,
+      ...manageItem,
     ]
   })()
 
@@ -1041,13 +1103,13 @@ function InputAreaImpl({
           ? t('chatView.imageCapHint', { max: MAX_TURN_IMAGES })
           : null
 
-  // ── 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）── streaming 相位下提交
-  // 语义改为转向。触发面是 Enter 而不是提交钮：antd-x Sender 在 loading 态把
-  // 提交钮换成停止钮（2026-09-29 单停止按钮裁定保持），其内部 Enter-submit 有
-  // `!loading` 门（Enter 此刻被吞）；但 onKeyDown 的 veto（return false）在
-  // Sender 自己的 Enter 路径之前——暂存条分支正是靠它在 loading 态工作的——
-  // 转向分支走同一扇门（见 handleComposerKeyDown）。引擎拒绝时文本回落
-  // 暂存/发送，不丢字。
+  // ── 流中转向（PLAN-mid-stream-steer M1，B7 方案 A）── steering 相位下
+  // ⌘/Ctrl+Enter 的提交语义改为转向（2026-12-16 键位反转：裸 Enter 让给排队）。
+  // 触发面是修饰键 Enter 而不是提交钮：antd-x Sender 在 loading 态把提交钮换成
+  // 停止钮（2026-09-29 单停止按钮裁定保持），其内部 Enter-submit 有 `!loading`
+  // 门（Enter 此刻被吞）；但 onKeyDown 的 veto（return false）在 Sender 自己的
+  // Enter 路径之前——排队分支正是靠它在 loading 态工作的——转向分支走同一扇门
+  // （见 handleComposerKeyDown）。引擎拒绝时文本回落暂存/发送，不丢字。
   const canSteer = Boolean(onSteer) && (steerPhase ?? isStreaming)
   const submitSteer = async (text: string): Promise<void> => {
     const outgoing = buildMessage(text)
@@ -1124,25 +1186,43 @@ function InputAreaImpl({
           return false
       }
     }
-    // Enter while the loop runs = STAGE (user decision 2026-09-23): the box
-    // keeps accepting the next message while the turn owns the transport. The
-    // veto (return false) is what makes it fire at all — Sender's Enter path
-    // checks our result first, and without it the loading flag would just
-    // swallow the key (today's silent no-op). The footer button remains the
-    // pause affordance; an empty box falls through and the loading flag
-    // suppresses the submit — same no-op as before. IME-confirm Enter belongs
-    // to the composition, never to staging.
+    // 运行相位键位（2026-12-16 user 裁定，反转 2026-12-15 的绑定）：裸 Enter =
+    // 排队（进暂存队列，本回合结束后自动发送），⌘/Ctrl+Enter = 插嘴转向。
+    // 排队是「不打断当前工作、顺手安排下一步」的高频默认；转向会打断/改道在飞
+    // 的回合，是显式动作，挂修饰键。The veto (return false) is what makes any
+    // of this fire at all — Sender's Enter path checks our result first, and
+    // without it the loading flag would just swallow the key (today's silent
+    // no-op). The footer button remains the pause affordance; an empty box
+    // falls through and the loading flag suppresses the submit — same no-op as
+    // before. IME-confirm Enter belongs to the composition, never to staging
+    // or steering.
+    // 插嘴分支（PLAN-mid-stream-steer M1/M2）：streaming 相位 abort 重发，
+    // executing/retrying 相位引擎缓冲受理（submitSteer 的 outcome.buffered 由
+    // 控制器给「工具完成后生效」提示）。
+    if (
+      canSteer &&
+      e.key === 'Enter' &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.nativeEvent.isComposing &&
+      inputValue.trim()
+    ) {
+      e.preventDefault()
+      void submitSteer(inputValue.trim())
+      return false
+    }
+    // 排队分支：暂存通道在场时，运行相位的裸 Enter 一律进队列——无转向宿主
+    // （工具 studio 等没有 onSteer 的复用面）的修饰键 Enter 也沿 2026-12-15
+    // 的旧规进同一队列。转向宿主的修饰键 Enter 已在上面返回，不会串线。
+    // 暂存条提示「本回合结束后自动发送」，回合 completed 边沿由
+    // useChatController 的排水效应作为下一回合发出（staged-drain.ts：error/
+    // 暂停/循环帽收口不自动发，留条手动发）。
     if (
       staging &&
       isRequesting &&
-      // 转向相位里新鲜 Enter 优先转向（PLAN-mid-stream-steer M2，2026-12-13）：
-      // 工具跑着时用户插话的意图是「打断方向」而不是「排队下一条」；暂存条
-      // 保留给恢复行（restored:true，canSteer 为假）与引擎拒绝后的回落。
-      !canSteer &&
       e.key === 'Enter' &&
       !e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
       !e.altKey &&
       !e.nativeEvent.isComposing &&
       inputValue.trim()
@@ -1159,12 +1239,44 @@ function InputAreaImpl({
       setQuotes([])
       return false
     }
-    // 流中转向（B7 方案 A，PLAN-mid-stream-steer M1）：veto（return false）让
-    // 分支在 Sender 自己的 !loading 门之前生效——与暂存分支同一扇门，暂存分支
-    // 在前（staging 行为不变）。IME 确认的 Enter 属于输入法，不是转向意图。
-    if (canSteer && e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing && inputValue.trim()) {
+    // 无暂存通道的转向宿主兜底：队列关着时裸 Enter 保持 M1 的转向语义，插嘴
+    // 入口不随暂存通道缺席而消失。当前两个 ChatView 宿主都同时提供两条通道，
+    // 此分支纯防御。
+    if (
+      canSteer &&
+      !staging &&
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.nativeEvent.isComposing &&
+      inputValue.trim()
+    ) {
       e.preventDefault()
       void submitSteer(inputValue.trim())
+      return false
+    }
+    // 空闲相位（上一回合已结束：idle/completed/error/awaiting_continue…，
+    // isRequesting 全 false）：⌘/Ctrl+Enter 就是普通发送——修饰键在运行相位
+    // 承担「插嘴转向」语义（2026-12-16 键位反转），空闲时转向无从谈起，静默
+    // 吞键只会让肌肉记忆落空（2026-12-15 user 实报）。走 submit() 与提交钮/
+    // 裸 Enter 同一条路：暂存条在场时的队首先行、草稿拒收保留，规则都在那里，
+    // 两条键不山头林立。
+    // sendBlocked 由门排除——欢迎页表单还没选项目时，拒绝要带摇晃反馈
+    // （Composer.send 的 onSendBlocked），这里不该绕过它。
+    if (
+      !isRequesting &&
+      !sendBlocked &&
+      e.key === 'Enter' &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.nativeEvent.isComposing &&
+      inputValue.trim()
+    ) {
+      e.preventDefault()
+      void submit(inputValue.trim())
       return false
     }
     history.onKeyDown(e, inputValue, setInputValue)
@@ -1823,6 +1935,8 @@ function InputAreaImpl({
                 gitProjectId={gitProjectId}
                 workspaceDir={workspaceDir}
                 isRequesting={isRequesting}
+                conversationId={conversationId}
+                onWorkspaceResolved={onWorkspaceResolved}
               />
             )}
           </>
@@ -1849,9 +1963,13 @@ function InputAreaImpl({
                 // selectable + selectedKeys，与上面的授权下拉同一套机制：打开的
                 // 列表标出下一条消息真正会用的模型（activeProfileId 就是
                 // effectiveProfileId 的解析结果——pin > column > 上次使用 >
-                // 默认），当前位置先于第一次点击可见。跟随默认项是动作不是
-                // 状态，永远不落选中。
+                // 默认），当前位置先于第一次点击可见。分隔线下的管理模型是
+                // 动作不是状态，永远不落选中。
                 menu={{
+                  // minWidth: the widened sheet gives the selected check a stable
+                  // right edge and keeps provider-grouped lists from reading as
+                  // narrow ragged columns (same mechanism as the approval menu).
+                  style: { minWidth: 240 },
                   items: modelItems,
                   selectable: true,
                   selectedKeys: activeProfileId ? [activeProfileId] : [],

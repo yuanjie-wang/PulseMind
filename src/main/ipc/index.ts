@@ -4,6 +4,7 @@ import { registerSettingsHandlers } from './settings.handler'
 import { registerTerminalHandlers } from './terminal.handler'
 import { registerToolHandlers } from './tools.handler'
 import { registerSkillHandlers } from './skills.handler'
+import { registerChatCommandHandlers } from './chat-commands.handler'
 import { registerTemplateHandlers } from './template.handler'
 import { registerApiProxyHandlers } from './api-proxy.handler'
 import { registerMemoryHandlers, registerMemoryPageHandlers } from './memory.handler'
@@ -44,6 +45,7 @@ export function registerIpcHandlers(): void {
   registerTerminalHandlers()
   registerToolHandlers()
   registerSkillHandlers()
+  registerChatCommandHandlers()
   registerTemplateHandlers()
   registerApiProxyHandlers()
   registerMemoryHandlers()

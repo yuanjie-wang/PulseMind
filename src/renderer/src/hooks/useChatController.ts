@@ -12,7 +12,7 @@ import { useTranslation } from '../i18n/useTranslation'
 import { TitleAgent } from '../agent/one-shot-agent'
 import { extractRoutineFromConversation } from '../components/routine/routine-extract'
 import { parseExpertMentions, parseKnowledgeBaseMention, parseSkillMentions, type SummonedExpert } from '../../../shared/expert-context'
-import { matchChatCommand, commandArgument, buildInitPrompt } from '../agent/chat-commands'
+import { BUILTIN_CHAT_COMMANDS, matchChatCommand, commandArgument, buildInitPrompt, expandCommandTemplate, loadChatCommands } from '../agent/chat-commands'
 import { conversationKeyOf } from '../../../shared/conversation-key'
 import { peekStagedHead, takeStagedHead, restoreStaged, clearStagedMessages, clearAllStagedMessages } from '../stores/pendingMessageStore'
 import { shouldDrainOnStatusChange } from '../utils/staged-drain'
@@ -310,13 +310,41 @@ export function useChatController(options: UseChatControllerOptions) {
 
       let convId = persistence.activeConversationKey ? String(persistence.activeConversationKey) : ''
 
+      // ── Slash command resolution ──
+      // One dispatcher for built-ins and custom prompt commands. The registry
+      // is fetched from the main process only when the text actually starts
+      // with `/` (every other message pays zero IPC). Custom command files are
+      // expanded as ordinary user turns below — no shell, no permission
+      // elevation. Precedence: project > user > built-in (loader-enforced).
+      const trimmedContent = content.trim()
+      const commandConvKey = conversationKeyOf(convId)
+      const commandProjectId = commandConvKey
+        ? persistence.conversations.find((c) => String(c.key) === commandConvKey)?.projectId
+        : (() => {
+            const nt = useNewTaskStore.getState()
+            return nt.mode === 'project' ? nt.projectId ?? undefined : undefined
+          })()
+      const chatCommands = trimmedContent.startsWith('/')
+        ? await loadChatCommands({
+            workspaceDir: commandConvKey ? engine.getWorkspaceDir(commandConvKey) : undefined,
+            projectId: commandProjectId,
+          })
+        : BUILTIN_CHAT_COMMANDS
+      const activeCommand = matchChatCommand(content, chatCommands)
+
+      // A conversation-bound command (`requiresConversation`, currently
+      // /compact) warns when no conversation is open instead of materializing
+      // a fresh one.
+      if (activeCommand?.requiresConversation && !conversationKeyOf(convId)) {
+        message.warning(t(activeCommand.name === 'compact' ? 'chatView.compaction.noConversation' : 'chatView.command.needConversation'))
+        return { ok: false, reasonCode: 'no_conversation' }
+      }
+
       // ── /compact [指示词]: explicit compaction, never a message ──
       // Intercepted before materialization: it is a command against the CURRENT
-      // conversation (or a no-op with a visible warning when none is open), not
-      // the first message of a new one.
-      const trimmedContent = content.trim()
-      if (trimmedContent === '/compact' || trimmedContent.startsWith('/compact ')) {
-        const instruction = trimmedContent.slice('/compact'.length).trim() || undefined
+      // conversation, not the first message of a new one.
+      if (activeCommand?.name === 'compact') {
+        const instruction = commandArgument(content, 'compact') || undefined
         const target = conversationKeyOf(convId)
         if (!target) {
           message.warning(t('chatView.compaction.noConversation'))
@@ -366,8 +394,7 @@ export function useChatController(options: UseChatControllerOptions) {
       // is created here — the first message does that (M8.4) — so a bare /new
       // just lands on the welcome form; trailing text is sent as that new
       // conversation's first message through the normal materialization below.
-      const newCommand = matchChatCommand(content)
-      if (newCommand?.name === 'new') {
+      if (activeCommand?.name === 'new') {
         // Secondary windows (conversation popout / project window) are bound
         // to one conversation and never write the list — no place to open a
         // new one in.
@@ -418,9 +445,14 @@ export function useChatController(options: UseChatControllerOptions) {
       // content here lets the whole normal path proceed untouched —
       // materialization (welcome 首发铸会话), title generation, startLoop.
       // A trailing text after the token rides along as the user's focus hint.
-      const initCommand = matchChatCommand(content)
-      if (initCommand?.name === 'init') {
+      if (activeCommand?.name === 'init') {
         content = buildInitPrompt(commandArgument(content, 'init'))
+      } else if (activeCommand?.kind === 'prompt' && activeCommand.template) {
+        // Custom command files expand into a normal user turn (same path as
+        // /init: materialization, mentions, title generation, startLoop all
+        // keep working untouched). $ARGUMENTS / $1..$n are substituted here;
+        // no shell / file injection syntax exists by design.
+        content = expandCommandTemplate(activeCommand.template, commandArgument(content, activeCommand.name))
       }
 
       // ── @-summon: resolve expert mentions before anything else ──
@@ -499,6 +531,18 @@ export function useChatController(options: UseChatControllerOptions) {
         const projectId = persistence.takePendingProjectId() ?? (task.mode === 'project' ? task.projectId! : undefined)
         persistence.addConversation({ key: convId, label: '新对话', updatedAt: now.toISOString(), projectId }, 'prepend')
         if (projectId) void window.electronAPI.setConversationProject?.(convId, projectId)
+        // Worktree binding (worktree capability): the branch picker planted a
+        // tree path in the new-task store; writing conversations.workspace_dir
+        // here — before startLoop — makes doCreateSession's first-priority arm
+        // resolve the session's workspace to the tree. Same issue-before-await
+        // discipline as the project write above (per-channel ordering
+        // delivers it first).
+        const ntState = useNewTaskStore.getState()
+        const worktreeDir = ntState.worktreeDir
+        if (worktreeDir) {
+          ntState.setWorktreeDir(null)
+          void window.electronAPI.setConversationWorkspaceDir?.(convId, worktreeDir)
+        }
         // A 授权 level picked on the welcome composer has no row to live on yet;
         // it lands on the conversation this message just created, and the write
         // is issued before startLoop so the session's very first ask already runs
@@ -545,7 +589,11 @@ export function useChatController(options: UseChatControllerOptions) {
       // `content` the canned English prompt — a terrible llmFallback title —
       // so the command branch pins a human phrase instead.
       if (!titleGeneratedRef.current.has(convId)) {
-        const titleFallback = initCommand?.name === 'init' ? t('chatView.command.initTitle') : content.trim()
+        const titleFallback = activeCommand?.name === 'init'
+          ? t('chatView.command.initTitle')
+          : activeCommand?.kind === 'prompt'
+            ? trimmedContent
+            : content.trim()
         generateTitleRef.current(convId, [{ role: 'user', contentBlocks: [{ type: 'text', text: content }] }], { llmFallback: titleFallback })
       }
 
@@ -565,6 +613,9 @@ export function useChatController(options: UseChatControllerOptions) {
       const userMsgCountBefore = engineHandle.messages.filter((m) => m.role === 'user').length
       if (userMsgCountBefore + 1 === 3) titleRefinePendingRef.current.add(convId)
       if (imageBlocks) engineHandle.setTurnImages(imageBlocks)
+      // Prompt-command templates may exceed the 4K user-input cap; exempt only
+      // this expanded turn (prepareTurn consumes the flag once).
+      if (activeCommand?.kind === 'prompt') engineHandle.setTurnAllowsOverInputCap(true)
       if (mentioned.length > 0) engineHandle.startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)
       else engineHandle.startLoop(content, knowledgeBase, forcedSkills)
       // ok = the turn left. Every early `ok: false` above is a bail the caller
@@ -637,12 +688,22 @@ export function useChatController(options: UseChatControllerOptions) {
       useWorkbenchStore.getState().setConversationPrimary(convId, 'browser')
       useWorkbenchStore.getState().setOpen(convId, true)
       useWorkbenchStore.getState().setActiveTab(convId, 'chat')
-      engine.activateEngine(convId)
-      persistence.activateConversation(convId)
+      // 收养顺序 = PopoutApp 冷启动同款（seedSessionSnapshot 的契约注释「the
+      // caller orders this before activateEngine」）：先把镜像种出来，
+      // activateEngine 的 rehydrate 才有切片可推。旧顺序 activateEngine 先行
+      // 时目标镜像还不存在（无镜像分支当时也只重置了部分切片），上一条会话的
+      // 转录留在屏上（串台 2026-12-15）；adoptConversation 是「只种镜像不推
+      // React」的路径，移交会话空闲无事件，旧内容永远不会自愈。收养期间视图
+      // 保持上一条会话的一致形态（约两拍 IPC），收养完成后一次性切过去。
       void persistence.adoptConversation(convId)
-      // 移交告知（M3）：下一回合 state block 出现 ## Handoff 行——提示不是工具
-      // 下架（G20 禁 availability 门控）。引擎重铸后 flag 丢失是诚实缺口。
-      window.electronAPI.agentSessionEngineCall(convId, 'markExtensionHandoff', []).catch(() => {})
+        .catch(() => {})
+        .then(() => {
+          engine.activateEngine(convId)
+          persistence.activateConversation(convId)
+          // 移交告知（M3）：下一回合 state block 出现 ## Handoff 行——提示不是工具
+          // 下架（G20 禁 availability 门控）。引擎重铸后 flag 丢失是诚实缺口。
+          window.electronAPI.agentSessionEngineCall(convId, 'markExtensionHandoff', []).catch(() => {})
+        })
     },
     [engine.activateEngine, persistence.addConversation, persistence.activateConversation, persistence.adoptConversation],
   )
@@ -792,7 +853,7 @@ export function useChatController(options: UseChatControllerOptions) {
    *    后的两半顺序由 handleSelectConversation 自己守着）；
    *  - 失败如实提示：不假装分叉成功，也不切走用户当前的会话。 */
   const forkFromMessage = useCallback(
-    async (messageId: string): Promise<void> => {
+    async (messageId: string, opts?: { newWorktree?: boolean }): Promise<void> => {
       const convId = conversationKeyOf(persistence.activeConversationKey)
       if (!convId || !messageId) return
       // Best-effort flush: the MAIN window is the transcript writer, so a popout
@@ -803,10 +864,17 @@ export function useChatController(options: UseChatControllerOptions) {
       const sourceLabel =
         persistence.conversations.find((c) => String(c.key) === convId)?.label || ''
       const title = t('chatView.forkedTitle', { title: sourceLabel })
-      const result = await window.electronAPI.forkConversation(convId, messageId, title)
+      const result = await window.electronAPI.forkConversation(convId, messageId, title, opts)
       if (!result) {
         message.warning(t('chatView.forkFailed'))
         return
+      }
+      // 落新树回执（worktree parity，2026-12-16）：成功报分支（路径进 toast 可
+      // 复制核对），降级报错误原文——「分叉成立但没落成树」绝不是静默换语义。
+      if (result.worktree) {
+        message.success(t('chatView.forkWorktreeOk', { branch: result.worktree.branch, path: result.worktree.path }))
+      } else if (result.worktreeNote) {
+        message.warning(t('chatView.forkWorktreeFallback', { message: result.worktreeNote }))
       }
       persistence.addConversation(
         { key: result.id, label: result.title, updatedAt: result.updatedAt, projectId: result.projectId },
@@ -893,6 +961,9 @@ export function useChatController(options: UseChatControllerOptions) {
     reloadConversations: persistence.reloadConversations,
     /** Resolved working directory for a conversation (M8), for UI display. */
     getWorkspaceDir: engine.getWorkspaceDir,
+    /** 悬空工作区标记 + 恢复落定回写（worktree parity，2026-12-16）。 */
+    getWorkspaceDangling: engine.getWorkspaceDangling,
+    applyWorkspaceChange: engine.applyWorkspaceChange,
     deleteConversation: async (key: string) => {
       titleGeneratedRef.current.delete(key)
       // Staged rows are runtime-only state; a deleted conversation's queue
@@ -964,9 +1035,8 @@ export function useChatController(options: UseChatControllerOptions) {
     importError: managers.importError,
     memoryManager: managers.memoryManager,
     knowledgeManager: managers.knowledgeManager,
-    convLights: engine.convLights,
-    /** 每会话后台运行中计数（PLAN-background-tasks B），侧栏灯槽标记。 */
-    bgRunningCounts: engine.bgRunningCounts,
+    // 侧栏状态灯/后台运行计数已迁 stores/convLightsStore（zustand）：写侧是
+    // 引擎事件 fold、读侧只有画灯的叶子组件，App 根不再因灯变化重渲染。
     markConversationRead: engine.markConversationRead,
     togglePin: persistence.togglePin,
     bumpConversation: persistence.bumpConversation,
