@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, shell, nativeImage, nativeTheme, protocol, powerMonitor, screen, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, shell, nativeImage, nativeTheme, protocol, powerMonitor, screen, ipcMain, session } from 'electron'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync, appendFileSync, mkdirSync } from 'node:fs'
@@ -25,7 +25,6 @@ import { installApplicationMenu, attachShortcutFallback } from './menu'
 import { cancelAllRequests } from './ipc/api-proxy.handler'
 import { createTray, applyLaunchAtLogin } from './tray'
 import { windowIconName } from './app-icon'
-import { routineScheduler } from './routine/routine-scheduler'
 import { serverManager } from './mcp/MCPServerManager'
 import { browserService } from './browser/BrowserService'
 import { enableAppViewDebugPort } from './browser/cdp-port'
@@ -682,10 +681,14 @@ function createWindow(): void {
   // render loop cannot bloat the file.
   const RENDERER_LOG_CAP = 40
   let rendererLogged = 0
-  // Electron 33 still emits the positional form (level, message, line, sourceId);
-  // the MessageDetails object is a later-major signature, not this one.
+  // Electron 34 (the UOS 20 target: Node 20 / Chromium 132) delivers
+  // console-message as the positional tuple (event, level, message, line,
+  // sourceId) with a NUMERIC level (0 verbose, 1 info, 2 warning, 3 error).
+  // Electron 35+ moved it onto the event object and made `level` a string —
+  // re-check this handler on any future Electron upgrade (the two signatures
+  // silently disagree: a string level compared with `< 2` is always false).
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
-    if (level < 2) return // 0 verbose / 1 info / 2 warning / 3 error
+    if (level < 2) return
     if (rendererLogged >= RENDERER_LOG_CAP) {
       if (rendererLogged++ === RENDERER_LOG_CAP) writeLog('WARN', `renderer console: further messages suppressed (cap ${RENDERER_LOG_CAP}/window)`)
       return
@@ -696,7 +699,7 @@ function createWindow(): void {
     // it would be the loudest line in every log we are trying to read.
     if (msg.startsWith('%cElectron Security Warning')) return
     rendererLogged++
-    writeLog('WARN', `renderer console ${level === 3 ? 'error' : 'warn'} ${msg} (${sourceId || '?'}:${line})`)
+    writeLog('WARN', `renderer console ${level >= 3 ? 'error' : 'warn'} ${msg} (${sourceId || '?'}:${line})`)
   })
   mainWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
     writeLog('ERROR', `preload-error ${preloadPath}: ${String(error?.stack || error).replace(/\s+/g, ' ').slice(0, 600)}`)
@@ -858,9 +861,12 @@ if (gotTheLock) {
   installWebviewGate()
 
   writeLog('INFO', `startup: platform=${process.platform} execPath=${process.execPath}`)
-  ensureDataDir()
+  // Splash first: it reads only bundled resources (no DATA_DIR), so the
+  // renderer process can start painting while ensureDataDir sync-walks the
+  // data dir + templates on the main thread.
   createSplashWindow()
   writeLog('INFO', 'startup: splash window created')
+  ensureDataDir()
 
   // Initialize DB before the IPC handlers open (needed by settings, skills, etc.)
   await initializeDatabase()
@@ -958,7 +964,10 @@ if (gotTheLock) {
   // Set dock icon on macOS (dev mode runs inside Electron.app, so it needs explicit icon)
   if (process.platform === 'darwin') {
     const iconPath = getResourcePath('pulseMind.png')
-    app.dock.setIcon(nativeImage.createFromPath(iconPath))
+    // Electron 45 types: dock is optional (undefined off-mac / in some
+    // runtimes) — the platform gate above is the real guard, `?.` satisfies
+    // the narrowed type.
+    app.dock?.setIcon(nativeImage.createFromPath(iconPath))
   }
 
   // ── Tray residency + launch-at-login (PLAN-0.3.5 M2.3) ──
@@ -976,6 +985,10 @@ if (gotTheLock) {
       // Seed the keep-awake switch (defaults off like every 高级 toggle) before
       // any session can start.
       keepAwake.setEnabled(bootSettings.keepAwakeEnabled ?? false)
+      // 拼写检查（2026-12-18）：缺省关（中文场景 Hunspell 常驻 + 逐词检查纯烧
+      // CPU）。defaultSession 一次覆盖全部窗口；改开关走 settings-side-effects
+      // 的保存臂，这里只管首启。
+      try { session.defaultSession.setSpellCheckerEnabled(bootSettings.spellcheckEnabled === true) } catch { /* best-effort */ }
       // ── Local agent service (M2.1): loopback WS for browser extensions ──
       if (bootSettings.serviceEnabled !== false) {
         try {
@@ -991,7 +1004,10 @@ if (gotTheLock) {
       // promote pre-M5R legacy template copies (both idempotent).
       toolStore.seedPresets(getBundlePresetsDir())
       toolStore.migrateLegacyTemplates()
-      // Routine scheduler: ticks for due cron schedules (works under tray residency).
+      // Routine scheduler: ticks for due cron schedules (works under tray
+      // residency). Loaded lazily here — its schedule-decision import pulls
+      // cron-parser/luxon (~13 ms) that no boot path needs before the window.
+      const { routineScheduler } = await import('./routine/routine-scheduler')
       routineScheduler.start()
       app.on('before-quit', () => {
         isQuitting = true

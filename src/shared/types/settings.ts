@@ -131,6 +131,10 @@ export interface AppSettings {
    *  全部结束/停止后自动恢复，屏幕仍可正常熄灭。默认关（高级面板的开关一律
    *  默认关闭）。保存即生效。 */
   keepAwakeEnabled?: boolean
+  /** Chromium 拼写检查（Hunspell 常驻 + 输入逐词检查，2026-12-18）：缺省关
+   *  ——中文场景高频误报纯烧 CPU，显式 true 才开。session 级生效（defaultSession
+   *  覆盖主窗/popout/登录窗全部窗口），保存即生效。 */
+  spellcheckEnabled?: boolean
   /** 运行历史自动清理策略：保留天数（未设 / 0 = 永久保留）。启动时按此清理已结束的运行记录。 */
   routineRunRetentionDays?: number
   /** 语音输入的转写语言 hint（PLAN-voice-input M2；未设/非法 = 'zh'，2026-11-22

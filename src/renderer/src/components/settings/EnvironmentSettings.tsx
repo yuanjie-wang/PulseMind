@@ -203,6 +203,10 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
         <section>
           {heading('launch')}
           {toggle('launchAtLogin', settings.launchAtLogin ?? false, (value) => { void save({ launchAtLogin: value }) })}
+          {/* 拼写检查（2026-12-18）：Chromium Hunspell 常驻 + 输入逐词检查，
+              中文场景高频误报纯烧 CPU——缺省关，显式开才挂。保存即生效
+              （main 侧 settings-side-effects 落 session）。 */}
+          {toggle('spellcheck', settings.spellcheckEnabled === true, (value) => { void save({ spellcheckEnabled: value }) })}
         </section>
         <section>
           {heading('cleanup')}

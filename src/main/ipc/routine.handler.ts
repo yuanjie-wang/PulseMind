@@ -7,7 +7,6 @@ import { routineRunner } from '../routine/routine-runner'
 import { routineBatchRunner } from '../routine/batch-runner'
 import { previewCsv } from '../routine/batch-source'
 import { routineRunHistory } from '../routine/routine-run-history'
-import { checkCron } from '../../shared/schedule/cron'
 import { checkWorkspacePathFormat } from '../../shared/workspace-path'
 import { normalizeBatchTimeoutMinutes } from '../../shared/routine/batch'
 import { normalizeBatchConfig } from '../storage/task-config-normalize'
@@ -22,16 +21,16 @@ export function registerRoutineHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.ROUTINE_LIST, () => routineStore.list())
   ipcMain.handle(IPC_CHANNELS.ROUTINE_GET, (_event, id: string) => routineStore.get(id))
 
-  ipcMain.handle(IPC_CHANNELS.ROUTINE_CREATE, (_event, input: Partial<Routine>) => {
-    assertCron(input)
+  ipcMain.handle(IPC_CHANNELS.ROUTINE_CREATE, async (_event, input: Partial<Routine>) => {
+    await assertCron(input)
     assertRunContext(input)
     const created = routineStore.create(normalizeInput(input))
     taskTriggerManager.sync()
     return created
   })
 
-  ipcMain.handle(IPC_CHANNELS.ROUTINE_UPDATE, (_event, id: string, patch: Partial<Routine>) => {
-    assertCron(patch)
+  ipcMain.handle(IPC_CHANNELS.ROUTINE_UPDATE, async (_event, id: string, patch: Partial<Routine>) => {
+    await assertCron(patch)
     assertRunContext(patch)
     const existing = routineStore.get(id)
     const normalized = normalizeInput(patch)
@@ -138,9 +137,12 @@ export function registerRoutineHandlers(): void {
   })
 }
 
-function assertCron(input: Partial<Routine>): void {
+async function assertCron(input: Partial<Routine>): Promise<void> {
   const cron = input.schedule?.cron
   if (cron) {
+    // Lazy: cron-parser eagerly requires luxon (~13 ms + ~87 KB renderer
+    // weight); validation only runs on create/update, not at boot.
+    const { checkCron } = await import('../../shared/schedule/cron')
     const check = checkCron(cron)
     if (!check.valid) throw new Error(`无效的 cron 表达式: ${check.error ?? cron}`)
   }

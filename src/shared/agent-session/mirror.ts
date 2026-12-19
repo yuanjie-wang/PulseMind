@@ -28,6 +28,10 @@ export interface SessionState {
   fileChanges: SessionFileChange[]
   /** Resolved working directory (PLAN-0.4.0 M8), reported back on session create. */
   workspaceDir?: string
+  /** 悬空工作区（worktree parity，2026-12-16）：workspace_dir 指向一棵已不
+   *  存在的 `<repo>.worktrees/` 树（create 回报的 workspaceDangling）。缺席 =
+   *  正常；恢复动作（回主检出/重建树）经 applyWorkspaceChange 清掉。 */
+  workspaceDangling?: { repoRoot: string | null }
   /** 运行中回合的 TurnClock 锚点（2026-11-20，StatusSnapshot.turnMs 的镜像）：
    *  渲染端 live 总时长的基数。status 事件缺席该字段时清掉（undefined =
    *  没有回合在跑），与 agentStatus 同一事件原子更新；外推读法见

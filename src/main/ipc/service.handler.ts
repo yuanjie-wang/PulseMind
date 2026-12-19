@@ -7,7 +7,8 @@ import { writeFile, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFile } from 'node:child_process'
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { serviceRuntime, restartService, readToken, writeToken } from '../service-runtime'
 import { settingsStore } from '../storage/settings-store'
@@ -106,7 +107,7 @@ export function registerServiceHandlers(): void {
     if (!dir) {
       return { ok: false, message: 'extension build not found (out/extension)' }
     }
-    const zip = new AdmZip()
+    const zip = createAdmZip()
     zip.addLocalFolder(dir, 'pulsemind-extension')
     const zipPath = join(tmpdir(), `pulsemind-extension-${Date.now()}.zip`)
     zip.writeZip(zipPath)

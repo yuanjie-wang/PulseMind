@@ -12,7 +12,7 @@
 // 广播也在这里（SETTINGS_CHANGED 用**存储层视图**而非调用方载荷——set() 会
 // 重算派生 profiles，调用方的快照是旧的）。
 
-import { BrowserWindow, nativeTheme } from 'electron'
+import { BrowserWindow, nativeTheme, session } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { resolveThemePreference } from '../../shared/theme'
 import type { AppSettings } from '../../shared/types/settings'
@@ -69,6 +69,14 @@ export async function applySettingsSideEffects(settings: AppSettings, opts: Sett
   // immediately, on re-acquires if a session is still mid-run (the guard
   // keeps tracking statuses while switched off). Defaults off.
   keepAwake.setEnabled(settings.keepAwakeEnabled ?? false)
+  // 拼写检查（2026-12-18）takes effect on save：Chromium 的 Hunspell 常驻 +
+  // 输入逐词检查，中文场景高频误报纯烧 CPU——缺省关，显式 true 才开。
+  // defaultSession 覆盖全部窗口（主窗/popout/登录窗共用一个 session）。
+  try {
+    session.defaultSession.setSpellCheckerEnabled(settings.spellcheckEnabled === true)
+  } catch {
+    /* best-effort：session 未就绪的极早期不拦其余副作用 */
+  }
   // The 记忆/经验 master switches must reach the main-hosted managers right
   // away — engines and hooks read them through the shared manager instances.
   void agentSessionManager.applyFeatureToggles(settings).catch((err: unknown) => console.warn('[settings] Failed to apply feature toggles:', err))

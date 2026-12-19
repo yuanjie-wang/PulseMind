@@ -1,4 +1,5 @@
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from './adm-zip'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,7 @@ export async function withZipExtraction<T>(
 ): Promise<T> {
   const tempDir = await mkdtemp(join(tmpdir(), 'pulsemind-skill-'))
   try {
-    const zip = new AdmZip(zipPath)
+    const zip = createAdmZip(zipPath)
     zip.extractAllTo(tempDir, true)
     return await callback(tempDir)
   } finally {

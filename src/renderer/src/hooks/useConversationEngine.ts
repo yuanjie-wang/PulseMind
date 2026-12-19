@@ -13,6 +13,7 @@ import { applySessionEvent, freshSessionState, seedSessionState, type SessionSta
 import { useSessionFileChangesStore } from '../stores/sessionFileChangesStore'
 import { useBackgroundTasksStore, backgroundTaskLabel } from '../stores/backgroundTasksStore'
 import { usePopoutWatchStore, isPoppedOut } from '../stores/popoutWatchStore'
+import { useConvLightsStore, statusToLight } from '../stores/convLightsStore'
 import type { CompactionEvent } from '../../../shared/agent-protocol'
 import type { SummonedExpert } from '../../../shared/expert-context'
 import { SYNC_COALESCE_MS } from '../agent/engine/engine-constants'
@@ -24,44 +25,39 @@ import { SYNC_COALESCE_MS } from '../agent/engine/engine-constants'
 // channels.
 
 // ── Sidebar status light (user ruling 2026-09-30) ──
-/** The four lights a conversation's mirrored status can paint in the sidebar.
- *  All of them derive from the ONE agentStatus, so they can never disagree:
- *  自动执行中 spins, waiting parks are the orange dot, API-level exceptions the
- *  red dot, and a turn completed unread the green dot. */
-export type ConversationLight = 'running' | 'waiting' | 'error' | 'unread'
+// 状态灯的四色映射与折叠 helpers 住在 stores/convLightsStore（灯的权威状态
+// 所在）；此处 re-export 维持既有导入面（8 个组件 + 3 个测试文件从这里拿）。
+export type { ConversationLight } from '../stores/convLightsStore'
+export { statusToLight, foldConvLight, clearUnreadLight } from '../stores/convLightsStore'
 
-/** Map a session's mirrored status onto its sidebar light (null = unlit).
- *  自动执行中 = streaming/executing/awaiting_extension → the spinning ring.
- *  等待用户反馈 = awaiting_approval / awaiting_user_input / awaiting_continue
- *  (the 暂停 park — 继续执行/停止任务 is also a user decision) → orange dot.
- *  异常 = retrying backoff and the turn's error end (api 请求异常、网络及非
- *  正常响应) → red dot, tied to the status: it clears when the next turn moves
- *  the status, not when the conversation is opened. 任务完成未读 → green dot,
- *  lit when the completed status lands while the conversation is NOT the
- *  active one (watching the turn finish is the read), cleared by
- *  activateEngine (clearUnreadLight). */
-export function statusToLight(status: AgentStatus['status'], isRead: boolean): ConversationLight | null {
-  switch (status) {
-    case 'queued':
-    case 'streaming':
-    case 'executing':
-    case 'awaiting_extension':
-      // `queued` = 已受理、等全局并发槽位：回合还没开跑，但它不再「空闲」——
-      // 灯亮着才说得清「消息出去了，只是还没轮到」（2026-12-04 首条消息停在
-      // welcome 的用户报告：队列那一臂此前连灯都没有）。
-      return 'running'
-    case 'awaiting_approval':
-    case 'awaiting_user_input':
-    case 'awaiting_continue':
-      return 'waiting'
-    case 'retrying':
-    case 'error':
-      return 'error'
-    case 'completed':
-      return isRead ? null : 'unread'
-    default:
-      return null
-  }
+// ── 增量 hydrate（2026-12-18）──
+// 主侧镜像已持有 [0..count) 前缀时，切回会话只送尾段——大会话（千条/数 MB
+// 转录）不再每次切换把整份历史过一遍 structured clone。锚点 = 前缀条数 +
+// 前缀末条 id，两级校验：本地先验（tracker.lastId 是否等于当前 messages 同
+// 位 id——压缩重写/fork 重铸 id 即失配）→ 主进程再验（LRU 逐出/主侧重启即
+// 失配，回 needFull）→ 渲染端补发全量。任何失配都退回「整存整 replace」的
+// 旧语义，永不截断引擎的请求史。按进程记账（主窗/popout 各一套，对应各自
+// 的主侧会话状态）。HYDRATE_TAIL_MIN：小会话全量一发更省事，不为几十条消息
+// 付协议往返。
+const HYDRATE_TAIL_MIN = 24
+const hydrateTracker = new Map<string, { count: number; lastId: string }>()
+
+function sendHydrate(convId: string, msgs: AgentMessage[], summary: { text: string; firstKeptId: string } | null): void {
+  const t = hydrateTracker.get(convId)
+  const tailOk = !!t
+    && t.count >= HYDRATE_TAIL_MIN
+    && t.count <= msgs.length
+    && t.lastId === (msgs[t.count - 1]?.id ?? '')
+  const resume = tailOk && t ? { fromCount: t.count, lastId: t.lastId } : undefined
+  void window.electronAPI.agentSessionHydrate(convId, resume ? msgs.slice(resume.fromCount) : msgs, summary, resume)
+    .then((r) => (r?.needFull
+      // 主侧丢了前缀（LRU 逐出/重启）——补发全量，同一句 IPC 语义整存。
+      ? window.electronAPI.agentSessionHydrate(convId, msgs, summary, undefined)
+      : r))
+    .then((r) => {
+      hydrateTracker.set(convId, { count: r?.accepted || msgs.length, lastId: msgs[msgs.length - 1]?.id ?? '' })
+    })
+    .catch(() => { /* hydrate 是尽力而为：失败不动记账，下次失配自然走全量 */ })
 }
 
 /**
@@ -99,6 +95,9 @@ export interface SessionEngineHandle {
   /** 图片附件（PLAN-0.5.3 二）：发送前暂存，prepareTurn 消费进下一条用户
    *  消息。one-turn 语义——消费即清，prepareTurn 早退不消费。 */
   setTurnImages(blocks: ImageBlock[]): void
+  /** 自定义 `/` 命令展开的提示词模板可能超过 4K 输入帽；one-turn 豁免，
+   *  prepareTurn 消费即清。 */
+  setTurnAllowsOverInputCap(allow: boolean): void
   /** @-summon (召唤专家): the same ask carrying the turn's expert roster. One
    *  name delegates to that expert (whose conclusion comes back verbatim as the
    *  turn's own answer), several enter plan mode. Main decides which — the
@@ -161,33 +160,6 @@ export interface UseConversationEngineOptions {
   onSkillStateChange?: () => void
 }
 
-/** Opening a conversation is the read receipt: only the 未读 light goes out —
- *  error/waiting/running lights track the status, not the reading. Returns the
- *  SAME object when nothing changed so the setState can bail out. */
-export function clearUnreadLight(
-  prev: Record<string, ConversationLight>,
-  convId: string
-): Record<string, ConversationLight> {
-  if (prev[convId] !== 'unread') return prev
-  const next = { ...prev }
-  delete next[convId]
-  return next
-}
-
-/** Fold one conversation's light into the map (null = unlit). Returns the SAME
- *  object when nothing changed so the setState can bail out. */
-export function foldConvLight(
-  prev: Record<string, ConversationLight>,
-  convId: string,
-  light: ConversationLight | null
-): Record<string, ConversationLight> {
-  if ((prev[convId] ?? null) === light) return prev
-  const next = { ...prev }
-  if (light) next[convId] = light
-  else delete next[convId]
-  return next
-}
-
 // ── Mirror eviction (12h-run memory bound) ──
 // Every conversation the desktop chat ever OPENED this run keeps a full
 // SessionState mirror (all messages, all blocks) in statesRef — and its
@@ -233,12 +205,11 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   const [streamingBlocks, setStreamingBlocks] = useState<ContentBlock[]>([])
   const [plan, setPlan] = useState<Plan | null>(null)
   const [lastCompaction, setLastCompaction] = useState<CompactionEvent | null>(null)
-  const [convLights, setConvLights] = useState<Record<string, ConversationLight>>({})
-  // ── 后台运行中计数（PLAN-background-tasks B）──
-  // exec 工具结果带 backgroundPid 时 +1（tool_status diff 把 pid 送过线）、
-  // background_task exit 事件 -1。每会话一组：计数是「仍在跑的后台任务数」，
-  // 侧栏状态灯槽画标记用。内存态、不落盘——与 convLights 同命（重启回归零）。
-  const [bgRunningCounts, setBgRunningCounts] = useState<Record<string, number>>({})
+  // ── 侧栏状态灯与后台运行中计数（PLAN-background-tasks B）──
+  // 已迁 zustand（stores/convLightsStore）：灯/计数的引擎事件写点不再过 React
+  // 渲染路径，读侧只有画灯的叶子组件订阅——App 根与 AppLayout 不再因后台
+  // 会话的事件重渲染（那会换掉 children 引用、击穿 AppLayout 的 memo，级联
+  // 进 ViewHost 的整页）。内存态、不落盘，与原 useState 同命（重启回归零）。
   const bgPidsRef = useRef<Map<string, Set<number>>>(new Map())
 
   // ── 已受理、尚未回声的发送（2026-12-04）──
@@ -271,7 +242,12 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // conversations get their project workspace, plain ones a timestamped
       // folder under the global workspace. Report it back for UI display.
       window.electronAPI.agentSessionCreate(convId)
-        .then((r) => { if (r?.workspaceDir) fresh.workspaceDir = r.workspaceDir })
+        .then((r) => {
+          if (r?.workspaceDir) fresh.workspaceDir = r.workspaceDir
+          // 悬空工作区随 create 回报（worktree parity，2026-12-16）：存在与否
+          // 都写——重复 ensure 时旧值不能残留。
+          fresh.workspaceDangling = r?.workspaceDangling
+        })
         .catch(() => { /* session create failures surface via ask */ })
       st = fresh
     }
@@ -326,15 +302,18 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       st.historySummary = null
       st.fileChanges = []
       useSessionFileChangesStore.getState().drop(convId)
+      // 增量 hydrate 的记账随镜像一起清：主侧引擎的旧消息并未跟着 reset，
+      // 记账清空后下一次 hydrate 走全量整存整 replace，语义与旧版一致。
+      hydrateTracker.delete(convId)
     },
     loadConversation(msgs: AgentMessage[]) {
       st.messages = msgs
-      void window.electronAPI.agentSessionHydrate(convId, msgs, null)
+      sendHydrate(convId, msgs, null)
     },
     seedHistorySummary(text?: string, firstKeptId?: string) {
       if (text === undefined) return
       st.historySummary = { text, firstKeptId: firstKeptId ?? '' }
-      void window.electronAPI.agentSessionHydrate(convId, st.messages, { text, firstKeptId: firstKeptId ?? '' })
+      sendHydrate(convId, st.messages, { text, firstKeptId: firstKeptId ?? '' })
     },
     seedLastCompaction(event: CompactionEvent | null) {
       // 库里的持久化事件只在镜像还没有 live 事件时种下：hydrate 期间到达的
@@ -351,6 +330,9 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     },
     setTurnImages(blocks: ImageBlock[]) {
       void window.electronAPI.agentSessionEngineCall(convId, 'setTurnImages', [blocks])
+    },
+    setTurnAllowsOverInputCap(allow: boolean) {
+      void window.electronAPI.agentSessionEngineCall(convId, 'setTurnAllowsOverInputCap', [allow])
     },
     startSummonedLoop(userMessage: string, experts: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
       return ask(userMessage, experts, knowledgeBase, forcedSkills)
@@ -485,17 +467,11 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
         pids?.delete(data.pid)
         // 悬浮面板的行同步退场（PLAN-background-tasks D）：与计数同一拍。
         useBackgroundTasksStore.getState().remove(sessionId, data.pid)
-        setBgRunningCounts((prev) => {
-          const size = pids?.size ?? 0
-          if ((prev[sessionId] ?? 0) === size) return prev
-          const next = { ...prev, [sessionId]: size }
-          if (size <= 0) delete next[sessionId]
-          return next
-        })
+        useConvLightsStore.getState().setRunningCount(sessionId, pids?.size ?? 0)
         // 未看本会话 → 亮既有未读绿点（「后台任务完成了」是「回合完成了」的
         // 同族信号）。本会话正被看着时不亮——投递编排负责播报。
         if (activeEngineIdRef.current !== sessionId) {
-          setConvLights((prev) => foldConvLight(prev, sessionId, prev[sessionId] ? prev[sessionId] : 'unread'))
+          useConvLightsStore.getState().keepOrMarkUnread(sessionId)
         }
         onBackgroundTaskExitRef.current?.(sessionId, data.pid, data.code)
         return
@@ -515,7 +491,22 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // status），不在这里清就会把「正在发送…」永远挂在错误卡旁边。只认这四
       // 类：token/spawn_progress 是传输层（可能是上一回合的迟到尾巴），拿它们
       // 清会把 welcome 又放回来。
-      if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') clearPendingAsk(sessionId)
+      //
+      // 清与镜像过 React 必须同一拍（2026-12-16 user「发送会话首条消息后，
+      // welcome 会闪现」）：镜像 fold 只写 ref，React 的 messages/agentStatus
+      // 走 coalesced sync（setTimeout+rAF，最长 ~80ms 后才到）。只清不同步的
+      // 话，clear 独占一帧渲染——那一帧里 pendingAsk 已摘、React 还端着空的
+      // messages/idle status，welcome 门五个条件全假 → welcome 闪回一帧到
+      // 80ms。本窗口正看着该会话时同步 flush（ask 失败臂 setAgentStatus +
+      // clear 同一回调的既有配方），React 把两件事并成一次原子渲染；不活跃
+      // 会话没有门在读它的 pendingAsk（isRequesting 只读活跃 key），照旧即时清。
+      if (data.type === 'status' || data.type === 'messages' || data.type === 'messages_append' || data.type === 'error') {
+        if (activeEngineIdRef.current === sessionId) {
+          pendingSyncRef.current = { sessionId, st }
+          flushActiveSync()
+        }
+        clearPendingAsk(sessionId)
+      }
 
       // The 工作区 tree reads the ledger off a store, not the mirror (the mirror
       // is a ref here and four component layers away from the tree) — mirror
@@ -546,11 +537,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
           })
         }
         if (added) {
-          setBgRunningCounts((prev) => {
-            const size = bgPidsRef.current.get(sessionId)?.size ?? 0
-            if ((prev[sessionId] ?? 0) === size) return prev
-            return { ...prev, [sessionId]: size }
-          })
+          useConvLightsStore.getState().setRunningCount(sessionId, bgPidsRef.current.get(sessionId)?.size ?? 0)
         }
       }
 
@@ -565,7 +552,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
         // popout never lights the main window's sidebar green.
         const isRead = activeEngineIdRef.current === sessionId || isPoppedOut(sessionId)
         const light = statusToLight(st.agentStatus.status, isRead)
-        setConvLights((prev) => foldConvLight(prev, sessionId, light))
+        useConvLightsStore.getState().foldLight(sessionId, light)
         if (st.agentStatus.status === 'completed' && activeEngineIdRef.current !== sessionId) {
           options.onBackgroundComplete?.(sessionId)
         }
@@ -608,7 +595,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
    *  handleSelectConversation (every sidebar/welcome switch — it drives
    *  activeEngineIdRef directly and never routes through activateEngine). */
   const markConversationRead = useCallback((convId: string) => {
-    setConvLights((prev) => clearUnreadLight(prev, convId))
+    useConvLightsStore.getState().clearUnread(convId)
   }, [])
 
   /** Mark a conversation as the active one (keeps the ref in sync with callers). */
@@ -644,6 +631,17 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // A conversation this app-run never touched has no mirror — every piece
       // of active-conversation state must reset, or the previous
       // conversation's compaction chip survives the switch.
+      // 全切片重置（串台 2026-12-15）：这里原先只清了三个 chip 维度，
+      // messages/agentStatus/streamingBlocks/plan 留着上一条会话的内容。
+      // 常规切换路径（handleSelectConversation）随后会显式 setMessages 所以
+      // 没露馅；扩展移交收养（adoptHandoffTask）只依赖本函数换视图——
+      // adoptConversation 是「只种镜像不推 React」的路径，而移交会话空闲无
+      // 事件，旧转录永远不会被自愈，浏览器面板开着新页面、转录区挂着上一条
+      // 会话的内容。
+      setMessages([])
+      setAgentStatus({ status: 'idle' })
+      setStreamingBlocks([])
+      setPlan(null)
       setLastCompaction(null)
       setEpochTarget(undefined)
       setTurnMs(undefined)
@@ -763,6 +761,19 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
    *  main-side session creation reports back. */
   const getWorkspaceDir = useCallback((convId: string): string | undefined =>
     statesRef.current.get(convId)?.workspaceDir, [])
+  /** 悬空工作区标记（worktree parity，2026-12-16）：create 回报的
+   *  workspaceDangling，驱动 ChatView 的恢复横幅；undefined = 正常。 */
+  const getWorkspaceDangling = useCallback((convId: string): { repoRoot: string | null } | undefined =>
+    statesRef.current.get(convId)?.workspaceDangling, [])
+  /** 恢复动作落定后的本地回写（回主检出 / 重建树成功）：更新缓存的
+   *  workspaceDir 并清掉悬空标记——地址栏与横幅立即跟随，不等下一次
+   *  session create。DB 列由 IPC 调用方自己落，这里只动镜像缓存。 */
+  const applyWorkspaceChange = useCallback((convId: string, dir: string): void => {
+    const st = statesRef.current.get(convId)
+    if (!st) return
+    st.workspaceDir = dir
+    st.workspaceDangling = undefined
+  }, [])
 
   // ── Mirror eviction (MAX_CACHED_CONVERSATIONS, 12h-run memory bound) ──
   // Mechanism only — the policy (when/what) lives in the persistence sweep,
@@ -802,10 +813,6 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     turnMs,
     streamingBlocks,
     plan,
-    convLights,
-    /** 每会话仍在跑的后台任务数（PLAN-background-tasks B）：exec 结果带
-     *  backgroundPid 时 +1、exit 事件 -1；侧栏状态灯槽画「后台运行中」标记。 */
-    bgRunningCounts,
     /** 已发出、主进程还没回声的 ask（2026-12-04）：welcome 门据此把「消息
      *  出去了、首个事件还没到」的空窗算成在跑，别把用户退回 welcome。 */
     pendingAsks,
@@ -815,6 +822,8 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     seedSessionSnapshot,
     seedSessionHistory,
     getWorkspaceDir,
+    getWorkspaceDangling,
+    applyWorkspaceChange,
     evictEngine,
     listEvictionCandidates,
     // State setters exposed for external load/restore operations

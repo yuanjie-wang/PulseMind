@@ -256,7 +256,9 @@ describe('branchOf', () => {
       expect(branch).toContain(gate)
     }
     // contentOf 渲染的正是那七个懒加载页面，一个不少（向导被两个分支共用）。
-    const lazyPages = Array.from(host.matchAll(/^const (Lazy\w+) = lazy/gm)).map((m) => m[1])
+    // 每个分支都包 memo(lazy(…))：App 态扰动（流式 tick、侧栏灯）仍会重渲染
+    // ViewHost，memo 在分支根短路，页面子树不陪跑（2026-12-18 级联根治）。
+    const lazyPages = Array.from(host.matchAll(/^const (Lazy\w+) = memo\(lazy/gm)).map((m) => m[1])
     const rendered = new Set(Array.from(contentOf.matchAll(/<(Lazy\w+)/g)).map((m) => m[1]))
     expect([...rendered].sort()).toEqual(lazyPages.sort())
   })
@@ -264,7 +266,9 @@ describe('branchOf', () => {
 
 describe('view hand-over, wiring', () => {
   it('keeps every view lazy and under Suspense', () => {
-    expect(host.match(/^const Lazy\w+ = lazy\(\(\) => import\(/gm)?.length).toBe(7)
+    expect(host.match(/^const Lazy\w+ = memo\(lazy\(\(\) => import\(/gm)?.length).toBe(7)
+    // 裸 lazy 是回退：少 memo 就等于把无关 App 重渲染整棵灌进页面子树。
+    expect(host.match(/^const Lazy\w+ = lazy\(/gm)?.length ?? 0).toBe(0)
     // 负扫：任何页面模块都不许静态 import（那会把它整棵子树放进首屏分片）。
     expect(host).not.toMatch(/^import .*'(?:\.\.\/(?:centers|routine|search|settings)\/|\.\/StatisticsPage)/m)
     expect(host).toContain('<Suspense fallback={null}>')

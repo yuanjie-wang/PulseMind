@@ -1,5 +1,5 @@
 const { build } = require('esbuild')
-const { copyFileSync, rmSync } = require('node:fs')
+const { copyFileSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const pkg = require('../package.json')
 
 /** Dependencies bundled inline into main rather than left in node_modules:
@@ -39,7 +39,26 @@ async function main() {
     outdir: 'out/main',
     ...nodeTarget(EXTERNAL)
   })
-  console.log('✓ Main process built → out/main/index.js')
+  // V8 code cache bootstrap (2026-12-18): the main bundle is ONE 2.0M file, so
+  // a hook inside it would install too late to cache the bundle's own parse.
+  // Rename the bundle and emit a tiny bootstrap that enables Node's built-in
+  // compile cache FIRST — module.enableCompileCache (Node 22.8+) hooks Node's
+  // OWN loader, so the bundle's dynamic import() calls keep working.
+  // (v8-compile-cache compiles via bare vm.Script, which rejects dynamic import
+  // with ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING — the agent service's
+  // `await import('./service-runtime')` died on it, 2026-12-18.)
+  // Runtime note: Electron 34.5.8 (the UOS 20 target) ships Node 20.19, which
+  // has no enableCompileCache — scripts/main-bootstrap.cjs carries the manual
+  // vm.Script cachedData fallback for that runtime (importModuleDynamically
+  // stays wired to Node's default loader, so dynamic import() keeps working).
+  // On Node 22.8+ the bootstrap uses the built-in compile cache. Default cache
+  // dir is userData/main-v8-cache (tmpdir fallback outside Electron); entries
+  // are keyed by content so stale ones are ignored after a rebuild.
+  // package.json "main" keeps pointing at index.js, so the packaged app and the
+  // PM_APP_ENTRY probes never see the rename.
+  renameSync('out/main/index.js', 'out/main/main.bundle.js')
+  writeFileSync('out/main/index.js', readFileSync(require.resolve('./main-bootstrap.cjs')))
+  console.log('✓ Main process built → out/main/index.js (+ main.bundle.js, v8 code cache bootstrap)')
 
   // Extraction worker (forked child process, separate entry)
   await build({

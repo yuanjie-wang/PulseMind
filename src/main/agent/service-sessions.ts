@@ -16,9 +16,10 @@ export interface AgentServiceSessions {
       title?: string
       clientId?: string
       tabKey?: string
-      /** Create-time tool whitelist (the hosted page-tool posture): ws-server
-       *  pins every extension-driven session to `PAGE_SESSION_ALLOWED_TOOLS`
-       *  — the desktop toolset must not ride along into a conversation that
+      /** Create-time tool whitelist (the hosted posture): ws-server pins every
+       *  extension-driven session to `PAGE_SESSION_ALLOWED_TOOLS` — page
+       *  tools, the read-only desktop tools and ask_user. Writes, shell and
+       *  the Playwright browser never ride along into a conversation that
        *  happens inside a web page (page-tools.ts §3.4.1). */
       allowedTools?: string[]
     },
@@ -31,7 +32,7 @@ export interface AgentServiceSessions {
    *  last compaction too. Null when the service does not hold the session. */
   snapshot(sessionId: string): Promise<AgentSnapshotResult | null>
   hasSession(sessionId: string): boolean
-  hydrate(sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null): Promise<void>
+  hydrate(sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null, resume?: { fromCount: number; lastId: string }): Promise<{ accepted: number; needFull?: boolean }>
   engineCall(sessionId: string, method: string, args?: unknown[]): Promise<unknown>
   onEvent(sink: (sessionId: string, data: AgentEventData) => void): () => void
   /** model.list: the selectable LLM profiles + the active one — the session's

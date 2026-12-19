@@ -282,8 +282,12 @@ describe('renderer recovery wiring', () => {
 
     it('renderer warnings and errors are mirrored, capped and truncated', () => {
       expect(errorSurface).toContain("on('console-message'")
-      // Level 0/1 ("verbose"/"info") is every console.log; only 2+ is evidence.
+      // Electron 34 (UOS 20 target): positional tuple with a NUMERIC level
+      // (0 verbose, 1 info, 2 warning, 3 error); only warning+ is evidence.
+      // Electron 35+ moved this onto the event object with a STRING level —
+      // re-check this pin alongside the handler on any future upgrade.
       expect(errorSurface).toContain('if (level < 2) return')
+      expect(errorSurface).toContain("level >= 3 ? 'error' : 'warn'")
       expect(errorSurface).toContain('RENDERER_LOG_CAP')
       expect(errorSurface).toContain('further messages suppressed')
       expect(errorSurface).toContain('.slice(0, 600)')

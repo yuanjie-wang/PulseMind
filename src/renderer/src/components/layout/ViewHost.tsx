@@ -35,7 +35,7 @@
 // view would remount again on commit. With fixed slots each view mounts exactly
 // once per visit, as before.
 
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import React, { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { WORKFLOW_TASKS_UI } from '../../feature-flags'
 import type { KnowledgeManager } from '../../knowledge/KnowledgeManager'
@@ -45,13 +45,21 @@ import type { ToolState } from '../../tools/types'
 import type { AppView } from '../../navigation/types'
 import { VIEW_ENTER_CLASS, VIEW_ENTER_HOLD_MS } from './view-motion'
 
-const LazyCentersPage = lazy(() => import('../centers/CentersPage'))
-const LazyRoutineCenter = lazy(() => import('../routine/RoutineCenter'))
-const LazyTaskWizardPage = lazy(() => import('../routine/TaskWizardPage'))
-const LazyWorkflowRunViewPage = lazy(() => import('../routine/WorkflowRunViewPage'))
-const LazySearchView = lazy(() => import('../search/SearchView'))
-const LazySettingsPage = lazy(() => import('../settings/SettingsPage'))
-const LazyStatisticsPage = lazy(() => import('./StatisticsPage'))
+// Every branch is memo-wrapped ON TOP OF lazy: App-state churn (a streaming
+// tick, a sidebar light) still re-renders ViewHost — AppLayout's memo is
+// broken by the children prop by design — and a bare lazy branch would
+// re-render its whole page subtree each time (StatisticsPage's echarts
+// rebuilds were the visible symptom, 2026-12-18). React.memo with stable
+// props (manager instances; store-subscribed leaves) short-circuits at the
+// branch root: an unrelated App re-render stops AT the page boundary. A page
+// whose props actually change still re-renders, exactly as before.
+const LazyCentersPage = memo(lazy(() => import('../centers/CentersPage')))
+const LazyRoutineCenter = memo(lazy(() => import('../routine/RoutineCenter')))
+const LazyTaskWizardPage = memo(lazy(() => import('../routine/TaskWizardPage')))
+const LazyWorkflowRunViewPage = memo(lazy(() => import('../routine/WorkflowRunViewPage')))
+const LazySearchView = memo(lazy(() => import('../search/SearchView')))
+const LazySettingsPage = memo(lazy(() => import('../settings/SettingsPage')))
+const LazyStatisticsPage = memo(lazy(() => import('./StatisticsPage')))
 
 export interface ViewHostProps {
   knowledgeManager?: KnowledgeManager

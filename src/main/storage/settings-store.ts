@@ -1,7 +1,7 @@
-import { readFile, writeFile, rename, unlink, stat } from 'node:fs/promises'
+import { readFile, writeFile, rename, unlink, stat, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { safeStorage } from 'electron'
-import { SETTINGS_PATH, DATA_DIR, ensureDataDir } from './index'
+import { SETTINGS_PATH, DATA_DIR } from './index'
 import { resolveEnvVarsDeep, resolveEnvVarsInString } from '../../shared/env'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider } from '../../shared/types/settings'
@@ -581,6 +581,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   memoryEnabled: true,
   experienceEnabled: true,
   keepAwakeEnabled: false,
+  spellcheckEnabled: false,
   routineRunRetentionDays: 0,
   conversationRetentionDays: 0,
   backupRetentionDays: 30,
@@ -622,7 +623,11 @@ function restorePlaceholders(oldRaw: unknown, next: unknown): unknown {
 
 export class SettingsStore {
   async get(): Promise<AppSettings> {
-    ensureDataDir()
+    // Read path is deliberately side-effect free: the old unconditional
+    // ensureDataDir() here re-walked templates and 18 dirs on every startup
+    // settings read (and every settings IPC). Boot ensures the data dir once;
+    // doSet ensures it before the first write, so a read-only get() on a fresh
+    // HOME still falls back to FALLBACK_SETTINGS without creating anything.
     try {
       const stats = await stat(SETTINGS_PATH)
       // Serve from cache when the file hasn't changed since last read.
@@ -667,6 +672,8 @@ export class SettingsStore {
           memoryEnabled: parsed.memoryEnabled ?? true,
           experienceEnabled: parsed.experienceEnabled ?? true,
           keepAwakeEnabled: parsed.keepAwakeEnabled ?? false,
+          // 拼写检查（2026-12-18）：只有显式 true 才开——缺席/损坏 = 关。
+          spellcheckEnabled: parsed.spellcheckEnabled === true,
           routineRunRetentionDays: readRetentionDays(parsed.routineRunRetentionDays),
           conversationRetentionDays: readRetentionDays(parsed.conversationRetentionDays),
           voiceLanguage: readVoiceLanguage(parsed.voiceLanguage),
@@ -758,6 +765,7 @@ export class SettingsStore {
       memoryEnabled: true,
       experienceEnabled: true,
       keepAwakeEnabled: false,
+      spellcheckEnabled: false,
       routineRunRetentionDays: 0,
       voiceLanguage: 'zh',
       maxLoopIterations: 200,
@@ -839,6 +847,7 @@ export class SettingsStore {
 
     const tmp = `${SETTINGS_PATH}.${process.pid}.${Date.now()}.tmp`
     try {
+      await mkdir(DATA_DIR, { recursive: true })
       await writeFile(tmp, JSON.stringify(toWrite, null, 2), 'utf-8')
       try {
         await rename(tmp, SETTINGS_PATH)

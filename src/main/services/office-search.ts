@@ -6,7 +6,8 @@
 // and office_edit edits against, so a hit is meant to be paged into, not
 // trusted blind. Read-only: behind the same read guard as every read mouth.
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { guardFsTarget } from '../sandbox/guard'
 import { buildDocumentModel, GAP_CHAR } from '../docx/model'
 import { buildSlideModel, slidePartNames } from '../pptx/model'
@@ -155,7 +156,7 @@ export async function svcSearchOffice(input: OfficeSearchInput, opts?: OfficeSea
   }
   let zip: AdmZip
   try {
-    zip = new AdmZip(buffer)
+    zip = createAdmZip(buffer)
   } catch {
     return { success: false, format: 'unknown', summary: '无法解析 ZIP 包', details: {}, error: '无法读取文件包结构' }
   }

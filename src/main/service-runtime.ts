@@ -2,7 +2,6 @@
  *  the lifecycle; the settings IPC reads/mutates through this module. */
 import type { AgentServiceHandle } from './agent/ws-server'
 import { settingsStore } from './storage/settings-store'
-import { startAgentService } from './agent/ws-server'
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_DIR } from './storage'
@@ -37,6 +36,10 @@ export async function restartService(): Promise<{ port: number } | null> {
   serviceRuntime.handle = null
   const settings = await settingsStore.get()
   if (settings.serviceEnabled === false) return null
+  // Lazy: ws-server pulls in `ws` and the hosted-session plumbing, which is
+  // only needed once the background service actually starts (after the main
+  // window is created). Keeping the import static paid for it on every boot.
+  const { startAgentService } = await import('./agent/ws-server')
   const handle = await startAgentService({ port: settings.servicePort, broadcast: broadcastConversationHandoff })
   serviceRuntime.handle = handle
   return { port: handle.port }

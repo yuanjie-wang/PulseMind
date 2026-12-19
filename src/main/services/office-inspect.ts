@@ -4,7 +4,8 @@
  * read guard as every other read mouth: without it this was the one read
  * entry point any drive letter reached and nothing recorded it (M2).
  */
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { parseXml } from '../docx/xml-splice'
 import { buildDocumentModel, outlineOf } from '../docx/model'
 import { guardFsTarget } from '../sandbox/guard'
@@ -90,7 +91,7 @@ export async function svcInspectOffice(input: { filePath: string }): Promise<Off
 
   let zip: AdmZip
   try {
-    zip = new AdmZip(buffer)
+    zip = createAdmZip(buffer)
   } catch {
     return { success: false, format: 'unknown', summary: '无法解析 ZIP 包', details: {}, error: '无法读取文件包结构' }
   }

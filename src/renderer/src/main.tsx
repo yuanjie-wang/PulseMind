@@ -2,12 +2,16 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { App as AntdApp } from 'antd'
 import App from './App'
-import { PopoutApp } from './popout/PopoutApp'
 import { WebviewTabHost } from './components/browser/WebviewTabHost'
+
+// Lazy: secondary windows (popout / project) share this entry but not the main
+// window's boot cost — keep the popout UI out of the main entry chunk.
+const PopoutApp = React.lazy(() => import('./popout/PopoutApp').then((m) => ({ default: m.PopoutApp })))
 import { parsePopoutParam, parseProjectParam } from './popout/boot'
 import { loadAndApplyPopoutSeed } from './popout/seed'
 import { applyThemePreference, installThemeVars, readThemeMirror } from './theme/dom'
 import { installMotionSheet } from './theme/motion'
+import { installEditableContextMenu } from './utils/editable-context-menu'
 import { setThemeMode } from './theme/mode'
 import { resolveThemePreference } from './theme/palette'
 import { MESSAGE_CONFIG } from './theme/tokens'
@@ -23,6 +27,9 @@ installThemeVars()
 // it needs nothing from the theme and simply has to exist before the first
 // dialog opens.
 installMotionSheet()
+// 输入框右键的原生编辑菜单：与 antd 自定义菜单面的协调靠 defaultPrevented
+// 门（见模块头注释），早于 React 挂载安装一次即覆盖主窗与 popout/project 窗。
+installEditableContextMenu()
 const bootThemePref = readThemeMirror()
 if (bootThemePref) {
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -58,8 +65,14 @@ function renderRoot(): void {
           reason: `useApp()` only ever sees the nearest one. */}
       <AntdApp component={PassThrough} message={MESSAGE_CONFIG}>
         {project ? (
-          <PopoutApp projectId={project.projectId} />
-        ) : popout ? <PopoutApp convId={popout.convId} /> : <App />}
+          <React.Suspense fallback={null}>
+            <PopoutApp projectId={project.projectId} />
+          </React.Suspense>
+        ) : popout ? (
+          <React.Suspense fallback={null}>
+            <PopoutApp convId={popout.convId} />
+          </React.Suspense>
+        ) : <App />}
         <WebviewTabHost />
       </AntdApp>
     </React.StrictMode>,

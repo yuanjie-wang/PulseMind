@@ -19,7 +19,8 @@
 //  the chart specs defensively and reports what it rendered plus what it
 //  degraded (never silently — SKILL 铁律 5).
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import PptxGenJS from 'pptxgenjs'
 import { extname } from 'node:path'
 import { validateDeckChart, type DeckChart } from '../../shared/deck/spec'
@@ -65,7 +66,7 @@ function imageMime(src: string): string {
  *  ea entry already carries fontZh. */
 function splitLatinEa(buffer: Buffer, latinFace: string, eaFace: string, monoFace: string): Buffer {
   if (latinFace === eaFace && monoFace === eaFace) return buffer
-  const zip = new AdmZip(buffer)
+  const zip = createAdmZip(buffer)
   for (const entry of zip.getEntries()) {
     if (!/^ppt\/slides\/slide\d+\.xml$/.test(entry.entryName)) continue
     let xml = zip.readAsText(entry)
@@ -246,7 +247,7 @@ function coverSrcRect(crop: { l: number; r: number; t: number; b: number }): str
  *  the same order the crops were collected in. */
 function applyCoverCrops(buffer: Buffer, cropsBySlide: string[][]): Buffer {
   if (!cropsBySlide.some((c) => c.length > 0)) return buffer
-  const zip = new AdmZip(buffer)
+  const zip = createAdmZip(buffer)
   for (const entry of zip.getEntries()) {
     const m = entry.entryName.match(/^ppt\/slides\/slide(\d+)\.xml$/)
     if (!m) continue

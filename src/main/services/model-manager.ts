@@ -29,7 +29,8 @@ import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { DATA_DIR } from '../storage/index'
 import { safeChildPath } from '../storage/safe-name'
 import { resolveAsrEngineDir } from './asr-engine'
@@ -249,7 +250,7 @@ export async function importModelZip(family: string, zipPath: string): Promise<I
 
   let zip: AdmZip
   try {
-    zip = new AdmZip(zipPath)
+    zip = createAdmZip(zipPath)
   } catch (e) {
     return { ok: false, status: 'invalid-zip', message: `不是有效的 zip 文件：${e instanceof Error ? e.message : String(e)}` }
   }

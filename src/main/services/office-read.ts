@@ -7,7 +7,8 @@
 // so what a read shows is what an edit addresses. Read-only: no backup, no
 // write — but behind the same read guard as every other read mouth (M2).
 
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 import { guardFsTarget } from '../sandbox/guard'
 import { buildDocumentModel, GAP_CHAR } from '../docx/model'
 import { decodedText, parseXml, type XmlElementNode } from '../docx/xml-splice'
@@ -159,7 +160,7 @@ export async function svcReadOffice(input: OfficeReadInput): Promise<OfficeReadR
 
   let zip: AdmZip
   try {
-    zip = new AdmZip(buffer)
+    zip = createAdmZip(buffer)
   } catch {
     return { success: false, format: 'unknown', summary: '无法解析 ZIP 包', details: {}, error: '无法读取文件包结构' }
   }

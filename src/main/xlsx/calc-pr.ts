@@ -5,7 +5,8 @@
 // without this attribute the cell can sit blank until the user edits
 // something. Both engines call this AFTER a successful write, and only when
 // the batch actually wrote a formula.
-import AdmZip from 'adm-zip'
+import type AdmZip from 'adm-zip'
+import { createAdmZip } from '../utils/adm-zip'
 
 /** Add fullCalcOnLoad="1" to <calcPr>, creating the element when absent.
  *  Pure string edit so it is testable without a package. */
@@ -22,7 +23,7 @@ export function withFullCalcOnLoad(xml: string): string {
  *  unchanged — the hint must never turn a successful edit into a failed one. */
 export function markFullCalcOnLoad(buffer: Buffer): Buffer {
   try {
-    const zip = new AdmZip(buffer)
+    const zip = createAdmZip(buffer)
     const entry = zip.getEntry('xl/workbook.xml')
     if (!entry) return buffer
     const xml = entry.getData().toString('utf8')
