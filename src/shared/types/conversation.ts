@@ -38,6 +38,13 @@ export interface ConversationForkResult {
   messageCount: number
   projectId?: string
   workspaceDir?: string
+  /** 落新树成功（conversation-fork-service，worktree parity 2026-12-16）：
+   *  分叉的 workspace_dir 已改指新建的 worktree，分支/路径供 toast 与后续
+   *  审查入口定位。 */
+  worktree?: { path: string; branch: string }
+  /** 落新树失败的诚实降级：分叉照常成立（workspace_dir 原样共享源会话），
+   *  git 错误原文随行给 UI toast——静默降级是 Nielsen 审查的红线。 */
+  worktreeNote?: string
 }
 
 export interface Message {
@@ -93,10 +100,80 @@ export interface ToolResultBatchEntry {
   tool_use_id: string
   content: string
   is_error: number
+  /** 落库工具名（2026-12-16 性能刀）：渲染端从配对的 tool_use 块取；缺席 =
+   *  NULL，由主进程启动回填兜底。统计侧免 json_each 全库解析的关键。 */
+  tool_name?: string
 }
 
 export interface TokenStats {
   hourly: Array<{ time: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
   daily: Array<{ date: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
   monthly: Array<{ month: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
+}
+
+// ── 回检面板（2026-12-16 统计页升级）：一次 IPC 拉全量的聚合报表。 ──
+// 各分析板块共用渲染端的 Range 切换器（近 7 天 / 近 30 天 / 全部，null = 全部）；
+// volume 板块沿用 token_usage 瘦表的固定三窗口，与 Range 无关。
+
+/** 缓存口径说明（板面只报数，不猜归因）：命中率 = token 加权 Σcached/Σinput，
+ *  与 shared/agent-session/cache-hit-rate.ts（ContextRing 同款）一致。
+ *  数据源是 messages.cached_tokens 而非 token_usage.cached_tokens——写库路径
+ *  对后者用 `|| 0`，「供应商未上报」与「真 0 命中」合并成一态；messages 侧
+ *  `?? null` 保留 NULL 语义，未上报的请求不进分母。供应商检查点滞后会让
+ *  某些天的读数偏低（cached 常等于更早请求的前缀），属供应商侧行为。 */
+export interface UsageAnalytics {
+  volume: TokenStats
+  cache: UsageCacheAnalytics
+  script: UsageScriptRoi
+  tools: UsageToolStats
+}
+
+export interface CacheWindowTotals {
+  inputTokens: number
+  cachedTokens: number
+  /** 窗口内有缓存数据的请求数（cached_tokens 非空且 input_tokens > 0）。 */
+  samples: number
+}
+
+export interface UsageCacheAnalytics {
+  /** 窗口整体（无样本时 hitRate = null，板面显示「—」而非 0%）。 */
+  overall: CacheWindowTotals & { hitRate: number | null }
+  /** 按本地日分桶（SQL 'localtime' 口径，与 token 趋势同源）。 */
+  daily: Array<CacheWindowTotals & { date: string; hitRate: number | null }>
+  /** 按会话钉住的模型分组（conversations.profile_id → settingsStore 物化
+   *  profiles 取显示名；name 缺席 = 渲染端回退 i18n「未知模型」）。 */
+  byProfile: Array<CacheWindowTotals & { profileId: string | null; name: string; hitRate: number | null }>
+}
+
+/** script 批处理 ROI（12-13 手工回检的产品化）：数据源是 tool_results 尾部的
+ *  ROI 脚注（kernel.ts roiFooter，写死中文、locale 稳定）。ops=0 / 错误路径
+ *  无脚注 = 不可知调用，不计入 knownCalls（诚实边界：总调用数由渲染端从
+ *  tools 板块的 script 行派生，两者相减即不可知数）。 */
+export interface UsageScriptRoi {
+  /** 尾部可解析出 ops 的调用数。 */
+  knownCalls: number
+  /** 其中 ops === 1（单操作——脚注本身在教「单步用原子工具更省」）。 */
+  singleOpCalls: number
+  /** 其中 ops ≥ 2。 */
+  batchedCalls: number
+  /** 已知调用打包的操作总数 Σops。 */
+  opsPacked: number
+  /** 省下的独立工具往返 Σ(ops-1)（仅 ops ≥ 2 计；单操作是反向教学，不省）。 */
+  roundTripsSaved: number
+  /** 按本地日分桶的已知调用（calls = 已知调用数，ops = Σops）。 */
+  daily: Array<{ date: string; calls: number; ops: number }>
+}
+
+/** 工具使用榜（2026-12-16 性能刀后）：数据源是 tool_results 行自带的
+ *  tool_name（落库写入 + 启动回填），SQL 直接 GROUP BY——曾用 json_each
+ *  逐块解析 messages.content_blocks，42K 行过 IPC 是统计页卡死的主因之一。
+ *  失败分类（拒绝 vs 执行失败）仍锚 tool_results.is_error 行的结果文本。 */
+export interface UsageToolStats {
+  totalCalls: number
+  /** 执行失败（不含拒绝——拒绝是「没让跑」，不是「跑了没成」）。 */
+  totalErrors: number
+  /** 审批拒绝 + 沙箱拦截（结果文本锚点分类，见 analytics-report）。 */
+  totalRejected: number
+  /** 按调用数降序。errors / rejected 互斥（同一调用只落一侧）。 */
+  top: Array<{ name: string; calls: number; errors: number; rejected: number }>
 }

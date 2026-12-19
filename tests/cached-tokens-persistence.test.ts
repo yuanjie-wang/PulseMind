@@ -28,18 +28,24 @@ describe('cached_tokens persistence wiring', () => {
   it('conversation.db: both write paths upsert the column and token_usage records it', () => {
     const src = read('src/main/storage/conversation.db.ts')
     const upserts = src.match(/INSERT INTO messages[^;]+/g) ?? []
-    // Three full-message write paths now (saveConversation + appendConversationMessages
-    // + the conversation fork's copy, 2026-12-13). The auto-summary injection
-    // writes no tokens by design.
+    // Two full-message write paths carry the column (saveConversation +
+    // appendConversationMessages). The conversation fork's copy deliberately
+    // does NOT (2026-12-17 翻案)：分叉行带计费列会被下一次全量保存重播进
+    // token_usage（分叉历史在用量统计里翻倍）——分叉的计费从零开始，必须
+    // 贯穿到消息列本身。The auto-summary injection writes no tokens by design.
     const tokenUpserts = upserts.filter((s) => s.includes('cached_tokens'))
-    expect(tokenUpserts).toHaveLength(3)
+    expect(tokenUpserts).toHaveLength(2)
     for (const upsert of tokenUpserts.filter((s) => s.includes('ON CONFLICT(id) DO UPDATE'))) {
       expect(upsert).toMatch(/\(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/)
       expect(upsert).toContain('cached_tokens = excluded.cached_tokens')
     }
-    // The fork copy carries the column too; billing is excluded from
-    // token_usage, not from the message row it copies verbatim.
-    expect(tokenUpserts.some((s) => s.includes('auto_summary, compressed_ids)'))).toBe(true)
+    // The fork INSERT carries neither the billing columns nor compressed_ids
+    // （源会话的消息 id，随行只会悬空）；只有 auto_summary 这类自包含展示位随行。
+    const forkInsert = upserts.find((s) => s.includes('processing_ms, auto_summary)'))
+    expect(forkInsert).toBeTruthy()
+    expect(forkInsert).not.toContain('cached_tokens')
+    expect(forkInsert).not.toContain('compressed_ids')
+    expect(upserts.some((s) => s.includes('auto_summary, compressed_ids)'))).toBe(true)
     const tokenUsage = src.match(/INSERT OR REPLACE INTO token_usage[^']+/g) ?? []
     expect(tokenUsage).toHaveLength(2)
     for (const insert of tokenUsage) {
@@ -58,7 +64,9 @@ describe('cached_tokens persistence wiring', () => {
 
   it('stats: the aggregate queries SUM the column so in-app audit needs no dump files', () => {
     const src = read('src/main/storage/stats.db.ts')
-    expect(src.match(/SUM\(cached_tokens\)/g)?.length).toBe(3)
+    // 3 volume queries + 2 analytics queries（回检面板 2026-12-16：缓存效率板块；
+    // 按模型那条在 join 上带 m. 别名，两种拼写都数进来）
+    expect(src.match(/SUM\((?:m\.)?cached_tokens\)/g)?.length).toBe(5)
     expect(src).toContain('cachedTokens: number')
   })
 

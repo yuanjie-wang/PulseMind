@@ -1,7 +1,9 @@
 import { ipcMain, BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { setPopoutTitle } from '../popout-window'
-import type { Conversation, ConversationForkResult, Message, TokenStats } from '../../shared/types/conversation'
+import { agentSessionManager } from '../agent/session-manager'
+import { forkConversationIntoNewWorktree } from '../services/conversation-fork-service'
+import type { Conversation, ConversationForkResult, Message, UsageAnalytics } from '../../shared/types/conversation'
 import {
   listConversations,
   getConversation,
@@ -39,8 +41,9 @@ import {
 import {
   getHourlyTokenStats,
   getDailyTokenStats,
-  getMonthlyTokenStats
+  getMonthlyTokenStats,
 } from '../storage/stats.db'
+import { getUsageAnalyticsReport, fillDailySlots, fillHourlySlots, fillMonthlySlots } from '../storage/usage-report'
 import { getDb } from '../storage/database'
 import { deleteConversationWorkspace } from '../storage/conversation-workspace'
 import type { ToolResultBatchEntry } from '../../shared/types/conversation'
@@ -63,61 +66,17 @@ function voidHandler(channel: string, fn: (...args: any[]) => void) {
   }
 }
 
-// ── Slot-filling helpers ────────────────────────────────────────────────
-
-function fillHourlySlots(
-  rows: Array<{ label: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
-): TokenStats['hourly'] {
-  const now = new Date()
-  const map = new Map<string, { time: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>()
-  for (const r of rows) {
-    if (r.label) map.set(r.label.slice(0, 13), { time: r.label, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedTokens: r.cachedTokens })
-  }
-  const slots: TokenStats['hourly'] = []
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 60 * 60 * 1000)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}`
-    const label = key + ':00'
-    const existing = map.get(key)
-    slots.push(existing || { time: label, inputTokens: 0, outputTokens: 0 })
-  }
-  return slots
-}
-
-function fillDailySlots(
-  rows: Array<{ label: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
-): TokenStats['daily'] {
-  const now = new Date()
-  const map = new Map<string, { date: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>()
-  for (const r of rows) {
-    if (r.label) map.set(r.label, { date: r.label, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedTokens: r.cachedTokens })
-  }
-  const slots: TokenStats['daily'] = []
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    const existing = map.get(key)
-    slots.push(existing || { date: key, inputTokens: 0, outputTokens: 0 })
-  }
-  return slots
-}
-
-function fillMonthlySlots(
-  rows: Array<{ label: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>
-): TokenStats['monthly'] {
-  const now = new Date()
-  const map = new Map<string, { month: string; inputTokens: number; outputTokens: number; cachedTokens?: number }>()
-  for (const r of rows) {
-    if (r.label) map.set(r.label, { month: r.label, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedTokens: r.cachedTokens })
-  }
-  const slots: TokenStats['monthly'] = []
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-    const existing = map.get(key)
-    slots.push(existing || { month: key, inputTokens: 0, outputTokens: 0 })
-  }
-  return slots
+// 出错兜底（usage-report 抛错时）：必须是「无样本」形态（hitRate null，板面
+// 显示「—」），绝不能把故障画成 0% 命中率——回检面板最害人的撒谎方式。
+const EMPTY_USAGE_ANALYTICS: UsageAnalytics = {
+  volume: { hourly: [], daily: [], monthly: [] },
+  cache: {
+    overall: { inputTokens: 0, cachedTokens: 0, samples: 0, hitRate: null },
+    daily: [],
+    byProfile: [],
+  },
+  script: { knownCalls: 0, singleOpCalls: 0, batchedCalls: 0, opsPacked: 0, roundTripsSaved: 0, daily: [] },
+  tools: { totalCalls: 0, totalErrors: 0, totalRejected: 0, top: [] },
 }
 
 export function registerConversationHandlers(): void {
@@ -134,6 +93,10 @@ export function registerConversationHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_LIST, passThrough(IPC_CHANNELS.CONVERSATION_LIST, listConversations, []))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_PROJECT, (_event, id: string, projectId: string) => setConversationProject(id, projectId))
+  // 工作区改绑（worktree parity，2026-12-16）：走 session-manager 的
+  // rebindSessionWorkspace 而非裸列写——对活会话就地补丁 sandbox ctx，
+  // 「退出绑树/恢复主检出」不再等重启。首消息绑定路径 ctx 未建，等价原行为。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, (_event, id: string, workspaceDir: string) => agentSessionManager.rebindSessionWorkspace(id, workspaceDir))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_EXPERT, (_event, id: string, expertId: string | null) => setConversationExpert(id, expertId))
   // 这两扇门都带可选的 source：缺省 = 用户的选择，顺手更新「上次使用」
   // （新建会话沿用上次选择的那个全局变量）；工具工作室的首建种子
@@ -157,9 +120,14 @@ export function registerConversationHandlers(): void {
   // locale 传进来（主进程保持语言中立）。标题广播复用 update-title 的 fan-out：
   // 其它窗口的侧栏在 miss 分支里凭这条推送补一条全新条目（projectId 随行），
   // 弹窗/沉浸窗因此无需重拉列表就能看见分叉。
-  ipcMain.handle(IPC_CHANNELS.CONVERSATION_FORK, (_event, sourceId: string, upToMessageId: string, title?: string): ConversationForkResult | null => {
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_FORK, async (_event, sourceId: string, upToMessageId: string, title?: string, opts?: { newWorktree?: boolean }): Promise<ConversationForkResult | null> => {
     try {
-      const result = forkConversation(sourceId, upToMessageId, title)
+      // 落新树（worktree parity，2026-12-16）：可选第四参路由到 fork-service
+      // ——分叉照旧先落库，git 建树成功才改绑 workspace_dir，失败带
+      // worktreeNote 诚实降级（分叉本身不因 git 失败而失败）。
+      const result = opts?.newWorktree
+        ? await forkConversationIntoNewWorktree(sourceId, upToMessageId, title)
+        : forkConversation(sourceId, upToMessageId, title)
       if (result) {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) {
@@ -303,6 +271,18 @@ export function registerConversationHandlers(): void {
     } catch (e) {
       console.error('[DB] token-stats error:', e)
       return { hourly: [], daily: [], monthly: [] }
+    }
+  })
+
+  // 回检面板聚合报表（2026-12-16 统计页升级；同日性能刀改为委托
+  // usage-report：组装逻辑 + 60s TTL 缓存 + 写失效都住在那里，handler 只留
+  // 出错兜底——「无样本」形态（hitRate null），绝不能把故障画成 0% 命中率）。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_USAGE_ANALYTICS, async (_event, windowDays: number | null): Promise<UsageAnalytics> => {
+    try {
+      return await getUsageAnalyticsReport(windowDays)
+    } catch (e) {
+      console.error('[DB] usage-analytics error:', e)
+      return EMPTY_USAGE_ANALYTICS
     }
   })
 }

@@ -9,6 +9,7 @@
 import type { EngineCore } from './engine-core'
 import { getHost } from '../host'
 import type { ToolResultBlock } from '../../types/agent'
+import type { ToolResultBatchEntry } from '../../../../shared/types/conversation'
 
 export async function persistUnsavedToolResults(engine: EngineCore): Promise<void> {
     const entries: Array<{
@@ -41,8 +42,19 @@ export async function persistUnsavedToolResults(engine: EngineCore): Promise<voi
       }
     }
     if (entries.length === 0) return
+    // 落库带工具名（2026-12-16 性能刀）：tool_use 块在 assistant 消息上，
+    // tool_result 块在 user 消息上——名字按 tool_use_id 从本会话内存里找。
+    // 查不到就缺席（NULL），主进程启动回填兜底；统计侧只消费这一列。
+    const nameById = new Map<string, string>()
+    for (const msg of engine.messages) {
+      if (msg.role !== 'assistant') continue
+      for (const block of msg.contentBlocks) {
+        if (block.type === 'tool_use' && block.id && block.name) nameById.set(block.id, block.name)
+      }
+    }
+    const named: ToolResultBatchEntry[] = entries.map((e) => ({ ...e, tool_name: nameById.get(e.tool_use_id) }))
     try {
-      await getHost().persistToolResults(engine.opts.conversationId!, entries)
+      await getHost().persistToolResults(engine.opts.conversationId!, named)
       for (const e of entries) seen.add(e.ref_id)
     } catch (err) {
       console.warn('[AgentEngine] persistUnsavedToolResults failed:', err)

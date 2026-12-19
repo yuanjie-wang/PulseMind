@@ -3,7 +3,8 @@ export type {
   ConversationIndexEntry,
   Message,
   TokenStats,
-  ToolResultBatchEntry
+  ToolResultBatchEntry,
+  UsageAnalytics
 } from '../../../shared/types/conversation'
 
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'

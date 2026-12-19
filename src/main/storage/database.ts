@@ -114,6 +114,10 @@ function createTables(): void {
 
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id);
     CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at ASC);
+    -- 裸 created_at 索引（2026-12-16 性能刀）：统计页的窗口过滤改写成 sargable
+    -- 的 created_at >= ?（ISO-Z 字典序=时间序）后，缓存命中率/工具榜查询从
+    -- 59K 行全扫降到索引区间扫。
+    CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
     CREATE INDEX IF NOT EXISTS idx_conversations_updated_at ON conversations(updated_at);
     CREATE INDEX IF NOT EXISTS idx_conversations_created_at ON conversations(created_at);
     CREATE INDEX IF NOT EXISTS idx_conversations_type ON conversations(type);
@@ -187,10 +191,18 @@ function createTables(): void {
       tool_use_id     TEXT NOT NULL,
       content         TEXT NOT NULL DEFAULT '',
       is_error        INTEGER NOT NULL DEFAULT 0,
+      -- 落库即带工具名（2026-12-16 性能刀）：统计侧 script ROI 用
+      -- tool_name='script' 砍掉 substr-LIKE 全扫、工具榜用 GROUP BY tool_name
+      -- 取代 json_each 逐块解析。NULL = 待回填，'' = 回填时找不到配对块。
+      tool_name       TEXT,
       FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS idx_tool_results_conv ON tool_results(conversation_id);
+    -- 注意：tool_name 上的索引不能放这里。已存在的库走 CREATE TABLE IF NOT
+    -- EXISTS（保持旧形状、无 tool_name 列），而本脚本的 CREATE INDEX 会先于
+    -- 下方 ALTER 执行 → "no such column: tool_name" 直接炸掉整个初始化。
+    -- 该索引在 ALTER 迁移段里建（见 backfillToolResultNames 上方的迁移臂）。
 
     CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
       content, file_rowid UNINDEXED, chunk_offset UNINDEXED, tokenize='trigram'
@@ -315,6 +327,18 @@ function createTables(): void {
       max_loop_iterations INTEGER,
       enabled             INTEGER NOT NULL DEFAULT 1
     );
+
+    -- Worktree grants (worktree follow-up, 2026-12-17): agent-created trees
+    -- are writable per session through the runtime worktreeDirs ctx; this
+    -- table makes that permission survive a restart so continuing the same
+    -- conversation can still write the tree it created. Permission scope only
+    -- — git remains the single source of truth for worktree state; missing
+    -- directories are dropped when the session is rebuilt.
+    CREATE TABLE IF NOT EXISTS session_worktrees (
+      session_id TEXT NOT NULL,
+      path       TEXT NOT NULL,
+      PRIMARY KEY (session_id, path)
+    );
   `)
 
   // ── Schema migrations for existing databases ──
@@ -379,6 +403,14 @@ function createTables(): void {
   try { database.exec('ALTER TABLE messages ADD COLUMN input_tokens INTEGER') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN output_tokens INTEGER') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN cached_tokens INTEGER') } catch {}
+  // tool_name (2026-12-16 性能刀)：tool_results 落库即带工具名，统计侧免掉
+  // json_each 全库解析与 substr-LIKE 全扫（见建表处注释）。NULL = 历史行待
+  // 回填（runDeferredDbMaintenance 里一次性补齐），'' = 回填时找不到配对块。
+  try { database.exec('ALTER TABLE tool_results ADD COLUMN tool_name TEXT') } catch {}
+  // 名字列的索引必须跟在 ALTER 之后建：升级库的列由上一行补出，建表大脚本
+  // 里建不了（那里 CREATE TABLE IF NOT EXISTS 对已存在的旧形状库是跳过的）。
+  // 新装库 ALTER 抛重复列被吞、列已在建表脚本里 → 这行照常建出。
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_tool_results_tool_name ON tool_results(tool_name)') } catch {}
   // cached_tokens (2026-10-24): the provider-reported prefix-cache hit share of
   // input_tokens. Without it the DB cannot answer "what did this task actually
   // cost" once the llm-requests dumps are pruned — a 410-request translation
@@ -931,7 +963,46 @@ export function runDeferredDbMaintenance(): void {
     }
   } catch (err) { console.warn('[DB] orphan tool_results sweep failed:', err) }
 
+  backfillToolResultNames()
+
   runDbMaintenance()
+}
+
+/** 一次性回填 tool_results.tool_name（2026-12-16 性能刀的迁移臂）：升级前的
+ *  历史行全为 NULL，统计侧的 `tool_name='script'` 与 `GROUP BY tool_name`
+ *  查不到它们。做法：json_each 全库扫一遍 assistant 消息建 tool_use_id→name
+ *  映射（一次性 ~1s，真库 42K 行实测），再按 ref_id 逐行 UPDATE。找不到配对
+ *  块的孤儿行写 ''（不是留 NULL——留 NULL 会让「还有待回填行」的门槛每次
+ *  启动都重跑全量映射；'' 在折叠侧与无名块同待遇，被丢弃）。 */
+function backfillToolResultNames(): void {
+  if (!db) return
+  try {
+    const pending = (db.prepare('SELECT COUNT(*) as c FROM tool_results WHERE tool_name IS NULL').get() as { c: number }).c
+    if (pending === 0) return
+    const nameById = new Map<string, string>()
+    for (const row of db.prepare(
+      `SELECT je.value->>'id' AS id, je.value->>'name' AS name
+       FROM messages m, json_each(m.content_blocks) je
+       WHERE m.role = 'assistant' AND m.content_blocks LIKE '%tool_use%' AND je.value->>'type' = 'tool_use'`
+    ).iterate() as Iterable<{ id: string | null; name: string | null }>) {
+      if (row.id && row.name && !nameById.has(row.id)) nameById.set(row.id, row.name)
+    }
+    const update = db.prepare('UPDATE tool_results SET tool_name = ? WHERE ref_id = ? AND tool_name IS NULL')
+    // 先 .all() 收齐再开事务写：better-sqlite3 同一连接上 SELECT 迭代器还开着
+    // 时不许跑 UPDATE（connection busy），41K 行的数组代价可忽略。
+    const pendingRows = db.prepare('SELECT ref_id, tool_use_id FROM tool_results WHERE tool_name IS NULL').all() as Array<{ ref_id: string; tool_use_id: string }>
+    let filled = 0
+    let missing = 0
+    db.transaction(() => {
+      for (const row of pendingRows) {
+        const name = nameById.get(row.tool_use_id)
+        if (name === undefined) missing += 1
+        else filled += 1
+        update.run(name ?? '', row.ref_id)
+      }
+    })()
+    console.log(`[DB] Backfilled tool_names for ${filled} tool_result rows (${missing} without a matching tool_use block)`)
+  } catch (err) { console.warn('[DB] tool_name backfill failed:', err) }
 }
 
 /** Idle / resume SQLite hygiene: truncate WAL bloat and refresh planner stats. */
