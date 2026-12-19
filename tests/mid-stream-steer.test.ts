@@ -19,6 +19,8 @@ import { setHost } from '../src/renderer/src/agent/host'
 import type { AgentEngineOptions, AgentMessage } from '../src/renderer/src/agent/AgentEngine'
 import type { SteerOutcome } from '../src/renderer/src/types/agent'
 import type { ImageBlock } from '../src/shared/types/agent'
+import zhDict from '../src/renderer/src/i18n/locales/zh'
+import enDict from '../src/renderer/src/i18n/locales/en'
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
@@ -635,5 +637,57 @@ describe('steer wiring', () => {
     // Steer 回落（暂存）与「流中 Enter 进暂存」两条分支都带同一份图片路径。
     expect(input).toContain('stage(staging.convId, outgoing, imagePaths)')
     expect(input).toContain('stage(staging.convId, outgoing, images.length > 0 ? images : undefined)')
+  })
+
+  // 2026-12-16 user 裁定：运行相位键位再反转——裸 Enter = 排队（暂存），
+  // ⌘/Ctrl+Enter = 插嘴转向。排队是「不打断当前工作、顺手安排下一步」的高频
+  // 默认，转向是显式动作挂修饰键（引擎零改动：completed 边沿的既有排水效应按
+  // staged-drain.ts 的规则投递，error/暂停收口不自动发）。
+  it('plain Enter in the steer phase queues a staged message; ⌘/Ctrl+Enter steers', () => {
+    const input = readSrc('src/renderer/src/components/chat/InputArea.tsx')
+    // 转向分支：canSteer + 修饰键触发、veto 收口、submitSteer 落点。
+    expect(input).toMatch(/canSteer &&\s*e\.key === 'Enter' &&\s*\(e\.metaKey \|\| e\.ctrlKey\)/)
+    const steerIdx = input.indexOf("canSteer &&\n      e.key === 'Enter'")
+    expect(input.slice(steerIdx)).toContain('void submitSteer(inputValue.trim())')
+    expect(input.slice(steerIdx)).toContain('return false')
+    // 排队分支：staging + isRequesting 双门、裸与修饰键都收（无转向宿主的
+    // 修饰键 Enter 沿 2026-12-15 旧规进同一队列）、!canSteer 门已撤——转向
+    // 宿主的修饰键在上一分支已返回，不会串线；同一份暂存落点（图片随行）。
+    const stagingBranch = input.match(/staging &&\s*isRequesting &&[\s\S]*?inputValue\.trim\(\)\s*\)\s*\{/)
+    expect(stagingBranch).toBeTruthy()
+    expect(stagingBranch![0]).not.toContain('!canSteer')
+    expect(stagingBranch![0]).not.toContain('!e.ctrlKey')
+    expect(stagingBranch![0]).not.toContain('!e.metaKey')
+    const queueIdx = input.indexOf('staging &&\n      isRequesting &&')
+    expect(input.slice(queueIdx)).toContain('stage(staging.convId, outgoing, images.length > 0 ? images : undefined)')
+    expect(input.slice(queueIdx)).toContain('return false')
+    // 无暂存通道的转向宿主兜底：裸 Enter 保持转向语义（M1 原样，纯防御分支）。
+    expect(input).toMatch(/canSteer &&\s*!staging &&\s*e\.key === 'Enter' &&\s*!e\.shiftKey &&\s*!e\.ctrlKey &&\s*!e\.metaKey/)
+  })
+
+  it('⌘/Ctrl+Enter at idle sends immediately through the ordinary submit path', () => {
+    const input = readSrc('src/renderer/src/components/chat/InputArea.tsx')
+    // 空闲分支：!isRequesting 门 + sendBlocked 排除（欢迎页的拒绝反馈在
+    // Composer.send，这里不绕）+ 修饰键触发 + veto 收口。
+    expect(input).toMatch(/!isRequesting &&\s*!sendBlocked &&\s*e\.key === 'Enter' &&\s*\(e\.metaKey \|\| e\.ctrlKey\)/)
+    const idleIdx = input.indexOf('!isRequesting &&\n      !sendBlocked')
+    expect(input.slice(idleIdx)).toContain('void submit(inputValue.trim())')
+    expect(input.slice(idleIdx)).toContain('return false')
+  })
+
+  it('the steer placeholder advertises both modes in both locales', () => {
+    // 限定命名空间：只认 chatView.sender 下的键，不做全文搜索。
+    expect(zhDict.chatView.sender.steer).toContain('⌘/Ctrl')
+    expect(zhDict.chatView.sender.steer).toContain('插话')
+    expect(zhDict.chatView.sender.steer).toContain('排队')
+    expect(enDict.chatView.sender.steer).toContain('⌘/Ctrl+Enter')
+    expect(enDict.chatView.sender.steer).toContain('Enter to steer')
+    expect(zhDict.chatView.sender.queued.length).toBeGreaterThan(0)
+    expect(enDict.chatView.sender.queued.length).toBeGreaterThan(0)
+  })
+
+  it('the steer placeholder also mentions Shift+Enter = newline in both locales', () => {
+    expect(zhDict.chatView.sender.steer).toContain('Shift+回车')
+    expect(enDict.chatView.sender.steer).toContain('Shift+Enter')
   })
 })

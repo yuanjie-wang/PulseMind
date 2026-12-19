@@ -254,14 +254,16 @@ describe('tool-period steer wiring', () => {
     expect(src).toMatch(/if \(this\.engine\.drainPendingSteers\(\)\) \{\s*void this\.engine\.continueLoop\(\)\s*return/)
   })
 
-  it('the composer treats executing/retrying as steer phases and steps staging aside', () => {
+  it('the composer treats executing/retrying as steer phases on every chat host', () => {
     const chatView = readSrc('src/renderer/src/components/layout/ChatView.tsx')
     expect(chatView).toContain("agentStatus.status === 'executing'")
     expect(chatView).toContain('steerPhase={steerPhase}')
+    // 2026-12-16 接线补全：steerPhase 必须穿过 ChatBody 到主会话 composer——
+    // M2 只接了 welcome 臂，缺这根线时主 composer 的 executing/retrying 回落
+    // isStreaming，工具期 ⌘/Ctrl+Enter 插嘴到不了引擎缓冲。
+    const body = readSrc('src/renderer/src/components/chat/ChatBody.tsx')
+    expect(body).toContain('steerPhase={steerPhase}')
     const input = readSrc('src/renderer/src/components/chat/InputArea.tsx')
-    // The staging branch must yield to steer while a steer phase is live.
-    const staging = input.slice(input.indexOf('if (\n      staging &&'), input.indexOf("canSteer && e.key === 'Enter'"))
-    expect(staging).toContain('!canSteer')
     expect(input).toContain('steerPhase ?? isStreaming')
   })
 

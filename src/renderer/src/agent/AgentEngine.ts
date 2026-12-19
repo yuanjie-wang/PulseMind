@@ -607,6 +607,14 @@ export class AgentEngine implements EngineCore {
   setTurnImages = (blocks: ImageBlock[]): void => {
     this.stagedTurnImages = blocks.length > 0 ? blocks : null
   }
+  /** 自定义 `/` 命令展开后的提示词模板不是用户手打输入：它可能超过 4K 输入
+   *  帽（OpenSpec 等工具的模板 ~4-6KB），若仍按 MAX_USER_INPUT_CHARS 截断，
+   *  模型拿到的指令会从中间断句。发送方在 startLoop 之前 stage 一次，prepareTurn
+   *  消费即清（one-turn，不放宽普通输入与 steer 的 4K 帽）。 */
+  stagedTurnAllowsOverInputCap = false
+  setTurnAllowsOverInputCap = (allow: boolean): void => {
+    this.stagedTurnAllowsOverInputCap = allow === true
+  }
   /** 图片上线的唯一闸口（prepareTurn 与 steer 共用）：视觉门 + 张数帽只在这里
    *  判，两条入口（新回合发送 / 流中转向）不可能漂移。
    *
@@ -1126,6 +1134,10 @@ export class AgentEngine implements EngineCore {
    *  the text to run — the hook may have rewritten it — or null when the turn
    *  was cancelled before anything was appended. */
   private prepareTurn = async (userMessage: string): Promise<string | null> => {
+    // one-turn 豁免必须先于任何早退消费，否则一次失败发送会把下一次普通输入
+    // 也放行到 4K 帽之外。
+    const allowOverInputCap = this.stagedTurnAllowsOverInputCap
+    this.stagedTurnAllowsOverInputCap = false
     if (!userMessage.trim()) return null
     const opts = this.opts
     if (!opts.apiKey) {
@@ -1143,8 +1155,10 @@ export class AgentEngine implements EngineCore {
     // prepareTurn — a staged row restored from an old draft, the extension
     // panel, a hosted session — and the hook's rewrite is clamped here too.
     // Clip, warn, keep going: the transcript is the one place oversize text
-    // never becomes permanent.
-    if (userMessage.length > MAX_USER_INPUT_CHARS) {
+    // never becomes permanent. Slash-command prompt templates are exempt
+    // (stagedTurnAllowsOverInputCap, consumed above): a 4-6KB OpenSpec template
+    // clipped at 4000 would reach the model mid-sentence.
+    if (!allowOverInputCap && userMessage.length > MAX_USER_INPUT_CHARS) {
       console.warn(`[AgentEngine] user message clipped to ${MAX_USER_INPUT_CHARS} chars (was ${userMessage.length})`)
       userMessage = userMessage.slice(0, MAX_USER_INPUT_CHARS)
     }
@@ -2151,7 +2165,7 @@ export class AgentEngine implements EngineCore {
   // takes one and holds it across `waitForCompletion`), not here — calling this
   // directly would spawn an expert outside the session's three-slot budget.
   // `spawn-tool` is currently the only production caller.
-  spawnSubAgent = (config: SpawnSubAgentConfig): SubAgentHandle => this.spawnManager.spawnSubAgent(config)
+  spawnSubAgent = (config: SpawnSubAgentConfig): Promise<SubAgentHandle> => this.spawnManager.spawnSubAgent(config)
   /** agentId 续聊的父侧路由（2026-10-28）：注册表在 spawn-manager 上。 */
   followUpSubAgent = (subConvId: string, task: string): SubAgentHandle | null =>
     this.spawnManager.followUpCompleted(subConvId, task)
