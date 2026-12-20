@@ -53,6 +53,7 @@ import {
   type IShadingAttributesProperties,
 } from 'docx'
 import { highlightToLines } from './docx-highlight'
+import { normalizeStructuredDocx } from './docx-blocks'
 
 const NUMBERING_REFERENCE = 'pm-export-ordered'
 const BULLET_REFERENCE = 'pm-export-bullet'
@@ -82,8 +83,8 @@ const LIST_INDENTS = [480, 960, 1440]
 const LIST_HANGING = 240
 const BULLET_GLYPHS = ['•', '◦', '▪']
 // 引用块：应用链接蓝（palette.ts LINK #1677ff）+ --pm-link-bg（8% 蓝）落白底的实色。
-// accent 主题（PLAN-docx-native-styles M1）只重着四处：引用块边框/底色、表头
-// 底纹、H1/H2 底线——墨色标题与灰阶代码底是排版正确性，不属于主题。
+// accent 主题（PLAN-docx-native-styles M1）只重着三处：引用块边框/底色、表头
+// 底纹——墨色标题与灰阶代码底是排版正确性，不属于主题。
 const QUOTE_INDENT = 240 // 引用块左缩进（twips，≈12pt）
 // 竖线 1.5pt、70% 主题色：3pt 纯 accent 在打印件里是色标，不是引文（用户
 // 2026-11-04 裁定「引用块的样式还有点丑」）。粗竖线压住正文，细而柔和的线
@@ -94,9 +95,8 @@ interface DocxTheme {
   quoteBorder: string
   quoteFill: string
   headerFill: string
-  ruleColor: string
 }
-const DEFAULT_THEME: DocxTheme = { quoteBorder: '1677FF', quoteFill: 'ECF4FF', headerFill: 'F2F3F5', ruleColor: 'E1E4E8' }
+const DEFAULT_THEME: DocxTheme = { quoteBorder: '1677FF', quoteFill: 'ECF4FF', headerFill: 'F2F3F5' }
 /** 色值按 alpha 叠白底：mixOverWhite('1677FF', 0.08) === 'ECF4FF'（--pm-link-bg 的合成式）。 */
 function mixOverWhite(hex: string, alpha: number): string {
   const n = parseInt(hex, 16)
@@ -112,7 +112,6 @@ function accentTheme(accent: string): DocxTheme {
     quoteBorder: accent,
     quoteFill: mixOverWhite(accent, 0.08),
     headerFill: mixOverWhite(accent, 0.06),
-    ruleColor: mixOverWhite(accent, 0.25),
   }
 }
 const CODE_FILL = 'F5F5F5'
@@ -139,8 +138,20 @@ type MarkedToken = {
   header?: MarkedCell[]
   rows?: MarkedCell[][]
   lang?: string
+  /** Structured-input extras (docx-blocks.ts): explicit tokens instead of
+   *  parsing `raw`. Markdown tokens leave these undefined. */
+  href?: string
+  align?: DocxAlign
+  id?: string
+  /** Structured image block. */
+  src?: string
+  alt?: string
+  width?: number
+  height?: number
+  /** Structured chart block: global document-order index into charts map. */
+  chartIndex?: number
 }
-type MarkedCell = { text: string; tokens?: MarkedToken[] }
+type MarkedCell = { text?: string; tokens?: MarkedToken[] }
 type DocxChild = Paragraph | Table | TableOfContents
 type InlineChild = TextRun | ImageRun | ExternalHyperlink
 
@@ -206,6 +217,8 @@ export interface DocxFrontmatter {
   spacingAfter?: number
   /** 正文/列表/标题段落的对齐（标题跟随——居中的公文标题是常态）。 */
   align?: DocxAlign
+  /** 文档标题（封面标题与正文 title 块）的对齐，缺省 center；不受 align 影响。 */
+  titleAlign?: DocxAlign
   /** 纸张大小，缺省 a4。 */
   page?: DocxPageSize
   /** 纸张方向，缺省 portrait（landscape 时宽高互换）。 */
@@ -319,6 +332,10 @@ export function parseDocxFrontmatter(md: string): ParsedDocxFrontmatter {
       case 'align':
         if ((ALIGN_KEYS as readonly string[]).includes(value)) design.align = value as DocxAlign
         else issues.push(`align 需是 ${ALIGN_KEYS.join(' / ')} 之一，收到「${value}」`)
+        break
+      case 'title-align':
+        if ((ALIGN_KEYS as readonly string[]).includes(value)) design.titleAlign = value as DocxAlign
+        else issues.push(`title-align 需是 ${ALIGN_KEYS.join(' / ')} 之一，收到「${value}」`)
         break
       case 'page':
         if ((PAGE_SIZE_KEYS as readonly string[]).includes(value.toLowerCase())) design.page = value.toLowerCase() as DocxPageSize
@@ -456,6 +473,8 @@ interface GenCtx {
   /** frontmatter 的段落格式覆盖（P0/P2）：缺项 = 模板默认。line 是 twips，
    *  lineRule 决定它是倍数（auto）还是固定/最小值（exact / atLeast）。 */
   para?: { line?: number; lineRule?: LineRule; before?: number; after?: number; align?: ParaAlign }
+  /** 文档标题对齐（design.titleAlign）；缺省由标题渲染处回落 center。 */
+  titleAlign?: ParaAlign
   /** 文本区宽度（twips）：table-widths 的百分比按它归一（P1）。 */
   textWidth: number
   /** frontmatter 的表格列宽（P1）；只作用于列数相符的表格。 */
@@ -595,6 +614,23 @@ function footnoteAwareRuns(text: string, ctx: GenCtx, style: InlineStyle): Inlin
   return out
 }
 
+/** Resolve + embed one workspace image. Returns null when unresolved — the
+ *  caller decides the honest degradation (never fetched over the network). */
+function imageRunFor(
+  href: string,
+  ctx: GenCtx,
+  opts?: { width?: number; height?: number },
+): ImageRun | null {
+  const buf = ctx.images?.get(href)
+  if (!buf) return null
+  const dims = imageDims(buf)
+  if (!dims) return null
+  const ext = href.split('.').pop()?.toLowerCase() ?? ''
+  const type = ext === 'png' ? 'png' : ext === 'gif' ? 'gif' : 'jpg'
+  const size = displaySize(dims, { widthPx: opts?.width, heightPx: opts?.height })
+  return new ImageRun({ type, data: buf, transformation: { width: size.width, height: size.height } })
+}
+
 function inlineRuns(tokens: MarkedToken[] | undefined, ctx: GenCtx, style: InlineStyle = {}): InlineChild[] {
   if (!tokens) return []
   const out: InlineChild[] = []
@@ -631,8 +667,18 @@ function inlineRuns(tokens: MarkedToken[] | undefined, ctx: GenCtx, style: Inlin
           }),
         )
         break
+      case 'footnoteRef': {
+        // Structured footnote marker (already allocated by docx-blocks.ts).
+        const num = token.id !== undefined ? ctx.footnotes?.get(token.id) : undefined
+        if (num !== undefined) out.push(new FootnoteReferenceRun(num))
+        else {
+          ctx.degrade.add('未定义的脚注引用')
+          out.push(styledRun(`[^${token.id ?? ''}]`, style))
+        }
+        break
+      }
       case 'link': {
-        const href = decodeHref(String(token.raw ?? '').match(/\]\(\s*([^)\s]+)/)?.[1] ?? '')
+        const href = token.href !== undefined ? token.href : decodeHref(String(token.raw ?? '').match(/\]\(\s*([^)\s]+)/)?.[1] ?? '')
         out.push(
           new ExternalHyperlink({
             link: href,
@@ -654,19 +700,25 @@ function inlineRuns(tokens: MarkedToken[] | undefined, ctx: GenCtx, style: Inlin
         // the real image; http(s)/data:/unreadable keeps today's degradation —
         // never silent, never fetched over the network.
         const href = decodeHref(String(token.raw ?? '').match(/!\[.*?\]\(\s*([^)\s]+)/)?.[1] ?? '').replace(/^['"]|['"]$/g, '')
-        const buf = ctx.images?.get(href)
-        if (buf) {
-          const dims = imageDims(buf)
-          const ext = href.split('.').pop()?.toLowerCase() ?? ''
-          const type = ext === 'png' ? 'png' : ext === 'gif' ? 'gif' : 'jpg'
-          if (dims) {
-            const size = displaySize(dims)
-            out.push(new ImageRun({ type, data: buf, transformation: { width: size.width, height: size.height } }))
-            break
-          }
+        const run = imageRunFor(href, ctx)
+        if (run) {
+          out.push(run)
+          break
         }
         ctx.degrade.add('图片')
         const alt = token.text || plainText(token.tokens) || '图片'
+        out.push(new TextRun({ text: `[图片:${alt}，正文不支持]`, color: '808080' }))
+        break
+      }
+      case 'imageBlock': {
+        const href = token.src ?? ''
+        const run = imageRunFor(href, ctx, { width: token.width, height: token.height })
+        if (run) {
+          out.push(run)
+          break
+        }
+        ctx.degrade.add('图片')
+        const alt = token.alt || '图片'
         out.push(new TextRun({ text: `[图片:${alt}，正文不支持]`, color: '808080' }))
         break
       }
@@ -686,11 +738,23 @@ function blockChildren(tokens: MarkedToken[], ctx: GenCtx): DocxChild[] {
   let chartFenceIndex = 0
   for (const token of tokens) {
     switch (token.type) {
+      case 'title': {
+        const alignment = token.align ? ALIGN_OF[token.align] : (ctx.titleAlign ?? AlignmentType.CENTER)
+        out.push(
+          new Paragraph({
+            heading: HeadingLevel.TITLE,
+            alignment,
+            children: inlineRuns(token.tokens, ctx),
+          }),
+        )
+        break
+      }
       case 'heading': {
         const level = Math.min(Math.max(token.depth ?? 1, 1), 6)
         out.push(
           new Paragraph({
             heading: HEADING_LEVELS[level - 1],
+            ...(token.align ? { alignment: ALIGN_OF[token.align] } : {}),
             children: inlineRuns(token.tokens, ctx),
           }),
         )
@@ -700,6 +764,7 @@ function blockChildren(tokens: MarkedToken[], ctx: GenCtx): DocxChild[] {
         out.push(
           new Paragraph({
             ...paraFormat(ctx, { after: 120 }),
+            ...(token.align ? { alignment: ALIGN_OF[token.align] } : {}),
             ...indentOf(ctx),
             children: inlineRuns(token.tokens, ctx),
           }),
@@ -717,7 +782,8 @@ function blockChildren(tokens: MarkedToken[], ctx: GenCtx): DocxChild[] {
         // 居中图片；缺项（无 Chromium 降级）回落普通代码块 + 降级注——图表是
         // 增强，不是承重墙。
         if (lang === 'chart') {
-          const png = ctx.charts?.get(chartFenceIndex++)
+          const chartIndex = token.chartIndex !== undefined ? token.chartIndex : chartFenceIndex++
+          const png = ctx.charts?.get(chartIndex)
           if (png) {
             const dims = imageDims(png)
             const size = dims ? displaySize(dims) : { width: 600, height: 360 }
@@ -772,6 +838,32 @@ function blockChildren(tokens: MarkedToken[], ctx: GenCtx): DocxChild[] {
       case 'hr':
         out.push(new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'C9CBD1', space: 1 } }, spacing: { before: 200, after: 200 } }))
         break
+      case 'imageBlock': {
+        const run = imageRunFor(token.src ?? '', ctx, { width: token.width, height: token.height })
+        const alignment = token.align ? ALIGN_OF[token.align] : AlignmentType.CENTER
+        if (run) {
+          out.push(
+            new Paragraph({
+              alignment,
+              spacing: { before: 120, after: 120, ...LINE_BODY },
+              children: [run],
+            }),
+          )
+          break
+        }
+        ctx.degrade.add('图片')
+        out.push(
+          new Paragraph({
+            alignment,
+            spacing: { before: 120, after: 120, ...LINE_BODY },
+            children: [new TextRun({ text: `[图片:${token.alt || '图片'}，正文不支持]`, color: '808080' })],
+          }),
+        )
+        break
+      }
+      case 'pageBreak':
+        out.push(new Paragraph({ children: [new PageBreak()] }))
+        break
       case 'list':
         out.push(...listChildren(token, 0, ctx))
         break
@@ -806,7 +898,20 @@ function listChildren(token: MarkedToken, level: number, ctx: GenCtx): DocxChild
       // 全部丢失且无降级注记。它们与 list 同等对待，走顶层同一套渲染
       // （代码块灰底、真表格），其余不可渲染的 token 由 blockChildren 的
       // default 分支记降级注记。
-      if (child.type === 'code' || child.type === 'table' || child.type === 'blockquote') {
+      if (child.type === 'paragraph') {
+        runs.push(...inlineRuns(child.tokens, ctx))
+        continue
+      }
+      if (
+        child.type === 'code' ||
+        child.type === 'table' ||
+        child.type === 'blockquote' ||
+        child.type === 'heading' ||
+        child.type === 'title' ||
+        child.type === 'imageBlock' ||
+        child.type === 'hr' ||
+        child.type === 'pageBreak'
+      ) {
         nested.push(...blockChildren([child], ctx))
         continue
       }
@@ -891,6 +996,18 @@ function quoteChild(child: MarkedToken, ctx: GenCtx, indent: number): DocxChild[
   switch (child.type) {
     case 'paragraph':
       return [new Paragraph({ ...quoteBox(ctx, indent), ...quoteTextFormat(ctx), children: inlineRuns(child.tokens ?? [child], ctx) })]
+    case 'title': {
+      const alignment = child.align ? ALIGN_OF[child.align] : (ctx.titleAlign ?? AlignmentType.CENTER)
+      return [
+        new Paragraph({
+          ...quoteBox(ctx, indent),
+          ...quoteTextFormat(ctx),
+          alignment,
+          keepNext: true,
+          children: [new TextRun({ text: plainText(child.tokens), bold: true, color: HEADING_INK, size: Math.round(HEADING_HALF_BASE[0] * ctx.scale) })],
+        }),
+      ]
+    }
     case 'heading': {
       const level = Math.min(Math.max(child.depth ?? 1, 1), 6)
       // 引用里的标题不挂 HeadingN 样式：w:pStyle 只有一个槽位，挂了标题就丢掉
@@ -937,7 +1054,16 @@ function quoteListChildren(token: MarkedToken, level: number, ctx: GenCtx, quote
         nested.push(...quoteListChildren(child, level + 1, ctx, quoteIndent))
         continue
       }
-      if (child.type === 'code' || child.type === 'table' || child.type === 'blockquote') {
+      if (
+        child.type === 'code' ||
+        child.type === 'table' ||
+        child.type === 'blockquote' ||
+        child.type === 'heading' ||
+        child.type === 'title' ||
+        child.type === 'imageBlock' ||
+        child.type === 'hr' ||
+        child.type === 'pageBreak'
+      ) {
         nested.push(...quoteChild(child, ctx, quoteIndent))
         continue
       }
@@ -1058,7 +1184,7 @@ function coverParagraphs(design: DocxFrontmatter, scale: number): Paragraph[] {
   out.push(new Paragraph({ spacing: { before: 0, after: 0, line: 3200, lineRule: LineRuleType.EXACT }, children: [] }))
   out.push(
     new Paragraph({
-      alignment: AlignmentType.CENTER,
+      alignment: design.titleAlign ? ALIGN_OF[design.titleAlign] : AlignmentType.CENTER,
       spacing: { after: design.subtitle ? 240 : 160, ...LINE_TIGHT },
       children: [new TextRun({ text: design.title ?? '', bold: true, color: HEADING_INK, size: Math.round(72 * scale) })],
     }),
@@ -1093,29 +1219,40 @@ function coverParagraphs(design: DocxFrontmatter, scale: number): Paragraph[] {
   return out
 }
 
-/** Markdown string → a real .docx buffer. `images` maps workspace hrefs to
- *  resolved bytes (M2): a hit embeds the real image, a miss keeps the
- *  degradation placeholder — the resolver decides, never the network.
- *  `options.fontSize` (磅) sets the document-wide body size; headings and the
- *  code block scale with it (BODY_BASE_PT). 样式部分无条件生成（字体栈/标题
- *  体系/编号定义就是文档设计的一部分），fontSize 只改尺寸——缩放因子 1 时
- *  输出即基准设计。frontmatter（PLAN-docx-native-styles）在 lexer 之前剥出
- *  文档级设计；无 frontmatter 的输入逐字节走旧形状（单一 section、无页眉页
- *  脚部件、无 updateFields）。 */
-export async function markdownToDocxBuffer(md: string, images?: Map<string, Buffer>, options?: { fontSize?: number; charts?: Map<number, Buffer> }): Promise<Buffer> {
+interface RenderDocxInput {
+  design: DocxFrontmatter
+  tokens: MarkedToken[]
+  issues: string[]
+  footnotes: Map<string, number>
+  footnoteTexts: Map<string, string>
+}
+
+/** Shared renderer behind BOTH input routes (Markdown + structured blocks).
+ *  `images` maps workspace hrefs to resolved bytes; a hit embeds the real
+ *  image, a miss keeps the degradation placeholder — the resolver decides,
+ *  never the network. `options.fontSize` (磅) sets the document-wide body size;
+ *  headings and the code block scale with it (BODY_BASE_PT). */
+async function renderDocxBuffer(
+  input: RenderDocxInput,
+  images?: Map<string, Buffer>,
+  options?: { fontSize?: number; charts?: Map<number, Buffer> },
+): Promise<Buffer> {
   const fontSize = options?.fontSize
   const scale = fontSize !== undefined ? fontSize / BODY_BASE_PT : 1
   const codeSize = Math.round(CODE_HALF_BASE * scale)
-  const { design, body, issues } = parseDocxFrontmatter(md)
-  const scanned = scanFootnotes(body)
-  const tokens = marked.lexer(scanned.body) as unknown as MarkedToken[]
+  const { design, tokens, issues, footnotes, footnoteTexts } = input
   const degrade = new Degradations(codeSize)
   // 封面承载 title 后，正文第一个同文 H1 不再重复渲染（双标题去重）。正文
   // 允许以空行开头——首个非 space token 才是候选。
   let bodyTokens = tokens
   const firstContent = tokens.findIndex((t) => t.type !== 'space')
   const first = firstContent >= 0 ? tokens[firstContent] : undefined
-  if (design.title && first?.type === 'heading' && (first.depth ?? 1) === 1 && plainText(first.tokens) === design.title) {
+  if (
+    design.title &&
+    first &&
+    plainText(first.tokens) === design.title &&
+    ((first.type === 'heading' && (first.depth ?? 1) === 1) || first.type === 'title')
+  ) {
     bodyTokens = tokens.filter((_, i) => i !== firstContent)
   }
   // 首行/悬挂缩进（P0/P2）：true = 2 字符（旧行为，逐字节不变）；数字 = 字符数；
@@ -1150,7 +1287,7 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
     scale,
     textWidth,
     theme: design.accent ? accentTheme(design.accent) : DEFAULT_THEME,
-    ...(scanned.footnotes.size > 0 ? { footnotes: scanned.footnotes } : {}),
+    ...(footnotes.size > 0 ? { footnotes } : {}),
     ...(hasIndent
       ? {
           indent: {
@@ -1174,6 +1311,7 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
           },
         }
       : {}),
+    ...(design.titleAlign ? { titleAlign: ALIGN_OF[design.titleAlign] } : {}),
     ...(options?.charts && options.charts.size > 0 ? { charts: options.charts } : {}),
     ...(design.tableWidths ? { tableWidths: design.tableWidths, tableWidthMismatch: new Set<number>() } : {}),
   }
@@ -1203,14 +1341,22 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
     // 字体会沿 docDefaults 继承正文——只改正文时标题自然跟随。
     ...(design.headingFont ? { font: design.headingFont } : {}),
   })
-  // H1/H2 带浅色底线（markdowner 的 h1,h2 border-bottom）；keepNext 让标题
-  // 不会孤悬在页底。样式对象是整体替换语义——run 必须把 bold/color/size 写全。
-  const headingPara = (before: number, after: number, rule: boolean) => ({
+  // keepNext 让标题不会孤悬在页底。标题样式不带下边框（user 2026-12-20 裁定：
+  // 导出件里那个浅色「分割线」其实是 H1/H2 样式自带的 w:pBdr 底线，不是正文的
+  // markdown hr）。样式对象是整体替换语义——run 必须把 bold/color/size 写全。
+  const headingPara = (before: number, after: number) => ({
     keepNext: true,
     keepLines: true,
     spacing: { before, after, ...lineOf(ctx) },
     ...(ctx.para?.align ? { alignment: ctx.para.align } : {}),
-    ...(rule ? { border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: ctx.theme.ruleColor, space: 4 } } } : {}),
+  })
+  // 文档标题（title 块 / 封面标题）默认居中，仅受 design.titleAlign 与块级
+  // align 控制，不跟随 design.align——否则只改正文对齐会把标题一起挪走。
+  const titlePara = (before: number, after: number) => ({
+    keepNext: true,
+    keepLines: true,
+    spacing: { before, after, ...lineOf(ctx) },
+    alignment: ctx.titleAlign ?? AlignmentType.CENTER,
   })
   // ── 目录（M5）──「目录」标签不用 Heading 样式（否则出现在自己的目录里）；
   // cachedEntries 用自产标题构建，docx-preview（预览与 PDF 同引擎）对空域不
@@ -1299,16 +1445,16 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
   if (cover || Object.keys(pageSetup).length > 0) section.properties = { ...pageSetup, ...(cover ? { titlePage: true } : {}) }
   const doc = new Document({
     ...(design.toc ? { features: { updateFields: true } } : {}),
-    ...(scanned.footnotes.size > 0
+    ...(footnotes.size > 0
       ? {
           footnotes: Object.fromEntries(
-            [...scanned.footnotes.entries()].map(([id, num]) => [
+            [...footnotes.entries()].map(([id, num]) => [
               String(num),
               {
                 children: [
                   new Paragraph({
                     spacing: { after: 60, ...LINE_TIGHT },
-                    children: [new TextRun({ text: scanned.texts.get(id) ?? '' })],
+                    children: [new TextRun({ text: footnoteTexts.get(id) ?? '' })],
                   }),
                 ],
               },
@@ -1328,12 +1474,13 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
       ],
       default: {
         document: { run: { font: design.font ?? BODY_FONT, size: Math.round((fontSize ?? BODY_BASE_PT) * 2) } },
-        heading1: { run: headingRun(HEADING_HALF_BASE[0]), paragraph: headingPara(400, 160, true) },
-        heading2: { run: headingRun(HEADING_HALF_BASE[1]), paragraph: headingPara(360, 120, true) },
-        heading3: { run: headingRun(HEADING_HALF_BASE[2]), paragraph: headingPara(280, 100, false) },
-        heading4: { run: headingRun(HEADING_HALF_BASE[3]), paragraph: headingPara(240, 80, false) },
-        heading5: { run: headingRun(HEADING_HALF_BASE[4]), paragraph: headingPara(240, 80, false) },
-        heading6: { run: headingRun(HEADING_HALF_BASE[5]), paragraph: headingPara(240, 80, false) },
+        title: { run: headingRun(HEADING_HALF_BASE[0]), paragraph: titlePara(400, 160) },
+        heading1: { run: headingRun(HEADING_HALF_BASE[0]), paragraph: headingPara(400, 160) },
+        heading2: { run: headingRun(HEADING_HALF_BASE[1]), paragraph: headingPara(360, 120) },
+        heading3: { run: headingRun(HEADING_HALF_BASE[2]), paragraph: headingPara(280, 100) },
+        heading4: { run: headingRun(HEADING_HALF_BASE[3]), paragraph: headingPara(240, 80) },
+        heading5: { run: headingRun(HEADING_HALF_BASE[4]), paragraph: headingPara(240, 80) },
+        heading6: { run: headingRun(HEADING_HALF_BASE[5]), paragraph: headingPara(240, 80) },
       },
     },
     numbering: {
@@ -1361,4 +1508,50 @@ export async function markdownToDocxBuffer(md: string, images?: Map<string, Buff
     sections: [section],
   })
   return Buffer.from(await Packer.toBuffer(doc))
+}
+
+/** Markdown string → a real .docx buffer. frontmatter（PLAN-docx-native-styles）
+ *  在 lexer 之前剥出文档级设计；无 frontmatter 的输入逐字节走旧形状（单一
+ *  section、无页眉页脚部件、无 updateFields）。 */
+export async function markdownToDocxBuffer(
+  md: string,
+  images?: Map<string, Buffer>,
+  options?: { fontSize?: number; charts?: Map<number, Buffer> },
+): Promise<Buffer> {
+  const { design, body, issues } = parseDocxFrontmatter(md)
+  const scanned = scanFootnotes(body)
+  const tokens = marked.lexer(scanned.body) as unknown as MarkedToken[]
+  return renderDocxBuffer(
+    {
+      design,
+      tokens,
+      issues,
+      footnotes: scanned.footnotes,
+      footnoteTexts: scanned.texts,
+    },
+    images,
+    options,
+  )
+}
+
+/** Structured `{ blocks, design }` input → .docx buffer. Validates first (a
+ *  bad object throws before any rendering), then runs the exact same renderer
+ *  as Markdown — same styles, page setup, TOC, cover, footnotes, charts. */
+export async function structuredToDocxBuffer(
+  input: unknown,
+  images?: Map<string, Buffer>,
+  options?: { fontSize?: number; charts?: Map<number, Buffer> },
+): Promise<Buffer> {
+  const parsed = normalizeStructuredDocx(input)
+  return renderDocxBuffer(
+    {
+      design: parsed.design,
+      tokens: parsed.tokens as unknown as MarkedToken[],
+      issues: parsed.issues,
+      footnotes: parsed.footnotes,
+      footnoteTexts: parsed.footnoteTexts,
+    },
+    images,
+    options,
+  )
 }

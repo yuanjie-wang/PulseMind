@@ -1423,10 +1423,21 @@ export class ToolExecutor implements ToolExecContext {
         const content = typeof t.input.content === 'string' && t.input.content.trim() !== '' ? t.input.content : undefined
         const sourcePath = typeof t.input.sourcePath === 'string' && t.input.sourcePath.trim() !== '' ? t.input.sourcePath : undefined
         const htmlPath = typeof t.input.htmlPath === 'string' && t.input.htmlPath.trim() !== '' ? t.input.htmlPath : undefined
-        if (!content && !sourcePath && !htmlPath) throw new Error('content / sourcePath / htmlPath 三选一')
-        if (htmlPath && format !== 'pptx') throw new Error('htmlPath 仅支持 format pptx——设计路线只产幻灯片')
-        if (htmlPath && content) throw new Error('htmlPath 与 content 二选一：设计路线的 HTML 先 write 成文件再走 htmlPath')
-        if (htmlPath && sourcePath) throw new Error('htmlPath 与 sourcePath 二选一')
+        const blocks = t.input.blocks
+        const design = t.input.design
+        const hasBlocks = blocks !== undefined && blocks !== null
+        if (design !== undefined && design !== null && !hasBlocks) {
+          throw new Error('design 仅与 blocks 搭配：结构化文档传 { blocks, design? }，Markdown 路线用 frontmatter')
+        }
+        if (hasBlocks) {
+          if (format !== 'docx' && format !== 'pdf') throw new Error(`blocks 仅支持 format docx / pdf——收到「${format}」`)
+          if (content || sourcePath || htmlPath) throw new Error('blocks 与 content / sourcePath / htmlPath 四选一：结构化文档只给 blocks（+ design）')
+        } else {
+          if (!content && !sourcePath && !htmlPath) throw new Error('content / sourcePath / htmlPath 三选一（结构化文档给 blocks）')
+          if (htmlPath && format !== 'pptx') throw new Error('htmlPath 仅支持 format pptx——设计路线只产幻灯片')
+          if (htmlPath && content) throw new Error('htmlPath 与 content 二选一：设计路线的 HTML 先 write 成文件再走 htmlPath')
+          if (htmlPath && sourcePath) throw new Error('htmlPath 与 sourcePath 二选一')
+        }
         const fontSize = t.input.fontSize
         if (fontSize !== undefined) {
           if (typeof fontSize !== 'number' || !Number.isFinite(fontSize)) throw new Error(`fontSize 需是 6–72 的数字（磅），收到「${fontSize}」`)
@@ -1449,7 +1460,7 @@ export class ToolExecutor implements ToolExecContext {
           this.assertNotPartialRead(fp, rec)
           await this.assertUnchangedOnDisk(fp, existingExport, rec)
         }
-        const result = await getHost().exportDocument({ format: format as 'docx' | 'xlsx' | 'csv' | 'pptx' | 'pdf', content, sourcePath, htmlPath, fontSize, filePath: fp })
+        const result = await getHost().exportDocument({ format: format as 'docx' | 'xlsx' | 'csv' | 'pptx' | 'pdf', content, sourcePath, htmlPath, fontSize, filePath: fp, blocks, design })
         if (result.success) {
           await this.refreshReadSignature(result.path || fp)
           // No delta: an export writes a document/blob whose line count is not

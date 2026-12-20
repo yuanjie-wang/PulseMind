@@ -28,11 +28,57 @@
 export const OFFICE_SKILL_REFERENCES: Record<string, string> = {
   'references/docx.md': `# Word 交付规范（docx）
 
-生成走 \`office_export\`（format docx，输入 markdown）；改已有文件走 \`office_edit\`。
+生成走 \`office_export\`：**Word / PDF 首选结构化 \`blocks\` + 可选 \`design\`（不写 Markdown 语法）**；旧 Markdown \`content\` 路线仍兼容。改已有文件走 \`office_edit\`。
 
-## 一、版式 = markdown 正文 + frontmatter 文档设计
+## 零、结构化输入 blocks（首选）
 
-生成端是 markdown → docx 的映射。正文版式用 markdown 表达：
+模型直接输出结构，引擎复用同一套标题/段落/列表/表格/引用/代码/封面/目录/页脚样式。**字符原样保留**——正文里的 \`#\`、\`---\`、\`**\` 不会被当成 Markdown 解析，也不会产生 Markdown 降级注，写出来的 Word 没有「AI 味」的语法残留。
+
+\`\`\`json
+{
+  "format": "docx",
+  "design": { "title": "季度报告", "toc": true, "footer": "page", "indent": 2, "accent": "#0F766E" },
+  "blocks": [
+    { "type": "heading", "level": 1, "text": "一季度回顾" },
+    { "type": "paragraph", "text": [
+      { "text": "本季度营收 " },
+      { "text": "1,280 万元", "bold": true },
+      { "text": "，同比 " },
+      { "text": "增长 18%", "bold": true, "link": "https://example.com" },
+      { "text": "。" }
+    ] },
+    { "type": "table", "header": ["指标", "数值"], "rows": [["营收", "1,280 万元"], ["毛利", "52%"]] },
+    { "type": "list", "ordered": true, "items": ["完成 A 项", "完成 B 项"] }
+  ],
+  "file_path": "季度报告.docx"
+}
+\`\`\`
+
+**块类型（每个块是带 \`type\` 的对象）**
+
+| type | 字段 | 落成 |
+|---|---|---|
+| \`title\` | \`text\`、\`align?\` | 文档主标题（Word Title 样式，默认居中、不进目录；\`align\` 可覆盖） |
+| \`heading\` | \`level\` 1–6、\`text\`、\`align?\` | Heading1–6（无下边框） |
+| \`paragraph\` | \`text\`、\`align?\` | 正文段落（跟随 design 缩进/行距/对齐） |
+| \`list\` | \`ordered?\`（默认无序）、\`items[]\` | 真项目符号/编号，可嵌套（\`items\` 项可为文本/span 数组，或 \`{ text?, children?: 块[] }\`） |
+| \`table\` | \`header?\`、\`rows[][]\` | 表格；\`header\` 可省略（首行作表头），每行单元格数须与表头一致 |
+| \`blockquote\` | \`text\` 或 \`blocks\`（二选一） | 引用块（竖线 + 底色，可放嵌套块） |
+| \`code\` | \`text\`、\`language?\` | 代码块（等宽灰底，常用语言带高亮） |
+| \`chart\` | \`data\`（同 data-chart 方言 JSON） | 图表居中图片（同 chart 围栏；配色随 design.accent，无浏览器内核降级为代码块+文末注） |
+| \`image\` | \`src\`（工作区 png/jpg/gif）、\`alt?\`、\`width?\`、\`height?\`（px）、\`align?\` | 居中图片，默认按原尺寸等比、宽上限 600px；网络/data: 地址拒绝 |
+| \`divider\` | — | 水平分隔线 |
+| \`pageBreak\` | — | 分页符 |
+
+**行内富文本**：\`text\`（以及表格单元格、列表项文本）可以是字符串，也可以是 span 数组 \`[{ text, bold?, italic?, strike?, code?, link?, footnote? }]\`——同段混排粗细/斜体/删除线/等宽/链接/脚注，可组合；\`\n\` 换行。脚注内容写在 \`footnote\` 里（自动编号）。**不再写 Markdown 标记**：span 里的 \`**\` 会原样显示。
+
+**design（文档级设计，仅与 blocks 同传）**：frontmatter 的结构化等价物，键与取值语法同下方 frontmatter 表——\`title/subtitle/author/date/toc/tocDepth/header/footer/indent/hangingIndent/leftIndent/rightIndent/accent/lineSpacing/spacingBefore/spacingAfter/align/titleAlign/page/orientation/margin/columns/font/headingFont/tableWidths\`（camelCase 或 kebab-case 均可）。
+
+\`blocks\` 与 \`content\` / \`sourcePath\` / \`htmlPath\` 四选一；校验失败整单拒绝并指到具体 \`blocks[i]\` 路径，不写盘。
+
+## 一、Markdown 输入（兼容路线）= markdown 正文 + frontmatter 文档设计
+
+旧路线仍可用（\`content\` 内联 Markdown 或 \`sourcePath\` 指向 .md 文件）：生成端是 markdown → docx 的映射，正文版式用 markdown 表达：
 
 | markdown | 落到 docx 上 |
 |---|---|
@@ -65,13 +111,14 @@ indent: true             # 首行缩进：true = 2 字符，或直接给字符�
 hanging-indent: 2        # 可选悬挂缩进（字符 0–8），与 indent 二选一（同时给只认 indent）
 left-indent: 0           # 可选左缩进（长度：2cm / 28pt / 0.3in，裸数字 = cm）
 right-indent: 0          # 可选右缩进（同上）
-accent: "#0F766E"        # 可选主题色：引用块/表头底纹/标题底线随之着色
+accent: "#0F766E"        # 可选主题色：引用块边框/底纹与表头底纹随之着色
 font: 宋体               # 可选正文字体：一个字体名四槽同用，或「西文 | 中文」（如 Times New Roman | 宋体）
 heading-font: 黑体        # 可选标题字体（Heading1–6），写法同 font；缺省继承正文
 line-spacing: 1.5        # 可选行距：数字 0.5–5 = 倍数（默认 1.5）；带单位 = 固定值 —— 28pt（恰好）/ >=20pt（最小值）
 spacing-before: 0        # 可选，段前距（磅，0–200），默认 0
 spacing-after: 6         # 可选，段后距（磅，0–200），默认 0
 align: justify           # 可选，正文对齐：left | center | right | justify
+title-align: center      # 可选，文档标题对齐（封面标题与 body title 块），默认 center；不影响正文
 page: a4                 # 可选纸张：a4 | a5 | letter | legal，默认 a4
 orientation: portrait    # 可选方向：portrait（纵向）| landscape（横向）
 margin: 2.5cm            # 可选页边距：一个值 = 四边；或四值「上, 右, 下, 左」（cm/mm/pt/in）
@@ -113,7 +160,7 @@ footer: page
 \`\`\`
 
 **公文**
-- frontmatter 给 \`indent: true\`（首行缩进 2 字符）+ \`footer: page\`；公文规范的行距/页边距用 \`line-spacing: 1.5\`、\`margin: 3.7cm, 2.6cm, 3.5cm, 2.8cm\` 这类键（单位 cm，四值顺序 上,右,下,左）一次给足；标题放 frontmatter \`title\` 会带封面页——公文通常**不要封面**，标题就用 \`#\` 写在正文。
+- frontmatter 给 \`indent: true\`（首行缩进 2 字符）+ \`footer: page\`；公文规范的行距/页边距用 \`line-spacing: 1.5\`、\`margin: 3.7cm, 2.6cm, 3.5cm, 2.8cm\` 这类键（单位 cm，四值顺序 上,右,下,左）一次给足；标题放 frontmatter \`title\` 会带封面页——公文通常**不要封面**，标题就用 \`title\` 块（默认居中、不进目录）或 \`#\` 加 \`align: center\` 写在正文。
 - 落款（单位、日期）各占一个独立段落。
 - 不用引用块、分隔线、emoji 这类装饰元素——正式文种里它们不合适。
 

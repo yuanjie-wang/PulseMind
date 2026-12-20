@@ -26,6 +26,7 @@ import { HTML_SOURCE_LIMIT, type TokenKey } from '../office-export/html-route-ty
 // Loading inside each branch means one export pays for its own format, not five.
 
 import type { DeckChart } from '../../shared/deck/spec'
+import type { NormalizedStructuredDocx } from '../office-export/docx-blocks'
 
 const pReadFile = promisify(readFile)
 const pWriteFile = promisify(writeFile)
@@ -52,6 +53,13 @@ export interface ExportDocumentInput {
    *  tokens.css link. Chromium measures the real layout; the engine emits
    *  positioned shapes. */
   htmlPath?: string
+  /** docx/pdf only: structured document blocks (no Markdown syntax to write).
+   *  Mutually exclusive with content/sourcePath/htmlPath. Validated by
+   *  docx-blocks.ts, rendered through the same style system as Markdown. */
+  blocks?: unknown
+  /** Structured document-level design (frontmatter equivalent); only valid
+   *  together with `blocks`. */
+  design?: unknown
   /** docx/pdf only: the body font size in 磅 (6–72, .5 steps). Headings and
    *  the code block scale with it; a pdf converted from an EXISTING .docx
    *  refuses it (nothing re-generates on that path). */
@@ -82,17 +90,30 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
     const hasContent = typeof input.content === 'string' && input.content.trim() !== ''
     const hasSource = typeof input.sourcePath === 'string' && input.sourcePath.trim() !== ''
     const hasHtml = typeof input.htmlPath === 'string' && input.htmlPath.trim() !== ''
-    if (hasHtml && input.format !== 'pptx') {
-      return { success: false, error: `htmlPath 仅支持 format pptx，收到「${input.format}」——设计路线只产幻灯片` }
+    const hasBlocks = input.blocks !== undefined && input.blocks !== null
+    if (input.design !== undefined && input.design !== null && !hasBlocks) {
+      return { success: false, error: 'design 仅与 blocks 搭配：结构化文档传 { blocks, design? }，Markdown 路线用 frontmatter' }
     }
-    if (hasHtml && hasContent) {
-      return { success: false, error: 'htmlPath 与 content 二选一：设计路线的 HTML 先 write 成文件再走 htmlPath，不要内联' }
-    }
-    if (hasHtml && hasSource) {
-      return { success: false, error: 'htmlPath 与 sourcePath 二选一——都指向文件，但语义不同：htmlPath 走设计路线，sourcePath 走 markdown/格式转换' }
-    }
-    if (hasContent === hasSource && !hasHtml) {
-      return { success: false, error: 'content 与 sourcePath 二选一：内联内容直接给 content；导出工作区已有文件给 sourcePath，不要同时给或都不给' }
+    if (hasBlocks) {
+      if (input.format !== 'docx' && input.format !== 'pdf') {
+        return { success: false, error: `blocks 仅支持 format docx / pdf，收到「${input.format}」——表格请给 content/sourcePath 的 Markdown 或 CSV` }
+      }
+      if (hasContent || hasSource || hasHtml) {
+        return { success: false, error: 'blocks 与 content / sourcePath / htmlPath 四选一：结构化文档只给 blocks（+ design），不要再混给其他来源' }
+      }
+    } else {
+      if (hasHtml && input.format !== 'pptx') {
+        return { success: false, error: `htmlPath 仅支持 format pptx，收到「${input.format}」——设计路线只产幻灯片` }
+      }
+      if (hasHtml && hasContent) {
+        return { success: false, error: 'htmlPath 与 content 二选一：设计路线的 HTML 先 write 成文件再走 htmlPath，不要内联' }
+      }
+      if (hasHtml && hasSource) {
+        return { success: false, error: 'htmlPath 与 sourcePath 二选一——都指向文件，但语义不同：htmlPath 走设计路线，sourcePath 走 markdown/格式转换' }
+      }
+      if (hasContent === hasSource && !hasHtml) {
+        return { success: false, error: 'content 与 sourcePath 二选一：内联内容直接给 content；导出工作区已有文件给 sourcePath，不要同时给或都不给' }
+      }
     }
     // fontSize: docx/pdf generation only. The pdf target fed an EXISTING
     // .docx through sourcePath is a byte conversion — nothing re-generates,
@@ -110,6 +131,19 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
     }
     if (hasContent && (input.content as string).length > CONTENT_LIMIT) {
       return { success: false, error: `内联 content 超过 100KB（${Math.round((input.content as string).length / 1024)}KB）——请先用 write 把内容写入工作区文件，再通过 sourcePath 导出` }
+    }
+    // Structured docx input: validate the whole object model BEFORE any file
+    // access / lock / byte build. Errors list every offending block path.
+    let structuredPlan: { blocks: unknown; design?: unknown } | undefined
+    let structuredDocx: NormalizedStructuredDocx | undefined
+    if (hasBlocks) {
+      const { normalizeStructuredDocx } = await import('../office-export/docx-blocks')
+      try {
+        structuredDocx = normalizeStructuredDocx({ blocks: input.blocks, design: input.design })
+        structuredPlan = { blocks: input.blocks, ...(input.design !== undefined ? { design: input.design } : {}) }
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) }
+      }
     }
     // Design-route plan: read + scan the html, enforce the single tokens.css
     // link, resolve every referenced image — the export either lands complete
@@ -247,6 +281,27 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
         }
       }
 
+      if (structuredDocx && structuredDocx.imageSources.length > 0) {
+        mdImages = new Map()
+        for (const src of structuredDocx.imageSources) {
+          if (mdImages.has(src)) continue
+          if (/^(https?:|data:)/i.test(src)) {
+            return { success: false, error: `blocks 中的图片「${src}」是网络/内联地址——v1 只嵌入工作区里的图片文件（png/jpg/jpeg/gif）` }
+          }
+          const ext = extname(src).toLowerCase()
+          if (!(DECK_IMAGE_EXTS as readonly string[]).includes(ext)) {
+            return { success: false, error: `blocks 中的图片「${src}」：不支持的图片格式「${ext || '无扩展名'}」（支持 ${DECK_IMAGE_EXTS.join(' / ')}）` }
+          }
+          const imgGuard = await guardFsTarget(src, 'read')
+          if (!imgGuard.ok) return { success: false, error: `blocks 中的图片「${src}」：${imgGuard.reason}` }
+          try {
+            mdImages.set(src, await pReadFile(await resolveWritablePath(src)))
+          } catch (err) {
+            return { success: false, error: `blocks 中的图片「${src}」读取失败（${err instanceof Error ? err.message : String(err)}）——先确认图片在工作区里` }
+          }
+        }
+      }
+
       // M9 (PLAN-docx-native-styles): ```chart fences rasterize to PNG through
       // Chromium before the buffer build. Content errors (bad JSON / spec
       // violations) REFUSE naming the fence — the model can fix those; a
@@ -290,6 +345,30 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
         }
       }
 
+      if (structuredDocx && structuredDocx.chartSpecs.length > 0) {
+        const { renderChartsToPng } = await import('../office-export/docx-charts')
+        const { validateDeckChart } = await import('../../shared/deck/spec')
+        const errs: string[] = []
+        const specs: DeckChart[] = []
+        structuredDocx.chartSpecs.forEach((raw, i) => {
+          const blockErrs: string[] = []
+          validateDeckChart(raw, `blocks 中第 ${i + 1} 个 chart`, blockErrs)
+          if (blockErrs.length > 0) errs.push(...blockErrs)
+          else specs.push(raw as DeckChart)
+        })
+        if (errs.length > 0) return { success: false, error: `blocks 中的图表无法转换：\n${errs.join('\n')}` }
+        if (specs.length > 0) {
+          const accent = structuredDocx.design.accent ?? '1677FF'
+          try {
+            const pngs = await renderChartsToPng(specs, accent)
+            charts = new Map(pngs.map((buf, i) => [i, buf]))
+          } catch {
+            // no Chromium → generator keeps the chart blocks as plain code +
+            // the closing degradation note (same honesty contract as fences).
+          }
+        }
+      }
+
       // Build entirely in memory — a failure here has written nothing.
       let buffer: Buffer
       if (htmlPlan) {
@@ -318,7 +397,7 @@ export async function svcExportDocument(input: ExportDocumentInput): Promise<Exp
       } else {
         try {
           buffer = await buildBuffer(input.format, {
-            md, csv, docx: docxBytes, mdImages, fontSize: input.fontSize, charts,
+            md, csv, docx: docxBytes, mdImages, fontSize: input.fontSize, charts, structured: structuredPlan,
             // PDF metadata Title fallback: the target file's own name. The
             // conversion page prefers the document's first heading; a document
             // with none would otherwise carry the converter page's own title.
@@ -354,6 +433,8 @@ async function buildBuffer(
     md?: string
     csv?: string
     docx?: Buffer
+    /** Structured docx input (blocks + design) — exclusive with md. */
+    structured?: { blocks: unknown; design?: unknown }
     mdImages?: Map<string, Buffer>
     fontSize?: number
     charts?: Map<number, Buffer>
@@ -365,13 +446,24 @@ async function buildBuffer(
     // pdf is a CONVERSION, not a native layout: an existing docx, or markdown
     // through the docx generator first. Everything the docx format degrades
     // (images, math, footnotes) degrades identically on this path.
-    const { markdownToDocxBuffer } = await import('../office-export/md-to-docx')
     const { docxToPdfBuffer } = await import('../office-export/docx-to-pdf')
-    const docx = source.docx ?? (await markdownToDocxBuffer(source.md ?? source.csv ?? '', source.mdImages, { fontSize: source.fontSize, charts: source.charts }))
+    let docx = source.docx
+    if (!docx) {
+      if (source.structured) {
+        const { structuredToDocxBuffer } = await import('../office-export/md-to-docx')
+        docx = await structuredToDocxBuffer(source.structured, source.mdImages, { fontSize: source.fontSize, charts: source.charts })
+      } else {
+        const { markdownToDocxBuffer } = await import('../office-export/md-to-docx')
+        docx = await markdownToDocxBuffer(source.md ?? source.csv ?? '', source.mdImages, { fontSize: source.fontSize, charts: source.charts })
+      }
+    }
     return docxToPdfBuffer(docx, { title: source.title })
   }
   if (format === 'docx') {
-    const { markdownToDocxBuffer } = await import('../office-export/md-to-docx')
+    const { markdownToDocxBuffer, structuredToDocxBuffer } = await import('../office-export/md-to-docx')
+    if (source.structured) {
+      return structuredToDocxBuffer(source.structured, source.mdImages, { fontSize: source.fontSize, charts: source.charts })
+    }
     return markdownToDocxBuffer(source.md ?? source.csv ?? '', source.mdImages, { fontSize: source.fontSize, charts: source.charts })
   }
   if (format === 'pptx') {

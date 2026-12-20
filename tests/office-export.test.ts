@@ -7,7 +7,8 @@ import ExcelJS from 'exceljs'
 import { describe, it, expect } from 'vitest'
 import { inferCellValue } from '../src/main/office-export/cell-type'
 import { markdownToSheets, sheetsToXlsxBuffer, sanitizeSheetName, dedupeSheetNames } from '../src/main/office-export/md-tables'
-import { markdownToDocxBuffer, mdImagePaths, parseDocxFrontmatter } from '../src/main/office-export/md-to-docx'
+import { markdownToDocxBuffer, structuredToDocxBuffer, mdImagePaths, parseDocxFrontmatter } from '../src/main/office-export/md-to-docx'
+import { normalizeStructuredDocx } from '../src/main/office-export/docx-blocks'
 import { chartToSvg, mdChartSpecs } from '../src/main/office-export/docx-charts'
 import { csvFromSheet, csvToSheet } from '../src/main/office-export/csv-io'
 
@@ -358,10 +359,11 @@ describe('docx fontSize (generation-side font control)', () => {
     expect(headingBlock(styles, 'Heading2')).toContain('<w:sz w:val="41"/>') // 16pt × 14/11
     expect(headingBlock(styles, 'Heading3')).toContain('<w:sz w:val="36"/>') // 14pt × 14/11
     expect(headingBlock(styles, 'Heading4')).toContain('<w:sz w:val="31"/>') // 12pt × 14/11
-    // H1/H2 carry the light bottom rule; H3+ do not
-    expect(headingBlock(styles, 'Heading1')).toContain('w:pBdr')
-    expect(headingBlock(styles, 'Heading2')).toContain('w:pBdr')
-    expect(headingBlock(styles, 'Heading3')).not.toContain('w:pBdr')
+    // 标题样式不带底线（w:pBdr）——导出件里那条「分割线」曾来自 H1/H2 的
+    // 固定下边框，2026-12-20 user 裁定删除
+    for (const id of ['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6']) {
+      expect(headingBlock(styles, id)).not.toContain('w:pBdr')
+    }
   })
 
   it('body runs carry NO explicit size — they inherit the document default', async () => {
@@ -481,6 +483,26 @@ describe('docx frontmatter design (PLAN-docx-native-styles)', () => {
     expect(xml).not.toContain('w:val="Heading1"')
   })
 
+  it('title-align overrides the cover title only (default center; subtitle and body headings untouched)', async () => {
+    const defaultMd = '---\ntitle: 封面标题\nsubtitle: 副标题\n---\n\n# 章节'
+    const defaultXml = await docxDocumentXml(defaultMd)
+    const titleChunk = defaultXml.split('<w:p>').slice(1).find((c) => c.includes('封面标题')) ?? ''
+    expect(titleChunk).toContain('<w:jc w:val="center"/>')
+
+    const md = '---\ntitle: 封面标题\ntitle-align: left\nsubtitle: 副标题\n---\n\n# 章节'
+    const parsed = parseDocxFrontmatter(md)
+    expect(parsed.design.titleAlign).toBe('left')
+    const xml = await docxDocumentXml(md)
+    const chunks = xml.split('<w:p>').slice(1)
+    const coverTitle = chunks.find((c) => c.includes('封面标题')) ?? ''
+    const subtitle = chunks.find((c) => c.includes('副标题')) ?? ''
+    const heading = chunks.find((c) => c.includes('章节')) ?? ''
+    expect(coverTitle).toContain('<w:jc w:val="left"/>')
+    expect(subtitle).toContain('<w:jc w:val="center"/>')
+    expect(heading).not.toContain('<w:jc')
+    expect(parseDocxFrontmatter('---\ntitle-x: y\n---\n正文').issues.join('；')).toContain('未识别的键 title-x')
+  })
+
   it('header/footer generate real parts with PAGE/SECTIONPAGES fields; the cover page is titlePg-exempt', async () => {
     const md = '---\ntitle: T\nheader: 机密文件\nfooter: total\n---\n\n# 一\n\n正文'
     const buf = await markdownToDocxBuffer(md)
@@ -528,13 +550,13 @@ describe('docx frontmatter design (PLAN-docx-native-styles)', () => {
 
   it('accent re-tints quote bar/wash and table header; default accent = byte-stable constants', async () => {
     // mixOverWhite('0F766E'): quote fill 8% → ECF4F3, header fill 6% → F1F7F6,
-    // rule 25% → C3DDDB, quote bar 70%（柔化竖线）→ 579F9A
+    // quote bar 70%（柔化竖线）→ 579F9A
     const xml = await docxDocumentXml('---\naccent: "#0F766E"\n---\n\n> 引用\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |')
     expect(xml).toContain('w:color="579F9A"')
     expect(xml).toContain('ECF4F3')
     expect(xml).toContain('F1F7F6')
     const styles = await docxPart('---\naccent: "#0F766E"\n---\n\n# 标题\n\n正文', 'word/styles.xml')
-    expect(styles).toContain('C3DDDB')
+    expect(styles).not.toContain('C3DDDB') // 标题底线已删，25% 调色不再存在
     const def = await docxDocumentXml('> 引用\n\n| 甲 |\n|---|\n| 1 |')
     expect(def).toContain('w:color="5CA0FF"')
     expect(def.toUpperCase()).toContain('ECF4FF')
@@ -647,5 +669,361 @@ describe('docx chart fences (PLAN-docx-native-styles M9)', () => {
     expect(xml2).not.toContain('<w:drawing>')
     expect(xml2).toContain('营收')
     expect(stripTags(xml2)).toContain('图表（浏览器内核缺席，已按原数据呈现）')
+  })
+})
+
+
+describe('structured docx blocks (office_export blocks/design)', () => {
+  const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  const CHART = { type: 'column', categories: ['一月', '二月'], series: [{ name: '营收', values: [12, 30] }] }
+
+  const structuredZip = async (
+    input: unknown,
+    images?: Map<string, Buffer>,
+    options?: { fontSize?: number; charts?: Map<number, Buffer> },
+  ): Promise<AdmZip> => {
+    const buf = await structuredToDocxBuffer(input, images, options)
+    expect(buf.length).toBeGreaterThan(1000)
+    return new AdmZip(buf)
+  }
+  const structuredXml = async (input: unknown, images?: Map<string, Buffer>, options?: { fontSize?: number; charts?: Map<number, Buffer> }): Promise<string> =>
+    (await structuredZip(input, images, options)).readAsText('word/document.xml')
+  const paragraphChunks = (xml: string): string[] => xml.split('<w:p>').slice(1)
+  const textOfChunk = (chunk: string): string => {
+    let text = ''
+    const re = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(chunk))) text += m[1]
+    return text
+  }
+
+  it('literal text: Markdown syntax inside blocks is never parsed', async () => {
+    const xml = await structuredXml({
+      blocks: [
+        { type: 'heading', level: 1, text: '项目说明' },
+        { type: 'paragraph', text: '# 不是标题 **不是粗体** --- 与 [链接](x)' },
+      ],
+    })
+    expect(stripTags(xml)).toContain('# 不是标题 **不是粗体** --- 与 [链接](x)')
+    expect(xml).not.toContain('<w:hyperlink')
+    const literal = paragraphChunks(xml).find((chunk) => textOfChunk(chunk).includes('# 不是标题'))
+    expect(literal).toBeDefined()
+    expect(literal).not.toContain('Heading1')
+    expect(literal).not.toContain('<w:b/>')
+    expect(xml).toContain('w:val="Heading1"')
+  })
+
+  it('title block: semantic document title defaults to centered Title style; align/titleAlign override; headings stay left', async () => {
+    const parsed = normalizeStructuredDocx({
+      blocks: [
+        { type: 'title', text: '年度报告' },
+        { type: 'heading', level: 1, text: '第一章' },
+        { type: 'title', text: '左侧标题', align: 'left' },
+      ],
+    })
+    expect((parsed.tokens[0] as { type: string }).type).toBe('title')
+    const xml = await structuredXml({
+      blocks: [
+        { type: 'title', text: '年度报告' },
+        { type: 'heading', level: 1, text: '第一章' },
+        { type: 'title', text: '左侧标题', align: 'left' },
+      ],
+    })
+    const chunks = paragraphChunks(xml)
+    const titleChunk = chunks.find((c) => textOfChunk(c).includes('年度报告')) ?? ''
+    const headingChunk = chunks.find((c) => textOfChunk(c).includes('第一章')) ?? ''
+    const leftChunk = chunks.find((c) => textOfChunk(c).includes('左侧标题')) ?? ''
+    expect(titleChunk).toContain('w:val="Title"')
+    expect(titleChunk).toContain('<w:jc w:val="center"/>')
+    expect(headingChunk).toContain('w:val="Heading1"')
+    expect(headingChunk).not.toContain('<w:jc')
+    expect(leftChunk).toContain('<w:jc w:val="left"/>')
+
+    const withDesign = await structuredXml({
+      design: { titleAlign: 'right' },
+      blocks: [
+        { type: 'title', text: '右对齐标题' },
+        { type: 'heading', level: 1, text: '章节' },
+        { type: 'title', text: '块级覆盖', align: 'left' },
+      ],
+    })
+    const dchunks = paragraphChunks(withDesign)
+    expect(dchunks.find((c) => textOfChunk(c).includes('右对齐标题'))).toContain('<w:jc w:val="right"/>')
+    expect(dchunks.find((c) => textOfChunk(c).includes('章节'))).not.toContain('<w:jc')
+    expect(dchunks.find((c) => textOfChunk(c).includes('块级覆盖'))).toContain('<w:jc w:val="left"/>')
+  })
+
+  it('inline rich spans: bold / italic / bold+italic / strike / code / link / footnote', async () => {
+    const zip = await structuredZip({
+      blocks: [
+        {
+          type: 'paragraph',
+          text: [
+            { text: '粗体', bold: true },
+            { text: '斜体', italic: true },
+            { text: '粗斜', bold: true, italics: true },
+            { text: '删除', strike: true },
+            { text: '代码', code: true },
+            { text: '链接', link: 'https://example.com/a%20b' },
+            { text: '注释', footnote: '脚注正文' },
+          ],
+        },
+      ],
+    })
+    const xml = zip.readAsText('word/document.xml')
+    for (const t of ['粗体', '斜体', '粗斜', '删除', '代码', '链接', '注释']) expect(stripTags(xml)).toContain(t)
+    expect(xml).toContain('<w:b/>')
+    expect(xml).toContain('<w:i/>')
+    expect(xml).toContain('<w:strike/>')
+    expect(xml).toContain('Courier New')
+    expect(xml).toContain('w:hyperlink')
+    expect(zip.readAsText('word/_rels/document.xml.rels')).toContain('https://example.com/a%20b')
+    expect(xml).toContain('footnoteReference')
+    expect(zip.readAsText('word/footnotes.xml')).toContain('脚注正文')
+    // bold+italic compose on the same run
+    const start = xml.lastIndexOf('<w:r>', xml.indexOf('粗斜'))
+    const run = xml.slice(start, xml.indexOf('粗斜'))
+    expect(run).toContain('<w:b/>')
+    expect(run).toContain('<w:i/>')
+  })
+
+  it('all block types render in document order; alignment and syntax highlighting ride the existing styles', async () => {
+    const xml = await structuredXml({
+      blocks: [
+        { type: 'heading', level: 2, text: '二级标题', align: 'center' },
+        { type: 'paragraph', text: '正文一', align: 'right' },
+        { type: 'list', ordered: true, items: ['一', { text: '二', children: [{ type: 'list', items: ['嵌套'] }] }] },
+        { type: 'table', header: ['列A', '列B'], rows: [['甲', '1']] },
+        { type: 'blockquote', blocks: [{ type: 'paragraph', text: '引用主体' }, { type: 'list', items: ['引用项'] }] },
+        { type: 'code', language: 'js', text: 'const a = 1;' },
+        { type: 'divider' },
+        { type: 'pageBreak' },
+        { type: 'blockquote', text: '纯文本引用' },
+      ],
+    })
+    expect(xml).toContain('w:val="Heading2"')
+    expect(xml).toContain('<w:jc w:val="center"/>')
+    expect(xml).toContain('<w:jc w:val="right"/>')
+    expect(xml).toContain('<w:numPr>')
+    expect(xml).toContain('<w:tbl>')
+    expect(xml).toContain('A626A4') // registered js language highlight (oneLight)
+    expect(xml).toContain('w:type="page"')
+    expect(xml).toContain('single') // hr bottom border / blockquote border
+    const paras = paragraphChunks(xml).map(textOfChunk)
+    const idx = (needle: string): number => paras.findIndex((t) => t.includes(needle))
+    expect(idx('二级标题')).toBeGreaterThanOrEqual(0)
+    expect(idx('正文一')).toBeGreaterThan(idx('二级标题'))
+    expect(idx('嵌套')).toBeGreaterThan(idx('二'))
+    expect(idx('引用主体')).toBeGreaterThan(idx('甲'))
+    expect(idx('引用项')).toBeGreaterThan(idx('引用主体'))
+    expect(idx('纯文本引用')).toBeGreaterThan(idx('引用项'))
+    // list item text and nested child remain separate paragraphs in order
+    expect(paras[idx('二')]).not.toContain('嵌套')
+  })
+
+  it('table: header is optional and defaults to the first row; body rows keep rich cells', async () => {
+    const parsed = normalizeStructuredDocx({
+      blocks: [
+        {
+          type: 'table',
+          rows: [
+            ['名称', '数量'],
+            [[{ text: '甲', bold: true }], 12],
+          ],
+        },
+      ],
+    })
+    const table = parsed.tokens[0] as { type: string; header: { tokens: unknown[] }[]; rows: { tokens: unknown[] }[] }
+    expect(table.type).toBe('table')
+    expect(table.header).toHaveLength(2)
+    expect(table.rows).toHaveLength(1)
+    const xml = await structuredXml({
+      blocks: [{ type: 'table', rows: [['名称', '数量'], [[{ text: '甲', bold: true }], '12']] }],
+    })
+    expect(xml).toContain('<w:tbl>')
+    expect(xml).toContain('名称')
+    expect(xml).toContain('甲')
+    expect(xml).toContain('<w:b/>')
+  })
+
+  it('image blocks embed workspace bytes (explicit width wins), missing image degrades with placeholder + honest note', async () => {
+    const imgs = new Map([['assets/flow.png', PNG_1PX]])
+    const embedded = await structuredXml(
+      { blocks: [{ type: 'image', src: 'assets/flow.png', alt: '流程图', width: 120, align: 'left' }] },
+      imgs,
+    )
+    expect(embedded).toContain('<w:drawing>')
+    expect(embedded).toContain('cx="1143000"') // 120px × 9525 EMU/px
+    expect(embedded).toContain('<w:jc w:val="left"/>')
+
+    const missing = await structuredXml({ blocks: [{ type: 'image', src: 'assets/missing.png', alt: '流程图' }] })
+    expect(missing).not.toContain('<w:drawing>')
+    expect(missing).toContain('[图片:流程图，正文不支持]')
+    expect(stripTags(missing)).toContain('图片在 Word 导出中不支持')
+  })
+
+  it('chart blocks embed via the charts map in preorder; missing render degrades to raw JSON + note', async () => {
+    const withChart = await structuredXml(
+      { blocks: [{ type: 'paragraph', text: '前文' }, { type: 'chart', data: CHART }] },
+      undefined,
+      { charts: new Map([[0, PNG_1PX]]) },
+    )
+    expect(withChart).toContain('<w:drawing>')
+    expect(withChart).not.toContain('营收')
+
+    const without = await structuredXml({ blocks: [{ type: 'chart', data: CHART }] })
+    expect(without).not.toContain('<w:drawing>')
+    expect(without).toContain('营收')
+    expect(stripTags(without)).toContain('图表（浏览器内核缺席，已按原数据呈现）')
+
+    const parsed = normalizeStructuredDocx({
+      blocks: [{ type: 'code', text: 'x' }, { type: 'chart', data: CHART }, { type: 'chart', data: { ...CHART, categories: ['三', '四'] } }],
+    })
+    expect(parsed.chartSpecs).toHaveLength(2)
+    expect((parsed.tokens[1] as { chartIndex?: number }).chartIndex).toBe(0)
+    expect((parsed.tokens[2] as { chartIndex?: number }).chartIndex).toBe(1)
+  })
+
+  it('design object: camelCase + kebab-case aliases normalize onto the frontmatter design and render identically', async () => {
+    const designInput = {
+      title: '年度报告',
+      subtitle: '2026 财年',
+      author: '王元杰',
+      date: '2026-12-20',
+      toc: true,
+      'toc-depth': 2,
+      header: '内部资料',
+      footer: 'total',
+      indent: 2,
+      'left-indent': '0.5cm',
+      accent: '#b23a48',
+      'line-spacing': '28pt',
+      'spacing-before': 6,
+      'spacing-after': 12,
+      align: 'justify',
+      'title-align': 'left',
+      page: 'a5',
+      orientation: 'landscape',
+      margin: '1.5cm',
+      columns: 2,
+      font: 'Times New Roman | 宋体',
+      'heading-font': 'Arial | 黑体',
+      'table-widths': '30%, 70%',
+    }
+    const blocks = [
+        { type: 'heading', level: 1, text: '第一章' },
+        { type: 'heading', level: 2, text: '1.1 小节' },
+        { type: 'paragraph', text: '正文内容。' },
+        { type: 'table', header: ['甲', '乙'], rows: [['1', '2']] },
+    ]
+    const parsed = normalizeStructuredDocx({ design: designInput, blocks })
+    expect(parsed.design.title).toBe('年度报告')
+    expect(parsed.design.subtitle).toBe('2026 财年')
+    expect(parsed.design.toc).toBe(true)
+    expect(parsed.design.tocDepth).toBe(2)
+    expect(parsed.design.footer).toBe('total')
+    expect(parsed.design.indent).toBe(2)
+    expect(parsed.design.leftIndent).toBeTypeOf('number')
+    expect(parsed.design.accent).toBe('B23A48')
+    expect(parsed.design.titleAlign).toBe('left')
+    expect(parsed.design.page).toBe('a5')
+    expect(parsed.design.orientation).toBe('landscape')
+    expect(parsed.design.columns).toBe(2)
+    expect(parsed.design.tableWidths).toBeTruthy()
+    expect(parsed.design.font).toBeTruthy()
+    expect(parsed.design.headingFont).toBeTruthy()
+    expect(parsed.design.lineSpacing).toBeTruthy()
+
+    const zip = await structuredZip({ design: designInput, blocks })
+    const xml = zip.readAsText('word/document.xml')
+    const styles = zip.readAsText('word/styles.xml')
+    const settings = zip.readAsText('word/settings.xml')
+    expect(xml).toContain('年度报告')
+    expect(xml).toContain('2026 财年')
+    expect(xml).toContain('王元杰')
+    expect(xml).toContain('2026-12-20')
+    expect(zip.readAsText('word/header1.xml')).toContain('内部资料')
+    expect(zip.readAsText('word/footer1.xml')).toContain('SECTIONPAGES')
+    expect(xml).toContain('w:orient="landscape"')
+    expect(xml).toContain('w:cols w:num="2"')
+    expect(xml).toContain('w:firstLineChars="200"')
+    expect(xml).toContain('w:jc w:val="both"') // justify
+    expect(xml.toUpperCase()).toContain('FAF3F4') // accent-derived table header wash
+    expect(xml).toContain('TOC')
+    expect(settings).toContain('updateFields')
+    expect(styles).toContain('Times New Roman')
+    expect(styles).toContain('宋体')
+    expect(styles).toContain('Arial')
+    expect(styles).toContain('黑体')
+  })
+
+  it('validation reports every problem with block paths (unknown type, missing fields, table mismatch, blockquote mutex, design errors)', () => {
+    const msgOf = (input: unknown): string => {
+      try {
+        normalizeStructuredDocx(input)
+        return ''
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err)
+      }
+    }
+    expect(msgOf(null)).toContain('结构化文档需是对象')
+    expect(msgOf({ blocks: 'x' })).toContain('blocks: 需是块数组')
+    expect(msgOf({ blocks: [] })).toContain('blocks: 不能为空数组')
+
+    const collected = msgOf({
+      design: { bogus: 1, accent: 'red', columns: 5, indent: 2, hangingIndent: 1 },
+      blocks: [
+        { type: 'heading', level: 7, text: 'x' },
+        { type: 'paragraph' },
+        { type: 'nope' },
+        { type: 'image', src: '' },
+        { type: 'blockquote' },
+        { type: 'blockquote', text: 'x', blocks: [] },
+        { type: 'list', ordered: 'yes', items: 'x' },
+        { type: 'table', header: ['A', 'B'], rows: [['only-one']] },
+        { type: 'table', rows: [] },
+        { type: 'code', text: 123 },
+        { type: 'chart', data: 'not-object' },
+        { type: 'paragraph', text: [{ text: 'x', bold: 'yes', link: '' }] },
+      ],
+    })
+    expect(collected).toContain('blocks[0].level: 需是 1–6 的整数')
+    expect(collected).toContain('blocks[1]: paragraph 缺少 text')
+    expect(collected).toContain('blocks[2].type: 未知的块类型「nope」')
+    expect(collected).toContain('blocks[3].src: image 需要非空工作区图片路径')
+    expect(collected).toContain('blocks[4]: blockquote 需要 blocks 或 text')
+    expect(collected).toContain('blocks[5]: blockquote 的 blocks 与 text 二选一')
+    expect(collected).toContain('blocks[6].ordered: 需是布尔值')
+    expect(collected).toContain('blocks[6].items: 需是数组')
+    expect(collected).toContain('blocks[7].rows[0]: 列数 1 与表头 2 不一致')
+    // derived header keeps the caller's original row index in error paths
+    const derivedMismatch = msgOf({ blocks: [{ type: 'table', rows: [['A', 'B'], ['only-one']] }] })
+    expect(derivedMismatch).toContain('blocks[0].rows[1]: 列数 1 与表头 2 不一致')
+    expect(collected).toContain('blocks[8]: 表格需要 header 或至少一行 rows')
+    expect(collected).toContain('blocks[9].text: code 需要字符串 text')
+    expect(collected).toContain('blocks[10].data: chart 需要 JSON 对象')
+    expect(collected).toContain('blocks[11].text[0].bold: 需是布尔值')
+    expect(collected).toContain('blocks[11].text[0].link: 需是非空字符串')
+    expect(collected).toContain('design.bogus: 未识别的键')
+    expect(collected).toContain('design.accent: 需是 #RRGGBB')
+    expect(collected).toContain('design.columns: 需是 1–3 的整数')
+    expect(collected).toContain('design.indent 与 design.hangingIndent 只能二选一')
+
+    expect(msgOf({ design: [], blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design: 需是对象')
+    expect(msgOf({ design: { toc: 'yes', tocDepth: 9, footer: 'x', page: 'b5', orientation: 'x', margin: 'bad', indent: 9, leftIndent: 'bad', lineSpacing: 'bad', spacingBefore: -1, align: 'x', font: 1, tableWidths: 2 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.toc: 需是 true/false')
+    expect(msgOf({ design: { toc: 'yes', tocDepth: 9, footer: 'x', page: 'b5', orientation: 'x', margin: 'bad', indent: 9, leftIndent: 'bad', lineSpacing: 'bad', spacingBefore: -1, align: 'x', font: 1, tableWidths: 2 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.tocDepth: 需是 1–3 的整数')
+    expect(msgOf({ design: { footer: 'x' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.footer: 需是')
+    expect(msgOf({ design: { page: 'b5' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.page: 需是')
+    expect(msgOf({ design: { orientation: 'x' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.orientation: 需是 portrait / landscape')
+    expect(msgOf({ design: { margin: 'bad' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.margin: 需是')
+    expect(msgOf({ design: { leftIndent: 'bad' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.leftIndent: 需是尺寸')
+    expect(msgOf({ design: { lineSpacing: 'bad' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.lineSpacing: 需是')
+    expect(msgOf({ design: { spacingBefore: -1 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.spacingBefore: 需是 0–200')
+    expect(msgOf({ design: { align: 'x' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.align: 需是 left / center / right / justify')
+    expect(msgOf({ design: { font: 1 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.font: 需是字体名')
+    expect(msgOf({ design: { tableWidths: 2 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.tableWidths: 需是列宽字符串')
+    expect(msgOf({ design: { indent: 9 }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.indent: 需是 true/false 或 0–8')
+    expect(msgOf({ blocks: [{ type: 'title' }] })).toContain('blocks[0]: title 缺少 text')
+    expect(msgOf({ design: { titleAlign: 'x' }, blocks: [{ type: 'paragraph', text: 'x' }] })).toContain('design.titleAlign: 需是 left / center / right / justify')
   })
 })

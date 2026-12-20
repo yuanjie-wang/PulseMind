@@ -520,7 +520,7 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_SEARCH_OFFICE, input),
   // 钉子要求单行形状（office-export-service.test.ts 的 /exportDocument: \(input: \{ format: string…/ 正则逐字匹配，多行即红）
   // prettier-ignore
-  exportDocument: (input: { format: string; content?: string; sourcePath?: string; htmlPath?: string; fontSize?: number; filePath: string }): Promise<unknown> =>
+  exportDocument: (input: { format: string; content?: string; sourcePath?: string; htmlPath?: string; blocks?: unknown; design?: unknown; fontSize?: number; filePath: string }): Promise<unknown> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_EXPORT_DOCUMENT, input),
   convertFileToMarkdown: (filePath: string): Promise<{ content: string; cachePath: string; hit: boolean } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_CONVERT_TO_MARKDOWN, filePath),

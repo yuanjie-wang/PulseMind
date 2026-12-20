@@ -798,14 +798,42 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── export_document (PLAN-office-export) ───────────────────────────
   {
     name: 'office_export',
-    description: 'Export content as a real deliverable file: .docx (Word, from markdown), .xlsx (Excel, one sheet per `## ` heading), .csv, .pptx (PowerPoint slides — ALWAYS via the HTML design route `htmlPath`: align style with the user first, then tokens.css + deck.html + convert; a markdown outline via `content` is only a plain-text fallback), or .pdf (converted from docx — inline markdown, or sourcePath pointing at an existing .docx). For ANY make-a-PPT request use format pptx — never shell out to python-pptx. Give inline `content`, a workspace `htmlPath` (pptx design route), or a workspace `sourcePath` — exactly one. The file lands in the conversation workspace and opens in the preview pane.',
+    description: 'Export content as a real deliverable file: .docx (Word — PREFER structured `blocks` + optional `design`, not Markdown syntax; legacy markdown via `content`), .xlsx (Excel, one sheet per `## ` heading), .csv, .pptx (PowerPoint slides — ALWAYS via the HTML design route `htmlPath`: align style with the user first, then tokens.css + deck.html + convert; a markdown outline via `content` is only a plain-text fallback), or .pdf (converted from docx — blocks/content, or sourcePath pointing at an existing .docx). For ANY make-a-PPT request use format pptx — never shell out to python-pptx. Give `blocks` (+ optional `design`), inline `content`, a workspace `htmlPath` (pptx design route), or a workspace `sourcePath` — exactly one. The file lands in the conversation workspace and opens in the preview pane.',
     category: 'office',
-    triggers: ['export', '导出', '生成 excel', '生成 word', '生成 ppt', '生成 pdf', '转成表格', '转成文档', '转成 pdf'],
     input_schema: {
       type: 'object',
       properties: {
         format: { type: 'string', enum: ['docx', 'xlsx', 'csv', 'pptx', 'pdf'], description: 'Target format.' },
         content: { type: 'string', description: 'Inline source: full markdown for docx/pptx/pdf (docx/pdf may open with a `---` frontmatter block for the document-level design: cover title/author/date, toc, header/footer/page numbers, first-line indent, accent theme, fonts (`font`/`heading-font`, one name or "Latin | 中文"), page setup (`page`/`orientation`/`margin`/`columns`), paragraph spacing (`line-spacing`/`spacing-before`/`spacing-after`/`align`), and table column widths (`table-widths`) — key table in office skill references/docx.md; charts ride ```chart fences in the same data-chart JSON dialect, embedded as images); a markdown table (or `## Sheet` sections) or CSV data for xlsx/csv. Soft cap 100KB — larger sources go through sourcePath.' },
+        blocks: {
+          type: 'array',
+          description: 'docx/pdf 结构化文档（推荐）：块数组，直接写结构而非 Markdown 语法——字符原样保留，无 `#`/`---`/`**` 解析。块类型：title{text,align?}（文档标题，默认居中、不入目录）、heading{level 1-6,text,align?}、paragraph{text,align?}、list{ordered?,items[]}、table{header?,rows[][]}、blockquote{text|blocks}、code{text,language?}、chart{data}、image{src,alt?,width?,height?,align?}、divider、pageBreak。text/单元格/list 项支持富文本 span 数组 [{text,bold?,italic?,strike?,code?,link?,footnote?}]；list 项可为文本或 {text,children?:块[]}。与 content/sourcePath/htmlPath 四选一。',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['title', 'heading', 'paragraph', 'list', 'table', 'blockquote', 'code', 'chart', 'image', 'divider', 'pageBreak'] },
+              level: { type: 'integer', minimum: 1, maximum: 6 },
+              text: { description: '文本：string 或行内 span 数组（title/heading/paragraph/blockquote/code 必填）' },
+              align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
+              ordered: { type: 'boolean' },
+              items: { type: 'array', description: 'list 项数组：文本/span 数组，或 { text?, children?: 同格式块[] }', items: {} },
+              header: { type: 'array', description: 'table 表头单元格（rich text 数组）', items: {} },
+              rows: { type: 'array', description: 'table 行数组（每行是 rich text 单元格数组）', items: { type: 'array', items: {} } },
+              blocks: { type: 'array', description: 'blockquote 嵌套块（与 text 二选一）', items: { type: 'object' } },
+              language: { type: 'string' },
+              data: { type: 'object', description: 'chart 数据（同 data-chart JSON：type/categories/series）' },
+              src: { type: 'string', description: 'image 工作区图片路径（png/jpg/gif）' },
+              alt: { type: 'string' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+            },
+            required: ['type'],
+          },
+        },
+        design: {
+          type: 'object',
+          description: '文档级设计（frontmatter 等价物，仅与 blocks 搭配）：title/subtitle/author/date/toc/tocDepth/header/footer/indent/hangingIndent/leftIndent/rightIndent/accent/lineSpacing/spacingBefore/spacingAfter/align/page/orientation/margin/columns/font/headingFont/tableWidths/titleAlign，取值语法同 docx frontmatter（titleAlign 控制封面标题与正文 title 块，默认 center，不受 align 影响）。',
+        },
         htmlPath: { type: 'string', description: '(pptx only) 设计路线：工作区 deck.html 的路径（与 content/sourcePath 互斥）。从零做 PPT 唯一生成路线——流程：①先与用户对齐风格（给 1–3 个方向：主色/明暗/字体/气质，确认后才动手，不跳过）→ ②write tokens.css（14 个主题变量：7 色 + font-zh/latin/mono + 字号阶 fs-cover/title/body/note，落定即锁）→ ③write deck.html（每页一个 960×540 的 .slide，受限 profile；font-size 引用 var(--pm-fs-*)，font-family 只许 var(--pm-font-*)）→ ④传 htmlPath 转换。图表用 <div data-chart=\'{"type":…}\'> 标注（引擎画成原生可编辑形状），禁 @font-face/渐变/网络资源。profile 全文见 office 技能 references/pptx.md 设计路线节。' },
         sourcePath: { type: 'string', description: 'Path to an existing workspace file to convert instead of inline content: .md/.csv for the generators, .docx for format pdf.' },
         fontSize: { type: 'number', description: '(docx/pdf only) 正文基准字号，单位磅，6–72 可带 0.5（10.5=五号、12=小四、16=三号）——标题与代码块按比例缩放。只调局部字号：先导出，再用 office_edit 的 format_text 改。' },

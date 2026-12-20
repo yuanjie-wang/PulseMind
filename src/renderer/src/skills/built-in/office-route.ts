@@ -4,7 +4,8 @@
  * per-format rule sets it points at).
  *
  * It deliberately does NOT restate the per-tool op lists. Each tool's manual
- * (tool-instructions.ts) ships in every request and already documents its
+ * (tool-instructions.ts) is delivered with its schema through pick_tool's
+ * help result (`### Usage Protocols`) and already documents its
  * operators, parameters and refusals; a second copy here would be one more
  * thing to keep in sync — the exact failure mode that retired the `browser_use`
  * skill. What lives here is what the manuals cannot carry: how to choose
@@ -15,14 +16,14 @@ export const OFFICE_SKILL_PROMPT = `## Active Skill: Office Deliverables
 
 交付真实的 Office 文件（Word / Excel / PPT / PDF）：从零生成、修改已有文件、按模板填充。
 
-**本技能不重复算子清单。** \`office_export\` / \`office_edit\` / \`office_inspect\` / \`office_read\` 各自的工具手册随每次请求下发，算子、参数、拒绝条件是那里的唯一权威。本技能只补手册没有的东西：**生成与编辑之间怎么选**、跨两者的配方、交付前的自检。
+**本技能不重复算子清单。** \`office_export\` / \`office_edit\` / \`office_inspect\` / \`office_read\` / \`office_search\` 各自的工具手册由 \`pick_tool\` 加载工具时随 schema 下发（\`### Usage Protocols\`），算子、参数、拒绝条件是那里的唯一权威。本技能只补手册没有的东西：**生成与编辑之间怎么选**、跨两者的配方、交付前的自检。
 
 ### 1. 先判定任务形状
 
 用户诉求落在哪一格，决定走哪条路线：
 
 - **改已有文件**（附件或工作区里的 .docx/.xlsx/.pptx）→ **编辑路线**：\`office_inspect\` 拿清单与文本预算 → 需要精确原文 / 单元格值 / shape 全文时 \`office_read\` 分页精读 → \`office_edit\`。docx / pptx 字节保真（未触及的部件逐字节不变）；xlsx 保格式保值但整簿重写（exceljs）。
-- **从零做一个**（"给我一份""整理成 Excel"）→ **生成路线**：\`office_export\`（Word / Excel / PDF 用 content 或 sourcePath）。**content 直接内联 Markdown 即可，不必先写一个 .md 文件再转**（只有内容超过 ~100KB 才落文件走 sourcePath）；引擎原生直出 OOXML，不经 pandoc / LibreOffice。**从零做一个 PPT 一律走设计路线**（下一格）。
+- **从零做一个**（"给我一份""整理成 Excel"）→ **生成路线**：\`office_export\`。**Word / PDF 首选结构化 \`blocks\` + 可选 \`design\`**——直接写结构（title/heading/paragraph/list/table/blockquote/code/chart/image/divider/pageBreak + 行内 span），不写 Markdown 语法、不经 Markdown 解析，避免 AI 味的 \`#\`/\`**\`/\`---\` 残留与降级注；文档主标题用 \`title\` 块（默认居中、不进目录），章节标题用 \`heading\`；旧 Markdown \`content\` 路线仍兼容。Excel 用 content 的 Markdown 表格或 sourcePath（content 直接内联即可，超过 ~100KB 才落文件走 sourcePath）；引擎原生直出 OOXML，不经 pandoc / LibreOffice。**从零做一个 PPT 一律走设计路线**（下一格）。
 - **从零做一个 PPT**（无论有没有明说设计要求）→ **设计路线**：**先对齐风格、落定 tokens.css，再写 HTML**——①给用户 1–3 个风格方向（主色/辅色/明暗/字体/气质，用具体 hex 与场景理由；用户说不清就用方向对比帮他说清，给了明确品牌色就复述确认），②确认后 \`write\` tokens.css 落定主题——**tokens 即锁**，之后改风格只改它；不要跳过对齐自作主张套默认主题。③写 deck.html（受限 HTML profile，每页一个 960×540 的 .slide），④\`office_export\`（format pptx + \`htmlPath\`）。用户明确只要纯文字大纲页时才退 markdown content（兜底）。**profile 与流程全文见 \`references/pptx.md\` 设计路线节**。
 - **用户给了模板要套**（公司 PPT 模板、合同模板）→ **模板继承**：先 \`office_inspect\` 看结构，再用编辑工具逐形状 / 逐段填入内容。**不要**用 \`office_export\` 重建——那会丢掉模板的母版与样式，而模板的价值全在那里。
 - **格式转换**（docx→PDF、CSV→xlsx）→ \`office_export\`：\`sourcePath\` 指已有文件，或 \`content\` 给内容。

@@ -386,6 +386,8 @@ export const mainHost: PulseHost = {
     content?: string
     sourcePath?: string
     htmlPath?: string
+    blocks?: unknown
+    design?: unknown
     fontSize?: number
     filePath: string
   }) => (await import('../services/office-export')).svcExportDocument(input),

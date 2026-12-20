@@ -117,10 +117,36 @@ describe('tool surface', () => {
     expect(fileOps).toContain('officeBinaryReject')
   })
 
+  it('office skill routes manuals through pick_tool (not the resident prompt)', () => {
+    const route = read('src/renderer/src/skills/built-in/office-route.ts')
+    expect(route).not.toContain('随每次请求下发')
+    expect(route).toContain('pick_tool')
+    expect(route).toContain('### Usage Protocols')
+  })
+
   it('the office preview renders converted markdown with a fallback', () => {
     const preview = read('src/renderer/src/components/preview/PreviewContent.tsx')
     expect(preview).toContain('OfficePreview')
     expect(preview).toContain('convertFileToMarkdown')
     expect(preview).toContain("kind === 'office'")
+  })
+})
+
+describe('office_export structured docx schema', () => {
+  it('exposes blocks + design in the real built-in definition and the manual', async () => {
+    const { BUILT_IN_TOOLS } = await import('../src/renderer/src/tools/built-in-tools')
+    const tool = BUILT_IN_TOOLS.find((t) => t.name === 'office_export')
+    expect(tool).toBeTruthy()
+    const props = (tool!.input_schema as { properties: Record<string, { type?: string; items?: { properties?: Record<string, { enum?: string[] }> } }> }).properties
+    expect(props.blocks.type).toBe('array')
+    expect(props.blocks.items?.properties?.type?.enum).toEqual([
+      'title', 'heading', 'paragraph', 'list', 'table', 'blockquote', 'code', 'chart', 'image', 'divider', 'pageBreak',
+    ])
+    expect(props.design.type).toBe('object')
+    expect(tool!.description).toContain('blocks')
+    expect(tool!.instructions).toContain('blocks')
+    expect(tool!.instructions).toContain('design')
+    // schema must remain JSON-serializable for the wire projection
+    expect(() => JSON.stringify(tool!.input_schema)).not.toThrow()
   })
 })

@@ -684,6 +684,8 @@ export interface ElectronAPI {
     content?: string
     sourcePath?: string
     htmlPath?: string
+    blocks?: unknown
+    design?: unknown
     fontSize?: number
     filePath: string
   }) => Promise<{ success: boolean; error?: string; path?: string; bytes?: number; report?: string }>

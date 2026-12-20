@@ -23,7 +23,7 @@ vi.mock('../src/main/sandbox/guard', async () => {
 // buffer through the same seam the service uses.
 vi.mock('../src/main/office-export/md-to-docx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/main/office-export/md-to-docx')>()
-  return { ...actual, markdownToDocxBuffer: vi.fn(actual.markdownToDocxBuffer) }
+  return { ...actual, markdownToDocxBuffer: vi.fn(actual.markdownToDocxBuffer), structuredToDocxBuffer: vi.fn(actual.structuredToDocxBuffer) }
 })
 
 vi.mock('../src/main/office-export/docx-charts', async (importOriginal) => {
@@ -40,7 +40,8 @@ vi.mock('../src/main/office-export/docx-to-pdf', () => ({
 }))
 
 const { svcExportDocument } = await import('../src/main/services/office-export')
-const { markdownToDocxBuffer } = await import('../src/main/office-export/md-to-docx')
+const { markdownToDocxBuffer, structuredToDocxBuffer } = await import('../src/main/office-export/md-to-docx')
+const { renderChartsToPng } = await import('../src/main/office-export/docx-charts')
 const { docxToPdfBuffer } = await import('../src/main/office-export/docx-to-pdf')
 
 import AdmZip from 'adm-zip'
@@ -490,5 +491,206 @@ describe('svcExportDocument — ```chart fences (M9)', () => {
     const dir = tempDir()
     const result = await svcExportDocument({ format: 'xlsx', content: '| 甲 | 乙 |\n|---|---|\n| 1 | ' + GOOD + ' |', filePath: join(dir, '表.xlsx') })
     expect(result.success).toBe(true)
+  })
+})
+
+
+describe('svcExportDocument — structured docx blocks/design', () => {
+  const BLOCKS = [
+    { type: 'heading', level: 1, text: '结构化报告' },
+    { type: 'paragraph', text: '# 字面量 **不是粗体** ---' },
+  ]
+  const VALID_CHART = { type: 'column', categories: ['一月', '二月'], series: [{ name: '营收', values: [12, 30] }] }
+
+  it('docx: blocks/design go through structuredToDocxBuffer (not the Markdown parser) and land in real bytes', async () => {
+    const dir = tempDir()
+    vi.mocked(markdownToDocxBuffer).mockClear()
+    vi.mocked(structuredToDocxBuffer).mockClear()
+    const result = await svcExportDocument({
+      format: 'docx',
+      blocks: BLOCKS,
+      design: { title: '年度报告', author: '王元杰', toc: true, 'toc-depth': 1, accent: '#0F766E' },
+      filePath: join(dir, '结构化.docx'),
+    })
+    expect(result.success).toBe(true)
+    expect(vi.mocked(markdownToDocxBuffer)).not.toHaveBeenCalled()
+    expect(vi.mocked(structuredToDocxBuffer)).toHaveBeenCalledTimes(1)
+    const zip = new AdmZip(readFileSync(result.path!))
+    const xml = zip.readAsText('word/document.xml')
+    expect(xml).toContain('年度报告')
+    expect(xml).toContain('王元杰')
+    // literal paragraph: Markdown syntax is not parsed
+    expect(xml.replace(/<[^>]+>/g, '')).toContain('# 字面量 **不是粗体** ---')
+    expect(xml).toContain('TOC')
+    expect(vi.mocked(structuredToDocxBuffer).mock.calls.at(-1)?.[0]).toMatchObject({ design: { accent: '#0F766E' } })
+  })
+
+  it('pdf: blocks generate the intermediate docx through structuredToDocxBuffer, then convert', async () => {
+    const dir = tempDir()
+    vi.mocked(markdownToDocxBuffer).mockClear()
+    vi.mocked(structuredToDocxBuffer).mockClear()
+    vi.mocked(docxToPdfBuffer).mockClear()
+    const result = await svcExportDocument({ format: 'pdf', blocks: BLOCKS, filePath: join(dir, '结构化.pdf') })
+    expect(result.success).toBe(true, result.error)
+    expect(vi.mocked(markdownToDocxBuffer)).not.toHaveBeenCalled()
+    expect(vi.mocked(structuredToDocxBuffer)).toHaveBeenCalledTimes(1)
+    const received = vi.mocked(docxToPdfBuffer).mock.calls.at(-1)![0] as Buffer
+    const xml = new AdmZip(received).readAsText('word/document.xml')
+    expect(xml).toContain('结构化报告')
+    expect(xml).toContain('# 字面量 **不是粗体** ---')
+  })
+
+  it('mutex/format contract: blocks with content/sourcePath/htmlPath, blocks for xlsx/pptx/csv, design without blocks all refuse and write nothing', async () => {
+    const dir = tempDir()
+    const p = join(dir, 'x.docx')
+    const withContent = await svcExportDocument({ format: 'docx', blocks: BLOCKS, content: '# 冲突', filePath: p })
+    expect(withContent.success).toBe(false)
+    expect(withContent.error).toContain('blocks 与 content / sourcePath / htmlPath 四选一')
+    const withSource = await svcExportDocument({ format: 'docx', blocks: BLOCKS, sourcePath: join(dir, 'a.md'), filePath: p })
+    expect(withSource.success).toBe(false)
+    expect(withSource.error).toContain('四选一')
+    const withHtml = await svcExportDocument({ format: 'docx', blocks: BLOCKS, htmlPath: join(dir, 'a.html'), filePath: p })
+    expect(withHtml.success).toBe(false)
+    expect(withHtml.error).toContain('四选一')
+    for (const format of ['xlsx', 'pptx', 'csv'] as const) {
+      const res = await svcExportDocument({ format, blocks: BLOCKS, filePath: join(dir, `x.${format}`) })
+      expect(res.success).toBe(false)
+      expect(res.error).toContain('blocks 仅支持 format docx / pdf')
+    }
+    const designOnly = await svcExportDocument({ format: 'docx', design: { title: '仅设计' }, filePath: p })
+    expect(designOnly.success).toBe(false)
+    expect(designOnly.error).toContain('design 仅与 blocks 搭配')
+    expect(existsSync(p)).toBe(false)
+  })
+
+  it('malformed blocks refuse with the offending block path and write nothing', async () => {
+    const dir = tempDir()
+    const result = await svcExportDocument({
+      format: 'docx',
+      blocks: [{ type: 'paragraph', text: 'ok' }, { type: 'heading', level: 9, text: 'x' }, { type: 'wat' }],
+      filePath: join(dir, '坏结构.docx'),
+    })
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('结构化文档校验未通过')
+    expect(result.error).toContain('blocks[1].level: 需是 1–6 的整数')
+    expect(result.error).toContain('blocks[2].type: 未知的块类型「wat」')
+    expect(readdirSync(dir).filter((f) => f.endsWith('.docx'))).toEqual([])
+  })
+
+  it('structured image: workspace png embeds; network/data, unsupported extension, guard denial and missing file refuse before writing', async () => {
+    const dir = tempDir()
+    const png = join(dir, 'shot.png')
+    writeFileSync(png, PNG_1PX)
+    const ok = await svcExportDocument({
+      format: 'docx',
+      blocks: [{ type: 'image', src: png, alt: '截图', width: 100 }],
+      filePath: join(dir, '带图结构化.docx'),
+    })
+    expect(ok.success).toBe(true, ok.error)
+    const zip = new AdmZip(readFileSync(ok.path!))
+    expect(zip.readAsText('word/document.xml')).toContain('<w:drawing>')
+    expect(zip.getEntries().some((e) => e.entryName.startsWith('word/media/') && e.entryName.endsWith('.png'))).toBe(true)
+
+    const cases: Array<[string, string]> = [
+      ['https://example.com/a.png', '网络/内联地址'],
+      ['data:image/png;base64,AAAA', '网络/内联地址'],
+      [join(dir, 'notes.txt'), '不支持的图片格式'],
+      [join(dir, 'deny-me.png'), 'deny-listed'],
+      [join(dir, 'missing.png'), '读取失败'],
+    ]
+    for (const [src, needle] of cases) {
+      const res = await svcExportDocument({
+        format: 'docx',
+        blocks: [{ type: 'image', src, alt: '坏图' }],
+        filePath: join(dir, '拒绝.docx'),
+      })
+      expect(res.success).toBe(false, src)
+      expect(res.error).toContain('blocks 中的图片')
+      expect(res.error).toContain(needle)
+    }
+    expect(existsSync(join(dir, '拒绝.docx'))).toBe(false)
+  })
+
+  it('structured chart: valid spec renders into an embedded drawing; spec violations refuse naming the block', async () => {
+    const dir = tempDir()
+    vi.mocked(renderChartsToPng).mockClear()
+    const ok = await svcExportDocument({
+      format: 'docx',
+      blocks: [{ type: 'chart', data: VALID_CHART }],
+      design: { accent: '#123456' },
+      filePath: join(dir, '图表结构化.docx'),
+    })
+    expect(ok.success).toBe(true, ok.error)
+    expect(vi.mocked(renderChartsToPng)).toHaveBeenCalledWith([VALID_CHART], '123456')
+    const xml = new AdmZip(readFileSync(ok.path!)).readAsText('word/document.xml')
+    expect(xml).toContain('<w:drawing>')
+    expect(xml).not.toContain('营收')
+
+    const bad = await svcExportDocument({
+      format: 'docx',
+      blocks: [
+        { type: 'chart', data: VALID_CHART },
+        { type: 'chart', data: { type: 'pie', categories: ['甲', '乙'], series: [{ name: 'a', values: [1, 2] }, { name: 'b', values: [2, 1] }] } },
+      ],
+      filePath: join(dir, '坏图.docx'),
+    })
+    expect(bad.success).toBe(false)
+    expect(bad.error).toContain('blocks 中的图表无法转换')
+    expect(bad.error).toContain('blocks 中第 2 个 chart')
+    expect(bad.error).toContain('pie 只吃一组 series')
+    expect(readdirSync(dir).filter((f) => f === '坏图.docx')).toEqual([])
+  })
+
+  it('structured chart render failure degrades to JSON + closing note (same honesty contract as fences)', async () => {
+    const dir = tempDir()
+    vi.mocked(renderChartsToPng).mockRejectedValueOnce(new Error('no chromium'))
+    const result = await svcExportDocument({
+      format: 'docx',
+      blocks: [{ type: 'chart', data: VALID_CHART }],
+      filePath: join(dir, '降级图.docx'),
+    })
+    expect(result.success).toBe(true, result.error)
+    const xml = new AdmZip(readFileSync(result.path!)).readAsText('word/document.xml')
+    expect(xml).not.toContain('<w:drawing>')
+    expect(xml).toContain('营收')
+    expect(xml.replace(/<[^>]+>/g, '')).toContain('图表（浏览器内核缺席，已按原数据呈现）')
+  })
+
+  it('read-back gate: corrupted structured output refuses with zero disk writes', async () => {
+    const dir = tempDir()
+    vi.mocked(structuredToDocxBuffer).mockResolvedValueOnce(Buffer.from('not a zip'))
+    const result = await svcExportDocument({ format: 'docx', blocks: BLOCKS, filePath: join(dir, '坏.docx') })
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('读回门')
+    expect(existsSync(join(dir, '坏.docx'))).toBe(false)
+  })
+
+  it('wiring: schema, manual, executor and skill docs all carry the structured route', () => {
+    const fs = require('node:fs') as typeof import('node:fs')
+    const read = (p: string) => fs.readFileSync(p, 'utf8')
+    const tools = read('src/renderer/src/tools/built-in-tools.ts')
+    expect(tools).toContain("name: 'office_export'")
+    expect(tools).toContain('blocks: {')
+    expect(tools).toContain('design: {')
+    const manual = read('src/renderer/src/tools/tool-instructions.ts')
+    expect(manual).toContain('blocks')
+    expect(manual).toContain('design')
+    const route = read('src/renderer/src/skills/built-in/office-route.ts')
+    expect(route).toContain('结构化')
+    expect(route).toContain('blocks')
+    const refs = read('src/renderer/src/skills/built-in/office-references.ts')
+    expect(refs).toContain('结构化输入 blocks')
+    const executor = read('src/renderer/src/agent/tool-executors.ts')
+    expect(executor).toContain('blocks 仅支持 format docx / pdf')
+    expect(executor).toContain('design 仅与 blocks 搭配')
+    const host = read('src/main/agent/main-host.ts')
+    expect(host).toContain('blocks?: unknown')
+    expect(host).toContain('design?: unknown')
+    const bridge = read('src/shared/types/electron-bridge.ts')
+    expect(bridge).toContain('blocks?: unknown')
+    expect(bridge).toContain('design?: unknown')
+    const preload = read('src/preload/index.ts')
+    expect(preload).toContain('blocks?: unknown')
+    expect(preload).toContain('design?: unknown')
   })
 })
