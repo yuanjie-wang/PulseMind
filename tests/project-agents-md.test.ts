@@ -18,20 +18,22 @@ import type { SpawnSubAgentConfig } from '../src/renderer/src/agent/agent-utils'
 // PulseMind answer to Claude Code's CLAUDE.md). The disk file only becomes
 // "project law" through two injection points, and this suite pins both:
 //
-//   1. the MAIN agent's cached system prefix — `## Project Instructions`,
-//      read from disk on EVERY request (2s TTL), so an edit lands on the next
-//      request with no restart; the empty state teaches the write path, but
-//      ONLY where a conventions file can meaningfully exist (a project-bound
-//      conversation — a plain chat's minted scratch workspace gets nothing);
+//   1. the MAIN agent's leading request-scoped <session-context> message —
+//      `## Project Instructions`, read from disk on EVERY request (2s TTL),
+//      so an edit lands on the next request with no restart; the empty state
+//      teaches the write path, but ONLY where a conventions file can
+//      meaningfully exist (a project-bound conversation — a plain chat's
+//      minted scratch workspace gets nothing). The system prompt stays
+//      workspace-independent; this block does not touch it;
 //   2. the SUB-AGENT spawn prompt — content pass-through only (the parent
 //      cannot be trusted to transcribe project law into every task), with no
 //      empty-state pointer and no write invitation: ephemeral workers don't
 //      author the law.
 //
-// Cache contract under all of it: the section rides the CACHED prefix
-// (2026-12-06 — it used to ride the per-turn tail, whose bytes are re-billed
-// every request because the next turn replaces that position). The per-turn
-// tail must never carry it.
+// Cache contract under all of it: the section rides the leading
+// <session-context> message (2026-12-20 — moved out of the system prompt so
+// system + tools stay byte-identical across workspaces), never the system
+// prompt and never the per-turn <session-state> tail.
 
 const WS = '/tmp/pm-agents-md-ws'
 
@@ -71,32 +73,34 @@ afterEach(() => {
   resetProjectInstructionsRootCache()
 })
 
-describe('## Project Instructions — the cached-prefix injection point', () => {
+describe('## Project Instructions — the leading session-context injection point', () => {
   it('injects the file body, verbatim and trimmed, naming its path', async () => {
     installHost({ [agentsPath()]: '# 约定\n\n- 用 pnpm，不用 npm\n\n\n' })
-    const { stateBlock, systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    const { stateBlock, sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
 
-    expect(systemPrompt).toContain('## Project Instructions')
-    expect(systemPrompt).toContain('- 用 pnpm，不用 npm')
-    expect(systemPrompt).toContain(agentsPath())
+    expect(sessionContext).toContain('## Project Instructions')
+    expect(sessionContext).toContain('- 用 pnpm，不用 npm')
+    expect(sessionContext).toContain(agentsPath())
     // The per-turn tail stays lean — its bytes can never be a cache hit.
     expect(stateBlock ?? '').not.toContain('## Project Instructions')
+    // And the system prompt stays workspace-independent (cross-workspace prefix).
+    expect((await prompt({ workspaceDir: WS, projectName: 'Demo' })).systemPrompt).not.toContain('## Project Instructions')
   })
 
   it('injects for ANY workspace that has the file, project-bound or not', async () => {
     installHost({ [agentsPath()]: '- 数据口径以 sources/ 为准' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).toContain('- 数据口径以 sources/ 为准')
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext).toContain('- 数据口径以 sources/ 为准')
     // Present file → full section, never the empty-state pointer.
-    expect(systemPrompt).not.toContain('no .pulsemind/AGENTS.md yet')
+    expect(sessionContext ?? '').not.toContain('no .pulsemind/AGENTS.md yet')
   })
 
-  it('sits in the standing block: after ## Project, before ## Workspace', async () => {
+  it('sits in the leading session context: after ## Project, before ## Workspace', async () => {
     installHost({ [agentsPath()]: '- rule' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    const project = systemPrompt.indexOf('## Project\n')
-    const instructions = systemPrompt.indexOf('## Project Instructions')
-    const workspace = systemPrompt.indexOf('## Workspace')
+    const { sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    const project = sessionContext.indexOf('## Project\n')
+    const instructions = sessionContext.indexOf('## Project Instructions')
+    const workspace = sessionContext.indexOf('## Workspace')
     expect(project).toBeGreaterThanOrEqual(0)
     expect(instructions).toBeGreaterThan(project)
     expect(workspace).toBeGreaterThan(instructions)
@@ -105,49 +109,49 @@ describe('## Project Instructions — the cached-prefix injection point', () => 
   it('caps a pathological file at MAX_PROJECT_AGENTS_CHARS and points back at the path', async () => {
     const big = 'A'.repeat(MAX_PROJECT_AGENTS_CHARS) + 'TAIL-SENTINEL-BEYOND-CAP'
     installHost({ [agentsPath()]: big })
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).toContain('The file exceeds')
-    expect(systemPrompt).toContain('`read` ' + agentsPath())
-    expect(systemPrompt).not.toContain('TAIL-SENTINEL-BEYOND-CAP')
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext).toContain('The file exceeds')
+    expect(sessionContext).toContain('`read` ' + agentsPath())
+    expect(sessionContext ?? '').not.toContain('TAIL-SENTINEL-BEYOND-CAP')
   })
 
   it('a file at exactly the cap is NOT truncated — the boundary is inclusive', async () => {
     installHost({ [agentsPath()]: 'B'.repeat(MAX_PROJECT_AGENTS_CHARS) })
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).not.toContain('The file exceeds')
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext ?? '').not.toContain('The file exceeds')
   })
 
   it('absent file + project-bound conversation → the one-line write-path pointer', async () => {
     installHost({})
-    const { systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    expect(systemPrompt).toContain('## Project Instructions')
-    expect(systemPrompt).toContain('no .pulsemind/AGENTS.md yet')
-    expect(systemPrompt).toContain('record it there directly')
-    expect(systemPrompt).toContain(agentsPath())
+    const { sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    expect(sessionContext).toContain('## Project Instructions')
+    expect(sessionContext).toContain('no .pulsemind/AGENTS.md yet')
+    expect(sessionContext).toContain('record it there directly')
+    expect(sessionContext).toContain(agentsPath())
   })
 
   it('absent file + plain minted workspace → nothing at all (scratch has no conventions)', async () => {
     installHost({})
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).not.toContain('## Project Instructions')
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext ?? '').not.toContain('## Project Instructions')
   })
 
   it('a whitespace-only file counts as absent → pointer, not an empty law section', async () => {
     installHost({ [agentsPath()]: '   \n\t\n' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    expect(systemPrompt).toContain('no .pulsemind/AGENTS.md yet')
+    const { sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    expect(sessionContext).toContain('no .pulsemind/AGENTS.md yet')
   })
 
   it('an unreadable file (or a host without readFile) never takes the prompt down', async () => {
     installHost({ [agentsPath()]: new Error('EACCES') })
-    const { systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    expect(systemPrompt).toContain('no .pulsemind/AGENTS.md yet')
+    const { sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    expect(sessionContext).toContain('no .pulsemind/AGENTS.md yet')
   })
 
   it('no workspaceDir → no section and no read at all', async () => {
     const reads = installHost({})
-    const { stateBlock, systemPrompt } = await prompt({ projectName: 'Demo' })
-    expect(systemPrompt).not.toContain('## Project Instructions')
+    const { stateBlock, sessionContext } = await prompt({ projectName: 'Demo' })
+    expect(sessionContext ?? '').not.toContain('## Project Instructions')
     expect(stateBlock ?? '').not.toContain('## Project Instructions')
     expect(reads).toHaveLength(0)
   })
@@ -165,32 +169,32 @@ describe('## Project Instructions — the cached-prefix injection point', () => 
 describe('root AGENTS.md fallback', () => {
   it('absent .pulsemind + present workspace-root AGENTS.md → root body with the shared-context teaching line', async () => {
     installHost({ [rootAgentsPath(WS)]: '- 全仓用 pnpm' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    expect(systemPrompt).toContain('## Project Instructions')
-    expect(systemPrompt).toContain('- 全仓用 pnpm')
-    expect(systemPrompt).toContain(`${WS}/AGENTS.md`)
-    expect(systemPrompt).toContain('also read by other coding tools')
-    expect(systemPrompt).toContain('PulseMind-specific conventions belong in')
+    const { sessionContext } = await prompt({ workspaceDir: WS, projectName: 'Demo' })
+    expect(sessionContext).toContain('## Project Instructions')
+    expect(sessionContext).toContain('- 全仓用 pnpm')
+    expect(sessionContext).toContain(`${WS}/AGENTS.md`)
+    expect(sessionContext).toContain('also read by other coding tools')
+    expect(sessionContext).toContain('PulseMind-specific conventions belong in')
     // PulseMind-specific conventions still learn their own write path.
-    expect(systemPrompt).toContain(agentsPath())
-    expect(systemPrompt).not.toContain('no .pulsemind/AGENTS.md yet')
+    expect(sessionContext).toContain(agentsPath())
+    expect(sessionContext ?? '').not.toContain('no .pulsemind/AGENTS.md yet')
   })
 
   it('.pulsemind/AGENTS.md wins when both exist — root never injected alongside', async () => {
     installHost({ [agentsPath()]: '- PulseMind 约定', [rootAgentsPath(WS)]: '- 共享约定' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).toContain('- PulseMind 约定')
-    expect(systemPrompt).toContain('user-authored')
-    expect(systemPrompt).not.toContain('- 共享约定')
-    expect(systemPrompt).not.toContain(rootAgentsPath(WS))
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext).toContain('- PulseMind 约定')
+    expect(sessionContext).toContain('user-authored')
+    expect(sessionContext ?? '').not.toContain('- 共享约定')
+    expect(sessionContext ?? '').not.toContain(rootAgentsPath(WS))
   })
 
   it('a workspace nested inside a repo reads the repo-root AGENTS.md (the .git walk)', async () => {
     const SUB = '/tmp/pm-agents-md-repo/sub'
     installHost({ ['/tmp/pm-agents-md-repo/AGENTS.md']: '- monorepo 根约定' }, ['/tmp/pm-agents-md-repo/.git'])
-    const { systemPrompt } = await prompt({ workspaceDir: SUB, projectName: 'Demo' })
-    expect(systemPrompt).toContain('- monorepo 根约定')
-    expect(systemPrompt).toContain('/tmp/pm-agents-md-repo/AGENTS.md')
+    const { sessionContext } = await prompt({ workspaceDir: SUB, projectName: 'Demo' })
+    expect(sessionContext).toContain('- monorepo 根约定')
+    expect(sessionContext).toContain('/tmp/pm-agents-md-repo/AGENTS.md')
   })
 
   it('the direct workspace-root file beats the git-root one (nearest law first)', async () => {
@@ -199,9 +203,9 @@ describe('root AGENTS.md fallback', () => {
       { [`${SUB}/AGENTS.md`]: '- 子目录约定', ['/tmp/pm-agents-md-repo2/AGENTS.md']: '- 根约定' },
       ['/tmp/pm-agents-md-repo2/.git'],
     )
-    const { systemPrompt } = await prompt({ workspaceDir: SUB })
-    expect(systemPrompt).toContain('- 子目录约定')
-    expect(systemPrompt).not.toContain('- 根约定')
+    const { sessionContext } = await prompt({ workspaceDir: SUB })
+    expect(sessionContext).toContain('- 子目录约定')
+    expect(sessionContext ?? '').not.toContain('- 根约定')
   })
 
   it('the git-root walk is TTL-cached (one walk per window) and resettable', async () => {
@@ -233,18 +237,18 @@ describe('root AGENTS.md fallback', () => {
 
   it('a root file over the cap is truncated with a pointer at the ROOT path', async () => {
     installHost({ [rootAgentsPath(WS)]: 'A'.repeat(MAX_PROJECT_AGENTS_CHARS) + 'TAIL' })
-    const { systemPrompt } = await prompt({ workspaceDir: WS })
-    expect(systemPrompt).toContain('The file exceeds')
-    expect(systemPrompt).toContain('`read` ' + rootAgentsPath(WS))
-    expect(systemPrompt).not.toContain('TAIL')
+    const { sessionContext } = await prompt({ workspaceDir: WS })
+    expect(sessionContext).toContain('The file exceeds')
+    expect(sessionContext).toContain('`read` ' + rootAgentsPath(WS))
+    expect(sessionContext ?? '').not.toContain('TAIL')
   })
 
   it('no candidates anywhere → the plain empty-state (or nothing) exactly as before', async () => {
     installHost({})
     const bound = await prompt({ workspaceDir: WS, projectName: 'Demo' })
-    expect(bound.systemPrompt).toContain('no .pulsemind/AGENTS.md yet')
+    expect(bound.sessionContext ?? '').toContain('no .pulsemind/AGENTS.md yet')
     const plain = await prompt({ workspaceDir: WS })
-    expect(plain.systemPrompt).not.toContain('## Project Instructions')
+    expect(plain.sessionContext ?? '').not.toContain('## Project Instructions')
   })
 
   it('the spawn pass-through carries the root body too (content only)', async () => {

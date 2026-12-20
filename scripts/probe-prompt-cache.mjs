@@ -15,6 +15,9 @@
  *
  * It also measures cross-conversation reuse (a new conversation with a different
  * workspace and first message), which is the point of keeping the core invariant.
+ * Since 2026-12-20 the workspace/project standing context rides the leading
+ * `<session-context>` message (sessionContext), not the system prompt — probe
+ * layouts include it at the front of the message list when present.
  *
  * ⚠️ Unlike the other probes in this directory this one talks to the network and
  * spends the user's quota (a few thousand tokens per run, mostly cached — a
@@ -184,16 +187,22 @@ async function runVariant(name, nonce, layout, builder = buildSystemPrompt) {
   const t1 = await builder({ opts: opts(nonce, MEMORY(''), '/Users/x/proj-a'), messages: [msg('u1', 'user', U1)], plan: planOf(false) })
   const t2 = await builder({ opts: opts(nonce, MEMORY(MEMORY_EXTRA), '/Users/x/proj-a'), messages: [msg('u1', 'user', U1)], plan: planOf(true) })
 
-  const fold = (core, state) => `${core}\n\n${state.replace(/^<session-state>\n|\n<\/session-state>$/g, '')}`
-  const sys = (r) => (layout === 'old' ? fold(r.systemPrompt, r.stateBlock) : r.systemPrompt)
+  const stripBlock = (s) => s ? s.replace(/^<session-(?:context|state)>\n|\n<\/session-(?:context|state)>$/g, '') : ''
+  const fold = (core, blocks) => `${core}\n\n${blocks.join('\n\n')}`
+  const sys = (r) =>
+    layout === 'old'
+      ? fold(r.systemPrompt, [r.sessionContext, r.stateBlock].filter(Boolean).map(stripBlock))
+      : r.systemPrompt
+  const lead = (r) => (layout === 'old' || !r.sessionContext ? [] : [msg('ctx', 'user', r.sessionContext)])
   const block = (r) => (layout === 'old' ? null : msg('s', 'user', r.stateBlock))
 
-  await call('turn 1 (prime)', sys(t1), [msg('u1', 'user', U1), ...(block(t1) ? [block(t1)] : [])])
+  await call('turn 1 (prime)', sys(t1), [...lead(t1), msg('u1', 'user', U1), ...(block(t1) ? [block(t1)] : [])])
   await sleep(12000) // cache construction "takes seconds"
-  const warm = await call('turn 1 (warm)', sys(t1), [msg('u1', 'user', U1), ...(block(t1) ? [block(t1)] : [])])
+  const warm = await call('turn 1 (warm)', sys(t1), [...lead(t1), msg('u1', 'user', U1), ...(block(t1) ? [block(t1)] : [])])
 
   await sleep(2000)
   const history = [
+    ...lead(t1),
     msg('u1', 'user', U1),
     ...(layout === 'persisted' && block(t1) ? [block(t1)] : []),
     ...post(warm?.text),
@@ -204,7 +213,7 @@ async function runVariant(name, nonce, layout, builder = buildSystemPrompt) {
   // Cross-conversation: different workspace, different first message, same app state.
   await sleep(2000)
   const x = await builder({ opts: opts(nonce, MEMORY(''), '/Users/x/proj-b'), messages: [msg('x1', 'user', XU1)], plan: null })
-  await call('other conversation', sys(x), [msg('x1', 'user', XU1), ...(block(x) ? [block(x)] : [])])
+  await call('other conversation', sys(x), [...lead(x), msg('x1', 'user', XU1), ...(block(x) ? [block(x)] : [])])
 
   return t2msg
 }

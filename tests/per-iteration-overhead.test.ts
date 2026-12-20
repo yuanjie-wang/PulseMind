@@ -53,18 +53,19 @@ describe('AgentEngine request diagnostics are DEV-gated', () => {
 describe('fixedOverhead memo', () => {
   const src = read('renderer/src/agent/AgentEngine.ts')
 
-  it('re-prices the stable base only when prompt bytes or the tool set change', () => {
-    expect(src).toContain('private fixedOverheadCache: { prompt: string; toolsSig: string; tokens: number } | null = null')
-    expect(src).toContain('cache.prompt === systemPrompt && cache.toolsSig === toolsSig')
+  it('re-prices the stable base only when prompt bytes, tool set, or session context change', () => {
+    expect(src).toContain('private fixedOverheadCache: { prompt: string; toolsSig: string; sessionContext: string; tokens: number } | null = null')
+    expect(src).toContain('cache.prompt === systemPrompt && cache.toolsSig === toolsSig && cache.sessionContext === contextKey')
     expect(src).toContain('const toolsSig = enabledTools.map((t) => `${t.name}:${t.description?.length ?? 0}`).join(\'\\u0000\')')
+    expect(src).toContain('const contextKey = sessionContext ?? \'\'')
   })
 
   it('the state block is still priced fresh on every call', () => {
     expect(src).toContain('return base + (stateBlock ? estimateTokens(stateBlock) : 0)')
   })
 
-  it('the request path calls the memo helper with the live state block', () => {
-    expect(src).toContain('this.fixedOverheadOf(systemPrompt, enabledTools, spResult.stateBlock)')
+  it('the request path calls the memo helper with the live session context and state block', () => {
+    expect(src).toContain('this.fixedOverheadOf(systemPrompt, enabledTools, spResult.stateBlock, spResult.sessionContext)')
   })
 })
 

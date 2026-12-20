@@ -397,7 +397,7 @@ async function phaseMain() {
         : ''
     const prompt = `${task.prompt}${instructedHint}\n\n工作区（绝对路径，所有路径都用它拼）：${fixture}`
 
-    const { systemPrompt, stateBlock } = await buildSystemPrompt({
+    const { systemPrompt, sessionContext, stateBlock } = await buildSystemPrompt({
       opts: {
         apiKey: null,
         baseURL: profile.baseURL,
@@ -423,6 +423,7 @@ async function phaseMain() {
 
     const messages = [
       { role: 'system', content: systemPrompt },
+      ...(sessionContext ? [{ role: 'user', content: sessionContext }] : []),
       { role: 'user', content: prompt },
       ...(stateBlock ? [{ role: 'user', content: stateBlock }] : []),
     ]

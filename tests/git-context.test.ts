@@ -250,10 +250,10 @@ describe('per-iteration caches — the state block rebuilds every loop iteration
     const { counts, files } = installCountingHost({ ok: true, data: REPO })
     files.set(`${WS}/.pulsemind/AGENTS.md`, 'PROJECT RULE: keep tests honest')
     const first = await prompt()
-    expect(first.systemPrompt).toContain('PROJECT RULE: keep tests honest')
+    expect(first.sessionContext).toContain('PROJECT RULE: keep tests honest')
     const readsAfterFirst = counts.fileReads
     const again = await prompt()
-    expect(again.systemPrompt).toContain('PROJECT RULE: keep tests honest')
+    expect(again.sessionContext).toContain('PROJECT RULE: keep tests honest')
     expect(counts.fileReads).toBe(readsAfterFirst) // zero disk reads on iteration 2
   })
 

@@ -190,7 +190,11 @@ async function runScenario(variant, scenario, runIndex, mod) {
   const task = scenario === 's1' ? S1_TASK('notify.ts') : scenario === 's3' ? S3_TASK(ws) : S2_TASK('notify.ts')
   const sp = await mod.buildSystemPrompt({ opts, messages: [], plan: null, toolProtocols: mod.buildToolProtocols(mod.BUILT_IN_TOOLS.filter((t) => TOOL_NAMES.includes(t.name))) })
   const system = sp.systemPrompt
-  const messages = [{ role: 'user', content: task }, { role: 'user', content: sp.stateBlock }]
+  const messages = [
+    ...(sp.sessionContext ? [{ role: 'user', content: sp.sessionContext }] : []),
+    { role: 'user', content: task },
+    ...(sp.stateBlock ? [{ role: 'user', content: sp.stateBlock }] : []),
+  ]
 
   writeFileSync(file, fixture)
   const fileB = join(ws, 'mod_b.ts')

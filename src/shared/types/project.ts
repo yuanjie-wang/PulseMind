@@ -16,8 +16,8 @@ export interface Project {
    *  relative paths against this, and writes are jailed to it. */
   workspaceDir: string
   /** ≤50 字的项目概述。可空：创建时允许留空，编辑时也可清空。落在会话提示词的
-   *  `## Project` 小节（stateBlock，per-turn 值，不进不变量核心）——没有它整个
-   *  小节就不出现。 */
+   *  `## Project` 小节（leading `<session-context>` message，会话期稳定值，
+   *  不进系统提示词）——没有它整个小节就不出现。 */
   overview?: string
   icon?: string
   /** Identity hue (0–360) of the project's color, stored on the row rather than

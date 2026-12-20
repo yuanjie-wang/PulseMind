@@ -218,7 +218,7 @@ App.tsx                         # Root: SettingsProvider > TranslationProvider >
 │   ├── AgentEngine.ts          # (~940 lines) State machine: SSE dispatch, tool execution, three-layer compaction
 │   ├── engine/                 # Strategy modules extracted from the engine (stream-runner, execution-flow, context-compactor, …)
 │   ├── tool-executors.ts       # Tool execution implementations (execSpawnAgent, execCommand, etc.)
-│   ├── system-prompt-builder.ts # Prompt assembly: cached prefix (system: contracts + memory + standing project context) + per-turn state block (final message)
+│   ├── system-prompt-builder.ts # Prompt assembly: workspace-independent cached system prefix (contracts + memory) + leading request-scoped session-context message (standing project/workspace context) + per-turn state block (final message)
 │   ├── command-builder.ts      # Shell command builder (find/search/exec/ask_user)
 │   ├── agent-utils.ts          # Shell escaping (shEscape, psEscape)
 │   ├── context-gc.ts           # Context pressure detection and garbage collection
@@ -307,7 +307,7 @@ Sub-agents are spawned via the `spawn_agent` tool (defined in `built-in-tools.ts
 
 Key behaviors:
 - Sub-agents skip background memory extraction (no background LLM calls within sub-agents)
-- Sub-agents bypass the core/state split: they carry their own `spawnSystemPrompt` and get no state block
+- Sub-agents bypass the core/state split: they carry their own `spawnSystemPrompt` (which includes standing project context) and get no session-context message or state block
 - Sub-agents can recursively spawn sub-agents
 - `spawnSystemPrompt` flag controls sub-agent-specific branch behavior in the loop
 

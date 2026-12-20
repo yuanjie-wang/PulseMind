@@ -315,11 +315,12 @@ export class AgentEngine implements EngineCore {
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
 
   /** Memo for the request's fixed token overhead (see fixedOverheadOf). The
-   *  core prompt and the tool schemas are byte-stable across a turn's tool-loop
-   *  iterations — pricing them from scratch every iteration was a repeated
-   *  O(prompt + schemas) regex/JSON pass. The state block stays OUT of the
-   *  memo: its gauge genuinely moves per iteration. */
-  private fixedOverheadCache: { prompt: string; toolsSig: string; tokens: number } | null = null
+   *  core prompt, the tool schemas and the leading session-context block are
+   *  byte-stable across a turn's tool-loop iterations — pricing them from
+   *  scratch every iteration was a repeated O(prompt + schemas) regex/JSON
+   *  pass. The state block stays OUT of the memo: its gauge genuinely moves
+   *  per iteration. */
+  private fixedOverheadCache: { prompt: string; toolsSig: string; sessionContext: string; tokens: number } | null = null
 
   /** Trailing-edge coalesced full notify — for in-place block mutations driven by
    *  high-frequency events (e.g. terminal output streaming into tool_use.output). */
@@ -1615,26 +1616,29 @@ export class AgentEngine implements EngineCore {
    * Build the loop's LLM request: system prompt, tool schemas, compaction
    * pipeline and hook processing. Returns transport-ready request parts.
    */
-  /** fixedOverhead = system prompt + tool schemas + this request's state block,
-   *  in the wire's token units. The first two are byte-stable across a turn's
-   *  tool-loop iterations, so they are re-priced only when the prompt bytes or
-   *  the enabled set actually change (names + description lengths are the
-   *  change signal; a gated tool activation or sub-agent narrowing moves
-   *  names). The state block is priced fresh every time — that is the one
-   *  section this function is named for. */
+  /** fixedOverhead = system prompt + tool schemas + the leading session-context
+   *  block + this request's state block, in the wire's token units. The first
+   *  three are byte-stable across a turn's tool-loop iterations, so they are
+   *  re-priced only when the prompt bytes, the enabled set (names + description
+   *  lengths are the change signal; a gated tool activation or sub-agent
+   *  narrowing moves names) or the standing context actually change. The state
+   *  block is priced fresh every time — that is the one section this function
+   *  is named for. */
   private fixedOverheadOf(
     systemPrompt: string,
     enabledTools: Array<{ name: string; description?: string }>,
     stateBlock: string | null,
+    sessionContext: string | null,
   ): number {
     const toolsSig = enabledTools.map((t) => `${t.name}:${t.description?.length ?? 0}`).join('\u0000')
+    const contextKey = sessionContext ?? ''
     let base: number
     const cache = this.fixedOverheadCache
-    if (cache && cache.prompt === systemPrompt && cache.toolsSig === toolsSig) {
+    if (cache && cache.prompt === systemPrompt && cache.toolsSig === toolsSig && cache.sessionContext === contextKey) {
       base = cache.tokens
     } else {
-      base = estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(enabledTools))
-      this.fixedOverheadCache = { prompt: systemPrompt, toolsSig, tokens: base }
+      base = estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(enabledTools)) + estimateTokens(contextKey)
+      this.fixedOverheadCache = { prompt: systemPrompt, toolsSig, sessionContext: contextKey, tokens: base }
     }
     return base + (stateBlock ? estimateTokens(stateBlock) : 0)
   }
@@ -1738,7 +1742,7 @@ export class AgentEngine implements EngineCore {
     // Fixed overhead the char heuristic never sees: system prompt + tool
     // schemas. Every price below carries it, so the lines, the cut depths and
     // the request log all speak the wire's units.
-    const fixedOverhead = this.fixedOverheadOf(systemPrompt, enabledTools, spResult.stateBlock)
+    const fixedOverhead = this.fixedOverheadOf(systemPrompt, enabledTools, spResult.stateBlock, spResult.sessionContext)
     // The compactor's off-request cuts (prewarm / /compact) must price in
     // these units or their base diverges from what the next build ships —
     // see lastRequestOverhead.
@@ -1914,7 +1918,13 @@ export class AgentEngine implements EngineCore {
 
     // The state block is appended AFTER compaction: it is per-turn context, not
     // history — it must never be summarized, truncated or moved off the end.
-    // 这一版请求的**输入**价（校准后的 wire 单位；fixedOverhead 已含状态块）。
+    // The session-context block is prepended at the same point, for the same
+    // reason: standing project/workspace context is not history either, and a
+    // compaction summary must never swallow it. Keeping it at the leading wire
+    // position (not the system prompt) is what leaves `system + tools`
+    // byte-identical across workspaces; keeping it stable across turns lets
+    // the provider cache it with the history after the first request.
+    // 这一版请求的**输入**价（校准后的 wire 单位；fixedOverhead 已含会话上下文与状态块）。
     // 校准回路也吃它：下次 usage 上报时 wire / raw 就是分词系数。
     const requestPrice = this.compactor.priceFullCopy(finalMessages, fixedOverhead)
     // The RAW copy price feeds the calibration loop: when this request's usage
@@ -1930,7 +1940,20 @@ export class AgentEngine implements EngineCore {
           createdAt: new Date().toISOString(),
         }
       : null
-    const requestMessages: AgentMessage[] = stateBlock ? [...finalMessages, stateBlock] : finalMessages
+    const sessionContextText: string | null = spResult.sessionContext
+    const sessionContext: AgentMessage | null = sessionContextText !== null
+      ? {
+          id: generateMsgId(),
+          role: 'user',
+          contentBlocks: [{ type: 'text', text: sessionContextText }],
+          createdAt: new Date().toISOString(),
+        }
+      : null
+    const requestMessages: AgentMessage[] = [
+      ...(sessionContext ? [sessionContext] : []),
+      ...finalMessages,
+      ...(stateBlock ? [stateBlock] : []),
+    ]
     // 图片 data 补齐在 buildRequest 之前（PLAN-0.5.3 二）：计价按固定值走，
     // 与 data 无关；补齐只作用于发出去的这份副本。
     const wireMessages = await this.ensureImageData(requestMessages)

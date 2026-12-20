@@ -556,7 +556,7 @@ async function phaseMain() {
     const written = { ...FIXTURES, ...(task.extraFiles ?? {}) }
     for (const [name, content] of Object.entries(written)) writeFileSync(join(fixture, name), content)
 
-    const { systemPrompt, stateBlock } = await buildSystemPrompt({
+    const { systemPrompt, sessionContext, stateBlock } = await buildSystemPrompt({
       opts: {
         apiKey: null, baseURL: profile.baseURL, model: profile.model, maxTokens: 4096,
         myName: 'Yuanjie', soul: `terse, technical [cb:${nonce}]`, yourName: 'Pulse', locale: 'zh',
@@ -569,6 +569,7 @@ async function phaseMain() {
 
     const messages = [
       { role: 'system', content: systemPrompt },
+      ...(sessionContext ? [{ role: 'user', content: sessionContext }] : []),
       { role: 'user', content: task.prompt },
       ...(stateBlock ? [{ role: 'user', content: stateBlock }] : []),
     ]

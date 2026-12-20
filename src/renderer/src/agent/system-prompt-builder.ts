@@ -58,22 +58,34 @@ export interface BuildSystemPromptParams {
 
 export interface BuildSystemPromptResult {
   /**
-   * The cached prefix. Byte-identical across every turn of a conversation and
-   * across conversations in the same workspace: it carries only contracts
-   * (identity, environment shape, tool-call format, output conventions), the
-   * memory context (two-clock TTL — 3h global snapshot + 1h per-conversation
-   * pin, 2026-09-26 user ruling) and the workspace's STANDING project context
-   * (project identity/instructions/workspace/verify commands, 2026-12-06).
-   * The standing block's bytes move only when the user (or agent) edits the
-   * instructions file — the one request that re-bills the prefix — not per
-   * turn. No clock, no git status: those ride the per-turn tail.
+   * The cached prefix. Byte-identical across every turn of a conversation AND
+   * across conversations in different workspaces (same toolset/settings): it
+   * carries only contracts (identity, environment shape, tool-call format,
+   * output conventions) and the global manual memory. Workspace-dependent
+   * standing context lives in `sessionContext` instead — providers serialize
+   * `system → tools → messages` (DeepSeek) / `tools → system → messages`
+   * (Anthropic), so a workspace path here would re-bill the tool schemas and
+   * every byte behind it on every cross-workspace request. No clock, no git
+   * status: those ride the per-turn tail.
    *
    * That stability is the whole point. The provider's cache matches a prompt
-   * prefix from token 0 and renders `system → tools → messages`, so the system
-   * prompt sits in front of EVERYTHING: one changed byte here (a timestamp, a
-   * live git snapshot) re-bills the tools and the entire conversation.
+   * prefix from token 0: one changed byte here (a timestamp, a live git
+   * snapshot, a per-conversation workspace path) re-bills the tools and the
+   * entire conversation.
    */
   systemPrompt: string
+  /**
+   * Session-lifetime standing context — project identity, project instructions,
+   * project commands, workspace/scratch path, verify commands — sent as a
+   * REQUEST-SCOPED LEADING message (never persisted, never rendered, never
+   * compacted; see AgentEngine.prepareLoopRequest). Keeping it out of the
+   * system prompt is what leaves `system + tools` byte-identical across
+   * workspaces; keeping it at the FRONT of messages (instead of the per-turn
+   * tail) keeps its bytes stable across turns, so the provider caches it with
+   * the history after the first request. Null when there is no standing context
+   * or for derived sessions (spawned sub-agents), which supply their own prompt.
+   */
+  sessionContext: string | null
   /**
    * Per-turn volatile state, sent as the FINAL message of the request (see
    * AgentEngine.prepareLoopRequest). Null for derived sessions (spawned
@@ -103,11 +115,13 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
     // 续跑退化成一次没有指令的裸重采样。块里只有这一节，单次请求，不落库。
       return {
         systemPrompt,
+        sessionContext: null,
         stateBlock: continuationNudge ? `<session-state>\n${continuationNudgeSection(continuationNudge)}\n</session-state>` : null,
       }
   }
 
   const systemPrompt = await buildCorePrompt(opts, toolProtocols)
+  const sessionContext = await buildSessionContext(opts)
   const stateBlock = await buildStateBlock({
     opts,
     messages,
@@ -123,25 +137,30 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
     handoffNotice,
     scriptSteerNote,
   })
-  return { systemPrompt, stateBlock }
+  return { systemPrompt, sessionContext, stateBlock }
 }
 
 /**
- * The cached prefix: identity, environment, and the conversation's STANDING
- * project context (project identity, standing instructions, workspace, verify
- * commands), plus the contracts that hold for every request this app makes.
- * Nothing here may read a clock or the live git snapshot — a value that moves
- * per turn belongs in buildStateBlock instead. The two sanctioned non-constant
- * reads are the memory context (manager TTL: identical bytes are re-pinned for
- * free) and the project-instruction file (2s TTL, disk-read so an edit lands on
- * the next request): their bytes only move when the user actually changes
- * them, which is exactly the moment ONE request may re-bill the prefix.
+ * The cached prefix: identity, environment, and the contracts that hold for
+ * every request this app makes. Workspace/project standing context lives in
+ * `buildSessionContext` (the leading transient message), NOT here — the system
+ * prompt must stay byte-identical across workspaces so the tool schemas behind
+ * it (DeepSeek serializes system → tools → messages) stay cached too. Nothing
+ * here may read a clock or the live git snapshot — a value that moves per turn
+ * belongs in buildStateBlock instead. The one sanctioned non-constant read is
+ * the manual memory context (global, mtime-cached): its bytes only move when
+ * the user actually edits MEMORY.md, which is exactly the moment ONE request
+ * may re-bill the prefix.
  *
- * 2026-12-06: the project/workspace/verify sections moved here from the
- * `<session-state>` tail. The next turn replaces that tail block, so its bytes
- * can never be a cache hit — project instructions alone are ~7K tokens on a
- * real project, re-billed every request (44% of all missed prompt tokens on the
- * measured sessions, weighted hit 82%). In the system prefix they are cached.
+ * 2026-12-06: the project/workspace/verify sections moved out of the
+ * `<session-state>` tail (the next turn replaces that position, so unchanged
+ * standing text was re-billed every request — 44% of all missed prompt tokens).
+ * They first landed here, but that made the system prompt workspace-dependent:
+ * a `## Workspace` line (per-conversation minted path!) sat BEFORE the tool
+ * protocols and contracts, so cross-workspace sessions could not share system
+ * or tools. Since 2026-12-20 they ride the leading `<session-context>` message
+ * instead (buildSessionContext): cached across turns (stable position/bytes),
+ * but outside the system+tools prefix that is shared across workspaces.
  */
 async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string): Promise<string> {
   const parts: string[] = []
@@ -170,17 +189,11 @@ async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string)
 
   if (platformInfo?.platform === 'win32') parts.push(WINDOWS_SHELL_NOTES)
 
-  // ── Standing project context (2026-12-06) ──────────────────────────────
-  // Project identity + standing instructions + workspace + verify commands
-  // are conversation-lifetime constants: their bytes only move when the user
-  // (or the agent) edits the instructions file. They used to ride the
-  // per-turn `<session-state>` tail, which the NEXT request replaces wholesale
-  // (the position becomes the assistant reply) — so unchanged standing text was
-  // re-billed on every request. Measured 2026-12-06: the state tail was 44% of
-  // all missed prompt tokens. Here they sit inside the cached system prefix;
-  // per-turn values (clock, plan, git status, page) stay in the tail.
-  const standing = await buildStandingSections(opts)
-  if (standing.length > 0) parts.push(standing.join('\n\n'))
+  // Standing project context (project / instructions / commands / workspace /
+  // verify) is NOT here: it is workspace-dependent and is sent as the leading
+  // `<session-context>` message instead (buildSessionContext). Keeping the
+  // system prompt workspace-independent is what lets a same-toolset session in
+  // another workspace reuse the system prompt AND the tool schemas behind it.
 
   // ── Local knowledge & memory: JIT 检索协议节（PLAN-memory-wiki M4，2026-10-25）──
   // 零数据、零时钟、零 per-conversation 值——取代 v1 的 Knowledge Base 提示节 +
@@ -248,6 +261,10 @@ function buildEnvironmentSection(
  * snapshot 2s), so this costs one disk pass per request, not one per section.
  * Git status is deliberately NOT here: it moves with every edit and stays in
  * the per-turn tail where a change costs only itself.
+ *
+ * Wrapped as a leading transient `<session-context>` message by
+ * buildSessionContext — NOT part of the system prompt (workspace-dependent
+ * bytes there would re-bill the tool schemas on cross-workspace requests).
  */
 async function buildStandingSections(opts: AgentEngineOptions): Promise<string[]> {
   const sections: string[] = []
@@ -276,15 +293,37 @@ async function buildStandingSections(opts: AgentEngineOptions): Promise<string[]
 }
 
 /**
+ * Standing project/workspace context as a leading request-scoped message.
+ * Position/bytes are stable across the conversation's turns (same TTL reads),
+ * so after the first request the provider caches it with the history; it is
+ * prepended to the wire messages AFTER compaction and never persisted, so
+ * compaction can never summarize it away. Null when there is nothing standing.
+ */
+async function buildSessionContext(opts: AgentEngineOptions): Promise<string | null> {
+  const sections = await buildStandingSections(opts)
+  if (sections.length === 0) return null
+  // Same delimiter hygiene as the state block: external bytes (project text,
+  // AGENTS.md bodies, workspace paths) must not be able to close this wrapper
+  // early and impersonate a different context block.
+  const body = sections.join('\n\n')
+    .replaceAll('<session-context>', '<session\\-context>')
+    .replaceAll('</session-context>', '<\\/session-context>')
+    .replaceAll('<session-state>', '<session\\-state>')
+    .replaceAll('</session-state>', '<\\/session-state>')
+  return `<session-context>\n${body}\n</session-context>`
+}
+
+/**
  * The per-turn tail. Sections are ordered by how often they change: git first,
  * the clock LAST. That order is load-bearing, not cosmetic — within a
  * tool loop the same block is re-sent on every iteration, and the cache can only
  * reuse it up to the first byte that differs, so the one field that always
  * changes (the time) must not sit in front of the ones that didn't. Anything
- * that does NOT move per turn belongs in the cached prefix instead: the memory
- * context moved there on 2026-09-26 and the project/workspace/verify standing
- * block on 2026-12-06 — like the block itself, their bytes would be re-billed
- * whole on every request here.
+ * that does NOT move per turn belongs outside this block: manual memory rides
+ * the cached system prompt, and the project/workspace/verify standing block
+ * rides the leading `<session-context>` message (buildSessionContext) — both
+ * positions survive between turns, unlike this tail, whose bytes are re-billed
+ * whole on every request.
  */
 /** Knowledge stats (raw/compiled counts + a wiki count) are read on EVERY
  *  tool-loop iteration just to render one summary line. 5s TTL: the line is an
@@ -351,11 +390,11 @@ async function buildStateBlock(params: {
   }
 
   // 项目概述 / Project Instructions / Project Commands / Workspace / Verify
-  // moved to the cached system prefix (buildStandingSections, 2026-12-06):
-  // they are conversation-lifetime constants, and this tail block is replaced
-  // by the next turn's reply — its bytes can never be a cache hit. Git status
-  // deliberately stays here: it moves with every edit, so a change must cost
-  // only itself, not the prefix.
+  // ride the leading `<session-context>` message (buildSessionContext), not
+  // this per-turn tail (replaced by the next request) and not the system
+  // prompt (shared across workspaces — workspace bytes there would re-bill
+  // tools). Git status deliberately stays here: it moves with every edit, so
+  // a change must cost only itself, not the prefix.
 
   const planSection = formatPlanForPrompt(plan)
   if (planSection) sections.push(planSection)
@@ -443,9 +482,9 @@ async function buildStateBlock(params: {
 
 function buildWorkspaceSection(workspaceDir?: string): string | null {
   if (!workspaceDir) return null
-  // The Scratch line names this workspace, so it rides the cached system
-  // prefix with the rest of the standing block (2026-12-06); the spawn env
-  // block carries the same rule for sub-agents (they get no state block).
+  // The Scratch line names this workspace, so it rides the leading
+  // `<session-context>` message with the rest of the standing block; the spawn
+  // env block carries the same rule for sub-agents (they get no state block).
   // Throwaway files under one dot-dir keep a project workspace — the user's
   // own files — unpolluted.
   return `## Workspace\n- Workspace: ${workspaceDir}\n- Scratch: ${workspaceDir}/.pulsemind/tmp — put throwaway/intermediate files here, never loose in the workspace root`
@@ -474,9 +513,10 @@ function buildProjectSection(name?: string, overview?: string): string | null {
 }
 
 /**
- * Cap on the injected Project Instructions body. It now rides the cached
- * system prefix (2026-12-06), but a pathological file would still bloat every
- * request once and push smaller real prompts toward the window; the tail
+ * Cap on the injected Project Instructions body. It rides the leading
+ * `<session-context>` message (cached with history after the first request),
+ * but a pathological file would still bloat every request and push smaller
+ * real prompts toward the window; the tail
  * beyond the cap is replaced by a pointer at the file, which the model can
  * `read` back. Exported so the sub-agent pass-through
  * (executors/spawn-tool.ts) caps identically.
@@ -671,8 +711,8 @@ export async function readProjectInstructionsBody(workspaceDir: string): Promise
 }
 
 /**
- * The main agent's `## Project Instructions` standing-context section (cached
- * system prefix, 2026-12-06). Full file
+ * The main agent's `## Project Instructions` standing-context section (leading
+ * `<session-context>` message, 2026-12-20). Full file
  * when present (PulseMind's own, else the shared root AGENTS.md as fallback);
  * otherwise a one-line empty-state pointer — but ONLY for project-bound
  * conversations (opts.projectName): the pointer teaches the write path, and
@@ -1128,7 +1168,7 @@ const WINDOWS_SHELL_NOTES = `\
 
 const SESSION_STATE_NOTICE = `\
 ## Session State
-Volatile per-turn context — the current date and time, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. Read the values from the LATEST block; earlier blocks in the history are snapshots of earlier turns and may be stale. The workspace and the project's standing instructions live in the system prompt (not in this block): they only change when the instructions file changes.`
+Volatile per-turn context — the current date and time, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. The block is request-scoped and never persisted into the conversation history: only the latest one is present, and it is always authoritative. The workspace and the project's standing instructions live in the LEADING \`<session-context>\` message (not in this block and not in the system prompt): they only change when the instructions file changes.`
 
 // ── Batch independent calls (2026-10-29) ─────────────────────────────
 // The engine has always run read/list_dir/find/search under Promise.all

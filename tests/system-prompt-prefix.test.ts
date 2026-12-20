@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildSystemPrompt } from '../src/renderer/src/agent/system-prompt-builder'
+import { openaiAdapter } from '../src/renderer/src/llm/OpenAIAdapter'
+import { anthropicAdapter } from '../src/renderer/src/llm/AnthropicAdapter'
 import type { AgentEngineOptions } from '../src/renderer/src/agent/AgentEngine'
 
 // ── Test doubles ──────────────────────────────────────────────────────
@@ -82,31 +86,30 @@ describe('invariant core', () => {
     expect(second.systemPrompt).toBe(first.systemPrompt)
   })
 
-  it('carries no clock; standing context (workspace) stays byte-stable across turns', async () => {
+  it('carries no clock or workspace; standing context lives in the leading session-context message', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-15T06:00:00.000Z'))
-    const { systemPrompt } = await buildSystemPrompt({
+    const { systemPrompt, sessionContext } = await buildSystemPrompt({
       opts: opts({ workspaceDir: '/tmp/ws-a', memoryManager: memoryStub('# Memory Context\n- SECRET_FACT') }),
       messages: [userMsg('hello')],
       plan: null,
     })
 
     expect(systemPrompt).not.toMatch(/\d{4}-\d{2}-\d{2}/) // no date anywhere
-    // 2026-12-06: the workspace rides the CACHED prefix with the standing block.
-    // It used to ride the per-turn tail, whose bytes are re-billed every request
-    // (the next turn replaces that position) — measured 44% of all missed tokens.
-    expect(systemPrompt).toContain('/tmp/ws-a')
+    // 2026-12-20: the workspace rides the LEADING request-scoped message, not
+    // the system prompt — system + tools stay byte-identical across workspaces.
+    expect(systemPrompt).not.toContain('/tmp/ws-a')
+    expect(sessionContext).toContain('/tmp/ws-a')
     // 2026-09-26 contract flip: the memory context IS in the core now (3h
     // snapshot) — this assertion pins the new shape against a silent revert.
     expect(systemPrompt).toContain('SECRET_FACT')
   })
 
-  it('stays identical across conversations in the same workspace; another workspace moves the prefix by design', async () => {
+  it('stays identical across conversations AND workspaces; only the leading session context differs', async () => {
     // Same workspace → one warm prefix across conversations. A DIFFERENT
-    // workspace can no longer share it: its standing block (workspace path,
-    // project instructions) is part of the prefix now. That is the deliberate
-    // 2026-12-06 trade — the per-conversation tail cost every request, the
-    // cross-workspace share almost never pays (histories diverge immediately).
+    // workspace shares the exact same system prompt + tools (the expensive
+    // shared prefix); its workspace/project block rides the leading
+    // <session-context> message instead.
     const a = await buildSystemPrompt({
       opts: opts({ workspaceDir: '/Users/x/project-one' }),
       messages: [userMsg('do A')],
@@ -123,7 +126,68 @@ describe('invariant core', () => {
       plan: null,
     })
     expect(same.systemPrompt).toBe(a.systemPrompt)
-    expect(other.systemPrompt).not.toBe(a.systemPrompt)
+    expect(other.systemPrompt).toBe(a.systemPrompt)
+    expect(other.sessionContext).not.toBe(a.sessionContext)
+    expect(other.sessionContext).toContain('/Users/x/project-two')
+    expect(a.sessionContext).not.toContain('/Users/x/project-two')
+  })
+
+  it('wires the same system prompt and tool schemas across workspaces; only the leading session-context differs', async () => {
+    const tool = { name: 'read', description: 'Read a file', input_schema: { type: 'object', properties: {} } } as never
+    const build = async (workspaceDir: string) => {
+      const built = await buildSystemPrompt({
+        opts: opts({ workspaceDir }),
+        messages: [userMsg('do work')],
+        plan: null,
+      })
+      const ctx = built.sessionContext
+      const state = built.stateBlock
+      const messages = [
+        ...(ctx ? [{ id: 'ctx', role: 'user' as const, contentBlocks: [{ type: 'text' as const, text: ctx }], createdAt: '2026-09-15T00:00:00.000Z' }] : []),
+        userMsg('do work'),
+        ...(state ? [{ id: 'state', role: 'user' as const, contentBlocks: [{ type: 'text' as const, text: state }], createdAt: '2026-09-15T00:00:00.000Z' }] : []),
+      ]
+      const openai = openaiAdapter.buildRequest('https://api.deepseek.com/v1', 'k', {
+        model: 'deepseek-flash', maxTokens: 4096, messages, tools: [tool], systemPrompt: built.systemPrompt, stream: true,
+      }).body as { messages: Array<{ role: string; content: unknown }>; tools: unknown }
+      const anthropic = anthropicAdapter.buildRequest('https://api.anthropic.com', 'k', {
+        model: 'claude', maxTokens: 4096, messages, tools: [tool], systemPrompt: built.systemPrompt, stream: true,
+        transientTailMessage: state !== null,
+      }).body as { messages: Array<{ role: string; content: unknown }>; system: unknown; tools: unknown }
+      return { built, openai, anthropic }
+    }
+
+    const a = await build('/Users/x/project-one')
+    const b = await build('/Users/x/project-two')
+
+    // Same toolset: system message + tool schemas are the shared cached prefix.
+    expect(a.openai.messages[0]).toEqual(b.openai.messages[0])
+    expect(a.openai.tools).toEqual(b.openai.tools)
+    expect(a.anthropic.system).toEqual(b.anthropic.system)
+    expect(a.anthropic.tools).toEqual(b.anthropic.tools)
+
+    // The workspace only moves in the leading session-context message.
+    expect(a.openai.messages[1].content).toContain('/Users/x/project-one')
+    expect(b.openai.messages[1].content).toContain('/Users/x/project-two')
+    expect(a.openai.messages[1].content).not.toBe(b.openai.messages[1].content)
+
+    // The Anthropic sliding tail marker still points at the last PERSISTED
+    // message (skipping the transient state tail and the leading context).
+    expect(a.anthropic.messages[1].content).toEqual([{ type: 'text', text: 'do work', cache_control: { type: 'ephemeral' } }])
+    expect(a.anthropic.messages[0].content).toBe(a.built.sessionContext)
+    expect(JSON.stringify(a.anthropic.messages[0])).not.toContain('cache_control')
+    expect(JSON.stringify(a.anthropic.messages[2])).not.toContain('cache_control')
+  })
+
+  it('engine prepends the session-context message before persisted history, state block still last', () => {
+    const src = readFileSync(join(process.cwd(), 'src/renderer/src/agent/AgentEngine.ts'), 'utf8')
+    expect(src).toContain(`const requestMessages: AgentMessage[] = [
+      ...(sessionContext ? [sessionContext] : []),
+      ...finalMessages,
+      ...(stateBlock ? [stateBlock] : []),
+    ]`)
+    expect(src).toContain('const wireMessages = await this.ensureImageData(requestMessages)')
+    expect(src).toContain('transientTailMessage: stateBlock !== null')
   })
 
   it('keeps the tool-call contract and explains where session state lives', () => {
@@ -132,6 +196,10 @@ describe('invariant core', () => {
       expect(systemPrompt).toContain('## Compressed Tool Results')
       expect(systemPrompt).toContain('## Local Knowledge & Memory')
       expect(systemPrompt).toContain('<session-state>')
+      // The state block is request-scoped and never persisted — the notice must
+      // not tell the model to look for earlier blocks in history (none exist).
+      expect(systemPrompt).toContain('request-scoped and never persisted into the conversation history')
+      expect(systemPrompt).not.toContain('earlier blocks in the history')
     })
   })
 })

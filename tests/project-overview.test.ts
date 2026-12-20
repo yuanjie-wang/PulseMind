@@ -50,45 +50,48 @@ describe('normalizeProjectOverview — one rule for every overview writer', () =
 
 // ── the `## Project` standing-context section ──────────────────────────────
 
-describe('## Project prompt section — standing context, cached prefix', () => {
-  it('carries name and overview in the system prompt', async () => {
+describe('## Project prompt section — leading session context, workspace-independent system prompt', () => {
+  it('carries name and overview in the leading session-context message, not the system prompt', async () => {
     const result = await buildSystemPrompt({
       opts: { projectName: '设计系统', projectOverview: '给设计师用的组件库' } as never,
       messages: [],
       plan: null,
     })
-    expect(result.systemPrompt).toContain('## Project')
-    expect(result.systemPrompt).toContain('- Name: 设计系统')
-    expect(result.systemPrompt).toContain('- Overview: 给设计师用的组件库')
+    expect(result.sessionContext).toContain('## Project')
+    expect(result.sessionContext).toContain('- Name: 设计系统')
+    expect(result.sessionContext).toContain('- Overview: 给设计师用的组件库')
+    expect(result.systemPrompt).not.toContain('## Project')
     // The per-turn tail must stay lean (its bytes are re-billed every request).
     expect(result.stateBlock ?? '').not.toContain('## Project')
   })
 
-  it('sits in the project → workspace order inside the cached prefix', async () => {
+  it('sits in the project → workspace order inside the leading session context', async () => {
     const result = await buildSystemPrompt({
       opts: { projectName: '设计系统', projectOverview: '给设计师用的组件库', workspaceDir: '/tmp/ws' } as never,
       messages: [],
       plan: null,
     })
-    const prompt = result.systemPrompt
+    const prompt = result.sessionContext ?? ''
     const project = prompt.indexOf('## Project')
     const workspace = prompt.indexOf('## Workspace')
     expect(project).toBeGreaterThanOrEqual(0)
     expect(workspace).toBeGreaterThan(project)
+    expect(result.systemPrompt).not.toContain('/tmp/ws')
   })
 
   it('is omitted entirely when the project has neither (若无则忽略)', async () => {
     const result = await buildSystemPrompt({ opts: {} as never, messages: [], plan: null })
+    expect(result.sessionContext).toBeNull()
     expect(result.systemPrompt).not.toContain('## Project')
   })
 
   it('renders whichever of the two exists', async () => {
     const nameOnly = await buildSystemPrompt({ opts: { projectName: 'X' } as never, messages: [], plan: null })
-    expect(nameOnly.systemPrompt).toContain('- Name: X')
-    expect(nameOnly.systemPrompt).not.toContain('- Overview:')
+    expect(nameOnly.sessionContext).toContain('- Name: X')
+    expect(nameOnly.sessionContext).not.toContain('- Overview:')
     const overviewOnly = await buildSystemPrompt({ opts: { projectOverview: 'Y' } as never, messages: [], plan: null })
-    expect(overviewOnly.systemPrompt).toContain('- Overview: Y')
-    expect(overviewOnly.systemPrompt).not.toContain('- Name:')
+    expect(overviewOnly.sessionContext).toContain('- Overview: Y')
+    expect(overviewOnly.sessionContext).not.toContain('- Name:')
   })
 })
 
@@ -106,6 +109,7 @@ describe('spawn sessions carry no state block, hence no project overview', () =>
       plan: null,
     })
     expect(result.stateBlock).toBeNull()
+    expect(result.sessionContext).toBeNull()
     expect(result.systemPrompt).toContain('SPAWN CORE')
   })
 })
