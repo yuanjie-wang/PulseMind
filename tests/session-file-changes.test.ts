@@ -272,8 +272,6 @@ setHost({
     return { ok: true, content: 'line1\nline2', totalLines: 2, size: s?.size, mtime: s?.mtime }
   },
   editFile: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, replacements: 1 } },
-  patchFile: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, replacements: 1 } },
-  patchFiles: async (i: { entries: Array<{ filePath: string }> }) => { for (const e of i.entries) touch(e.filePath); return { success: true, replacements: 2 } },
   writeFile: async (i: { filePath: string }) => { if (!writeOk) return { success: false, error: 'disk full' }; touch(i.filePath); return { success: true } },
   editDocx: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, results: [{ index: 0, op: 'replace_text', ok: true, detail: 'ok' }] } },
   exportDocument: async (i: { filePath: string }) => { touch(i.filePath); return { success: true, path: i.filePath, bytes: 2048 } },
@@ -328,25 +326,11 @@ describe('ToolExecutor records into the session ledger', () => {
     expect(kinds()).toEqual({ [`${WS}/log.txt`]: 'created', [`${WS}/have.txt`]: 'modified' })
   })
 
-  it('edit (old_str and diff forms) records modified on the gated, read file', async () => {
-    touch(`${WS}/a.ts`); touch(`${WS}/b.ts`)
+  it('edit (old_str/new_str) records modified on the gated, read file', async () => {
+    touch(`${WS}/a.ts`)
     await run('read', { file_path: 'a.ts' })
-    await run('read', { file_path: 'b.ts' })
     await run('edit', { file_path: 'a.ts', old_str: 'line1', new_str: 'LINE1' })
-    await run('edit', { file_path: 'b.ts', diff: '@@ -1,1 +1,1 @@\n-line1\n+LINE1' })
-    expect(kinds()).toEqual({ [`${WS}/a.ts`]: 'modified', [`${WS}/b.ts`]: 'modified' })
-  })
-
-  it('multi-file diff: each section by its own shape (create vs update)', async () => {
-    touch(`${WS}/src/a.ts`)
-    await run('read', { file_path: 'src/a.ts' })
-    const diff = [
-      'diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,1 +1,1 @@', '-line1', '+LINE1',
-      'diff --git a/src/new.ts b/src/new.ts', '--- /dev/null', '+++ b/src/new.ts', '@@ -0,0 +1,1 @@', '+hello',
-    ].join('\n')
-    const t = await run('edit', { diff })
-    expect(t.exitCode).toBe(0)
-    expect(kinds()).toEqual({ [`${WS}/src/a.ts`]: 'modified', [`${WS}/src/new.ts`]: 'created' })
+    expect(kinds()).toEqual({ [`${WS}/a.ts`]: 'modified' })
   })
 
   it('office_edit records modified; export_document created-or-modified by prior existence', async () => {
@@ -381,36 +365,19 @@ describe('ToolExecutor records into the session ledger', () => {
     expect(fired).toEqual([1, 1, 2])
   })
 
-  it('counts lines where the write shape is measurable: edit both forms, fresh/append write', async () => {
+  it('counts lines where the write shape is measurable: edit search/replace, fresh/append write', async () => {
     touch(`${WS}/a.ts`)
     await run('read', { file_path: 'a.ts' })
     await run('edit', { file_path: 'a.ts', old_str: 'line1', new_str: 'L1\nL2' })
     // old 1 line → new 2 lines, one replacement.
     expect(byPath(`${WS}/a.ts`)).toEqual({ path: `${WS}/a.ts`, kind: 'modified', added: 2, removed: 1 })
 
-    touch(`${WS}/b.ts`)
-    await run('read', { file_path: 'b.ts' })
-    await run('edit', { file_path: 'b.ts', diff: '@@ -1,1 +1,2 @@\n-line1\n+L1\n+L2' })
-    expect(byPath(`${WS}/b.ts`)).toEqual({ path: `${WS}/b.ts`, kind: 'modified', added: 2, removed: 1 })
-
     await run('write', { file_path: 'new.md', content: 'x\ny\n' })
     // The trailing newline does not mint an empty line.
     expect(byPath(`${WS}/new.md`)).toEqual({ path: `${WS}/new.md`, kind: 'created', added: 2, removed: 0 })
   })
 
-  it('multi-file diff folds each section own delta', async () => {
-    touch(`${WS}/src/a.ts`)
-    await run('read', { file_path: 'src/a.ts' })
-    const diff = [
-      'diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,1 +1,1 @@', '-line1', '+LINE1',
-      'diff --git a/src/new.ts b/src/new.ts', '--- /dev/null', '+++ b/src/new.ts', '@@ -0,0 +1,2 @@', '+one', '+two',
-    ].join('\n')
-    await run('edit', { diff })
-    expect(byPath(`${WS}/src/a.ts`)).toEqual({ path: `${WS}/src/a.ts`, kind: 'modified', added: 1, removed: 1 })
-    expect(byPath(`${WS}/src/new.ts`)).toEqual({ path: `${WS}/src/new.ts`, kind: 'created', added: 2, removed: 0 })
-  })
-
-  it('the session diff rides the same paths: write/edit/patch leave segments, office/export do not', async () => {
+  it('the session diff rides the same paths: write/edit leave segments, office/export do not', async () => {
     await run('write', { file_path: 'new.md', content: 'x\ny\n' })
     // Fresh write: a true all-added hunk (the trailing-newline rule matches countTextLines).
     expect(ex.fileChanges.diffFor(`${WS}/new.md`)).toContain('@@ -0,0 +1,2 @@')
@@ -425,11 +392,6 @@ describe('ToolExecutor records into the session ledger', () => {
     const aDiff = ex.fileChanges.diffFor(`${WS}/a.ts`)
     expect(aDiff).toContain('-line1')
     expect(aDiff).toContain('+LINE1')
-    // edit diff form: the model's own diff rides along verbatim.
-    touch(`${WS}/b.ts`)
-    await run('read', { file_path: 'b.ts' })
-    await run('edit', { file_path: 'b.ts', diff: '@@ -1,1 +1,1 @@\n-line1\n+LINE1' })
-    expect(ex.fileChanges.diffFor(`${WS}/b.ts`)).toContain('+LINE1')
     // Office edits produce no text segment (and no counts) — nothing to fake.
     touch(`${WS}/doc.docx`)
     await run('read', { file_path: 'doc.docx' })

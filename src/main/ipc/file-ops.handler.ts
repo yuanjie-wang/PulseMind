@@ -10,8 +10,6 @@ import {
   svcReadFileBinary,
   svcWriteFile,
   svcEditFile,
-  svcPatchFile,
-  svcPatchFiles,
   svcConvertToMarkdown,
   svcOcrImage,
   svcSaveBase64Image,
@@ -33,10 +31,6 @@ import { exportHtmlCardImage } from '../preview/html-card-capture'
 import type {
   EditFileInput,
   EditFileResult,
-  PatchFileInput,
-  PatchFileResult,
-  PatchFilesEntry,
-  PatchFilesResult,
   WriteFileInput,
   WriteFileResult,
   DirEntry,
@@ -51,7 +45,7 @@ import type {
   ListDirectoryResult,
 } from '../services/file-ops'
 
-export type { EditFileInput, EditFileResult, PatchFileInput, PatchFileResult, WriteFileInput, WriteFileResult }
+export type { EditFileInput, EditFileResult, WriteFileInput, WriteFileResult }
 
 /** File-local twin of knowledge.handler's helper: wraps a service call so the
  *  raw result (or its rejection) crosses IPC unchanged. The docx/xlsx/export
@@ -116,12 +110,6 @@ export function registerFileOpsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.UTIL_LIST_DIRECTORY, (_event, input: ListDirectoryInput): Promise<ListDirectoryResult> => svcListDirectory(input))
 
   ipcMain.handle(IPC_CHANNELS.UTIL_EDIT_FILE, (_event, input: EditFileInput): Promise<EditFileResult> => svcEditFile(input))
-
-  // ── Patch file (unified diff) ────────────────────────────────────
-  ipcMain.handle(IPC_CHANNELS.UTIL_PATCH_FILE, (_event, input: PatchFileInput): Promise<PatchFileResult> => svcPatchFile(input))
-
-  // ── Patch files (atomic multi-file git-style diff) ───────────────
-  ipcMain.handle(IPC_CHANNELS.UTIL_PATCH_FILES, (_event, input: { entries: PatchFilesEntry[] }): Promise<PatchFilesResult> => svcPatchFiles(input))
 
   // ── Convert file to markdown via markitdown (cached in tmp/read-cache) ──
   ipcMain.handle(IPC_CHANNELS.UTIL_CONVERT_TO_MARKDOWN, (_event, filePath: string) => svcConvertToMarkdown(filePath))

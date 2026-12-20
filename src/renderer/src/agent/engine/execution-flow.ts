@@ -6,6 +6,7 @@
 import { getHost } from '../host'
 import { getCachedMcpServers } from '../mcp-cache'
 import { addTruncatedResults, validateToolParams } from './result-ingestion'
+import { unwrapLazyCalls } from './lazy-call'
 import { generateMsgId, classifyStopReason } from '../agent-utils'
 import type { ToolUseBlock, ContentBlock, AgentMessage } from '../../types/agent'
 import { buildCommandFromSkillInput, detectShellFileWrite, shellFileWriteRejection } from '../command-builder'
@@ -296,7 +297,12 @@ export class ExecutionFlow {
       onExit: d => {
         unregisterForegroundExec(toolUseId)
         targetBlock!.exitCode = d.code; targetBlock!.status = 'completed'; this.engine.executingProcessId = null; this.engine.executingToolUseId = null; this.cleanup(); this.engine.notify()
-        this.engine.addToolResult(toolUseId, outputBuffer || '(no output)', d.code !== 0)
+        // PLAN-lazy-tool-call §13-A: the released path keeps the raw live
+        // buffer, so the shell's post-command cwd rides a one-line note
+        // (only when the host reports it — mocks omit cwd and keep the
+        // bare string the tests pin).
+        const releasedOut = `${outputBuffer || '(no output)'}${d.cwd ? `\n[cwd: ${d.cwd}]` : ''}`
+        this.engine.addToolResult(toolUseId, releasedOut, d.code !== 0)
         // Verify-streak reset for the RELEASED path (2026-10-27 验证闭环): an
         // approved verification run clears the source-edit streak exactly like
         // the auto path's execSkillCommand does — the model verified, it just
@@ -617,9 +623,8 @@ export class ExecutionFlow {
     const wd = this.engine.opts.workspaceDir
     const tierHeld = this.heldTiers().has('write')
     for (const t of tools) {
-      // editToolTargetPaths names EVERY path one call writes — including each
-      // `diff --git` section of an atomic multi-file edit — so an instructions
-      // file cannot ride to disk inside a multi-file diff's later section.
+      // editToolTargetPaths names the path one call writes — so an outer
+      // instructions file cannot ride to disk inside a write/edit call.
       if (wd && this.engine.isSpawnedSubAgent && editToolTargetPaths(t.input).some((p) => isProjectInstructionsPath(p, wd))) {
         out.denied.push(t)
         continue
@@ -739,6 +744,8 @@ export class ExecutionFlow {
         else if (t.name === 'pick_tool') await this.engine.toolExecutor.execPickTool(t, (names) => {
           // Classify by built-in definition set (not mcpToolOwner): an MCP tool from a
           // server that connected after this loop's discovery is still a valid MCP pick.
+          // PLAN-lazy-tool-call: these two registers are the listing's `*` ("already
+          // loaded in this conversation") — nothing reads them as a gate any more.
           const builtinNames = new Set(this.engine.opts.toolManager.getEnabledTools().map(x => x.definition.name))
           this.engine.selectedMcpTools = names.filter(n => !builtinNames.has(n))
           this.engine.selectedBuiltinTools = names.filter(n => builtinNames.has(n))
@@ -796,6 +803,46 @@ export class ExecutionFlow {
       this.engine.recordToolBatchComplete()
       this.engine.continueLoop()
       return
+    }
+
+    // ── PLAN-lazy-tool-call: `call` blocks become their inner tool here, before
+    // any consumer reads a name — grouping, the ladder, steering, persistence
+    // and the cards all keep working on inner names. An accepted block
+    // REPLACES the stream's block object in the message (mirror identity
+    // contract — the same lesson as the _allowKey stamp below); a rejected one
+    // stays as `call` and settles with one synthetic error result carrying the
+    // schema it got wrong. The array is compacted in place: callers may hold
+    // this very array (engine.toolUseBlocks).
+    const callOutcomes = unwrapLazyCalls(toolUses, this.engine.lazyCandidates)
+    if (callOutcomes.some(o => o.inner || o.error)) {
+      const rejections: ContentBlock[] = []
+      let write = 0
+      for (let i = 0; i < callOutcomes.length; i++) {
+        const outcome = callOutcomes[i]!
+        const original = toolUses[i]!
+        if (outcome.inner) {
+          toolUses[write++] = outcome.inner
+          swapToolUseBlock(this.engine.messages, original, outcome.inner)
+        } else if (outcome.error) {
+          original.status = 'completed'
+          original.exitCode = 1
+          rejections.push({ type: 'tool_result' as const, tool_use_id: original.id, content: outcome.error, is_error: true, tool_result_id: crypto.randomUUID() })
+        } else {
+          toolUses[write++] = original
+        }
+      }
+      toolUses.length = write
+      if (rejections.length > 0) {
+        this.engine.messages = [...this.engine.messages, { id: generateMsgId(), role: 'user' as const, contentBlocks: rejections, createdAt: new Date().toISOString() }]
+      }
+      if (toolUses.length === 0) {
+        // 纯合成批：全部被拒，结果已着陆、循环即将重请求 —— 与截断批同一计数
+        // 口径；混批由下方 dispatchToolExecution 收尾的那一次打点覆盖。
+        this.engine.notify()
+        this.engine.recordToolBatchComplete()
+        if (!this.engine.planScheduler.kick()) this.engine.continueLoop()
+        return
+      }
     }
 
     // Reject tools with oversized parameters before dispatching

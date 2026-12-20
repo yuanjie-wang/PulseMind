@@ -523,14 +523,17 @@ describe('formatUpstreamResults — what a downstream spawn receives', () => {
 // ── Wiring scans ───────────────────────────────────────────────────────────
 
 describe('scheduler wiring (source scans)', () => {
-  it('carries the kick() at all five hook sites', () => {
+  it('carries the kick() at all six hook sites', () => {
     // resume, the auto-dispatch early tail's drain gate (a held-call-free
     // pending set hands the turn to the scheduler before continueLoop), the
     // batch drain decision, the tail's live-chained branch (midDrain —
     // review_20260930 中5: the tail's kick must not re-enter a clean dispatch
-    // over live chained ids), and the handleEndTurnResponse entry.
+    // over live chained ids), the handleEndTurnResponse entry, and the
+    // pure-synthetic `call` batch (PLAN-lazy-tool-call: every call rejected —
+    // results landed, loop about to re-request; same drain gate as the
+    // oversized pure-synthetic tail).
     const flow = src('src/renderer/src/agent/engine/execution-flow.ts')
-    expect((flow.match(/planScheduler\.kick\(/g) ?? []).length).toBe(5)
+    expect((flow.match(/planScheduler\.kick\(/g) ?? []).length).toBe(6)
     expect(flow).toContain('planScheduler.kick({ midDrain: true })')
     // addToolResult's async straggler tail — plus the mid-drain chain entry
     // that fires on every result which did NOT close the drain.

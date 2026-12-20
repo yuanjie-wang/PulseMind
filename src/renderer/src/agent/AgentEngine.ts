@@ -50,6 +50,7 @@ import { TurnToolSteer } from './engine/script-steering'
 import type { CompactionEvent, SessionFileChange } from '../../../shared/agent-protocol/payloads'
 import { cumulativeCompactionStats } from '../../../shared/agent-session/compaction-stats'
 import type { EngineCore } from './engine/engine-core'
+import type { LazyCandidateSet } from './engine/lazy-candidates'
 
 // ── Tool-result guardrail ─────────────────────────────────────────────
 // Every tool result funnels through addToolResult; executors do NOT truncate
@@ -489,9 +490,11 @@ export class AgentEngine implements EngineCore {
   /** Maps MCP tool name → MCP server ID for routing */
   /** @internal */
   mcpToolOwner = new Map<string, string>()
-  /** MCP tool names selected via pick_tool — empty = none selected */
+  /** Lazy MCP tools whose help was loaded this conversation via pick_tool
+   *  (PLAN-lazy-tool-call: a mark for the listing's `*`, no longer a gate —
+   *  lazy schemas never enter the tools array). */
   public selectedMcpTools: string[] = []
-  /** Gated built-in tool names activated via pick_tool or keyword trigger — empty = all hidden */
+  /** Lazy built-in tools whose help was loaded this conversation via pick_tool — same role as selectedMcpTools. */
   public selectedBuiltinTools: string[] = []
   /** Cached history summary state lives on `this.compactor` (the real cache);
    *  the old shadow field here was write-only dead weight and is gone. */
@@ -723,11 +726,12 @@ export class AgentEngine implements EngineCore {
    *  conversation-scoped by construction. */
   persistedToolResultIds: Set<string> = new Set()
 
-  /** @internal — gated-tool keyword scan watermark (tool-collection): user
-   *  text in the live history is append-only, so the scan only ever needs the
-   *  messages appended since the last pass; a wholesale history replacement
-   *  (loadConversation/reset) is detected by the count going backwards. */
-  gatedScan: { scannedMsgs: number; hitCategories: Set<string> } = { scannedMsgs: 0, hitCategories: new Set() }
+  /** @internal — this session's lazy-tool candidates (PLAN-lazy-tool-call
+   *  §5.5): the permission single source `call` unwraps against and the
+   *  adapters re-wrap from. Rebuilt by collectEnabledTools on every request
+   *  (unlike the scan watermark it replaced, it derives from nothing in the
+   *  history, so reset / loadConversation have nothing to clear). */
+  lazyCandidates: LazyCandidateSet | null = null
 
   /** @internal — execution-flow counts one completed tool batch per model
    *  round whose tool results landed; the refill breaker reads the pace.
@@ -1949,6 +1953,11 @@ export class AgentEngine implements EngineCore {
       // persisted message so the next turn can actually hit the chain written
       // here. OpenAI adapters ignore the field.
       transientTailMessage: stateBlock !== null,
+      // PLAN-lazy-tool-call (C6): lazy-tool history replays as the `call`
+      // wrapper the model wrote. The set is the session's candidate names —
+      // rebuilt every request, so a tool that just turned lazy (or left the
+      // whitelist) is re-wrapped from this request on.
+      lazyToolNames: this.lazyCandidates ? new Set(this.lazyCandidates.byName.keys()) : undefined,
       stream: true
     })
 
@@ -2246,7 +2255,6 @@ export class AgentEngine implements EngineCore {
     // window belonged to the conversation that earned it) and a clean gated
     // scan watermark.
     this.contextWindowReaim = null
-    this.gatedScan = { scannedMsgs: 0, hitCategories: new Set() }
     // A fresh conversation also drops the /compact re-aim: its cut target was
     // computed for a history that no longer exists. The summary cache is
     // cleared with it — a reset leaves nothing for the next conversation's
@@ -2288,10 +2296,8 @@ export class AgentEngine implements EngineCore {
     // 换历史即弃：缓冲的转向挂在旧会话的回合上，不许骑进新历史
     // （PLAN-mid-stream-steer M2）。
     this.pendingSteers = []
-    // The messages were replaced wholesale — the gated scan's watermark can no
-    // longer trust its count, and the overflow re-aim belonged to whatever
-    // history just left the engine.
-    this.gatedScan = { scannedMsgs: 0, hitCategories: new Set() }
+    // The messages were replaced wholesale — the overflow re-aim belonged to
+    // whatever history just left the engine.
     this.contextWindowReaim = null
     // The history was replaced wholesale: the frozen base and its growth curve
     // describe a conversation that just left — the first post-resume build

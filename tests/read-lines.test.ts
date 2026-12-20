@@ -88,6 +88,18 @@ describe('read branch line numbering', () => {
     expect(lastResult?.content).toContain('Strip the prefixes')
   })
 
+  it('a partial window ends with position facts (range, session read count, pattern jump)', async () => {
+    const t = await doRead({ offset: 9 })
+    expect(t.exitCode).toBe(0)
+    const content = lastResult?.content || ''
+    expect(content).toContain('…[position: lines 9-12 of 12 · read #1 of this file this session · jump to text with pattern:')
+    // A complete window carries no position footer.
+    lastResult = null
+    const full = await doRead()
+    expect(full.exitCode).toBe(0)
+    expect(lastResult?.content).not.toContain('…[position:')
+  })
+
   it('error reads stay number-free', async () => {
     setHost({
       getFileStat: async () => null,

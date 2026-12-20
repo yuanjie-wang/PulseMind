@@ -24,6 +24,11 @@ export interface LlmRequestParams {
    *  Set by the engine when it appends the state block; ignored by OpenAI
    *  adapters. */
   transientTailMessage?: boolean
+  /** PLAN-lazy-tool-call (C6): the session's lazy tool names. A tool_use
+   *  block for one of them travels the wire as the `call` wrapper the model
+   *  emitted — see agent/engine/lazy-call.ts `projectToolUseForWire`.
+   *  Undefined = no projection (one-shot callers, sessions without lazy tools). */
+  lazyToolNames?: ReadonlySet<string>
 }
 
 export interface LlmRequest {

@@ -5,22 +5,23 @@ import { setHost } from '../src/renderer/src/agent/host'
 import { ToolManager } from '../src/renderer/src/tools/ToolManager'
 import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
 import type { ToolManager as ToolManagerType } from '../src/renderer/src/tools/ToolManager'
-import { collectEnabledTools, buildToolProtocols } from '../src/renderer/src/agent/engine/tool-collection'
+import { collectLazyCandidates, type LazyCandidateSet, type LazyMcpServer } from '../src/renderer/src/agent/engine/lazy-candidates'
+import { collectEnabledTools, buildToolProtocols, lazyIndexRows } from '../src/renderer/src/agent/engine/tool-collection'
 import type { ToolCollectionDeps } from '../src/renderer/src/agent/engine/tool-collection'
 import type { AgentEngineOptions } from '../src/renderer/src/agent/AgentEngine'
-import type { AgentMessage } from '../src/renderer/src/types/agent'
 
 /**
- * 门控与主干（2026-09-26，两轮裁定后的最终形状）。
+ * 懒加载与主干（PLAN-lazy-tool-call，2026-12-20；前史是 2026-09-26 的两轮裁定）。
  *
- * gated 内建工具按需激活：关键词命中类别触发词、或 pick_tool 激活，未激活
- * 不得出现在上下文中。但「跨会话保住暖启动」同样成立，靠的是两个形状约束：
- *   1. 激活的 gated schema 追加在工具数组的【末尾】——system + 基础 schema
- *      对所有会话逐字节相同，激活状态不同的会话共享整段主干；
- *   2. gated 手册不进 Tool Protocols（改由 pick_tool 激活结果携带）——否则
- *      system 在手册处分叉，主干断得更早。
- * 两轮的历史：第一轮把门整个拆掉保缓存（错，丢产品语义），这一轮恢复门、
- * 用形状保缓存。本文件把两边都钉死。
+ * tools 数组是【会话常量】（约束 C1）：懒加载工具（gated 内建 + 全部 MCP）的
+ * schema 永远不进数组——help 过、选中过、对话里出现过关键词，都不进。模型经
+ * 一扇门够到它们：`pick_tool`（索引行挂在它的 description 上，结果带 schema 与
+ * 手册）+ `call`（入站拆包成内层工具）。本文件钉的是形状：
+ *   1. 任意「激活」状态下 tools 数组与 Tool Protocols 逐字节相同；
+ *   2. 关键词触发确已退役（`triggers` 字段与扫描水位线都不复存在）；
+ *   3. 受限会话（白名单 ∩ 懒加载非空）自动拿到 pick_tool + call，候选限于交集；
+ *      白名单里没有懒加载工具的会话不多出这扇门。
+ * 拆包/回包本身的行为钉在 lazy-call.test.ts。
  */
 
 const GATED_NAMES = BUILT_IN_TOOLS.filter((t) => t.availability === 'gated').map((t) => t.name)
@@ -46,6 +47,13 @@ function makeMockHost(): PulseHost {
   } as unknown as PulseHost
 }
 
+/** A host whose MCP list holds the given servers. `mcpListServers` is the
+ *  only call collectEnabledTools makes through the host for this. */
+function hostWithServers(servers: LazyMcpServer[]): PulseHost {
+  const base = makeMockHost() as unknown as Record<string, unknown>
+  return { ...base, mcpListServers: () => Promise.resolve(servers) } as unknown as PulseHost
+}
+
 beforeEach(() => {
   setHost(makeMockHost())
 })
@@ -57,56 +65,172 @@ function fullToolManager(): ToolManagerType {
   return tm
 }
 
-function userMsg(text: string): AgentMessage {
-  return {
-    id: `u_${text.slice(0, 8)}`,
-    role: 'user',
-    contentBlocks: [{ type: 'text', text }],
-    createdAt: '2026-09-26T00:00:00.000Z',
-  } as AgentMessage
-}
-
 function deps(patch: Partial<ToolCollectionDeps> = {}): ToolCollectionDeps {
   return {
     mcpToolOwner: new Map(),
     selectedBuiltinTools: [],
     selectedMcpTools: [],
-    messages: [],
     opts: { toolManager: fullToolManager(), skillManager: undefined } as unknown as AgentEngineOptions,
     ...patch,
   }
 }
 
-describe('the gate: gated built-ins are hidden until activated', () => {
-  it('no activation → no gated tools in the toolset', async () => {
-    const names = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
+const namesOf = (tools: Array<{ name: string }>): string[] => tools.map((t) => t.name)
+/** The whole tools block as the wire would serialise it — one byte of
+ *  difference anywhere is a cold prefix for the provider. */
+const wireOf = (tools: unknown[]): string => JSON.stringify(tools)
+
+const toolsOfPick = (tools: Array<{ name: string; description: string }>): { description: string } => tools.find((t) => t.name === 'pick_tool')!
+
+const GIT_ROW = '| tools(5): git_status, git_diff, git_log, git_commit, git_restore'
+
+describe('lazy built-ins never enter the tools array', () => {
+  it('dormant: the gated names are absent, the door (pick_tool + call) is present', async () => {
+    const names = namesOf(await collectEnabledTools(deps(), fullToolManager()))
     expect(names).toContain('read')
-    for (const gated of ['git_status', 'office_edit']) {
-      expect(names).not.toContain(gated)
-    }
+    expect(names).toContain('pick_tool')
+    expect(names).toContain('call')
+    for (const gated of GATED_NAMES) expect(names).not.toContain(gated)
   })
 
-  it('pick_tool activation (selectedBuiltinTools) surfaces them — appended AFTER the base toolset', async () => {
+  it('help loaded this conversation (selectedBuiltinTools) changes NOTHING in the tools block', async () => {
     const tm = fullToolManager()
-    const names = (await collectEnabledTools(
-      deps({ selectedBuiltinTools: ['git_status', 'office_edit'] }),
-      tm,
-    )).map((t) => t.name)
-    expect(names).toContain('git_status')
-    expect(names).toContain('office_edit')
-    // 尾部追加：gated 的位置必须晚于所有非 gated —— 主干不被切断
-    const lastBase = Math.max(...names.map((n, i) => (BUILT_IN_TOOLS.some((d) => d.name === n && d.availability !== 'gated') ? i : -1)))
-    const firstGated = names.indexOf('git_status')
-    expect(firstGated).toBeGreaterThan(lastBase)
+    const loaded = await collectEnabledTools(deps({ selectedBuiltinTools: [...GATED_NAMES] }), tm)
+    const dormant = await collectEnabledTools(deps(), tm)
+    expect(wireOf(loaded)).toBe(wireOf(dormant))
   })
 
-  it('the keyword door still activates whole categories', async () => {
-    const names = (await collectEnabledTools(
-      deps({ messages: [userMsg('帮我看一下 git 状态，顺便整理分支')] }),
-      fullToolManager(),
-    )).map((t) => t.name)
-    expect(names).toContain('git_status')
-    expect(names).not.toContain('office_edit') // 别的类别不沾光
+  it('MCP tools ride the same rule: selected or not, the array is byte-identical', async () => {
+    setHost(hostWithServers([{
+      id: 'srv_a', name: 'Alpha', status: 'connected',
+      tools: [{ name: 'a_one', inputSchema: { type: 'object' } }, { name: 'a_two', inputSchema: { type: 'object' } }],
+    }]))
+    const tm = fullToolManager()
+    const selected = deps({ selectedMcpTools: ['a_one'] })
+    const picked = await collectEnabledTools(selected, tm)
+    const plain = await collectEnabledTools(deps(), tm)
+    expect(namesOf(picked)).not.toContain('a_one')
+    expect(wireOf(picked)).toBe(wireOf(plain))
+    // …while dispatch still knows the name is an MCP call:
+    expect(selected.mcpToolOwner.get('a_one')).toBe('srv_a')
+    const set = selected.lazyCandidates as LazyCandidateSet
+    expect(set.mcp.map((c) => c.name)).toEqual(['a_one', 'a_two'])
+    expect(set.byName.get('a_one')!.serverId).toBe('srv_a')
+  })
+
+  it('the trunk does not move when a server connects mid-conversation — only the index row does', async () => {
+    const tm = fullToolManager()
+    const before = await collectEnabledTools(deps(), tm)
+    setHost(hostWithServers([{ id: 'srv_a', name: 'Alpha', status: 'connected', tools: [{ name: 'a_one' }] }]))
+    const after = await collectEnabledTools(deps(), tm)
+    const door = (t: { name: string }): boolean => t.name !== 'pick_tool'
+    // Every schema the model already had is byte-identical…
+    expect(wireOf(after.filter(door))).toBe(wireOf(before.filter(door)))
+    // …and the whole difference is exactly one index row.
+    const pick = toolsOfPick(after).description.replace('\n- [srv_a] Alpha | tools(1): a_one', '')
+    expect(pick).toBe(toolsOfPick(before).description)
+    expect(before.at(-1)!.name).toBe('call') // `call` was already there for the built-in lazy set
+  })
+})
+
+describe('the resident index (pick_tool.description)', () => {
+  it('one row per lazy unit: category summary + names, server name + names', () => {
+    const set = collectLazyCandidates({
+      enabledTools: BUILT_IN_TOOLS.map((definition) => ({ definition })),
+      mcpServers: [{ id: 'srv_a', name: 'Alpha', status: 'connected', tools: [{ name: 'a_one' }] }],
+    })
+    const rows = lazyIndexRows(set)
+    expect(rows.some((r) => r.startsWith('- [builtin:git] Git operations: ') && r.endsWith(GIT_ROW))).toBe(true)
+    expect(rows).toContain('- [srv_a] Alpha | tools(1): a_one')
+    // The index lists exactly the candidates: one row per category that has
+    // gated members, one per server that contributed — nothing else.
+    const categories = [...set.byCategory.keys()]
+    expect(rows.filter((r) => r.startsWith('- [builtin:'))).toHaveLength(categories.length)
+    expect(rows).toHaveLength(categories.length + 1)
+    // Every category with a gated member has its summary (no `${cat} (N tools)` fallback).
+    expect(rows.filter((r) => r.startsWith('- [builtin:') && /\] \w+ \(\d+ tools\)/.test(r))).toEqual([])
+    expect(categories.sort()).toEqual(['browser', 'file', 'git', 'memory', 'office', 'skills', 'web'])
+    // The behavior-constraint tools carry their one line next to the name (§5.8).
+    expect(rows.find((r) => r.startsWith('- [builtin:browser]'))).toContain('browser (only for login state, multi-step interaction or pixel judgment')
+    expect(rows.find((r) => r.startsWith('- [builtin:memory]'))).toContain('memory_save (about the user only, never a task recap')
+    expect(rows.find((r) => r.startsWith('- [builtin:file]'))).toContain('ocr (only when exact text, tables or coordinates matter')
+    // …and nothing else grows a note.
+    expect(rows.join('\n').match(/ \(only | \(about /g)).toHaveLength(3)
+  })
+
+  it('rides the description and never the system prompt: protocols do not mention a lazy tool', async () => {
+    setHost(hostWithServers([{ id: 'srv_a', name: 'Alpha', status: 'connected', tools: [{ name: 'a_one' }] }]))
+    const tools = await collectEnabledTools(deps(), fullToolManager())
+    const pick = tools.find((t) => t.name === 'pick_tool')!
+    expect(pick.description).toContain('invoke it with `call`')
+    expect(pick.description).toContain(GIT_ROW)
+    expect(pick.description).toContain('- [srv_a] Alpha | tools(1): a_one')
+    const protocols = buildToolProtocols(tools)
+    expect(protocols).not.toContain('## git_status')
+    expect(protocols).not.toContain('a_one')
+    expect(protocols).not.toContain('srv_a')
+  })
+
+  it('rows carry no volatile field: no connection tag, no server summary, no connecting server', () => {
+    const set = collectLazyCandidates({
+      enabledTools: [],
+      mcpServers: [
+        { id: 'srv_a', name: 'Alpha', status: 'connected', summary: 'LLM summary that arrives late', tools: [{ name: 'a_one' }] },
+        { id: 'srv_b', name: 'Beta', status: 'connecting', tools: [] },
+      ],
+    })
+    const rows = lazyIndexRows(set).join('\n')
+    expect(rows).toBe('- [srv_a] Alpha | tools(1): a_one')
+  })
+})
+
+describe('restricted sessions get the door exactly when their whitelist keeps a lazy tool', () => {
+  const explore = ['search', 'find', 'read', 'list_dir', 'office_read', 'office_inspect', 'recall']
+
+  it('explore preset: pick_tool + call are injected, the lazy two stay out of the array', async () => {
+    const base = deps().opts as object
+    const d = deps({
+      allowedToolsSet: new Set(explore),
+      spawnSystemPrompt: 'explore',
+      opts: { ...base, spawnedToolset: true } as unknown as AgentEngineOptions,
+    })
+    const tools = await collectEnabledTools(d, fullToolManager())
+    const names = namesOf(tools)
+    expect(names.slice(0, -2).sort()).toEqual(['find', 'list_dir', 'read', 'recall', 'search'])
+    expect(names.slice(-2)).toEqual(['pick_tool', 'call']) // the door rides at the end, in this order
+    // Candidates are cut to the intersection — the index row names exactly the two.
+    const set = d.lazyCandidates as LazyCandidateSet
+    expect(set.builtin.map((c) => c.name).sort()).toEqual(['office_inspect', 'office_read'])
+    expect(set.mcp).toEqual([])
+    const pick = tools.find((t) => t.name === 'pick_tool')!
+    expect(pick.description).toContain('- [builtin:office] ')
+    expect(pick.description).toContain('tools(2): office_inspect, office_read') // registry order, like every other row
+    expect(pick.description).not.toContain('[builtin:git]')
+  })
+
+  it('extension session (whitelist alone): the lazy read-only tools are the candidates, and MCP is not discovered', async () => {
+    setHost(hostWithServers([{ id: 'srv_a', name: 'Alpha', status: 'connected', tools: [{ name: 'a_one' }] }]))
+    const whitelist = new Set(['read', 'office_read', 'office_inspect', 'office_search', 'ocr', 'git_status', 'git_diff', 'git_log', 'git_worktree_list', 'webfetch', 'recall'])
+    const d = deps({ allowedToolsSet: whitelist }) // no spawn prompt, no server whitelist
+    const tools = await collectEnabledTools(d, fullToolManager())
+    expect(namesOf(tools).slice(-2)).toEqual(['pick_tool', 'call'])
+    const set = d.lazyCandidates as LazyCandidateSet
+    // Derived from the registry so the pin survives a tool turning lazy later.
+    const expected = BUILT_IN_TOOLS.filter((t) => whitelist.has(t.name) && t.availability === 'gated').map((t) => t.name).sort()
+    expect(set.builtin.map((c) => c.name).sort()).toEqual(expected)
+    expect(expected).toContain('git_status')
+    expect(set.mcp).toEqual([])
+    expect(d.mcpToolOwner.size).toBe(0)
+  })
+
+  it('a whitelist without lazy tools gets no door at all', async () => {
+    const names = namesOf(await collectEnabledTools(deps({ allowedToolsSet: new Set(['read', 'exec']) }), fullToolManager()))
+    expect([...names].sort()).toEqual(['exec', 'read'])
+  })
+
+  it('a whitelist that names pick_tool keeps the door and nothing outside the whitelist', async () => {
+    const names = namesOf(await collectEnabledTools(deps({ allowedToolsSet: new Set(['read', 'pick_tool', 'git_status']) }), fullToolManager()))
+    expect(names).toEqual(['read', 'pick_tool', 'call'])
   })
 })
 
@@ -128,17 +252,17 @@ describe('the trunk: activation must not move the shared prefix', () => {
     expect(docx?.instructions?.trim().length ?? 0).toBeGreaterThan(100)
   })
 
-  it('two back-to-back dormant collections are deep-equal', async () => {
-    const first = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
-    const second = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
-    expect(second).toEqual(first)
+  it('two back-to-back dormant collections are deep-equal — the WHOLE definitions, not just names', async () => {
+    const first = await collectEnabledTools(deps(), fullToolManager())
+    const second = await collectEnabledTools(deps(), fullToolManager())
+    expect(wireOf(second)).toBe(wireOf(first))
   })
 
   it('a spawned-agent whitelist still filters built-ins', async () => {
-    const names = (await collectEnabledTools(
+    const names = namesOf(await collectEnabledTools(
       deps({ allowedToolsSet: new Set(['read', 'exec']) }),
       fullToolManager(),
-    )).map((t) => t.name)
+    ))
     expect(names).toContain('read')
     expect(names).not.toContain('git_status')
     expect(names).not.toContain('write')
@@ -146,41 +270,57 @@ describe('the trunk: activation must not move the shared prefix', () => {
 })
 
 describe('source shape', () => {
-  it('the keyword/activation mechanism is present in the collection layer', () => {
+  it('the lazy door is wired through the single candidate source; the keyword scan is gone', () => {
     const src = readFileSync('src/renderer/src/agent/engine/tool-collection.ts', 'utf-8')
-    expect(src).toContain('.triggers')
+    expect(src).toContain('collectLazyCandidates(')
     expect(src).toContain("availability !== 'gated'")
-    expect(src).toContain('selectedBuiltinTools: string[]')
+    expect(src).toContain('buildLazyCallTool()')
+    expect(src).toContain('lazyIndexRows(')
+    expect(src).toContain('lazyMcpOwnerMap(')
+    // 关键词触发退役（第一批裁定 2）：扫描水位线与触发词读取都不复存在。
+    for (const gone of ['.triggers', 'gatedScan', 'hitCategories', 'deps.messages']) expect(src).not.toContain(gone)
+  })
+
+  it('no tool definition carries trigger keywords any more — the field left the type', () => {
+    for (const def of BUILT_IN_TOOLS) expect(def, def.name).not.toHaveProperty('triggers')
+    const types = readFileSync('src/renderer/src/tools/types.ts', 'utf-8')
+    expect(types).not.toContain('triggers?: string[]')
+    // …and nothing in the agent layer scans user text for them.
+    const engine = readFileSync('src/renderer/src/agent/AgentEngine.ts', 'utf-8')
+    expect(engine).not.toContain('gatedScan')
+    expect(engine).toContain('lazyCandidates')
   })
 })
 
-describe('recall 读 + memory_save 写是 ALWAYS base 工具（PLAN-recall-unification：检索一元化后读写仍随主干）', () => {
-  const ALWAYS_MEMORY_TOOLS = ['recall', 'memory_save']
-
-  it('defined always + memory；triggers 必须保留——关键词门靠它们当 memory 类目的中文门', () => {
-    for (const name of ALWAYS_MEMORY_TOOLS) {
-      const def = BUILT_IN_TOOLS.find((t) => t.name === name)
-      expect(def, name).toBeDefined()
-      expect(def?.availability, name).toBe('always')
-      expect(def?.category, name).toBe('memory')
-      expect(def?.triggers?.length ?? 0, name).toBeGreaterThan(0)
-    }
-    expect(BUILT_IN_TOOLS.find((t) => t.name === 'recall')?.triggers).toContain('记忆')
+describe('recall 读直出、memory_save 写转懒加载（PLAN-recall-unification → PLAN-lazy-tool-call 第一批裁定 5）', () => {
+  it('recall is always + memory; memory_save is gated + memory (both stay in the memory category)', () => {
+    const recall = BUILT_IN_TOOLS.find((t) => t.name === 'recall')!
+    const save = BUILT_IN_TOOLS.find((t) => t.name === 'memory_save')!
+    expect(recall.availability).toBe('always')
+    expect(save.availability).toBe('gated')
+    expect(recall.category).toBe('memory')
+    expect(save.category).toBe('memory')
     // 三旧检索工具确已退役（回归守卫）
     for (const retired of ['memory_search', 'conversation_search', 'knowledge_search']) {
       expect(BUILT_IN_TOOLS.find((t) => t.name === retired), retired).toBeUndefined()
     }
   })
 
-  it('ships in the dormant base toolset and their manuals ride Tool Protocols（检索+写入的教学随主干走）', async () => {
-    const names = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
-    for (const name of ALWAYS_MEMORY_TOOLS) expect(names, name).toContain(name)
-    const protocols = buildToolProtocols(await collectEnabledTools(deps(), fullToolManager()))
+  it('recall ships in the base toolset with its manual in the trunk; memory_save ships in neither', async () => {
+    const tools = await collectEnabledTools(deps(), fullToolManager())
+    const names = namesOf(tools)
+    expect(names).toContain('recall')
+    expect(names).not.toContain('memory_save')
+    const protocols = buildToolProtocols(tools)
     expect(protocols).toContain('## recall')
     // 「only view」教学迁去了 schema description（2026-10-25 瘦身，schema 同请求
     // 在场）；手册侧钉 query 实操教学仍在主干。
     expect(protocols).toContain('2-4 char terms work')
-    expect(protocols).toContain('## memory_save')
+    expect(protocols).not.toContain('## memory_save')
+    // Its manual rides the help result instead, and its one constraint line
+    // is default-visible on the index row.
+    expect(BUILT_IN_TOOLS.find((t) => t.name === 'memory_save')!.instructions).toContain('at most 100 characters')
+    expect(tools.find((t) => t.name === 'pick_tool')!.description).toContain('memory_save (about the user only, never a task recap')
   })
 
   it('the manual is byte-stable across activation states (it sits in the shared trunk)', async () => {
@@ -193,26 +333,24 @@ describe('recall 读 + memory_save 写是 ALWAYS base 工具（PLAN-recall-unifi
 describe('context_compact is retired (user 2026-12-06)', () => {
   it('no longer ships in the built-in registry or the dormant toolset', async () => {
     expect(BUILT_IN_TOOLS.find((t) => t.name === 'context_compact')).toBeUndefined()
-    const names = (await collectEnabledTools(deps(), fullToolManager())).map((t) => t.name)
+    const names = namesOf(await collectEnabledTools(deps(), fullToolManager()))
     expect(names).not.toContain('context_compact')
     const protocols = buildToolProtocols(await collectEnabledTools(deps(), fullToolManager()))
     expect(protocols).not.toContain('## context_compact')
   })
 
-  it('tool_result_search stays in the memory category; memory has no gated members', () => {
+  it('tool_result_search stays direct (第二批裁定 ①) in the memory category; the only gated memory tool is memory_save', () => {
     const cat = (n: string): string | undefined => BUILT_IN_TOOLS.find((t) => t.name === n)?.category
     expect(cat('tool_result_search')).toBe('memory')
-    // memory 类目全 always——关键词门对该类目自然失效，没有半激活的中间态
-    const memoryGated = BUILT_IN_TOOLS.filter((t) => t.category === 'memory' && t.availability === 'gated')
-    expect(memoryGated).toHaveLength(0)
+    expect(BUILT_IN_TOOLS.find((t) => t.name === 'tool_result_search')!.availability).toBe('always')
+    const memoryGated = BUILT_IN_TOOLS.filter((t) => t.category === 'memory' && t.availability === 'gated').map((t) => t.name)
+    expect(memoryGated).toEqual(['memory_save'])
   })
 
-  it('the gated tail shape is unchanged: activated gated schemas still ride last', async () => {
-    const names = (await collectEnabledTools(
-      deps({ selectedBuiltinTools: ['git_status'] }),
-      fullToolManager(),
-    )).map((t) => t.name)
-    const lastBase = Math.max(...names.map((n, i) => (BUILT_IN_TOOLS.some((d) => d.name === n && d.availability !== 'gated') ? i : -1)))
-    expect(names.indexOf('git_status')).toBeGreaterThan(lastBase)
+  it('the tail shape: `call` rides last, and it is the only non-registry entry', async () => {
+    const tools = await collectEnabledTools(deps({ selectedBuiltinTools: ['git_status'] }), fullToolManager())
+    expect(tools.at(-1)!.name).toBe('call')
+    expect(BUILT_IN_TOOLS.some((t) => t.name === 'call')).toBe(false) // not a registry tool: never user-toggleable
+    expect(tools.filter((t) => t.name === 'call')).toHaveLength(1)
   })
 })

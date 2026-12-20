@@ -250,14 +250,12 @@ export function patchContent(content: string, diff: string): PatchResult & { con
   }
 }
 
-// ── Multi-file git-style diffs ─────────────────────────────────────────────
+// ── Multi-file git-style diffs (legacy transcript display) ──────────────────
 //
-// The `edit` tool's atomic multi-file form: when the model omits file_path and
-// sends a git-style diff, each `diff --git` section names its own file and the
-// whole call applies all-or-nothing (file-ops svcPatchFiles). Splitting lives
-// here next to the single-file parser so the executor, the approval-side path
-// extraction (agent-utils editToolTargetPaths) and the transcript renderers
-// (tool-display/edit-diff) can never disagree about where one file's hunks end.
+// The edit tool's old atomic multi-file form was removed (2026-12-20): new
+// calls carry only file_path + old_str/new_str. This splitter stays for the
+// transcript renderers (tool-display/edit-diff) so historical diff blocks in
+// old conversations keep rendering their per-file sections.
 
 export interface MultiFileSection {
   /** Target path with the git `a/`/`b/` prefix stripped — workspace-relative

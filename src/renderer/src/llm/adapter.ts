@@ -25,8 +25,10 @@ export interface LlmAdapter {
   /**
    * Build the messages array for the API request body.
    * For Anthropic, system prompt is returned separately as systemField.
+   * `lazyToolNames` re-wraps lazy-tool history as the `call` shape
+   * (PLAN-lazy-tool-call C6); omit it for a pass-through projection.
    */
-  buildMessages(messages: AgentMessage[], systemPrompt: string): {
+  buildMessages(messages: AgentMessage[], systemPrompt: string, lazyToolNames?: ReadonlySet<string>): {
     apiMessages: unknown[]
     systemField?: string
   }

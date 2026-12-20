@@ -86,9 +86,11 @@ describe('execPickTool — serverName/intent 模式的连接器白名单', () =>
 })
 
 // ── PLAN-tool-issues #5（2026-10-28）：无参自检 + 拒绝侧教学 ──
-// 模型点名一个未激活工具只得到拒绝，且没有任何「问一句现在能拿什么」的口子
-// （原库 8 次）。无参 pick_tool 现在列出可拿全集（沿用白名单过滤的候选源，
-// * 标已激活），两处拒绝文案点名这个自检。
+// 模型点名一个未加载的懒加载工具只得到拒绝，且没有任何「问一句现在能拿什么」
+// 的口子（原库 8 次）。无参 pick_tool 列出懒加载全集（沿用白名单过滤的候选源，
+// * 标本会话已 help 过的），两处拒绝文案点名这个自检。
+// PLAN-lazy-tool-call（2026-12-20）：help 结果是会话里唯一一份 schema（C3），
+// 所以它紧凑序列化、并以 `call` 的调用式收尾；本文件同时钉这个输出形状。
 describe('execPickTool — Mode 0: the no-argument self-check', () => {
   const GATED = [
     { definition: { name: 'git_status', availability: 'gated', category: 'git', description: 'git status', input_schema: { type: 'object' }, instructions: 'manual' } },
@@ -118,7 +120,7 @@ describe('execPickTool — Mode 0: the no-argument self-check', () => {
     await execPickTool(ex, t('t0', {}), () => {}, getActivated)
     const text = results[0]!.content
     expect(results[0]!.isError).toBe(false)
-    expect(text).toContain('## Pick-able Tools')
+    expect(text).toContain('## Lazy Tools (not in your tool list)')
     expect(text).toContain('- **git**: git_status*')
     expect(text).toContain('- **memory**: recall')
     expect(text).toContain('srv_free')
@@ -142,7 +144,7 @@ describe('execPickTool — Mode 0: the no-argument self-check', () => {
       const { ex, results } = makeListEx([])
       await execPickTool(ex, t('t0', {}), () => {}, () => [])
       expect(results[0]!.isError).toBe(false)
-      expect(results[0]!.content).toContain('Nothing is pick-able right now')
+      expect(results[0]!.content).toContain('Nothing is lazy right now')
     } finally {
       GATED.push(...saved)
     }
@@ -159,7 +161,7 @@ describe('execPickTool — Mode 0: the no-argument self-check', () => {
   it('both rejections name the self-check (failure-time teaching)', async () => {
     const { ex, results, getActivated } = makeListEx()
     await execPickTool(ex, t('t1', { names: ['no_such_tool'] }), () => {}, getActivated)
-    expect(results[0]!.content).toContain('No MCP or built-in tools found matching names: no_such_tool')
+    expect(results[0]!.content).toContain('No lazy tools found matching names: no_such_tool')
     expect(results[0]!.content).toContain('Call pick_tool with no arguments')
 
     const h2 = makeListEx()
@@ -168,19 +170,55 @@ describe('execPickTool — Mode 0: the no-argument self-check', () => {
   })
 })
 
+describe('execPickTool — the help result is compact and points at `call` (PLAN-lazy-tool-call C3)', () => {
+  it('names mode: one compact schema line per tool, no code fence, no indent, closes with the call form', async () => {
+    const { ex, results } = makeEx(undefined)
+    await execPickTool(ex, t('t1', { names: ['t_free'] }), () => {})
+    const text = results[0]!.content
+    expect(results[0]!.isError).toBe(false)
+    expect(text).toContain('**t_free**: {"type":"object"}')
+    expect(text).not.toContain('```')
+    expect(text).not.toContain('\n  "') // pretty-print indent
+    expect(text.endsWith('Invoke with `call({ name: "<tool>", arguments: <its input> })`.')).toBe(true)
+    // The old "now available" wording promised a tool list entry that no longer comes.
+    expect(text).not.toContain('now available for you to use')
+  })
+
+  it('a gated built-in carries its manual in the help result — the one place it lives now', async () => {
+    const results: Array<{ id: string, content: string, isError: boolean }> = []
+    setHost({ mcpListServers: vi.fn(async () => []), onMcpServersChanged: () => () => {} } as unknown as PulseHost)
+    const ex = {
+      opts: {
+        toolManager: { getEnabledTools: () => GATED_DEFS as never },
+        adapter: {}, apiKey: 'k', baseURL: 'https://x', model: 'm', maxTokens: 10,
+      },
+      addToolResult: (_id: string, content: string, isError: boolean) => { results.push({ id: _id, content, isError }) },
+      notify: () => {},
+    } as never as Parameters<typeof execPickTool>[0]
+    await execPickTool(ex, t('t1', { names: ['git_status'] }), () => {})
+    expect(results[0]!.content).toContain('### Usage Protocols\n\n## git_status manual')
+    expect(results[0]!.content).toContain('**git_status**: {"type":"object","properties":{"repo_path":{"type":"string"}}}')
+  })
+})
+
+const GATED_DEFS = [
+  { definition: { name: 'git_status', availability: 'gated', category: 'git', description: 'git status', input_schema: { type: 'object', properties: { repo_path: { type: 'string' } } }, instructions: '## git_status manual' } },
+]
+
 describe('pick_tool self-check wiring (PLAN-tool-issues #5)', () => {
   it('schema: oneOf is gone and the description advertises the no-arg mode', async () => {
     const { BUILT_IN_TOOLS } = await import('../src/renderer/src/tools/built-in-tools')
     const def = BUILT_IN_TOOLS.find((d) => d.name === 'pick_tool')!
     expect((def.input_schema as Record<string, unknown>).oneOf).toBeUndefined()
     expect(def.description).toContain('NO arguments')
-    expect(def.description).toContain('already active')
+    expect(def.description).toContain('already loaded')
+    expect(def.description).toContain('invoke it with `call`')
+    expect(def.description).toContain('instead of guessing whether a tool exists')
   })
 
-  it('manual: the self-check sentence rides the protocol', async () => {
+  it('manual: pick_tool has no separate protocol (self-check lives in its description)', async () => {
     const { toolInstructions } = await import('../src/renderer/src/tools/tool-instructions')
-    expect(toolInstructions.pick_tool).toContain('NO arguments')
-    expect(toolInstructions.pick_tool).toContain('instead of guessing whether a tool exists')
+    expect(toolInstructions.pick_tool).toBeUndefined()
   })
 
   it('execution-flow passes the activated-set getter; tool-executors forwards the 4th param', async () => {

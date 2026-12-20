@@ -43,18 +43,19 @@ const REPORT_STATUS_HEAD_CHARS = 65_536
 // ── explore 预设（2026-10-27 验证闭环批次 #2）────────────────────────────
 // 只读侦察子代理：把「先摸清仓库再动手」的窗口开销外包出去——父会话花几百字
 // 买到整个代码库的结构认知，而不是自己把大文件读进主上下文。工具集白名单是
-// 结构性只读：exec 不在列（写面全在 write/edit/office_edit），MCP 发现在
-// allowedToolsSet 存在时本就跳过（tool-collection 的 doMcpDiscovery 条件），
-// 所以白名单即完整攻击面。recall 是 gated 工具，白名单把它放回（tool-collection
-// 的 allowed?.has 分支）——探索一个代码库时，过去会话与知识库里关于它的记忆
-// 常是最短的路。
+// 结构性只读：exec 不在列（写面全在 write/edit/office_edit），带工具白名单
+// 又无连接器白名单的会话不发现 MCP（sessionDiscoversMcp），所以白名单即完整
+// 攻击面。recall 直出——探索一个代码库时，过去会话与知识库里关于它的记忆常是
+// 最短的路。office_read / office_inspect 是懒加载工具：白名单 ∩ 懒加载非空，
+// tool-collection 自动注入 pick_tool + call（候选恰为这两个），子代理先 help
+// 一次再经 call 调用（PLAN-lazy-tool-call §5.5；契约文案点名这条路径）。
 export const EXPLORE_TOOLSET = ['search', 'find', 'read', 'list_dir', 'office_read', 'office_inspect', 'recall']
 
 /** explore 的报告契约。挂在 spawn system prompt 的最末：模型从最后字节决定
  *  下一步（信封 close-out 的同一判词），最后一个位置读得最认真。 */
 export const EXPLORE_REPORT_CONTRACT = `## Explore Mode
 
-You are a READ-ONLY codebase explorer. Your toolset is restricted to search / find / read / list_dir / office_read / office_inspect / recall — you cannot write, edit or execute, and you must not try. Do the narrow reconnaissance the task asks for and report back; the parent holds every write tool and acts on your map.
+You are a READ-ONLY codebase explorer. Your toolset is restricted to search / find / read / list_dir / recall, plus office_read / office_inspect for Office documents (lazy: call \`pick_tool({ names: ["office_read", "office_inspect"] })\` once, then invoke them through \`call\`) — you cannot write, edit or execute, and you must not try. Do the narrow reconnaissance the task asks for and report back; the parent holds every write tool and acts on your map.
 
 Report format (keep it under ~400 words):
 - **Map** — the relevant files as \`path:line\` anchors, one line each: what it is, where the entry points are, what calls what.

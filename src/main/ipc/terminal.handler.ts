@@ -39,9 +39,9 @@ function sendOutput(webContents: Electron.WebContents, processId: string, type: 
   try { webContents.send(IPC_CHANNELS.TERMINAL_OUTPUT, { processId, type, data }) } catch { /* renderer frame disposed */ }
 }
 
-function sendExit(webContents: Electron.WebContents, processId: string, code: number | null, signal: string | null) {
+function sendExit(webContents: Electron.WebContents, processId: string, code: number | null, signal: string | null, cwd?: string) {
   if (webContents.isDestroyed()) return
-  try { webContents.send(IPC_CHANNELS.TERMINAL_EXIT, { processId, code, signal }) } catch { /* renderer frame disposed */ }
+  try { webContents.send(IPC_CHANNELS.TERMINAL_EXIT, { processId, code, signal, cwd }) } catch { /* renderer frame disposed */ }
 }
 
 function auditTerminalCall(
@@ -124,7 +124,7 @@ export function registerTerminalHandlers(): void {
     const webContents = getSender(event)
     return svcExecuteCommand(command, gate.cwd, timeoutMs, {
       output: (processId, type, data) => sendOutput(webContents, processId, type, data),
-      exit: (processId, code, signal) => sendExit(webContents, processId, code, signal),
+      exit: (processId, code, signal, cwd) => sendExit(webContents, processId, code, signal, cwd),
       error: (processId, message) => {
         if (!webContents.isDestroyed()) {
           try { webContents.send(IPC_CHANNELS.TERMINAL_ERROR, { processId, message }) } catch { /* renderer frame disposed */ }

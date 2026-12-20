@@ -150,6 +150,25 @@ describe('保留表：按工具、按成功/失败分级', () => {
   })
 })
 
+describe('help 结果的钉住（PLAN-lazy-tool-call C5）', () => {
+  it('keeps the newest 4 pick_tool results outside the hot zone; the fifth is a candidate', () => {
+    // 懒加载工具的 schema 只活在 help 结果里：压缩后丢了就得重取一遍。
+    const hot = cycles('exec', 12, 1_000)
+    const helps = cycles('pick_tool', 5, 1_000)
+    const out = newCompactor().nanoCompact([...helps, ...hot], 0, 0)
+    expect(archivedIds(out)).toEqual(resultIds(helps).slice(0, 1))
+    for (const id of resultIds(helps).slice(1)) expect(archivedIds(out)).not.toContain(id)
+  })
+
+  it('the per-tool 12K cap trims below the count quota — a whole-server help cannot eat the floor', () => {
+    // 3 × 5K = 15K > 12K：最新两条（10K）留下，最老一条归档成指针。
+    const hot = cycles('exec', 12, 1_000)
+    const helps = cycles('pick_tool', 3, 5_000)
+    const out = newCompactor().nanoCompact([...helps, ...hot], 0, 0)
+    expect(archivedIds(out)).toEqual(resultIds(helps).slice(0, 1))
+  })
+})
+
 describe('永不归档：交互本身与写入回执', () => {
   it('write / edit / tier3 results are not candidates, even with an unlimited budget', () => {
     const hot = cycles('exec', 12, 1_000)

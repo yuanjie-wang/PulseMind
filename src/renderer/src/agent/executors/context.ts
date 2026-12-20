@@ -113,7 +113,8 @@ export interface ToolExecContext {
    *  AgentEngine 构造后晚接线。 */
   recordStageFinish?: (contract: PipelineContract) => void
   /** Format exec tool result with exit code and stdout/stderr separation. */
-  formatExecResult(exitCode: number | null, stdout: string, stderr: string): string
+  formatExecResult(exitCode: number | null, stdout: string, stderr: string, cwd?: string): string
+  maybeShellRoutingHint?(command: string, text: string): string
 }
 
 export type { ToolUseBlock }

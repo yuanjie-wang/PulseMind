@@ -898,7 +898,7 @@ function buildPageSection(pageContext?: AgentEngineOptions['pageContext']): stri
   // including the app-view tabs listed here.
   lines.push(
     pageContext.source === 'builtin'
-      ? "This conversation's built-in browser has this page open. Read it with the `browser` tool (agent.browsers.tabs.list() → tab.domSnapshot()); do not assume its content from the URL alone."
+      ? "This conversation's built-in browser has this page open. Read it with the `browser` tool (lazy: pick_tool it first, then call — agent.browsers.tabs.list() → tab.domSnapshot()); do not assume its content from the URL alone."
       : 'The user is looking at this page right now. Read or act on it with the `page_*` tools; do not assume its content from the URL alone.',
   )
   return lines.join('\n')

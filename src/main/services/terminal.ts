@@ -205,7 +205,10 @@ function ensureWorkspaceCwd(cwd: string | undefined): void {
 
 export interface TerminalEmitSink {
   output(processId: string, type: 'stdout' | 'stderr', data: string): void
-  exit(processId: string, code: number | null, signal: string | null): void
+  /** `cwd` = the directory the shell is in after this command (PLAN-lazy-tool-call
+   *  §13-A: the exec result header shows it, so the model sees the persistent
+   *  shell's state instead of re-asserting it with `cd` prefixes). */
+  exit(processId: string, code: number | null, signal: string | null, cwd?: string): void
   error(processId: string, message: string): void
 }
 
@@ -296,6 +299,8 @@ interface PersistentShell {
   ctlBuf: string
   inFlight: InFlightCommand | null
   dead: boolean
+  /** Where the shell is right now (start dir, then every sentinel's $PWD). */
+  cwd: string
   /** Set while a promoted command still runs inside this (now detached) shell. */
   detachedTo?: DetachedShellRun | null
 }
@@ -386,7 +391,7 @@ function onShellOutput(shell: PersistentShell, type: 'stdout' | 'stderr', text: 
 function completeCommand(shell: PersistentShell, f: InFlightCommand, code: number): void {
   detachInFlight(shell, f)
   flushShellTails(shell, f)
-  f.emit.exit(f.processId, code, null)
+  f.emit.exit(f.processId, code, null, shell.cwd)
   f.release()
 }
 
@@ -418,6 +423,7 @@ function onDetachedControl(shell: PersistentShell, parsed: ControlLine): void {
   shell.detachedTo = null
   detachedShellRuns.delete(run.processId)
   persistentCwd.set(shell.key, parsed.cwd)
+  shell.cwd = parsed.cwd
   run.log.writeExitLine(parsed.code)
   const shellPid = shell.child.pid ?? -1
   if (shellPid > 0) backgroundByPid.delete(shellPid)
@@ -443,6 +449,7 @@ function onControlData(shell: PersistentShell, chunk: Buffer): void {
       continue
     }
     persistentCwd.set(shell.key, parsed.cwd)
+    shell.cwd = parsed.cwd
     scheduleCompletion(shell, f, parsed.code)
   }
 }
@@ -471,8 +478,8 @@ function onShellExit(shell: PersistentShell, code: number | null, signal: NodeJS
   flushShellTails(shell, f)
   if (f.pendingNotice) f.emit.output(f.processId, 'stderr', f.pendingNotice)
   f.emit.output(f.processId, 'stderr', persistentRestartNotice(f.killing ? undefined : code))
-  if (f.killing) f.emit.exit(f.processId, null, f.pendingSignal)
-  else f.emit.exit(f.processId, code, signal)
+  if (f.killing) f.emit.exit(f.processId, null, f.pendingSignal, shell.cwd)
+  else f.emit.exit(f.processId, code, signal, shell.cwd)
   f.release()
 }
 
@@ -484,7 +491,7 @@ function onShellError(shell: PersistentShell, err: Error): void {
   detachInFlight(shell, f)
   // Mirror the per-command 'error' path: error + exit so the executor settles.
   f.emit.error(f.processId, `Failed to spawn process: ${err.message}`)
-  f.emit.exit(f.processId, null, 'SIGTERM')
+  f.emit.exit(f.processId, null, 'SIGTERM', shell.cwd)
   f.release()
 }
 
@@ -492,7 +499,7 @@ function acquireShell(ctx: SessionSandboxContext, key: string): PersistentShell 
   const existing = persistentShells.get(key)
   if (existing && !existing.dead) return existing
   const remembered = persistentCwd.get(key)
-  const startCwd = remembered && existsSync(remembered) ? remembered : (ctx.workspaceDir || getHomeDir())
+  const startCwd = (remembered && existsSync(remembered) ? remembered : (ctx.workspaceDir || getHomeDir())) || process.cwd()
   ensureWorkspaceCwd(startCwd)
   const env: NodeJS.ProcessEnv = { ...process.env, ...getHookEnv() }
   // A user BASH_ENV is the one file a non-interactive bash still sources —
@@ -507,6 +514,7 @@ function acquireShell(ctx: SessionSandboxContext, key: string): PersistentShell 
   const shell: PersistentShell = {
     key,
     sessionId: ctx.sessionId,
+    cwd: startCwd,
     child,
     outDecoder: createStreamDecoder(),
     errDecoder: createStreamDecoder(),
@@ -588,7 +596,7 @@ async function execInPersistentShell(
     // `{ }` is a syntax error; an empty command has nothing to run. Async so
     // the caller claims the pid before the exit lands (the span parks early
     // events anyway — this just keeps the order the spawn path had).
-    setImmediate(() => { emit.exit(processId, 0, null); release() })
+    setImmediate(() => { emit.exit(processId, 0, null, cwd); release() })
     return processId
   }
   try {
@@ -599,7 +607,7 @@ async function execInPersistentShell(
     const message = err instanceof Error ? err.message : String(err)
     setImmediate(() => {
       emit.error(processId, `Failed to spawn process: ${message}`)
-      emit.exit(processId, null, 'SIGTERM')
+      emit.exit(processId, null, 'SIGTERM', cwd)
       release()
     })
   }
@@ -840,7 +848,7 @@ export async function svcExecuteCommand(
       entrySink.current.output(processId, 'stdout', outTail)
     }
     if (errTail) entrySink.current.output(processId, 'stderr', errTail)
-    entrySink.current.exit(processId, code, signal)
+    entrySink.current.exit(processId, code, signal, effectiveCwd)
   })
 
   // Error (if process can't be spawned at all)
@@ -860,7 +868,7 @@ export async function svcExecuteCommand(
     }
     entrySink.current.error(processId, `Failed to spawn process: ${err.message}`)
     // Also emit exit so the renderer's tool result callback fires
-    entrySink.current.exit(processId, null, 'SIGTERM')
+    entrySink.current.exit(processId, null, 'SIGTERM', effectiveCwd)
   })
 
   return processId

@@ -561,7 +561,13 @@ const NANO_RETENTION: Record<string, NanoRetentionRule> = {
   webfetch: { keep: 3 },
   spawn_agent: { keep: 3 },
   pick_skill: { keep: 2 },
-  pick_tool: { keep: 2 },
+  // help 结果的钉住（PLAN-lazy-tool-call C5）：懒加载工具的 schema 只活在
+  // pick_tool 的结果里——tools 数组不再带它。长会话平均压缩 6 次，保留表若只留
+  // 2 条，较早 help 过的工具每次压缩后都得重取一遍；所以留最新 4 条，并用
+  // 12K 的单工具 tokenCap 兜住「整服务器 help」（office 一家的 schema + 手册
+  // ≈ 10K token）——不设上限会把压缩后的地板抬高、让下一次压缩更早。超出的
+  // 照常归档成带 tool_result_id 的指针，`call` 的参数错误自愈是第二层兜底。
+  pick_tool: { keep: 4, tokenCap: 12_000 },
   tool_result_search: { keep: 2 },
   recall: { keep: 4 },
   experience_read: { keep: 4 },

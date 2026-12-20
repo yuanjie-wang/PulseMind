@@ -35,7 +35,6 @@ function makeHarness(over: { opts?: Record<string, unknown> } = {}) {
     listDirectory: vi.fn(async () => ({ ok: true, entries: [], paths: [], truncated: false })),
     convertFileToMarkdown: vi.fn(async () => null),
     writeFile: vi.fn(async () => ({ success: true })),
-    patchFile: vi.fn(async () => ({ success: true, replacements: 1 })),
     editFile: vi.fn(async () => ({ success: true, replacements: 2 })),
     editDocx: vi.fn(async () => ({ success: true, results: [{ index: 0, op: 'replace_text', ok: true, detail: 'ok' }], outline: [], tables: [] })),
     editPptx: vi.fn(async () => ({ success: true, results: [], outline: [], tables: [] })),
@@ -116,16 +115,13 @@ describe('execWorkspaceTool — write / edit', () => {
     expect(h.results[0]).toMatchObject({ isError: true, content: 'Error: disk full' })
   })
 
-  it('edit：diff 走 patchFile，old_str 走 editFile，缺参拒绝', async () => {
+  it('edit：diff 模式已移除拒绝，old_str 走 editFile，缺参拒绝', async () => {
     let h = makeHarness()
     prime(h.executor, '/a')
     await h.executor.execWorkspaceTool(t('t1', 'edit', { file_path: '/a', diff: '--- x' }))
-    expect(h.host.patchFile).toHaveBeenCalledWith({ filePath: '/a', diff: '--- x' })
-    expect(h.results[0].content).toContain('Applied 1 hunk(s)')
-
-    ;(h.host.patchFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ success: false, error: 'no match' })
-    await h.executor.execWorkspaceTool(t('t2', 'edit', { file_path: '/a', diff: '--- x' }))
-    expect(h.results[1]).toMatchObject({ isError: true, content: 'Error: no match' })
+    expect(h.results[0]).toMatchObject({ isError: true })
+    expect(h.results[0].content).toContain('edit no longer supports diff')
+    expect(h.host.editFile).not.toHaveBeenCalled()
 
     h = makeHarness()
     prime(h.executor, '/a')
@@ -930,5 +926,77 @@ describe('execOtherTool — finish_stage 阶段完成协议', () => {
     expect(results[0]).toMatchObject({ id: 't1', isError: true })
     expect(results[0].content).toContain('not available')
     expect(block.exitCode).toBe(1)
+  })
+})
+
+describe('office_export — structured blocks/design (pre-IPC validation + passthrough)', () => {
+  it('docx blocks + design cross the host untouched and the exported summary lands', async () => {
+    const h = makeHarness({ opts: { workspaceDir: '/ws' } })
+    const exportDocument = vi.fn(async () => ({ success: true, path: '/ws/out.docx', bytes: 2048 }))
+    ;(h.host as unknown as Record<string, unknown>).exportDocument = exportDocument
+    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null)
+    const blocks = [{ type: 'heading', level: 1, text: '报告' }, { type: 'paragraph', text: '正文' }]
+    const design = { title: '年度报告', toc: true }
+    await h.executor.execWorkspaceTool(t('t1', 'office_export', { format: 'docx', file_path: 'out.docx', blocks, design }))
+    expect(exportDocument).toHaveBeenCalledWith({
+      format: 'docx', content: undefined, sourcePath: undefined, htmlPath: undefined,
+      fontSize: undefined, filePath: '/ws/out.docx', blocks, design,
+    })
+    expect(h.results[0].isError).toBe(false)
+    expect(h.results[0].content).toContain('Exported /ws/out.docx (2 KB)')
+  })
+
+  it('pdf blocks are accepted (docx/pdf only) and reach the host with format pdf', async () => {
+    const h = makeHarness()
+    const exportDocument = vi.fn(async () => ({ success: true, path: '/ws/out.pdf', bytes: 1024 }))
+    ;(h.host as unknown as Record<string, unknown>).exportDocument = exportDocument
+    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null)
+    await h.executor.execWorkspaceTool(t('t2', 'office_export', { format: 'pdf', blocks: [{ type: 'paragraph', text: 'x' }] }))
+    expect(exportDocument).toHaveBeenCalledWith(expect.objectContaining({ format: 'pdf', blocks: [{ type: 'paragraph', text: 'x' }] }))
+    expect(h.results[0].isError).toBe(false)
+  })
+
+  it('pre-IPC validation refusals never reach the host', async () => {
+    const mk = () => {
+      const h = makeHarness()
+      const exportDocument = vi.fn(async () => ({ success: true, path: '/ws/x', bytes: 1 }))
+      ;(h.host as unknown as Record<string, unknown>).exportDocument = exportDocument
+      return { h, exportDocument }
+    }
+    {
+      const { h, exportDocument } = mk()
+      await h.executor.execWorkspaceTool(t('e1', 'office_export', { format: 'xlsx', blocks: [{ type: 'paragraph', text: 'x' }] }))
+      expect(h.results[0].isError).toBe(true)
+      expect(h.results[0].content).toContain('blocks 仅支持 format docx / pdf')
+      expect(exportDocument).not.toHaveBeenCalled()
+    }
+    {
+      const { h, exportDocument } = mk()
+      await h.executor.execWorkspaceTool(t('e2', 'office_export', { format: 'docx', design: { title: 'x' } }))
+      expect(h.results[0].isError).toBe(true)
+      expect(h.results[0].content).toContain('design 仅与 blocks 搭配')
+      expect(exportDocument).not.toHaveBeenCalled()
+    }
+    for (const [i, extra] of [
+      { content: '# 冲突' },
+      { sourcePath: '/ws/a.md' },
+      { htmlPath: '/ws/a.html' },
+    ].entries()) {
+      const { h, exportDocument } = mk()
+      await h.executor.execWorkspaceTool(t(`e3-${i}`, 'office_export', { format: 'docx', blocks: [{ type: 'paragraph', text: 'x' }], ...extra }))
+      expect(h.results[0].isError).toBe(true)
+      expect(h.results[0].content).toContain('blocks 与 content / sourcePath / htmlPath 四选一')
+      expect(exportDocument).not.toHaveBeenCalled()
+    }
+  })
+
+  it('host failure is surfaced as an error result (not swallowed)', async () => {
+    const h = makeHarness()
+    const exportDocument = vi.fn(async () => ({ success: false, error: 'blocks 中的图片读取失败' }))
+    ;(h.host as unknown as Record<string, unknown>).exportDocument = exportDocument
+    ;(h.host.getFileStat as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null)
+    await h.executor.execWorkspaceTool(t('t3', 'office_export', { format: 'docx', blocks: [{ type: 'paragraph', text: 'x' }] }))
+    expect(h.results[0]).toMatchObject({ isError: true })
+    expect(h.results[0].content).toBe('Error: blocks 中的图片读取失败')
   })
 })

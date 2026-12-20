@@ -51,16 +51,22 @@ export function isPageTool(name: string): name is PageToolName {
  *
  *  Every name here is on the read tier (`tierOfTool` → 'read') or in the
  *  trusted read-only system group (`webfetch`), so none is ever held for
- *  approval and the panel's approval flow is unchanged. Gated entries
- *  (`office_*`, `git_*`) stay visible through the whitelist branch in
- *  `collectEnabledTools` (`allowed?.has(t.name)`), which bypasses the keyword
- *  gate.
+ *  approval and the panel's approval flow is unchanged.
+ *
+ *  The lazy entries (`office_*`, `git_*`) are reached through the lazy door
+ *  (PLAN-lazy-tool-call §5.5): a session whose whitelist keeps lazy tools gets
+ *  `pick_tool` + `call` injected by `collectEnabledTools`, with the candidates
+ *  cut to exactly this whitelist — the single source `collectLazyCandidates`
+ *  applies the whitelist on the INNER name, so `call` cannot leave it. That is
+ *  what made it safe to reverse the old exclusion of `pick_tool` (it used to
+ *  reopen gated built-ins and MCP: the whitelist did not filter MCP names).
+ *  MCP stays out by `sessionDiscoversMcp`: a tool whitelist without a server
+ *  whitelist discovers nothing.
  *
  *  Deliberately out: `write`/`edit`/`office_edit`/`office_export`/`install`,
  *  shell (`exec`), `memory_save`, planning/delegation (`spawn_agent`,
- *  `create_plan`, …), `pick_skill` (injects a skill prompt) and `pick_tool`
- *  (would reopen gated built-ins and MCP tools — `allowedToolsSet` does not
- *  filter MCP names), and the desktop `browser` (separate Playwright browser). */
+ *  `create_plan`, …), `pick_skill` (injects a skill prompt), and the desktop
+ *  `browser` (separate Playwright browser). */
 export const PAGE_SESSION_READ_TOOLS: readonly string[] = [
   // Workspace / file reads
   'read',

@@ -28,6 +28,17 @@ export interface ToolUseBlock {
    *  result settled with. Drives the CommandCard's 后台 tag + kill and routes
    *  killTool through execKill instead of the foreground-process scalar. */
   backgroundPid?: number
+  /** PLAN-lazy-tool-call: the model emitted this call as `call({ name,
+   *  arguments })` and the engine unwrapped it at ingest. Every consumer
+   *  downstream — grouping, the approval ladder, steering, persistence, cards —
+   *  sees the INNER tool (`name` / `input`). The LLM adapters project the block
+   *  back to the `call` shape on the wire, so the history the model re-reads is
+   *  the history it wrote. */
+  via?: 'call'
+  /** The wrapper input exactly as the model emitted it (`{ name, arguments }`),
+   *  kept for that wire replay — a re-serialization of the unwrapped input
+   *  could differ in key order or drop extra keys. */
+  rawInput?: Record<string, unknown>
 }
 
 export interface ToolResultBlock {

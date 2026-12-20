@@ -78,7 +78,7 @@ function onApiStreamEvent<T extends ApiStreamEvent['channel']>(channel: T, callb
 
 type TerminalEvent =
   | { channel: 'output'; processId: string; type: 'stdout' | 'stderr'; data: string }
-  | { channel: 'exit'; processId: string; code: number | null; signal: string | null }
+  | { channel: 'exit'; processId: string; code: number | null; signal: string | null; cwd?: string }
   | { channel: 'error'; processId: string; message: string }
 
 const terminalListeners = new Set<(event: TerminalEvent) => void>()
@@ -162,7 +162,7 @@ export const mainHost: PulseHost = {
   executeCommand: async (command, cwd, timeoutMs, shellKey) =>
     svcExecuteCommand(command, cwd, timeoutMs, {
       output: (processId, type, data) => emitTerminal({ channel: 'output', processId, type, data }),
-      exit: (processId, code, signal) => emitTerminal({ channel: 'exit', processId, code, signal }),
+      exit: (processId, code, signal, cwd) => emitTerminal({ channel: 'exit', processId, code, signal, cwd }),
       error: (processId, message) => emitTerminal({ channel: 'error', processId, message }),
     }, shellKey),
   execCommandSync: (command, cwd, timeoutMs) => svcExecSync(command, cwd, timeoutMs),
@@ -198,7 +198,7 @@ export const mainHost: PulseHost = {
   },
   onTerminalExit: (callback) => {
     const listener = (e: TerminalEvent) => {
-      if (e.channel === 'exit') callback({ processId: e.processId, code: e.code, signal: e.signal })
+      if (e.channel === 'exit') callback({ processId: e.processId, code: e.code, signal: e.signal, cwd: e.cwd })
     }
     terminalListeners.add(listener)
     return () => terminalListeners.delete(listener)
@@ -222,8 +222,6 @@ export const mainHost: PulseHost = {
   listDirectory: (input) => fileOps.svcListDirectory(input),
   writeFile: (input) => fileOps.svcWriteFile(input),
   editFile: (input) => fileOps.svcEditFile(input),
-  patchFile: (input) => fileOps.svcPatchFile(input),
-  patchFiles: (input) => fileOps.svcPatchFiles(input),
   getFileStat: (filePath) => fileOps.svcFileStat(filePath),
   convertFileToMarkdown: (filePath) => fileOps.svcConvertToMarkdown(filePath),
   ocrImage: (filePath, opts) => fileOps.svcOcrImage(filePath, opts),

@@ -43,7 +43,7 @@ function makeMockHost(): PulseHost {
     readFile: () => Promise.resolve(''),
     ...Object.fromEntries([
       'apiAbortStream', 'apiFetch', 'apiFetchStream', 'execCommandSync', 'executeCommand',
-      'killCommand', 'writeFile', 'editFile', 'patchFile', 'getFileStat',
+      'killCommand', 'writeFile', 'editFile', 'getFileStat',
       'convertFileToMarkdown', 'gitInvoke', 'mcpCallTool',
       'setSkillPreferences', 'readSkillRaw', 'installSkill', 'saveMemory',
       'searchConversationsByKeyword', 'getToolResult', 'getConversation',

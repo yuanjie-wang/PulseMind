@@ -29,11 +29,16 @@ export interface ToolDefinition {
   name: string
   description: string
   category: string
-  triggers?: string[]
   input_schema: ToolInputSchema
-  instructions: string
+  /** Optional usage protocol: only tools whose non-obvious behavior cannot be
+   *  said in the description/schema carry one. */
+  instructions?: string
   builtIn?: boolean
-  /** Availability mode: 'always' (default) stays in the tool list; 'gated' is hidden until activated via pick_tool or keyword trigger. */
+  /** Availability mode (PLAN-lazy-tool-call, 2026-12-20): 'always' (default)
+   *  rides the session's tools array; 'gated' is LAZY — its schema and manual
+   *  never enter the tools array or the system prompt, it is reached through
+   *  `pick_tool` (help) + `call` (execution), and its manual rides the help
+   *  result once per conversation. */
   availability?: 'always' | 'gated'
 }
 

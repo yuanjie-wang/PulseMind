@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { guardFsTarget } from '../src/main/sandbox/guard'
 import { invokeGitAction } from '../src/main/git/git.service'
 import { sessionSandbox, type SessionSandboxContext } from '../src/main/sandbox/session-context'
+import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
 
 /**
  * worktree 能力（2026-12-15）工具面与会话面的注册链路钉（office-tools-wiring
@@ -17,13 +18,16 @@ const ROOT = resolve(__dirname, '..')
 const read = (p: string): string => readFileSync(join(ROOT, p), 'utf-8')
 
 describe('worktree 工具面 wiring', () => {
-  it('定义：两个工具、gated 门、branch 必填', () => {
+  it('定义：两个工具默认常驻、branch 必填（2026-12-20 取消 gated）', () => {
     const src = read('src/renderer/src/tools/built-in-tools.ts')
     expect(src).toContain("name: 'git_worktree_list'")
     expect(src).toContain("name: 'git_worktree_add'")
     expect(src).toContain("required: ['branch']")
     expect(src).toContain("instructions: toolInstructions.git_worktree_list")
     expect(src).toContain("instructions: toolInstructions.git_worktree_add")
+    for (const name of ['git_worktree_list', 'git_worktree_add']) {
+      expect(BUILT_IN_TOOLS.find((t) => t.name === name)?.availability).not.toBe('gated')
+    }
   })
 
   it('手册红线：合并/删除归用户，不越权宣称', () => {
@@ -51,12 +55,13 @@ describe('worktree 工具面 wiring', () => {
     expect(src).toContain("case 'git_worktree_add': return firstLine(input.branch, 60)")
   })
 
-  it('steering 家族映射 + gate 分类文案', () => {
+  it('steering 家族映射 + gate 分类文案（worktree 已常驻，不再进懒加载索引）', () => {
     const steering = read('src/renderer/src/agent/engine/script-steering.ts')
     expect(steering).toContain("git_worktree_list: 'git'")
     expect(steering).toContain("git_worktree_add: 'git'")
     const gate = read('src/renderer/src/tools/builtin-gate.ts')
-    expect(gate).toContain('worktrees (list/create)')
+    expect(gate).toContain('Git operations: status, diff, log, commit, restore')
+    expect(gate).not.toContain('worktrees (list/create)')
   })
 
   it('i18n 工具标签两语言', () => {

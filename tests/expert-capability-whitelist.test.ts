@@ -22,7 +22,7 @@ function makeMockHost(): PulseHost {
     'onTerminalOutput', 'onTerminalExit', 'onTerminalError', 'onMcpServersChanged',
     'onSkillsChanged', 'mcpListServers', 'expertList', 'getSkillPreferences',
     'apiAbortStream', 'apiFetch', 'apiFetchStream', 'execCommandSync', 'executeCommand',
-    'killCommand', 'readFile', 'writeFile', 'editFile', 'patchFile', 'getFileStat',
+    'killCommand', 'readFile', 'writeFile', 'editFile', 'getFileStat',
     'saveBase64Image', 'gitInvoke', 'mcpStartServer', 'mcpRegisterServer',
     'mcpUpdateServerSummary', 'mcpCallTool', 'setSkillPreferences', 'readSkillRaw',
     'installSkill', 'saveMemory',

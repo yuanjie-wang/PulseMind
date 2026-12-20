@@ -26,7 +26,7 @@ export type ToolTranslator = (key: string) => string
 const LABEL_KEYS: ReadonlySet<string> = new Set([
   'read', 'write', 'edit', 'list_dir', 'search', 'find', 'exec', 'install', 'webfetch',
   'recall', 'memory_save', 'tool_result_search',
-  'pick_skill', 'pick_tool', 'experience_read', 'experience_save',
+  'pick_skill', 'pick_tool', 'call', 'experience_read', 'experience_save',
   'exec_logs', 'exec_list', 'exec_kill',
   'spawn_agent', 'create_plan', 'advance_plan', 'todo_write', 'office_edit', 'office_read', 'office_search',
   'office_export',

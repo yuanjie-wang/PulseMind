@@ -28,17 +28,15 @@ import { formatOfficeSearchResult } from './office-search-format'
 import type { OfficeReadResult } from '../../../shared/office/ops'
 import { formatOcrResult } from './ocr-result-format'
 import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpotCheckHint, summarizeTestOutput, verifyStreakHint, VERIFY_STREAK_THRESHOLD } from './verify-loop'
-import { parseMultiFileDiff, type MultiFileSection } from '../../../shared/diff/patch-utils'
 import { buildUnifiedDiff } from '../../../shared/diff/unified'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
-import { buildEditDiffModel, countChangedLines } from '../../../shared/tool-display/edit-diff'
-import { firstHunkNeedle, staleFileError } from '../../../shared/diff/edit-similarity'
+import { staleFileError } from '../../../shared/diff/edit-similarity'
 
 // ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
-// 汇总条的 +/- 必须与 edit 卡片上的「共 N 行变更」同源：两者都走
-// buildEditDiffModel + countChangedLines，否则同一个 edit 在卡片和汇总里会
-// 报出两个数（根 AGENTS.md「同一份模型铸出」）。计不了数的形态不传 delta，
-// 由台账把该文件降级为「未知」——面板单独报数，不混进合计。
+// 汇总条的 +/- 必须与 edit 卡片同源：edit 的 old_str/new_str 走
+// replaceSegment 的 buildUnifiedDiff + countTextLines 口径，卡片同源。
+// 计不了数的形态不传 delta，由台账把该文件降级为「未知」——面板单独报数，
+// 不混进合计。
 
 /** Text block → its line count. A trailing newline does not mint an empty line:
  *  'a\nb\n' is two lines, '' is none. */
@@ -82,18 +80,12 @@ function countTextLines(text: string): number {
   return text.endsWith('\n') ? n - 1 : n
 }
 
-/** Unified diff text → the delta shape the ledger accumulates. */
-function diffDelta(diff: string): { added: number; removed: number } {
-  return countChangedLines(buildEditDiffModel({ diff }).lines)
-}
-
 // ── 会话 diff 段（0.5.3 阶段 C 另一半）─────────────────────────────────
 // 台账在计数的同一批位上留下 unified 文本段（引擎内存；事件/快照只带计数的
 // 在案裁定不破），「只看改动」面板按需拉单文件的段，拼出「本次改动」的会话
-// 视角 diff。段与卡片同源：patch 两形态存模型亲手给的 diff；edit old/new 走
-// buildUnifiedDiff——卡片模型同一入口；write 新建/追加是全加行（行数与
-// countTextLines 同一套「尾换行不算一行」口径）。office/导出/脚本写入既无
-// 计数也无段——按钮不出、面板不撒谎。
+// 视角 diff。段与卡片同源：edit old/new 走 buildUnifiedDiff——卡片模型同一
+// 入口；write 新建/追加是全加行（行数与 countTextLines 同一套「尾换行不算
+// 一行」口径）。office/导出/脚本写入既无计数也无段——按钮不出、面板不撒谎。
 
 /** write 新建/追加的展示段：全加行。追加形态不伪造基底行号（executor 只有
  *  stat、没有旧行数），新建形态给真实的 -0,0 基底。空内容无段。 */
@@ -398,6 +390,16 @@ export class ToolExecutor implements ToolExecContext {
    *  reach-in shape spawn-manager uses for parentPlanMerge). */
   readFilePaths = new Map<string, { mtime: string; size: number; partial?: boolean }>()
 
+  /** Session read counts per resolved path (PLAN-lazy-tool-call §13-A): the
+   *  partial-window footer reports "read #N of this file this session". */
+  readCounts = new Map<string, number>()
+
+  private noteFileRead(filePath: string): number {
+    const n = (this.readCounts.get(filePath) ?? 0) + 1
+    this.readCounts.set(filePath, n)
+    return n
+  }
+
   /** 会话文件变更台账（2026-10-28 工作区树会话改动着色）: every path this
    *  session's write/edit/patch/office_edit/office_export SUCCEEDED on, with
    *  created|modified decided at first touch (SessionFileLedger). Unlike
@@ -560,69 +562,6 @@ export class ToolExecutor implements ToolExecContext {
     return `${text}\n${verifyStreakHint(cmds)}`
   }
 
-  /** The edit tool's atomic multi-file form: a git-style diff with one
-   *  `diff --git` section per file and NO file_path (its presence keeps the
-   *  single-file semantics — the headers are ignored there). The whole call
-   *  applies or nothing does: every section is validated HERE (path spelling,
-   *  read-before-write per existing target, non-existence for `--- /dev/null`
-   *  create targets) before the host call, and svcPatchFiles repeats the
-   *  sandbox/office/staleness checks for all entries before the first write. */
-  private async execMultiFilePatch(t: ToolUseBlock, diff: string): Promise<void> {
-    const sections: MultiFileSection[] = parseMultiFileDiff(diff) ?? []
-    if (sections.length === 0) {
-      throw new Error('multi-file diff mode needs git-style sections (`diff --git a/<path> b/<path>` per file) — or pass file_path for a single-file edit')
-    }
-    const targets: Array<{ fp: string; section: MultiFileSection }> = []
-    const seen = new Set<string>()
-    for (const s of sections) {
-      if (s.isDelete) throw new Error(`multi-file diff cannot delete ${s.path} (+++ /dev/null) — remove files with exec rm instead`)
-      if (s.isRename) throw new Error(`multi-file diff cannot rename ${s.path} — create the new file in this diff and remove the old one with exec rm afterwards`)
-      if (!s.path) throw new Error('a diff --git section carries no usable file path — use plain `+++ b/<path>` headers')
-      const fp = this.resolveWorkspacePath(s.path)
-      if (seen.has(fp)) throw new Error(`duplicate section for ${fp} — one section per file in a multi-file diff`)
-      seen.add(fp)
-      targets.push({ fp, section: s })
-    }
-    // Read-before-write gate across the whole set, all-or-nothing: one
-    // unread target rejects the call by name before any section is applied.
-    // Stats fan out concurrently (2026-12-01: N sequential IPC round trips were
-    // pure latency), but validation still walks the targets in diff order so
-    // the error a multi-file call reports is deterministic.
-    const stats = await Promise.all(targets.map(({ fp }) => getHost().getFileStat(fp)))
-    const unready: string[] = []
-    for (const [i, { fp, section }] of targets.entries()) {
-      const stat = stats[i]
-      if (section.isNew) {
-        if (stat) throw new Error(`${fp} already exists — a --- /dev/null section only creates new files; update it with a normal section instead`)
-        continue
-      }
-      const rec = this.readFilePaths.get(fp)
-      if (!rec) { unready.push(fp); continue }
-      this.assertNotPartialRead(fp, rec)
-      await this.assertUnchangedOnDisk(fp, stat, rec, firstHunkNeedle(section.diff))
-    }
-    if (unready.length > 0) {
-      throw new Error(`multi-file edit requires a prior read of every target in this session — not yet read: ${unready.join(', ')} — call read on each, then retry`)
-    }
-    const result = await getHost().patchFiles({
-      entries: targets.map(({ fp, section }) => ({ filePath: fp, diff: section.diff, isNew: section.isNew })),
-    })
-    if (result.success) {
-      // Ledger refresh also fans out; fileChanges.note stays in diff order so
-      // the change list reads the same as the patch.
-      await Promise.all(targets.map(({ fp }) => this.refreshReadSignature(fp)))
-      for (const { fp, section } of targets) this.fileChanges.note(fp, section.isNew ? 'created' : 'modified', diffDelta(section.diff), section.diff)
-    }
-    const plainText = result.success
-      ? `Applied ${result.replacements} hunk(s) across ${targets.length} file(s):\n${targets.map(({ fp, section }) => `- ${fp}${section.isNew ? ' (new)' : ''}`).join('\n')}`
-      : `Error: ${result.error || 'Patch failed'}`
-    let resultText = plainText
-    if (result.success) resultText = await this.noteSourceEdits(targets.map((x) => x.fp), resultText)
-    t.output = plainText
-    this.addToolResult(t.id, resultText, !result.success)
-    t.exitCode = result.success ? 0 : 1
-  }
-
   /** The streak's exec-side reset, called from BOTH exec dispatch points
    *  (execSkillCommand's auto path and approveTool's released-shell path) so
    *  a verification the model DID run — auto or approved — clears the count.
@@ -630,6 +569,22 @@ export class ToolExecutor implements ToolExecContext {
    *  the failure itself is the model learning the change doesn't work. */
   noteVerifyExec(command: string): void {
     if (isVerifyExecCommand(command)) this.sourceEditsSinceVerify = 0
+  }
+
+  /** PLAN-lazy-tool-call §13-A (optional pointer, script-steering shape):
+   *  when a shell command starts with a content-search/listing utility and its
+   *  output is substantial, append ONE pointer line to the result — the native
+   *  `search` / `find` tools return line-numbered results without shell
+   *  quoting. Once per session; happy path (any other command) is zero-cost. */
+  private shellRoutingHintShown = false
+  maybeShellRoutingHint(command: string, text: string): string {
+    if (this.shellRoutingHintShown || text.length < 1200) return text
+    // Strip leading env assignments (`FOO=1 grep ...`) before the command word.
+    const first = command.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '').split(/[\s;|&]+/)[0] || ''
+    const isRouting = first === 'grep' || first === 'egrep' || first === 'fgrep' || first === 'rg' || first === 'ls' || first === 'find'
+    if (!isRouting) return text
+    this.shellRoutingHintShown = true
+    return `${text}\n[tip: content search has a native tool — \`search\` (line-numbered, truncation-aware) and \`find\` (paths by glob) avoid shell quoting.]`
   }
 
   /** The office branch: after the session's SECOND successful office_edit
@@ -646,14 +601,19 @@ export class ToolExecutor implements ToolExecContext {
   /** Format exec tool result with exit code and stdout/stderr separation. No truncation — the global guardrail in addToolResult caps it. */
   /** Format exec tool result with exit code and stdout/stderr separation. No truncation — the global guardrail in addToolResult caps it.
    *  @internal shared with the executors/* modules via ToolExecContext */
-  formatExecResult(exitCode: number | null, stdout: string, stderr: string): string {
+  formatExecResult(exitCode: number | null, stdout: string, stderr: string, cwd?: string): string {
     // Normalize line endings (Windows PowerShell uses \r\n)
     stdout = stdout.replace(/\r\n/g, '\n')
     stderr = stderr.replace(/\r\n/g, '\n')
     const totalLen = stdout.length + stderr.length
     const stderrLines = stderr ? stderr.split('\n').filter(l => l.trim()).length : 0
 
-    const header = `Exit Code: ${exitCode ?? 'signal'}  |  Total: ${totalLen.toLocaleString()} chars  |  Stderr: ${stderrLines} lines`
+    // PLAN-lazy-tool-call §13-A (fact, not teaching): the persistent shell's
+    // directory after the command rides the header, so the model reads where
+    // it stands instead of re-asserting `cd x && …` every call. Absent when
+    // the host does not report it (mock hosts, older bridges).
+    const cwdPart = cwd ? `  |  Cwd: ${cwd}` : ''
+    const header = `Exit Code: ${exitCode ?? 'signal'}  |  Total: ${totalLen.toLocaleString()} chars  |  Stderr: ${stderrLines} lines${cwdPart}`
     const parts: string[] = [header, '', '--- stdout ---', stdout || '(empty)']
     if (stderr) parts.push('', '--- stderr ---', stderr)
     // Test-output summary (2026-10-27 验证闭环): a confident runner-format
@@ -693,7 +653,7 @@ export class ToolExecutor implements ToolExecContext {
   private formatReadOutput(
     filePath: string, fileSize: number | undefined, totalLines: number,
     offset: number, limit: number, rawContent: string,
-    extraNote?: string,
+    extraNote?: string, readCount = 0,
   ): string {
     const sizeStr = fileSize === undefined
       ? '?'
@@ -727,6 +687,18 @@ export class ToolExecutor implements ToolExecContext {
     if (totalLines > 0 && readLen > 0 && totalLines > offset + readLen - 1) {
       const remaining = totalLines - (offset + readLen - 1)
       lines.push('', `…[truncated: ${remaining} more line${remaining === 1 ? '' : 's'} — continue with offset=${offset + readLen}]`)
+    }
+    // PLAN-lazy-tool-call §13-A (fact, not teaching): a PARTIAL window ends
+    // with where the model stands — range of the file, how many times this
+    // file was read this session, and the fixed-string `pattern` jump (the
+    // manual's old locating tutorial taught 4% adoption; the fact rides the
+    // result the model actually looks at instead).
+    const isPartialWindow = offset > 1 || (totalLines > 0 && readLen > 0 && totalLines > offset + readLen - 1)
+    if (isPartialWindow && totalLines > 0 && readLen > 0) {
+      const facts = [`lines ${offset}-${offset + readLen - 1} of ${totalLines}`]
+      if (readCount > 0) facts.push(`read #${readCount} of this file this session`)
+      facts.push('jump to text with pattern: "<fixed text>" (case-insensitive, returns matching regions)')
+      lines.push(`…[position: ${facts.join(' · ')}]`)
     }
     return lines.join('\n')
   }
@@ -900,6 +872,7 @@ export class ToolExecutor implements ToolExecContext {
               // numbered form is presentation and rides t.output to the pane.
               const pageLines = lines.slice(offset - 1, offset - 1 + limit)
               content = pageLines.join('\n')
+              const readNo = this.noteFileRead(filePath)
               t.status = 'completed'; t.exitCode = 0; t.output = numberReadLines(content, offset)
               // Convertible formats record too — deliberately. They can never
               // be edited by text write/edit (main-side officeBinaryReject),
@@ -915,7 +888,7 @@ export class ToolExecutor implements ToolExecContext {
                 ? `Content converted from original file to markdown. Full conversion saved at: ${result.cachePath}${result.hit ? ' (cached)' : ''}`
                 : 'Content converted from original file to markdown.'
               this.addToolResult(t.id, this.formatReadOutput(
-                filePath, fileSize, totalLines, offset, limit, content, note,
+                filePath, fileSize, totalLines, offset, limit, content, note, readNo,
               ), false, undefined, MAX_READ_RESULT_TOKENS)
               return
             }
@@ -983,6 +956,7 @@ export class ToolExecutor implements ToolExecContext {
           const readPartial = Boolean(patternInput)
             || offset > 1
             || ((page.totalLines ?? 0) > 0 && offset - 1 + splitReadLines(page.content ?? '').length < (page.totalLines ?? 0))
+          const readNo = this.noteFileRead(filePath)
           this.readFilePaths.set(filePath, {
             mtime: page.mtime ?? '', size: page.size ?? 0,
             ...(readPartial ? { partial: true } : {}),
@@ -1000,6 +974,12 @@ export class ToolExecutor implements ToolExecContext {
             ]
             if (page.truncated) lines.push(`  Note: scan stopped at the ${limit}-line delivery cap — matches beyond it are not shown; raise limit or narrow the pattern.`)
             lines.push('--- End File Metadata ---', '', body)
+            // Same position fact as the paged arm: this is a partial window.
+            if ((page.totalLines ?? 0) > 0 && segs.length > 0) {
+              const segStart = Math.min(...segs.map((s) => s.start))
+              const segEnd = Math.max(...segs.map((s) => s.start + s.lines.length - 1))
+              lines.push('', `…[position: lines ${segStart}-${segEnd} of ${page.totalLines} · read #${readNo} of this file this session]`)
+            }
             const text = lines.join('\n')
             t.status = 'completed'; t.exitCode = 0; t.output = body
             this.addToolResult(t.id, text, false, undefined, MAX_READ_RESULT_TOKENS)
@@ -1012,7 +992,7 @@ export class ToolExecutor implements ToolExecContext {
           // applies numbering itself; t.output carries the numbered form.
           t.status = 'completed'; t.exitCode = 0
           t.output = numberReadLines(content, offset)
-          this.addToolResult(t.id, this.formatReadOutput(filePath, page.size, totalLines, offset, limit, content), false, undefined, MAX_READ_RESULT_TOKENS)
+          this.addToolResult(t.id, this.formatReadOutput(filePath, page.size, totalLines, offset, limit, content, undefined, readNo), false, undefined, MAX_READ_RESULT_TOKENS)
           return
         }
 
@@ -1487,70 +1467,76 @@ export class ToolExecutor implements ToolExecContext {
         }
       } else if (t.name === 'edit') {
         const rawFp = String(t.input.file_path || '')
-        const diffInput = String(t.input.diff || '')
-        if (!rawFp && diffInput) {
-          await this.execMultiFilePatch(t, diffInput)
-        } else {
-          if (!rawFp) throw new Error('file_path is required (or send a multi-file diff with `diff --git` sections and no file_path — see the edit instructions)')
-          let fp = rawFp
-          fp = this.resolveWorkspacePath(fp)
-          // Read-before-write gate (ENGINEERING_WORKFLOW #1), ahead of BOTH
-          // forms (diff and old_str): a path the model never read this session
-          // cannot be edited from imagination, and a path whose bytes changed
-          // after the read must be re-read — old_str could still match while
-          // the surrounding intent has moved under it.
-          const rec = this.readFilePaths.get(fp)
-          if (!rec) {
+        if (!rawFp) throw new Error('file_path is required')
+        if (String(t.input.diff || '')) {
+          throw new Error('edit no longer supports diff — use old_str/new_str with file_path')
+        }
+        const fp = this.resolveWorkspacePath(rawFp)
+        const oldStr = String(t.input.old_str || ''); const newStr = String(t.input.new_str || ''); const multi = t.input.multi === true
+        if (!oldStr) throw new Error('old_str is required')
+        // Read-before-write gate (ENGINEERING_WORKFLOW #1), with the
+        // exact-match pass (PLAN-lazy-tool-call §13-C, ruling ⑤): a path
+        // never read this session still goes through when old_str matches
+        // the disk bytes EXACTLY ONCE — that is itself proof the content is
+        // not stale, so the engine reads the file, records the ledger entry
+        // and notes the auto-read on the result. No match or multiple
+        // matches (and every write) keep the old refusal.
+        let rec = this.readFilePaths.get(fp)
+        let autoRead = false
+        if (!rec) {
+          let current: string | null | undefined
+          try {
+            const host = getHost() as unknown as { readFile?: (filePath: string) => Promise<string | null> }
+            if (typeof host.readFile === 'function') current = await host.readFile(fp)
+          } catch { current = undefined }
+          if (typeof current !== 'string') {
             throw new Error(`edit requires a prior read of ${fp} in this session — call read on it first, then retry (a path seen in search/list_dir output does not count)`)
           }
-          this.assertNotPartialRead(fp, rec)
-          await this.assertUnchangedOnDisk(
-            fp,
-            await getHost().getFileStat(fp),
-            rec,
-            typeof t.input.old_str === 'string' ? String(t.input.old_str) : firstHunkNeedle(String(diffInput || '')),
-          )
-
-          const diff = diffInput
-          if (diff) {
-            const result = await getHost().patchFile({ filePath: fp, diff })
-            if (result.success) {
-              await this.refreshReadSignature(fp)
-              this.fileChanges.note(fp, 'modified', diffDelta(diff), diff)
-            }
-            let resultText = result.success ? `Applied ${result.replacements} hunk(s) to ${fp}` : `Error: ${result.error || 'Patch failed'}`
-            if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
-            t.output = result.success ? `Applied ${result.replacements} hunk(s) to ${fp}` : resultText
-            this.addToolResult(t.id, resultText, !result.success)
-            t.exitCode = result.success ? 0 : 1
-          } else {
-            const oldStr = String(t.input.old_str || ''); const newStr = String(t.input.new_str || ''); const multi = t.input.multi === true
-            if (!oldStr) throw new Error('old_str is required (or use diff parameter)')
-            const result = await getHost().editFile({ filePath: fp, oldStr, newStr, multi })
-            if (result.success) {
-              await this.refreshReadSignature(fp)
-              // `multi` replaces every occurrence, so the delta scales with the
-              // replacements the host actually applied (a missing count = the
-              // one replacement a successful call must have made).
-              const times = result.replacements ?? 1
-              this.fileChanges.note(
-                fp,
-                'modified',
-                { added: countTextLines(newStr) * times, removed: countTextLines(oldStr) * times },
-                replaceSegment(oldStr, newStr, times),
-              )
-            }
-            // 落点回执（2026-11-29）：成功侧不再盲——首个替换点的落点行 + 5 行
-            // 新正文随回执走，模型不重读就确认「改在了对的位置」。
-            let resultText = result.success
-              ? `Replaced ${result.replacements} occurrence(s) in ${fp}${formatEditContextAfter(result.contextAfter)}`
-              : `Error: ${result.error || 'Edit failed'}`
-            if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
-            t.output = result.success ? `Replaced ${result.replacements} occurrence(s) in ${fp}` : resultText
-            this.addToolResult(t.id, resultText, !result.success)
-            t.exitCode = result.success ? 0 : 1
+          // Same CRLF normalization as main-side svcEditFile.
+          const count = current.replace(/\r\n/g, '\n').split(oldStr.replace(/\r\n/g, '\n')).length - 1
+          if (count !== 1) {
+            const what = count === 0 ? 'no occurrence' : `${count} occurrences`
+            throw new Error(`edit requires a prior read of ${fp} in this session — call read on it first, then retry (a path seen in search/list_dir output does not count; old_str matched ${what} on disk)`)
           }
+          await this.refreshReadSignature(fp)
+          autoRead = true
+          rec = this.readFilePaths.get(fp)
         }
+        this.assertNotPartialRead(fp, rec!)
+        await this.assertUnchangedOnDisk(
+          fp,
+          await getHost().getFileStat(fp),
+          rec!,
+          oldStr,
+        )
+
+        const result = await getHost().editFile({ filePath: fp, oldStr, newStr, multi })
+        if (result.success) {
+          await this.refreshReadSignature(fp)
+          // `multi` replaces every occurrence, so the delta scales with the
+          // replacements the host actually applied (a missing count = the
+          // one replacement a successful call must have made).
+          const times = result.replacements ?? 1
+          this.fileChanges.note(
+            fp,
+            'modified',
+            { added: countTextLines(newStr) * times, removed: countTextLines(oldStr) * times },
+            replaceSegment(oldStr, newStr, times),
+          )
+        }
+        // 落点回执（2026-11-29）：成功侧不再盲——首个替换点的落点行 + 5 行
+        // 新正文随回执走，模型不重读就确认「改在了对的位置」。
+        let resultText = result.success
+          ? `Replaced ${result.replacements} occurrence(s) in ${fp}${formatEditContextAfter(result.contextAfter)}`
+          : `Error: ${result.error || 'Edit failed'}`
+        const autoNote = autoRead
+          ? `\n(Note: ${fp} had not been read this session — auto-read to confirm old_str matched exactly once.)`
+          : ''
+        if (result.success && autoNote) resultText += autoNote
+        if (result.success) resultText = await this.noteSourceEdit(fp, resultText)
+        t.output = result.success ? `Replaced ${result.replacements} occurrence(s) in ${fp}${autoNote}` : resultText
+        this.addToolResult(t.id, resultText, !result.success)
+        t.exitCode = result.success ? 0 : 1
       }
     } catch (err) { const em = `Error: ${err instanceof Error ? err.message : 'exec failed'}`; t.output = em; this.addToolResult(t.id, em, true); t.exitCode = -1 }
     t.status = 'completed'; this.notify()

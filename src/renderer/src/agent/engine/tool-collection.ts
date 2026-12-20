@@ -1,35 +1,67 @@
 /**
- * Tool collection (PLAN-0.3.5 refactor, split 6/5): merged view of built-in
- * tools, MCP tools and gated selections — extracted from AgentEngine.
+ * Tool collection (PLAN-0.3.5 refactor, split 6/5; PLAN-lazy-tool-call
+ * 2026-12-20): the per-session toolset.
+ *
+ * The tools array is a SESSION CONSTANT (PLAN-lazy-tool-call C1): every
+ * request of a conversation ships the same system → tools → messages prefix,
+ * so the provider's cached prefix holds turn after turn. Lazy tools — gated
+ * built-ins and every MCP tool — therefore NEVER enter it, whatever the user
+ * enables, activates or connects mid-conversation. They are reachable through
+ * one door: `pick_tool` (the index rows ride its description; its result
+ * carries the schema + manual) and `call` (ingest unwraps it into the inner
+ * tool — engine/lazy-call.ts). The permission single source for both is
+ * engine/lazy-candidates.ts.
  */
-import type { AgentMessage, TextBlock } from '../../types/agent'
 import type { ToolManager } from '../../tools/ToolManager'
-import type { ToolInputSchema } from '../../tools/types'
-import { BUILTIN_CATEGORY_SUMMARIES, builtinCategoryServerId } from '../../tools/builtin-gate'
+import { BUILTIN_CATEGORY_SUMMARIES, BUILTIN_LAZY_NOTES } from '../../tools/builtin-gate'
 import { PAGE_BUILT_IN_TOOLS, SUB_AGENT_DENY_TOOLS, SUB_PLAN_BUILT_IN_TOOLS } from '../../tools/built-in-tools'
-import { sanitizeSchema } from '../agent-utils'
 import type { AgentEngineOptions } from '../AgentEngine'
 import { STAGE_FINISH_TOOL, buildStageFinishTool } from '../../../../shared/workflow/finish-tool'
 import { ensureCache, getCachedExpertProfiles, getCachedMcpServers, refreshMcpServers } from '../mcp-cache'
 import { registerToolDescriptions } from '../../components/chat/tool-descriptions'
+import { collectLazyCandidates, lazyMcpOwnerMap, sessionDiscoversMcp, type LazyCandidateSet } from './lazy-candidates'
+import { buildLazyCallTool } from './lazy-call'
 
 export interface ToolCollectionDeps {
   mcpToolOwner: Map<string, string>
   allowedMcpServersSet?: Set<string>
   allowedToolsSet?: Set<string>
+  /** Written through: lazy tools whose help was loaded this conversation —
+   *  the listing's `*` mark, nothing more. */
   selectedBuiltinTools: string[]
   selectedMcpTools: string[]
-  messages: AgentMessage[]
+  /** Written through: this session's lazy candidate set — what `call` may
+   *  unwrap into and which history blocks the adapters re-wrap. Optional so
+   *  test stubs keep working. */
+  lazyCandidates?: LazyCandidateSet | null
   spawnSystemPrompt?: string
   opts: AgentEngineOptions
-  /** Incremental-scan watermark (engine field; optional so test stubs keep
-   *  working): user messages scanned so far + categories whose triggers
-   *  already hit. The live history's user text is append-only, so scanning
-   *  only the appended slice is exact — the old shape joined+lowercased the
-   *  ENTIRE transcript's user text on every request (MB-scale allocations on
-   *  a long tool session). Absent → one full scan, uncached (old behavior). */
-  gatedScan?: { scannedMsgs: number; hitCategories: Set<string> }
 }
+
+/** One index row per activation unit (a built-in category or an MCP server),
+ *  appended to pick_tool's description. Deterministic content ONLY (C1: the
+ *  row sits in the tools block, so one volatile byte re-bills the whole
+ *  prefix): category summary + tool names, server name + tool names. No
+ *  connection tags and no server summaries — those change without the
+ *  membership changing. A behavior-constraint lazy tool carries its one-line
+ *  constraint next to its name (BUILTIN_LAZY_NOTES, §5.8): its manual rides
+ *  the help result, which arrives after the loading decision was made. */
+export function lazyIndexRows(set: LazyCandidateSet): string[] {
+  const rows: string[] = []
+  for (const [category, defs] of set.byCategory) {
+    const summary = BUILTIN_CATEGORY_SUMMARIES[category] || `${category} (${defs.length} tools)`
+    const names = defs.map((d) => (BUILTIN_LAZY_NOTES[d.name] ? `${d.name} (${BUILTIN_LAZY_NOTES[d.name]})` : d.name))
+    rows.push(`- [${defs[0]!.serverId}] ${summary} | tools(${defs.length}): ${names.join(', ')}`)
+  }
+  for (const { server, tools } of set.byServer.values()) {
+    if (tools.length === 0) continue
+    rows.push(`- [${server.id}] ${server.name} | tools(${tools.length}): ${tools.map((t) => t.name).join(', ')}`)
+  }
+  return rows
+}
+
+const LAZY_INDEX_LEAD =
+  'Lazy tools — not in your tool list. This list is the index: `pick_tool` returns a tool\'s schema and manual, then invoke it with `call`.'
 
 export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager: ToolManager): Promise<any[]> {
   // Ensure the MCP cache is populated before reading (constructor fires ensureCache
@@ -74,86 +106,34 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
     enabledTools = [...enabledTools, ...PAGE_BUILT_IN_TOOLS.filter((t) => !known.has(t.name))]
   }
 
-  // ── Gated built-in tools: keyword auto-trigger + session activation ──
-  // Category-level: any trigger hit activates the whole gated category (git/memory/knowledge),
-  // so "commit my changes" surfaces status/diff/log/commit/restore together.
-  // Restored 2026-09-26 (user: 按需激活的工具不应直接出现在上下文中) after a
-  // same-day experiment that shipped them unconditionally — the gate is the
-  // product semantics; what KEEPS the cross-conversation cache warm is the two
-  // shapes below it: activated gated schemas ride at the END of the tools
-  // array, and gated manuals are excluded from buildToolProtocols. Together
-  // they make system + base-schemas byte-identical for every conversation, so
-  // differently-activated conversations still share that whole trunk.
-  {
-    // Category-level: any trigger hit activates the whole gated category (git/memory/knowledge),
-    // so "commit my changes" surfaces status/diff/log/commit/restore together.
-    // Restored 2026-09-26 (user: 按需激活的工具不应直接出现在上下文中) after a
-    // same-day experiment that shipped them unconditionally — the gate is the
-    // product semantics; what KEEPS the cross-conversation cache warm is the two
-    // shapes below it: activated gated schemas ride at the END of the tools
-    // array, and gated manuals are excluded from buildToolProtocols. Together
-    // they make system + base-schemas byte-identical for every conversation, so
-    // differently-activated conversations still share that whole trunk.
-    const gatedByCategory = new Map<string, string[]>()
-    for (const def of enabledTools) {
-      if (def.availability !== 'gated') continue
-      const arr = gatedByCategory.get(def.category) || []
-      gatedByCategory.set(def.category, [...arr, ...(def.triggers || [])])
-    }
-    // Incremental keyword scan (watermark on the engine, 2026-10-24): the live
-    // history's user text is append-only, so only messages appended since the
-    // last pass are joined+lowercased — the old shape re-processed the ENTIRE
-    // transcript on every request (MB-scale allocations on a long tool
-    // session). A history replaced wholesale (count going backwards) rescans
-    // from zero; no watermark (test stubs) → one full scan, same behavior.
-    const userMsgs = deps.messages.filter((m) => m.role === 'user')
-    const userTextOf = (slice: AgentMessage[]): string => slice
-      .flatMap((m) => m.contentBlocks)
-      .filter((b) => b.type === 'text')
-      .map((b) => (b as TextBlock).text)
-      .join('\n')
-      .toLowerCase()
-    let hitCategories: Set<string>
-    const state = deps.gatedScan
-    if (state) {
-      if (userMsgs.length < state.scannedMsgs) {
-        state.scannedMsgs = 0
-        state.hitCategories.clear()
-      }
-      const from = state.scannedMsgs
-      state.scannedMsgs = userMsgs.length
-      if (userMsgs.length > from) {
-        const sliceText = userTextOf(userMsgs.slice(from))
-        for (const [category, keywords] of gatedByCategory) {
-          if (state.hitCategories.has(category)) continue
-          if (keywords.some((kw) => sliceText.includes(kw.toLowerCase()))) state.hitCategories.add(category)
-        }
-      }
-      hitCategories = state.hitCategories
-    } else {
-      const allText = userTextOf(userMsgs)
-      hitCategories = new Set()
-      for (const [category, keywords] of gatedByCategory) {
-        if (keywords.some((kw) => allText.includes(kw.toLowerCase()))) hitCategories.add(category)
-      }
-    }
-    const activated = new Set(deps.selectedBuiltinTools)
-    for (const category of hitCategories) {
-      for (const def of enabledTools) {
-        if (def.availability === 'gated' && def.category === category) activated.add(def.name)
-      }
-    }
-    deps.selectedBuiltinTools = [...activated]
-  }
-  // Apply the gate: hide gated tools unless activated (spawned-agent whitelist forces them in).
-  {
-    const activated = new Set(deps.selectedBuiltinTools)
-    const allowed = deps.allowedToolsSet
-    const kept = enabledTools.filter((t) => t.availability !== 'gated' || activated.has(t.name) || allowed?.has(t.name))
-    const base = kept.filter((t) => t.availability !== 'gated')
-    const gated = kept.filter((t) => t.availability === 'gated')
-    enabledTools = [...base, ...gated]
-  }
+  // ── Lazy tools never enter the tools array (PLAN-lazy-tool-call §5) ──
+  // The candidate set is the permission single source: gated built-ins that
+  // survive every whitelist, plus the MCP tools of the servers this session
+  // discovers (sessionDiscoversMcp — one rule, shared with pick_tool). It
+  // feeds, from this one collection:
+  //   - `mcpToolOwner` — what tells dispatch a name is an MCP call (now for
+  //     the WHOLE lazy set, since no MCP tool is "selected" any more);
+  //   - pick_tool's index rows (below) and `call`'s unwrap target;
+  //   - the display registry, so a lazy tool's card still finds its label.
+  const mcpDiscovery = sessionDiscoversMcp({
+    pinnedPrompt: !!deps.spawnSystemPrompt,
+    hasToolWhitelist: !!deps.allowedToolsSet,
+    hasServerWhitelist: !!deps.allowedMcpServersSet,
+  })
+  if (mcpDiscovery) await refreshMcpServers() // never rejects; falls back to the cache
+  const lazyCandidates = collectLazyCandidates({
+    enabledTools: enabledTools.map((definition) => ({ definition })),
+    mcpServers: getCachedMcpServers(),
+    allowedToolsSet: deps.allowedToolsSet,
+    allowedMcpServersSet: deps.allowedMcpServersSet,
+    spawnedToolset: deps.opts.spawnedToolset === true,
+    mcpDiscovery,
+  })
+  deps.lazyCandidates = lazyCandidates
+  deps.mcpToolOwner.clear()
+  for (const [name, serverId] of lazyMcpOwnerMap(lazyCandidates)) deps.mcpToolOwner.set(name, serverId)
+  const hasLazy = lazyCandidates.builtin.length + lazyCandidates.mcp.length > 0
+  enabledTools = enabledTools.filter((t) => t.availability !== 'gated')
 
   const skillManager = deps.opts.skillManager
   if (skillManager) {
@@ -198,104 +178,15 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
     }
   }
 
-  // ── MCP tools (from connected MCP servers) ──────────────────────
-  // Skipped only for sessions whose toolset is explicitly pinned (tool studio):
-  // those carry their own restricted whitelist and never pick MCP
-  // tools. An expert spawn inherits the host toolset, so it discovers servers
-  // exactly like a normal session.
-  const doMcpDiscovery = !deps.spawnSystemPrompt || !deps.allowedToolsSet
-  if (doMcpDiscovery) {
-    deps.mcpToolOwner.clear()
-    const mcpToolList: Array<{ name: string; serverId: string; description: string; inputSchema: any }> = []
-    try {
-      // Force-refresh cache so we don't miss newly-connected servers.
-      // pick_tool reads fresh via IPC, but collectEnabledTools uses the cache — without this
-      // refresh, tools from a recently connected server would be missing from mcpToolOwner.
-      await refreshMcpServers()
-      const servers = getCachedMcpServers()
-      for (const server of servers) {
-        if (server.status !== 'connected') continue
-        if (deps.allowedMcpServersSet && !deps.allowedMcpServersSet.has(server.id)) continue
-        for (const tool of server.tools) {
-          if (!deps.mcpToolOwner.has(tool.name)) {
-            deps.mcpToolOwner.set(tool.name, server.id)
-            mcpToolList.push({ name: tool.name, serverId: server.id, description: tool.description, inputSchema: tool.inputSchema })
-          } else {
-            console.warn(
-              `[AgentEngine] MCP tool name collision: "${tool.name}" from server "${server.id}" conflicts with server "${deps.mcpToolOwner.get(tool.name)}" — skipping`,
-            )
-          }
-        }
-      }
-
-      // Enrich pick_tool description with server-level summaries (NOT individual tool descriptions)
-      // Include both connected and connecting servers so the LLM knows what's available
-      const pickToolIdx = enabledTools.findIndex((t) => t.name === 'pick_tool')
-      if (pickToolIdx !== -1) {
-        // Build description from all servers that are or will be available
-        const serverRows: string[] = []
-        for (const server of servers) {
-          if (server.status !== 'connected' && server.status !== 'connecting') continue
-          if (deps.allowedMcpServersSet && !deps.allowedMcpServersSet.has(server.id)) continue
-          const statusTag = server.status === 'connecting' ? ' [连接中]' : ''
-          const summary = server.summary || `${server.name} (${server.tools.length} tools)`
-          // Append tool names (truncated) so the LLM knows what tools each server exposes
-          const toolNames = server.tools.map((t) => t.name)
-          const toolSuffix =
-            toolNames.length > 0
-              ? (() => {
-                  const all = toolNames.join(', ')
-                  const truncated = all.length > 120
-                  return ` | tools(${toolNames.length}): ${truncated ? all.slice(0, 120) + '...' : all}`
-                })()
-              : ''
-          serverRows.push(`- [${server.id}]${statusTag} ${summary}${toolSuffix}`)
-        }
-
-        // Gated built-in categories the model can still activate via pick_tool —
-        // one row per category (mirrors the per-server MCP rows above). This
-        // list is what tells the model the categories EXIST; the tools
-        // themselves stay out of the toolset until activated.
-        const activatedBuiltins = new Set(deps.selectedBuiltinTools)
-        const builtinByCat = new Map<string, string[]>()
-        for (const d of toolManager.getEnabledTools().map((t) => t.definition)) {
-          if (d.availability !== 'gated' || activatedBuiltins.has(d.name)) continue
-          const arr = builtinByCat.get(d.category) || []
-          arr.push(d.name)
-          builtinByCat.set(d.category, arr)
-        }
-        const builtinRows = [...builtinByCat.entries()].map(([cat, names]) => {
-          const summary = BUILTIN_CATEGORY_SUMMARIES[cat] || `${cat} (${names.length} tools)`
-          return `- [${builtinCategoryServerId(cat)}] ${summary} | tools(${names.length}): ${names.join(', ')}`
-        })
-
-        // Servers and built-in categories are activation units of the same kind,
-        // so they share one list (rows are formatted identically).
-        const availableRows = [...serverRows, ...builtinRows]
-        if (availableRows.length > 0) {
-          enabledTools[pickToolIdx] = {
-            ...enabledTools[pickToolIdx],
-            description: `${enabledTools[pickToolIdx].description}\n\nAvailable servers & tool categories (hidden until activated — mention their topic, or use \`pick_tool\` with \`names\`/\`serverName\`/\`intent\`):\n${availableRows.join('\n')}`,
-          }
-        }
-      }
-
-      const selectedSet = new Set(deps.selectedMcpTools)
-
-      for (const t of mcpToolList) {
-        if (selectedSet.size === 0 || !selectedSet.has(t.name)) continue
-        if (!t.inputSchema) continue
-        const cleanSchema = sanitizeSchema(t.inputSchema)
-        enabledTools.push({
-          name: t.name,
-          description: t.description,
-          category: 'browser',
-          input_schema: cleanSchema as ToolInputSchema,
-          instructions: '',
-        })
-      }
-    } catch (err) {
-      console.log('[AgentEngine] MCP tool discovery failed:', err)
+  // ── The index rides pick_tool's description (C2: never the system prompt,
+  // never the transient tail) ─────────────────────────────────────────
+  // This list is what tells the model the lazy tools EXIST; the schemas
+  // themselves first reach it through a pick_tool result.
+  const pickToolIdx = enabledTools.findIndex((t) => t.name === 'pick_tool')
+  if (pickToolIdx !== -1 && hasLazy) {
+    enabledTools[pickToolIdx] = {
+      ...enabledTools[pickToolIdx],
+      description: `${enabledTools[pickToolIdx].description}\n\n${LAZY_INDEX_LEAD}\n${lazyIndexRows(lazyCandidates).join('\n')}`,
     }
   }
 
@@ -303,11 +194,7 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
   if (deps.allowedToolsSet) {
     const originalCount = enabledTools.length
     for (let i = enabledTools.length - 1; i >= 0; i--) {
-      if (!deps.allowedToolsSet.has(enabledTools[i].name)) {
-        // Don't filter MCP tools — they're already gated by allowedMcpServersSet
-        if (deps.mcpToolOwner.has(enabledTools[i].name)) continue
-        enabledTools.splice(i, 1)
-      }
+      if (!deps.allowedToolsSet.has(enabledTools[i].name)) enabledTools.splice(i, 1)
     }
     console.log(`[AgentEngine] Sub-agent tool whitelist: kept ${enabledTools.length}/${originalCount} tools`)
   }
@@ -322,10 +209,36 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
     enabledTools.push(buildStageFinishTool(deps.opts.stageFinish))
   }
 
+  // ── Restricted sessions keep the door to the lazy tools they whitelist ──
+  // (PLAN-lazy-tool-call §5.5). The whitelist above is applied on the INNER
+  // name, so `call` cannot leave it — which is what made the extension
+  // session exclude pick_tool in the first place (page-tools.ts). A pinned
+  // toolset that whitelists lazy tools (explore: office_read/office_inspect;
+  // extension: eight read-only lazy tools) therefore gets the pair back, with the
+  // candidates already cut to the intersection. pick_tool is added only when
+  // the user left it enabled: disabling it is how a user switches lazy tools
+  // off, and a whitelist must not override that.
+  // (Presence is re-tested HERE, after the whitelist: the index step above
+  // found pick_tool in the array and enriched an entry the filter then cut.)
+  if (deps.allowedToolsSet && hasLazy && !enabledTools.some((t) => t.name === 'pick_tool')) {
+    const def = toolManager.getEnabledTools().find((t) => t.definition.name === 'pick_tool')?.definition
+    if (def) enabledTools.push({ ...def, description: `${def.description}\n\n${LAZY_INDEX_LEAD}\n${lazyIndexRows(lazyCandidates).join('\n')}` })
+  }
+
+  // ── `call`: injected when there is something to call and a way to learn
+  // its schema. Appended last — it is a session constant like the rest. ──
+  if (hasLazy && enabledTools.some((t) => t.name === 'pick_tool')) enabledTools.push(buildLazyCallTool())
+
   // Feed the display layer's name→description registry (PLAN-tool-ux T1):
   // the fallback label for MCP / user tools comes from the schema description,
-  // and this is the one point that sees the FINAL toolset every request.
-  registerToolDescriptions(enabledTools)
+  // and this is the one point that sees the FINAL toolset every request —
+  // plus the lazy candidates, whose cards render although their schemas
+  // never ship.
+  registerToolDescriptions([
+    ...enabledTools,
+    ...lazyCandidates.builtin.map((c) => ({ name: c.name, description: c.description })),
+    ...lazyCandidates.mcp.map((c) => ({ name: c.name, description: c.description })),
+  ])
   return enabledTools
 }
 
@@ -340,12 +253,11 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
  * returned result is the deliverable. Built from the FINAL enabled toolset
  * (after the whitelists), so the prompt never describes a tool
  * the request does not carry. MCP tools carry `instructions: ''` and drop out —
- * and so do GATED tools, on purpose (2026-09-26): their manuals would make the
- * system prompt differ between conversations with different activations and
- * fragment the shared trunk; a gated tool's manual rides its pick_tool
- * activation result instead, landing as ordinary conversation content.
- * Static per toolset, so the provider's cached prefix only moves when the
- * tool schemas move anyway.
+ * and so do GATED tools, on purpose (2026-09-26, PLAN-lazy-tool-call): a lazy
+ * tool's manual rides its pick_tool help result instead, landing as ordinary
+ * conversation content, so the system prompt is the same for every
+ * conversation whatever it goes on to use. Static per toolset, so the
+ * provider's cached prefix only moves when the tool schemas move anyway.
  */
 export function buildToolProtocols(enabledTools: Array<{ instructions?: string; availability?: string }>): string {
   const sections = enabledTools

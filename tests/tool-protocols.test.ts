@@ -100,10 +100,15 @@ describe('export_document manual reaches the model without entering the shared t
     expect(protocols).toBe('') // export_document + office_edit 都是 gated —— 手册一个都不进主干
   })
 
-  it('the manual rides the pick_tool activation result instead (source-scanned)', () => {
+  it('the manual rides the pick_tool help result instead (source-scanned)', () => {
+    // PLAN-lazy-tool-call：候选自单源来（lazy-candidates 带上手册），pick-tool 的
+    // toPick 把内建候选的手册透传进结果。行为钉（help 结果真带手册节）在
+    // pick-tool-whitelist.test.ts。
+    const candidates = readFileSync('src/renderer/src/agent/engine/lazy-candidates.ts', 'utf8')
+    expect(candidates).toContain('instructions: d.instructions') // 候选带上手册
     const src = readFileSync('src/renderer/src/agent/executors/pick-tool.ts', 'utf8')
-    expect(src).toContain('instructions: def.instructions') // 候选带上手册
-    expect(src).toContain('### Usage Protocols') // 激活结果携带手册节
+    expect(src).toContain('instructions: c.instructions') // help 侧透传
+    expect(src).toContain('### Usage Protocols') // 结果携带手册节
   })
 })
 
@@ -112,22 +117,27 @@ const allEnabled = new Set(['office_export', 'office_edit'])
 // 2026-10-26 (user ruling, 系统提示词瘦身): the browser tool's 5.4K manual —
 // the single largest non-office protocol — left the trunk for the `browser`
 // built-in skill (skills/built-in/browser.ts), loaded on demand via
-// pick_skill. This supersedes the half-applied 2026-10-25 "gate the tool"
-// sketch: the tool stays ALWAYS-ON (its schema is ~0.7K), its instructions are
-// a slim pointer, and the full protocol text lives on the skill side. Pin both
-// halves so neither half of the move can silently regress.
+// pick_skill; the tool kept a slim pointer manual and stayed always-on.
+// PLAN-lazy-tool-call (2026-12-20, 第一批裁定 5) moves that last resident
+// piece too: the tool is gated — its schema and the pointer manual arrive in
+// a pick_tool help result — and the "browser last" routing rule, which used
+// to work by being in every request, keeps one default-visible line on the
+// index row (BUILTIN_LAZY_NOTES). The full protocol text stays on the skill
+// side. Pin all three homes so none of the pieces silently regresses.
 describe('browser manual lives in the built-in skill, not the shared trunk', () => {
   const browserDef = BUILT_IN_TOOLS.find((t) => t.name === 'browser')!
 
-  it('the tool stays always-on with a slim instructions pointer (no triggers)', () => {
-    // availability 未设即 'always' —— 门控是那版被推翻的 A 方案，钉住别复活。
-    expect(browserDef.availability).not.toBe('gated')
-    // 工具侧 triggers 只喂门控扫描，常驻工具上就是死配置。
+  it('the tool is lazy; its slim pointer rides the help result and stays out of the trunk', async () => {
+    expect(browserDef.availability).toBe('gated')
     expect(browserDef.triggers).toBeUndefined()
     const manual = (browserDef.instructions || '').trim()
     expect(manual.startsWith('## browser')).toBe(true)
     expect(manual.length).toBeLessThan(600)
     expect(manual).toContain("pick_skill(name='browser')")
+    expect(buildToolProtocols(BUILT_IN_TOOLS)).not.toContain('## browser')
+    // The one default-visible line the decision still has: the index row.
+    const { BUILTIN_LAZY_NOTES } = await import('../src/renderer/src/tools/builtin-gate')
+    expect(BUILTIN_LAZY_NOTES.browser).toContain('webfetch')
   })
 
   it('the full manual text is out of the trunk and present in the skill body', async () => {
@@ -169,81 +179,28 @@ describe('tool_result_search ships a manual in the shared trunk', () => {
   })
 })
 
-// ── edit 手册的 diff 形态教学（2026-10-29，计算器会话实测事故：deepseek-
-// v4.1-flash 的首个 diff 用裸 `@@` 当 hunk 头被整单拒收）。上游教学此前只有
-// 「纯插入 = @@ -start,0 +start,count @@」一个括号提过完整头形状，hunk 头语法
-// 全靠失败时教。现在 Rules 里补：完整语法 + 计数口径 + 裸 @@ 的后果 + 三行示例
-// （static per toolset，一次性 re-bill，当场消除格式猜测）。
-describe('edit manual teaches the hunk-header contract', () => {
-  // 钉运行时手册（BUILT_IN_TOOLS 携带的 instructions，即模型实际收到的字节），
-  // 不钉 tool-instructions.ts 源码——源码里模板字符串的反引号是转义形态，
-  // 扫源码既绕又测不到真实注入值。
-  const editManual = (BUILT_IN_TOOLS.find((t) => t.name === 'edit')!.instructions || '').trim()
+describe('edit is pure search/replace (diff mode removed)', () => {
+  const edit = BUILT_IN_TOOLS.find((t) => t.name === 'edit')!
+  const editManual = (edit.instructions || '').trim()
+  const props = edit.input_schema.properties as Record<string, { description?: string }>
 
-  it('states the full header grammar with the count arithmetic', () => {
-    expect(editManual).toContain('@@ -start,count +start,count @@')
-    expect(editManual).toContain('old = context + removed, new = context + added')
-    expect(editManual).toContain('`start` is the file line number read printed')
+  it('schema exposes only search/replace parameters — no diff', () => {
+    expect(Object.keys(props).sort()).toEqual(['file_path', 'multi', 'new_str', 'old_str'])
+    expect(props.diff).toBeUndefined()
+    expect(props.old_str.description).toContain('must match uniquely')
+    expect(props.new_str.description).toContain('empty string deletes')
   })
 
-  it('names the bare-@@ failure and its consequence', () => {
-    expect(editManual).toContain('a bare `@@` parses as nothing and rejects the whole call')
+  it('manual names file_path as required and carries no diff teaching', () => {
+    expect(editManual).toContain('`file_path` is required')
+    expect(editManual).not.toContain('multi-file diff')
+    expect(editManual).not.toContain('diff --git')
+    expect(editManual).toContain('**Read gate (enforced):**')
   })
 
-  it('carries a 3-line example whose header counts equal its own body sums', () => {
-    // 示例头 -12,2 +12,2 配 1 上下文 + 1 删 + 1 增：applyPatch 的 splice 按
-    // 头的 oldCount 吃区间，虚高的计数会静默吞掉 hunk 后一行——示例的算术
-    // 必须自洽，否则教给最爱照抄的那批模型的是吃行形状。
-    expect(editManual).toContain(
-      [
-        '```',
-        '  @@ -12,2 +12,2 @@',
-        '   unchanged context line',
-        '  -removed line',
-        '  +new line',
-        '  ```',
-      ].join('\n'),
-    )
-  })
-})
-
-// ── 2026-10-29（edit 形态引导）：882 次 edit 的历史数据（scripts/probe-edit-
-// failure-stats.mjs）——本应用跑的 flash 档模型上 diff 形态失败 59–91%、
-// search/replace 稳在 ~2%，而旧「Which mode」表把「多处分散改动/一次多处/删除/
-// 插入」都指向 diff，等于给弱模型开了扇通往失败形态的大门。手册改口：单文件
-// 一律 search/replace，diff 只留给多文件原子落地；hunk 被拒 = 换形态而非重试。
-describe('edit manual steers single-file changes to search/replace (2026-10-29)', () => {
-  const editManual = (BUILT_IN_TOOLS.find((t) => t.name === 'edit')!.instructions || '').trim()
-
-  it('declares search/replace the default for every change inside one file', () => {
-    expect(editManual).toContain('**Default: search/replace**')
-    expect(editManual).toContain('for every change inside ONE file')
-    expect(editManual).toContain('| Any change inside ONE file — few or many lines, deletions, insertions | **search/replace** |')
-  })
-
-  it('reserves diff for files that must land together and marks single-file diff as avoid', () => {
-    expect(editManual).toContain('spans 2+ files AND they must land together')
-    expect(editManual).toContain('| Single-file `diff` | avoid |')
-    // The old row that invited diff for scattered/multiple/deletion/insertion edits is gone.
-    expect(editManual).not.toContain('Many scattered lines in a large file')
-    expect(editManual).not.toContain('short and unique beats computing line numbers')
-  })
-
-  it('tells the truth about hunks (not re-anchored) and teaches the switch on rejection', () => {
-    expect(editManual).toContain('hunks are NOT re-anchored')
-    expect(editManual).toContain('A rejected hunk is a signal to switch, not to retry')
-  })
-
-  it('keeps the pure-insertion header shape that used to live in the mode table', () => {
-    expect(editManual).toContain('pure insertion = `@@ -start,0 +start,count @@`')
-  })
-
-  it('the schema no longer sells diff as the efficient choice (schema bytes are read before the manual)', () => {
-    const edit = BUILT_IN_TOOLS.find((t) => t.name === 'edit')!
-    const diffDesc = (edit.input_schema.properties as Record<string, { description?: string }>).diff.description ?? ''
-    expect(diffDesc).not.toContain('More token-efficient')
-    expect(diffDesc).toContain('For a change inside ONE file prefer old_str/new_str')
-    expect(diffDesc).toContain('is not re-anchored')
+  it('description describes exact replacement, not diff', () => {
+    expect(edit.description).toContain('exact text replacement')
+    expect(edit.description).not.toContain('diff')
   })
 })
 

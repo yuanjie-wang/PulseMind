@@ -438,8 +438,10 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     expect(t).toMatch(/exitCodeFromLog/)
     const tools = src('src/renderer/src/tools/built-in-tools.ts')
     expect(tools).toContain("name: 'exec_list'")
+    // exec_list carries no manual — the registry/compaction guidance lives in the description
+    expect(tools).toContain('Use after a context compaction or restart')
     const instr = src('src/renderer/src/tools/tool-instructions.ts')
-    expect(instr).toContain('exec_list: `## exec_list')
+    expect(instr).not.toContain('exec_list: `## exec_list')
     const tiers = src('src/renderer/src/agent/engine/tool-tiers.ts')
     expect(tiers).toContain("name === 'exec_logs' || name === 'exec_list'")
     const host = src('src/shared/types/electron-bridge.ts')

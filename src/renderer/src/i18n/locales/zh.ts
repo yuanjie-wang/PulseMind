@@ -692,7 +692,8 @@ const zh = {
     conversation_search: '搜索历史会话',
     tool_result_search: '搜索工具结果',
     pick_skill: '查找技能',
-    pick_tool: '启动工具',
+    pick_tool: '加载工具',
+    call: '调用工具',
     knowledge_search: '检索知识库',
     knowledge_read: '阅读知识',
     experience_read: '读取经验',
@@ -1013,11 +1014,11 @@ const zh = {
   },
   tools: {
     title: '内置工具',
-    description: '启用或禁用 AI 能力。启用的工具将注册为 tool_use 定义，随每次 API 请求发送。',
+    description: '启用或禁用 AI 能力。常驻工具随每次 API 请求发送；按需加载的工具不占上下文，模型通过 pick_tool 取到定义后再调用。',
     noTools: '暂无可用工具。',
     status: {
-      activated: '已激活',
-      awaitActivation: '按需激活',
+      activated: '常驻',
+      awaitActivation: '按需加载',
     },
     categories: {
       file: '文件',

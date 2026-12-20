@@ -18,29 +18,15 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 - \`agent.help('workspace.write')\`：单方法签名+一行示例（help('workspace') 看一域，help() 全列）——拿不准就查它，别猜。
 - 未知成员不会给你裸 TypeError——报错会列出该对象实际有什么。读菜单，不要猜第二遍。
 
-## Facade 速查
+## Facade 增量（核心速查见常驻 script 手册）
 
-**agent.workspace**（同 write/edit 工具的路径监狱与审计；写入自动进本会话改动清单）
-- \`read(path)\` → 文本；不存在/被拒则 throw（try/catch 可当探测用）。
-- \`write(path, content, { append? }?)\` → { path, kind: 'created'|'modified' }。
-- \`edit(path, oldStr, newStr, { multi? }?)\` → { path, replacements }（精确串替换）。
-- \`listDir(dir?)\` → [{ name, path, isDir }]（一层；缺省工作区根）。
-- \`stat(path)\` → { size, mtime, isDirectory, … } | null。
-- \`searchContent(query, { dir?, caseSensitive?, maxResults? })\` → { lines: ['path:line:text', …], truncated }（固定串 rg，帽 200；失败抛 Error）。
+\`agent.workspace\` / \`agent.shell\` / \`agent.git\` / \`agent.mcp\` / \`agent.browsers\` / \`agent.sleep\` 的核心方法、参数与拒绝条件以常驻 script 工具协议为单一权威；拿不准签名用 \`agent.help(...)\` 或空 \`code\` 自检。这里只补协议未展开的部分：
 
-**agent.shell**（同 exec 的持久 shell 与审计）
-- \`exec(command, { cwd?, timeoutMs? })\` → 输出串。**文件写入重定向（>/>>/heredoc/tee）会被拒**——写文件走 agent.workspace.write。
-- \`background(command, { cwd?, name? })\` → { pid, processId }（立即返回）；\`logs(pid)\` / \`kill(pid)\` / \`list()\`。
-
-**agent.git**：\`status(cwd?)\` / \`diff(cwd?, { files?, staged?, statOnly? })\` / \`log(cwd?, n?)\` / \`commit(message, cwd?, files?)\` / \`restore(files, cwd?)\`。缺省 cwd = 本会话工作区。
-
-**agent.browsers**：浏览器域全部能力（开页/快照/定位器/截图/evaluate），手册在 \`await agent.browsers.documentation()\`。
-
-**agent.mcp**（已连接的 MCP 服务器；直连主进程，不经渲染端）
-- \`listServers()\` → [{ id, name, status, requireApproval, tools: [{ name, description }] }]——只有 status === 'connected' 的可调。
-- \`call(serverId, toolName, args?)\` → 服务器原样返回的结果（通常 { content: [{ type: 'text', text }] }）；未知服务器/未连接/工具报错/结果超 10MB 都会 throw。args 就是该工具 schema 描述的 JSON 对象。
-
-**agent.sleep(ms)**：单次 ≤30s。没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。
+- **agent.workspace 扩展**：\`write(path, content, { append? })\`；\`edit(path, oldStr, newStr, { multi? })\`；\`searchContent(query, { dir?, caseSensitive?, maxResults? })\`。
+- **agent.shell 后台**：\`background(command, { cwd?, name? })\` → \`{ pid, processId }\`（立即返回）；\`logs(pid)\` / \`kill(pid)\` / \`list()\`。
+- **agent.browsers**：浏览器域全部能力（开页/快照/定位器/截图/evaluate），分域手册在 \`await agent.browsers.documentation()\`。
+- **agent.mcp**（已连接的 MCP 服务器；直连主进程，不经渲染端）：\`listServers()\` → \`[{ id, name, status, requireApproval, tools: [{ name, description }] }]\`——只有 \`status === 'connected'\` 的可调；\`call(serverId, toolName, args?)\` → 服务器原样返回的结果（通常 \`{ content: [{ type: 'text', text }] }\`），未知服务器/未连接/工具报错/结果超 10MB 都会 throw。args 就是该工具 schema 描述的 JSON 对象。
+- **agent.sleep(ms)**：单次 ≤30s；没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。
 
 **agent.recipes**（常用编排的填参形态；逐文件失败不中断整批，成败在返回值里）
 - \`batchReplace({ dir?, include?, from, to, maxFiles? })\` → { scanned, total, changed: [{path, replacements}], failed, truncated }——工作区批量精确串替换。

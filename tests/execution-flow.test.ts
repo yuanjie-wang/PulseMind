@@ -5,6 +5,7 @@ import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import type { EngineCore } from '../src/renderer/src/agent/engine/engine-core'
 import { refreshMcpServers } from '../src/renderer/src/agent/mcp-cache'
 import type { AgentMessage, ToolUseBlock } from '../src/renderer/src/types/agent'
+import { collectLazyCandidates, type LazyCandidateSet } from '../src/renderer/src/agent/engine/lazy-candidates'
 
 /**
  * ExecutionFlow 的分支补齐（AGENTS.md「单测纪律」2026-10-05）：ExecutionFlow 挂在
@@ -723,6 +724,126 @@ describe('ExecutionFlow 批前合成路径', () => {
     expect(calls.executor).toHaveLength(0)
     expect(calls.batches).toBe(1)
     expect(raw.continueLoop).toHaveBeenCalled()
+  })
+})
+
+describe('ExecutionFlow 懒加载入站拆包（PLAN-lazy-tool-call §5.3）', () => {
+  const GIT_SCHEMA = { type: 'object', properties: { repo_path: { type: 'string' }, message: { type: 'string' } }, required: ['repo_path'] }
+  const COMMIT_SCHEMA = { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] }
+  function lazySet(): LazyCandidateSet {
+    return collectLazyCandidates({
+      enabledTools: [
+        { definition: { name: 'git_status', availability: 'gated', category: 'git', description: 'd', input_schema: GIT_SCHEMA, instructions: '' } as never },
+        { definition: { name: 'git_commit', availability: 'gated', category: 'git', description: 'd', input_schema: COMMIT_SCHEMA, instructions: '' } as never },
+        { definition: { name: 'read', availability: 'always', category: 'file', description: 'd', input_schema: { type: 'object' }, instructions: '' } as never },
+      ],
+      // makeCore's mcpToolOwner already maps mcp_free → srv_free.
+      mcpServers: [{ id: 'srv_free', name: 'free', status: 'connected', tools: [{ name: 'mcp_free', inputSchema: { type: 'object', properties: { x: { type: 'string' } } } }] }],
+    })
+  }
+  const call = (id: string, input: Record<string, unknown>) => toolUse(id, 'call', input)
+  const resultsOf = (raw: { messages: AgentMessage[] }): Array<{ tool_use_id: string; is_error?: boolean; content: string }> =>
+    raw.messages.flatMap((m) => (m.contentBlocks || []).filter((b) => b.type === 'tool_result')) as never
+
+  it('an accepted call is the INNER tool everywhere: dispatch, registers, and the block in the message', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = lazySet()
+    const block = call('t1', { name: 'git_status', arguments: { repo_path: '.' } })
+    raw.messages = [msg([block])] // the stream appended the wrapper; the UI mirror signed that object
+    // What the executor sees at entry: the pending register already holds the id.
+    const seen: { pending: string[]; name: string }[] = []
+    ;(raw.toolExecutor as Record<string, unknown>).execReadOnlyTools = async (blocks: ToolUseBlock[]) => {
+      for (const b of blocks) { seen.push({ pending: [...raw.pendingToolIds], name: b.name }); b.status = 'completed'; raw.addToolResult(b.id, 'ok', false) }
+    }
+    await flow.handleToolUseResponse([block])
+    expect(seen).toEqual([{ pending: ['t1'], name: 'git_status' }]) // the read-tier executor, by the inner name
+    const inMessage = raw.messages[0]!.contentBlocks![0] as ToolUseBlock
+    expect(inMessage).not.toBe(block) // replaced object → the mirror re-signs
+    expect(inMessage).toMatchObject({ id: 't1', name: 'git_status', input: { repo_path: '.' }, via: 'call' })
+    expect(inMessage.rawInput).toEqual({ name: 'git_status', arguments: { repo_path: '.' } })
+    expect(raw.toolUseBlocks).toEqual([inMessage]) // the registers hold the inner block
+    expect(calls.batches).toBe(1)
+  })
+
+  it('the approval ladder holds a lazy WRITE by its inner name — the card shows the real action', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { approvalMode: 'always-ask' } })
+    raw.lazyCandidates = lazySet()
+    raw.messages = [msg([call('t1', { name: 'git_commit', arguments: { message: 'x' } })])]
+    await flow.handleToolUseResponse([call('t1', { name: 'git_commit', arguments: { message: 'x' } })])
+    expect(calls.executor).toHaveLength(0)
+    expect(raw.agentStatus.status).toBe('awaiting_approval')
+    const held = (raw.agentStatus as { tools: ToolUseBlock[] }).tools[0]!
+    expect(held.name).toBe('git_commit')
+    expect(held.input).toEqual({ message: 'x' })
+  })
+
+  it('a lazily-reached MCP tool dispatches through the MCP executor by inner name', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = lazySet()
+    await flow.handleToolUseResponse([call('t1', { name: 'mcp_free', arguments: { x: '1' } })])
+    expect(calls.executor).toEqual([['execMCPTool', 'mcp_free']])
+  })
+
+  it('pure rejected batch: one synthetic error result per call, one batch, loop continues, nothing dispatched', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = lazySet()
+    const bad = call('t1', { name: 'git_rebase', arguments: {} })
+    raw.messages = [msg([bad])]
+    await flow.handleToolUseResponse([bad])
+    expect(calls.executor).toHaveLength(0)
+    expect(calls.batches).toBe(1)
+    expect(raw.continueLoop).toHaveBeenCalled()
+    const [result] = resultsOf(raw)
+    expect(result).toMatchObject({ tool_use_id: 't1', is_error: true })
+    expect(result!.content).toContain('call("git_rebase") was rejected')
+    expect(result!.content).toContain('git: git_status, git_commit')
+    // The wrapper stays in the message as written (the wire replays it with its answer).
+    const kept = raw.messages[0]!.contentBlocks![0] as ToolUseBlock
+    expect(kept).toBe(bad)
+    expect(kept).toMatchObject({ name: 'call', status: 'completed', exitCode: 1 })
+    expect(raw.toolUseBlocks).toEqual([]) // rejected calls never enter the registers
+  })
+
+  it('a schema rejection carries the schema — the wrong call still teaches', async () => {
+    const { raw, flow } = makeCore()
+    raw.lazyCandidates = lazySet()
+    await flow.handleToolUseResponse([call('t1', { name: 'git_status', arguments: { repo_path: 42 } })])
+    const [result] = resultsOf(raw)
+    expect(result!.content).toContain('call("git_status") was rejected — `repo_path` must be string')
+    expect(result!.content).toContain(`Schema: ${JSON.stringify(GIT_SCHEMA)}`)
+  })
+
+  it('mixed batch: the rejected call settles with its result, the accepted one runs; one batch', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = lazySet()
+    await flow.handleToolUseResponse([
+      call('t_bad', { name: 'read', arguments: { file_path: '/x' } }), // a direct tool: refused
+      call('t_ok', { name: 'git_status', arguments: { repo_path: '.' } }),
+    ])
+    expect(calls.executor).toEqual([['execReadOnlyTools', 'git_status']])
+    expect(calls.batches).toBe(1)
+    expect(resultsOf(raw).map((r) => [r.tool_use_id, r.is_error])).toEqual([['t_bad', true]])
+    expect(resultsOf(raw)[0]!.content).toContain('call it directly, not through `call`')
+    expect(raw.toolUseBlocks.map((t) => t.name)).toEqual(['git_status'])
+  })
+
+  it('a direct call next to a wrapper keeps its object identity (only call blocks are replaced)', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = lazySet()
+    const read = toolUse('t_read', 'read', { file_path: '/x' })
+    raw.messages = [msg([call('t1', { name: 'git_status', arguments: { repo_path: '.' } }), read])]
+    await flow.handleToolUseResponse([call('t1', { name: 'git_status', arguments: { repo_path: '.' } }), read])
+    expect(calls.executor.map(([, n]) => n).sort()).toEqual(['git_status', 'read'])
+    expect(raw.messages[0]!.contentBlocks![1]).toBe(read)
+    expect(raw.toolUseBlocks).toContain(read)
+  })
+
+  it('no candidate set on the engine: a call is rejected before anything reads a name', async () => {
+    const { raw, flow, calls } = makeCore()
+    raw.lazyCandidates = null
+    await flow.handleToolUseResponse([call('t1', { name: 'git_status', arguments: { repo_path: '.' } })])
+    expect(calls.executor).toHaveLength(0)
+    expect(resultsOf(raw)[0]!.content).toContain('no lazy tools are available')
   })
 })
 

@@ -44,13 +44,13 @@ type KnownToolMeta = {
   extraPaths?: string[]
   /** edit-only search/replace inputs (2026-11-01): lets the review diff
    *  rebuild the pre-change text when the pane did NOT hold the file
-   *  (multiAll = replace every occurrence). Multi-file `diff` inputs have no
-   *  such reconstruction — those show a review only if the pane held them. */
+   *  (multiAll = replace every occurrence). Legacy diff inputs have no such
+   *  reconstruction — those show a review only if the pane held them. */
   reconstruct?: { mode: 'reconstruct'; oldStr: string; newStr: string; multiAll: boolean }
 }
 
 /** Input → tracked meta, shared by the tool_start and message-item ingest
- *  arms. A no-file_path edit can still name its target: a multi-file diff's
+ *  arms. Legacy no-file_path diff blocks can still name their target: the
  *  first section is the reveal file, the rest ride extraPaths. */
 function metaFromInput(name: string, input: Record<string, unknown> | null | undefined): KnownToolMeta | null {
   const reconstructOf = (): KnownToolMeta['reconstruct'] => {

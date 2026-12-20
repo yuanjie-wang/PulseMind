@@ -274,6 +274,8 @@ describe('script wiring contract (source scans)', () => {
     expect(SCRIPT_SKILL_PROMPT).toContain('agent.workspace')
     expect(SCRIPT_SKILL_PROMPT).toContain('agent.shell')
     expect(SCRIPT_SKILL_PROMPT).toContain('agent.mcp')
+    // The core facade is a resident protocol; the skill only carries increments.
+    expect(SCRIPT_SKILL_PROMPT).toContain('核心速查见常驻 script 手册')
   })
 
   it('facade：子代理拒写臂 + shell 重定向拦截在生产装配接线', () => {

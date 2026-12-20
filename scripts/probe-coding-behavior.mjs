@@ -524,9 +524,8 @@ async function phaseMain() {
         return r.success ? `written: ${r.bytesWritten ?? 'ok'} ${r.path ?? ''}` : `Error: ${r.error}`
       }
       if (name === 'edit') {
-        const r = args.diff != null
-          ? await fileOps.svcPatchFile({ filePath: abs(args.file_path), diff: String(args.diff) })
-          : await fileOps.svcEditFile({ filePath: abs(args.file_path), oldStr: String(args.old_str ?? ''), newStr: String(args.new_str ?? ''), multi: args.multi === true })
+        if (args.diff != null) return 'Error: edit no longer supports diff — use old_str/new_str with file_path'
+        const r = await fileOps.svcEditFile({ filePath: abs(args.file_path), oldStr: String(args.old_str ?? ''), newStr: String(args.new_str ?? ''), multi: args.multi === true })
         return r.success ? `edited: ${r.replacements} replacement(s)` : `Error: ${r.error}`
       }
       if (name === 'exec') {

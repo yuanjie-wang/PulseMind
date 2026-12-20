@@ -3,13 +3,14 @@ import type { AgentMessage, ToolUseBlock, ContentBlock, ToolResultBlock } from '
 import type { ToolDefinition } from '../tools/types'
 import type { LlmAdapter } from './adapter'
 import type { LlmRequestParams } from './types'
+import { projectToolUseForWire } from '../agent/engine/lazy-call'
 import type { StreamEventHandlers, StreamParser, LlmUsage } from './stream-types'
 import { createStreamParser } from './stream-utils'
 import { reconcilePlaceholderFor } from './tool-reconcile'
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-function contentBlocksToApi(blocks: ContentBlock[]): string | Array<Record<string, unknown>> {
+function contentBlocksToApi(blocks: ContentBlock[], lazyToolNames?: ReadonlySet<string>): string | Array<Record<string, unknown>> {
   if (blocks.length === 1 && blocks[0].type === 'text') {
     return blocks[0].text
   }
@@ -33,8 +34,12 @@ function contentBlocksToApi(blocks: ContentBlock[]): string | Array<Record<strin
           return { type: 'thinking', thinking: (block as any).thinking }
         case 'redacted_thinking':
           return { type: 'redacted_thinking', data: (block as any).data }
-        case 'tool_use':
-          return { type: 'tool_use', id: block.id, name: block.name, input: block.input }
+        case 'tool_use': {
+          // Lazy tools travel as the `call` wrapper the model wrote
+          // (PLAN-lazy-tool-call C6) — the engine unwrapped them at ingest.
+          const fn = projectToolUseForWire(block as ToolUseBlock, lazyToolNames)
+          return { type: 'tool_use', id: block.id, name: fn.name, input: fn.input }
+        }
         case 'tool_result': {
           // PLAN-0.5.3 二：the browser-screenshot side channel (imageData,
           // raw base64 PNG) rides the tool_result as a native image block —
@@ -324,7 +329,7 @@ export const anthropicAdapter: LlmAdapter = {
 
     const apiUrl = `${baseURL.replace(/\/+$/, '')}/v1/messages`
 
-    const { apiMessages, systemField } = this.buildMessages(messages, systemPrompt)
+    const { apiMessages, systemField } = this.buildMessages(messages, systemPrompt, params.lazyToolNames)
 
     const body: Record<string, unknown> = {
       model,
@@ -355,7 +360,7 @@ export const anthropicAdapter: LlmAdapter = {
     return createSseDispatcher(handlers)
   },
 
-  buildMessages(messages: AgentMessage[], systemPrompt: string) {
+  buildMessages(messages: AgentMessage[], systemPrompt: string, lazyToolNames?: ReadonlySet<string>) {
     // Last-line defense: reconcile any orphaned tool_use blocks that weren't
     // caught by earlier reconciliation passes. Mutates messages in place.
     reconcileToolResults(messages)
@@ -395,7 +400,7 @@ export const anthropicAdapter: LlmAdapter = {
         if (b.type === 'tool_use') statusById.set(b.id, (b as ToolUseBlock).status)
       }
       if (blocks.length === 1 && blocks[0].type === 'tool_result' && !blocks[0].content) continue
-      const content = contentBlocksToApi(blocks)
+      const content = contentBlocksToApi(blocks, lazyToolNames)
       // Skip messages where all blocks were filtered out (e.g. only thinking blocks)
       if (Array.isArray(content) && content.length === 0) continue
       result.push({ role: msg.role, content })

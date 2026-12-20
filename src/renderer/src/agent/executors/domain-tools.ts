@@ -448,16 +448,17 @@ export async function execSkillCommand(ex: ToolExecContext, t: ToolUseBlock): Pr
           t.output = stdoutBuf + stderrBuf
           ex.notify()
         },
-        onExit: d => finish(d.code, d.code !== 0),
+        onExit: d => finish(d.code, d.code !== 0, d.cwd),
         onError: d => { stderrBuf += `\n[Error: ${d.message}]`; finish(-1, true) },
       })
       span.start()
-      const finish = (exitCode: number | null, isError: boolean) => {
+      const finish = (exitCode: number | null, isError: boolean, cwdAfter?: string) => {
         if (settled) return; settled = true
         unregisterForegroundExec(t.id)
         span.stop()
         t.exitCode = exitCode
-        const formatted = ex.formatExecResult(exitCode, stdoutBuf, stderrBuf)
+        const base = ex.formatExecResult(exitCode, stdoutBuf, stderrBuf, cwdAfter)
+        const formatted = ex.maybeShellRoutingHint ? ex.maybeShellRoutingHint(command, base) : base
         t.output = formatted
         ex.addToolResult(t.id, formatted, isError)
         ex.noteVerifyExec?.(command)

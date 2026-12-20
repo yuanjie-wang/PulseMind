@@ -206,7 +206,6 @@ function makeExecutor(files: Record<string, string> = { [`${WS}/package.json`]: 
     getFileStat: async () => null,
     writeFile: async () => ({ success: true }),
     editFile: async () => ({ success: true, replacements: 1 }),
-    patchFile: async () => ({ success: true, replacements: 1 }),
     editDocx: async () => ({ success: true, results: [{ index: 1, op: 'insert_paragraph', ok: true, detail: '段落已插入' }] }),
   } as never)
   const ex = new ToolExecutor(
@@ -329,6 +328,26 @@ describe('formatExecResult test summary', () => {
     const raw = ex.formatExecResult(0, 'hello\nworld', 'warn')
     expect(raw).toContain('Exit Code: 0')
     expect(raw).not.toContain('Tests:')
+  })
+
+  it('exec header carries the persistent shell cwd when the host reports it', () => {
+    const ex = makeExecutor()
+    const withCwd = ex.formatExecResult(0, 'ok', '', '/repo/src')
+    expect(withCwd.split('\n')[0]).toContain('Cwd: /repo/src')
+    // No cwd fact (mock/older bridge) → header stays the old shape.
+    expect(ex.formatExecResult(0, 'ok', '').split('\n')[0]).not.toContain('Cwd:')
+  })
+
+  it('shell routing hint fires once on a substantial grep/ls output, never on a small or other-command output', () => {
+    const ex = makeExecutor()
+    const big = 'x'.repeat(1300)
+    expect(ex.maybeShellRoutingHint('cat file', big)).toBe(big)
+    expect(ex.maybeShellRoutingHint('ls -la', 'short')).toBe('short')
+    const hinted = ex.maybeShellRoutingHint('FOO=1 grep -rn needle .', big)
+    expect(hinted).toContain('[tip: content search has a native tool')
+    expect(hinted).toContain('`search`')
+    // Once per session — later substantial commands stay untouched.
+    expect(ex.maybeShellRoutingHint('rg needle', big)).toBe(big)
   })
 })
 

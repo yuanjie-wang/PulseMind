@@ -92,6 +92,16 @@ describe('browser skill manual content', () => {
     expect(getDocument('workflow', managed)!).toContain('re-verify live state')
   })
 
+  it('is gated and its wording matches the lazy pick_tool + pick_skill entry path', () => {
+    const tool = BUILT_IN_TOOLS.find((t) => t.name === 'browser')!
+    expect(tool.availability).toBe('gated')
+    expect(tool.description).toContain('schema via pick_tool')
+    expect(tool.description).toContain("pick_skill(name='browser')")
+    expect(BROWSER_SKILL_PROMPT).not.toContain('always in the tool list')
+    expect(BROWSER_SKILL_PROMPT).toContain('lazy (gated)')
+    expect(BROWSER_SKILL_PROMPT).toContain('pick_tool')
+  })
+
   it('the prompt never ends with a trailing newline (seed round-trip stays lossless)', () => {
     // parseSkillMarkdown .trim()s the body: a trailing newline here means the
     // definition signature and the seeded SKILL.md signature never agree, and

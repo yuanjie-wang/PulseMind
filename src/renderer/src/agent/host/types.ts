@@ -48,8 +48,6 @@ export const HOST_METHOD_KEYS = [
   'listDirectory',
   'writeFile',
   'editFile',
-  'patchFile',
-  'patchFiles',
   'getFileStat',
   'convertFileToMarkdown',
   'ocrImage',

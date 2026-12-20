@@ -17,6 +17,7 @@ import type { PlanManager } from '../plan-manager'
 import type { PlanScheduler } from './plan-scheduler'
 import type { ContextCompactor, CompactTracking } from './context-compactor'
 import type { IncrementalJsonTracker } from '../json-stream'
+import type { LazyCandidateSet } from './lazy-candidates'
 import type { TurnClock } from './turn-clock'
 import type { PulseHost } from '../host/types'
 
@@ -122,10 +123,11 @@ export interface EngineCore {
   /** tool_result ref ids already handed to the DB — persistUnsavedToolResults
    *  skips them instead of re-binding the whole history every request. */
   persistedToolResultIds: Set<string>
-  /** Gated-tool keyword scan watermark (tool-collection): messages scanned so
-   *  far + categories whose triggers already hit. The live history's user text
-   *  is append-only, so incremental scanning is exact. */
-  gatedScan: { scannedMsgs: number; hitCategories: Set<string> }
+  /** This session's lazy-tool candidates (PLAN-lazy-tool-call §5.5), rebuilt by
+   *  collectEnabledTools on every request: what `call` may unwrap into, and
+   *  which history blocks the adapters re-wrap on the wire. null = not
+   *  collected yet — a `call` arriving then is rejected, never guessed. */
+  lazyCandidates: LazyCandidateSet | null
   terminalCleanups: (() => void)[]
   selectedMcpTools: string[]
   selectedBuiltinTools: string[]

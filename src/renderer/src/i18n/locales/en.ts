@@ -701,7 +701,8 @@ const en: TranslationDict = {
     conversation_search: 'Search conversations',
     tool_result_search: 'Search tool results',
     pick_skill: 'Pick skill',
-    pick_tool: 'Launch tool',
+    pick_tool: 'Load tool',
+    call: 'Call tool',
     knowledge_search: 'Search knowledge',
     knowledge_read: 'Read knowledge',
     experience_read: 'Read experience',
@@ -1033,11 +1034,11 @@ const en: TranslationDict = {
   },
   tools: {
     title: 'Built-in Tools',
-    description: 'Enable or disable AI capabilities. Enabled tools are registered as tool_use definitions sent with every API request.',
+    description: 'Enable or disable AI capabilities. Always-on tools ship with every API request; on-demand tools stay out of the context until the model loads them with pick_tool.',
     noTools: 'No tools available.',
     status: {
-      activated: 'Activated',
-      awaitActivation: 'Await activation',
+      activated: 'Always on',
+      awaitActivation: 'On demand',
     },
     categories: {
       file: 'File',

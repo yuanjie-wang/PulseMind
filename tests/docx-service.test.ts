@@ -93,7 +93,7 @@ describe('docx_edit service', () => {
     expect(result.success).toBe(false)
     expect((result as { error?: string }).error).toContain('office_edit')
     const patch = await import('../src/main/services/file-ops')
-    const result2 = await patch.svcPatchFile({ filePath: '/tmp/w/book.xlsx', diff: '' })
+    const result2 = await patch.svcEditFile({ filePath: '/tmp/w/book.xlsx', oldStr: 'a', newStr: 'b', multi: false })
     expect((result2 as { error?: string }).error).toContain('office_edit')
   })
 })

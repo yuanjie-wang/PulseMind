@@ -8,8 +8,8 @@ import { getDb } from './database'
  *
  * This is layer 1 only — the capability-center `enabled` switch. It does NOT
  * mean every tool reaches the model: `availability: 'gated'` (layer 2, see
- * tool-collection.ts) still keeps a gated tool out of the tool list until a
- * trigger keyword or `pick_tool` activates it. The extension-only page_* family
+ * tool-collection.ts) still keeps a gated tool out of the tool list — it is
+ * discovered through `pick_tool` and invoked through `call`. The extension-only page_* family
  * is not in BUILT_IN_TOOLS at all (2026-09-20: 「页面系列工具是仅给插件用的」),
  * so it has no preference row and no default — tool-collection.ts merges it
  * into the toolset only for a session the browser extension is driving

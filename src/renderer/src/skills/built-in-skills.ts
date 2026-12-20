@@ -204,9 +204,10 @@ The \`install\` tool registers an MCP server straight from a config object — n
   {
     // 2026-10-26 (user ruling, 系统提示词瘦身): the `browser` tool's own manual
     // moved here out of the tool-instructions.ts trunk, where it rode EVERY
-    // request (~1.4K tokens on plain chats too). The tool stays always-on —
-    // its schema is ~0.7K — and these triggers drive the state-block keyword
-    // hint toward pick_skill. Deliberate inverse of the 2026-09-18 browser_use
+    // request (~1.4K tokens on plain chats too). The tool is gated since
+    // PLAN-lazy-tool-call (schema + slim pointer arrive via pick_tool), and
+    // these triggers drive the state-block keyword hint toward pick_skill.
+    // Deliberate inverse of the 2026-09-18 browser_use
     // retirement: that one moved the skill INTO the trunk to save a sync copy,
     // this one moves the manual back OUT to save the floor (pick_skill re-reads
     // SKILL.md from disk on every call, so there is still exactly one copy).

@@ -46,7 +46,7 @@ function makeMockHost(): PulseHost {
     ...Object.fromEntries(
       [
         'apiAbortStream', 'apiFetch', 'apiFetchStream', 'execCommandSync', 'executeCommand',
-        'killCommand', 'readFile', 'writeFile', 'editFile', 'patchFile', 'getFileStat',
+        'killCommand', 'readFile', 'writeFile', 'editFile', 'getFileStat',
         'convertFileToMarkdown', 'copyFileToTmp', 'saveBase64Image', 'gitInvoke',
         'mcpStartServer', 'mcpRegisterServer', 'mcpUpdateServerSummary', 'mcpCallTool',
         'setSkillPreferences', 'readSkillRaw', 'installSkill',

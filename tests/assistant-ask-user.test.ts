@@ -52,7 +52,6 @@ function makeMockHost(): PulseHost {
         'readFile',
         'writeFile',
         'editFile',
-        'patchFile',
         'getFileStat',
         'convertFileToMarkdown',
         'copyFileToTmp',

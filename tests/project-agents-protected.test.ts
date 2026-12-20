@@ -128,50 +128,6 @@ describe('post-ruling partition: instructions files are ordinary writes', () => 
     }
   })
 
-  it('a multi-file diff touching instructions + normal files rides free at auto', () => {
-    const diff = [
-      'diff --git a/.pulsemind/AGENTS.md b/.pulsemind/AGENTS.md',
-      '--- a/.pulsemind/AGENTS.md',
-      '+++ b/.pulsemind/AGENTS.md',
-      '@@ -1 +1,2 @@',
-      ' old',
-      '+new',
-      'diff --git a/src/app.ts b/src/app.ts',
-      '--- a/src/app.ts',
-      '+++ b/src/app.ts',
-      '@@ -1 +1,2 @@',
-      ' a',
-      '+b',
-    ].join('\n')
-    const out = makeFlow({ approvalMode: 'auto' }).partition([
-      { id: 't1', name: 'edit', input: { diff } } as unknown as ToolUseBlock,
-    ])
-    expect(out.auto).toHaveLength(1)
-  })
-
-  it('a multi-file diff smuggling instructions is denied for a sub-agent', () => {
-    // the denial arm still reads EVERY target path, so the protected file
-    // cannot hide in a diff's later section
-    const diff = [
-      'diff --git a/src/app.ts b/src/app.ts',
-      '--- a/src/app.ts',
-      '+++ b/src/app.ts',
-      '@@ -1 +1,2 @@',
-      ' a',
-      '+b',
-      'diff --git a/AGENTS.md b/AGENTS.md',
-      '--- a/AGENTS.md',
-      '+++ b/AGENTS.md',
-      '@@ -1 +1,2 @@',
-      ' old',
-      '+new',
-    ].join('\n')
-    const out = makeFlow({ spawned: true, approvalMode: 'auto' }).partition([
-      { id: 't1', name: 'edit', input: { diff } } as unknown as ToolUseBlock,
-    ])
-    expect(out.denied).toHaveLength(1)
-    expect(out.auto).toHaveLength(0)
-  })
 })
 
 describe('wiring: the partition is shared by marking and dispatch', () => {
@@ -185,9 +141,7 @@ describe('wiring: the partition is shared by marking and dispatch', () => {
     expect(flow).toMatch(/if \(writes\.auto\.length > 0\) for \(const t of writes\.auto\) await this\.engine\.toolExecutor\.execWorkspaceTool\(t\)/)
   })
 
-  it('the sub-agent denial reads EVERY target path of a call (multi-file diff safe)', () => {
-    // file_path alone would let a protected file ride inside a multi-file
-    // diff's later section — the extraction must be the all-paths helper.
+  it('the sub-agent denial reads the call target through the shared helper', () => {
     expect(flow).toContain('editToolTargetPaths(t.input)')
   })
 

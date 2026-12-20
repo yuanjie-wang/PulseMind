@@ -7,11 +7,13 @@
 // style it themselves; the panel has no antd).
 //
 // Two edit input shapes map onto one line model:
-//  - `input.diff` (unified diff): hunks carry REAL file positions, so the
-//    line numbers shown are the file's.
-//  - `old_str`/`new_str`: there is no position information in that mode, so
-//    buildUnifiedDiff's fragment-relative numbering (1-based within the two
-//    sides) is what gets shown — honest, and never a fabricated file line.
+//  - `old_str`/`new_str` (the only shape new calls produce): there is no
+//    position information, so buildUnifiedDiff's fragment-relative numbering
+//    (1-based within the two sides) is what gets shown — honest, and never a
+//    fabricated file line.
+//  - `input.diff` (LEGACY transcripts only): the diff mode was removed
+//    2026-12-20, but old conversation blocks still carry it — hunks carry REAL
+//    file positions, single- or multi-file via parseMultiFileDiff.
 // Oversized inputs ride buildUnifiedDiff's own guards and surface as `meta`
 // lines, never as a truncated diff (the display fold below the renderers is a
 // presentation concern and happens on the full model).

@@ -113,6 +113,9 @@ export interface TerminalExitEvent {
   processId: string
   code: number | null
   signal: string | null
+  /** Directory the shell is in after the command (PLAN-lazy-tool-call §13-A).
+   *  Absent for callers that do not report it (background tasks, older hosts). */
+  cwd?: string
 }
 
 // --- API Proxy Event Types ---
@@ -654,10 +657,6 @@ export interface ElectronAPI {
     /** 首个替换点的落点上下文（≤5 行新正文 + 1-based 起始行）。 */
     contextAfter?: { startLine: number; text: string }
   }>
-  patchFile: (input: { filePath: string; diff: string }) => Promise<{ success: boolean; replacements: number; error?: string }>
-  patchFiles: (input: {
-    entries: Array<{ filePath: string; diff: string; isNew?: boolean }>
-  }) => Promise<{ success: boolean; replacements: number; error?: string; files?: Array<{ path: string; isNew: boolean }> }>
   writeFile: (input: { filePath: string; content: string; append?: boolean; expectContent?: string }) => Promise<{ success: boolean; error?: string }>
   editDocx: (input: {
     filePath: string

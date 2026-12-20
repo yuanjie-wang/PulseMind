@@ -154,8 +154,10 @@ describe('not a tool protocol', () => {
     expect(out).toContain('# Tool Protocols')
     // the edit manual carries its own one-line echo of contract #1 (P0-1 #3)
     expect(toolInstructions.edit).toContain('must come from a `read` of THIS file in THIS session')
-    // and both manuals name the enforcement (2026-10-27 read-before-write gate)
-    expect(toolInstructions.edit).toContain('Enforced: an edit to a path `read` (or `write`) has not touched this session is rejected')
+    // and both manuals name the enforcement (2026-10-27 read-before-write gate;
+    // PLAN-lazy-tool-call 第二批裁定 ⑤：未读 + old_str 精确唯一命中放行)
+    expect(toolInstructions.edit).toContain('an unread file is accepted when `old_str` matches its disk bytes exactly once')
+    expect(toolInstructions.edit).toContain('Any other unread edit is rejected — read the file first')
     expect(toolInstructions.write).toContain('Replacing an EXISTING file requires a prior `read` of it this session')
   })
 })
@@ -181,7 +183,9 @@ describe('background exec wiring (P0-3)', () => {
     expect(tools).toContain("name: 'exec_kill'")
     const instr = ROOT_SRC('src/renderer/src/tools/tool-instructions.ts')
     expect(instr).toContain('exec_logs: `## exec_logs')
-    expect(instr).toContain('exec_kill: `## exec_kill')
+    // exec_kill carries no manual — its session-only/confirm rules live in the description
+    expect(instr).not.toContain('exec_kill: `## exec_kill')
+    expect(tools).toContain('Only pids from this session are accepted; confirm exit with exec_logs(pid).')
     // exec_logs is a read tier WITHOUT joining READ_TIER_TOOLS (that set picks
     // the executor; the gotcha in AGENTS.md — page tools, same shape)
     const tiers = ROOT_SRC('src/renderer/src/agent/engine/tool-tiers.ts')

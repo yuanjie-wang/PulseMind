@@ -195,10 +195,13 @@ describe('#9 concurrent MCP & webfetch batch dispatch + #10 protocol floor budge
     expect(flow).toContain('Promise.all(webfetchTools.map((t) => this.engine.toolExecutor.execWebFetch(t)))')
   })
 
-  it('keeps create_plan and todo_write manuals compact while preserving core protocol contracts', () => {
+  it('keeps create_plan and todo_write manuals compact while preserving core protocol contracts', async () => {
     expect(Buffer.byteLength(toolInstructions.create_plan, 'utf-8')).toBeLessThan(1900)
     expect(Buffer.byteLength(toolInstructions.todo_write, 'utf-8')).toBeLessThan(2100)
-    expect(Buffer.byteLength(toolInstructions.advance_plan, 'utf-8')).toBeLessThan(350)
+    const { BUILT_IN_TOOLS } = await import('../src/renderer/src/tools/built-in-tools')
+    const advance = BUILT_IN_TOOLS.find((d) => d.name === 'advance_plan')!
+    expect(advance.instructions).toBeUndefined()
+    expect(advance.description).toContain('do NOT report')
   })
 })
 

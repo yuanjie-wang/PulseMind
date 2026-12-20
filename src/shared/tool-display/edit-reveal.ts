@@ -7,14 +7,14 @@
 // 500K; the renderer must not hold a second copy of it in a long-lived store).
 //
 // The honesty split from edit-diff.ts applies verbatim:
-//  - `input.diff` (unified diff): hunks carry REAL file positions, so the first
-//    hunk's newStart is the reveal line.
-//  - `old_str`/`new_str`: there is no position information in that mode →
-//    text-anchor; the preview locates the first non-empty line of the new text
-//    by content after it loads.
-// A multi-file diff carries no file_path; section paths come from
-// parseMultiFileDiff (the executor's own parser) — the first section is the
-// reveal target, the remaining sections only need reload bumps.
+//  - `old_str`/`new_str` (the only shape new calls produce): there is no
+//    position information → text-anchor; the preview locates the first non-empty
+//    line of the new text by content after it loads.
+//  - `input.diff` (LEGACY transcripts only; diff mode removed 2026-12-20):
+//    hunks carry REAL file positions, so the first hunk's newStart is the reveal
+//    line. A legacy multi-file diff carries no file_path; section paths come
+//    from parseMultiFileDiff — the first section is the reveal target, the rest
+//    only need reload bumps.
 
 import { parseMultiFileDiff, parseUnifiedDiff } from '../diff/patch-utils'
 

@@ -2,6 +2,7 @@ import type { AgentMessage, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBl
 import type { ToolDefinition } from '../tools/types'
 import type { LlmAdapter } from './adapter'
 import type { LlmRequestParams } from './types'
+import { projectToolUseForWire } from '../agent/engine/lazy-call'
 import type { StreamEventHandlers, StreamParser, LlmUsage } from './stream-types'
 import { createStreamParser, fetchStreamChunks } from './stream-utils'
 import { reconcilePlaceholderFor } from './tool-reconcile'
@@ -251,7 +252,7 @@ function createOpenAIStreamParser(handlers: StreamEventHandlers): StreamParser {
  * - thinking blocks become reasoning_content on the assistant message (OpenAI reasoning models)
  * - redacted_thinking blocks are filtered (not supported by OpenAI)
  */
-function buildApiMessages(messages: AgentMessage[], systemPrompt: string): unknown[] {
+function buildApiMessages(messages: AgentMessage[], systemPrompt: string, lazyToolNames?: ReadonlySet<string>): unknown[] {
   const result: unknown[] = []
 
   if (systemPrompt) {
@@ -350,14 +351,19 @@ function buildApiMessages(messages: AgentMessage[], systemPrompt: string): unkno
       }
 
       const toolCalls = toolUseBlocks.length > 0
-        ? toolUseBlocks.map(tu => ({
-            id: tu.id,
-            type: 'function' as const,
-            function: {
-              name: tu.name,
-              arguments: JSON.stringify(tu.input)
+        ? toolUseBlocks.map(tu => {
+            // Lazy tools travel as the `call` wrapper the model wrote
+            // (PLAN-lazy-tool-call C6) — the engine unwrapped them at ingest.
+            const fn = projectToolUseForWire(tu, lazyToolNames)
+            return {
+              id: tu.id,
+              type: 'function' as const,
+              function: {
+                name: fn.name,
+                arguments: JSON.stringify(fn.input)
+              }
             }
-          }))
+          })
         : undefined
 
       if (toolCalls) {
@@ -423,7 +429,7 @@ export const openaiAdapter: LlmAdapter = {
     const apiUrl = `${baseURL.replace(/\/+$/, '')}/chat/completions`
     console.log('[OpenAI] messages count:', messages.length, 'tools:', tools?.length ?? 0, 'last msg type:', messages[messages.length-1]?.role, 'blocks:', messages[messages.length-1]?.contentBlocks?.length)
 
-    const { apiMessages } = this.buildMessages(messages, systemPrompt)
+    const { apiMessages } = this.buildMessages(messages, systemPrompt, params.lazyToolNames)
     // For OpenAI, system prompt is already in apiMessages — no systemField needed
 
     const apiTools = this.buildTools(tools)
@@ -454,9 +460,9 @@ export const openaiAdapter: LlmAdapter = {
     return createOpenAIStreamParser(handlers)
   },
 
-  buildMessages(messages: AgentMessage[], systemPrompt: string) {
+  buildMessages(messages: AgentMessage[], systemPrompt: string, lazyToolNames?: ReadonlySet<string>) {
     return {
-      apiMessages: buildApiMessages(messages, systemPrompt)
+      apiMessages: buildApiMessages(messages, systemPrompt, lazyToolNames)
     }
   },
 

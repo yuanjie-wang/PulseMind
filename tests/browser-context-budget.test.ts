@@ -4,6 +4,11 @@ import { toolInstructions } from '../src/renderer/src/tools/tool-instructions'
 import { BROWSER_SKILL_PROMPT } from '../src/renderer/src/skills/built-in/browser'
 import { documentationText, getDocument } from '../src/shared/browser-client/documentation'
 import type { BackendDescriptor } from '../src/shared/browser-client/protocol'
+import type { PulseHost } from '../src/renderer/src/agent/host/types'
+import { setHost } from '../src/renderer/src/agent/host'
+import { ToolManager } from '../src/renderer/src/tools/ToolManager'
+import { collectEnabledTools } from '../src/renderer/src/agent/engine/tool-collection'
+import { buildLazyCallTool } from '../src/renderer/src/agent/engine/lazy-call'
 
 // ── Browser tool context budget (2026-12-05) ──
 // The whole point of the facade design: capability EXPLOSION must not grow the
@@ -19,13 +24,13 @@ const managed: BackendDescriptor = {
 }
 
 describe('browser tool context budget', () => {
-  it('stays ONE always-on tool — no browser_* siblings', () => {
+  it('stays ONE browser tool — no browser_* siblings', () => {
     const browserTools = BUILT_IN_TOOLS.filter((t) => t.name === 'browser')
     expect(browserTools).toHaveLength(1)
     expect(BUILT_IN_TOOLS.filter((t) => t.name.startsWith('browser_'))).toHaveLength(0)
   })
 
-  it('the always-on tool definition stays under 1.6K characters', () => {
+  it('the browser tool definition stays under 1.6K characters', () => {
     const tool = BUILT_IN_TOOLS.find((t) => t.name === 'browser')!
     expect(JSON.stringify(tool).length).toBeLessThan(1_600)
   })
@@ -62,20 +67,57 @@ describe('browser tool context budget', () => {
 
 // ── Always-on tool definitions — wire-size budget (2026-12-13 刀 3) ──
 // Adapters project ONLY {name, description, input_schema} onto the wire
-// (OpenAIAdapter.buildTools); `instructions`/`triggers`/`category` never leave
-// the client. The always-on 25 ride EVERY request, so their projected JSON is
+// (OpenAIAdapter.buildTools); `instructions`/`category` never leave the
+// client. The always-on tools ride EVERY request, so their projected JSON is
 // a fixed per-request prefix cost. 刀 3 compressed it 28,029 → 23,098 chars
-// (descriptions shed what tool-instructions already says); this bound is the
-// measured value +10%. Set at the SUM, not per tool — one tool may need a long
-// protocol line while another stays terse.
+// (descriptions shed what tool-instructions already says). PLAN-lazy-tool-call
+// (2026-12-20) then moved browser / webfetch / ocr / install / memory_save to
+// the lazy set. After 2026-12-20 (git_worktree_list/add default-open) the
+// always-on registry is 22 tools, 18,497 chars — still inside the frozen
+// 19.6K cap (set at 17,810 + 10% when the lazy wave landed). Set at the SUM,
+// not per tool — one tool may need a long protocol line while another stays
+// terse.
 describe('always-on tool definitions — wire-size budget', () => {
   const wire = (t: (typeof BUILT_IN_TOOLS)[number]): string =>
     JSON.stringify({ name: t.name, description: t.description, input_schema: t.input_schema })
 
-  it('the always-on set (gated tools excluded) stays under 25.5K characters projected', () => {
+  it('the always-on set (gated tools excluded) is exactly 22 tools under 19.6K characters projected', () => {
     const alwaysOn = BUILT_IN_TOOLS.filter((t) => t.availability !== 'gated')
-    expect(alwaysOn.length).toBeGreaterThanOrEqual(20)
+    expect(alwaysOn.length).toBe(22)
     const total = alwaysOn.reduce((sum, t) => sum + wire(t).length, 0)
-    expect(total).toBeLessThan(25_500)
+    expect(total).toBeLessThan(19_600)
+  })
+})
+
+// ── The resident tools BLOCK (PLAN-lazy-tool-call, 2026-12-20) ──────────────
+// The registry sum above is no longer what rides the wire: the collection
+// adds `call` and pours the lazy index rows into pick_tool's description.
+// Both sit in front of every message of every session, so the gate moves to
+// the block the collection actually ships. Measured after the wave-2 flips
+// (no MCP, the default registry): 22 always-on + `call` + 7 index rows =
+// 20,430 chars after 2026-12-20 (was 19,805 with 20 always-on) — inside the
+// frozen 21.8K cap (set at 19,805 + 10% when the lazy wave landed).
+describe('resident tools block — what collectEnabledTools ships', () => {
+  it('always-on schemas + `call` + the index rows stay under 21.8K characters projected', async () => {
+    const noop = () => Promise.resolve([] as unknown[])
+    setHost({
+      onApiStreamChunk: () => () => {}, onApiStreamError: () => () => {}, onApiStreamDone: () => () => {},
+      onApiStreamRetry: () => () => {}, onTerminalOutput: () => () => {}, onTerminalExit: () => () => {},
+      onTerminalError: () => () => {}, onMcpServersChanged: () => () => {}, onSkillsChanged: () => () => {},
+      mcpListServers: noop, expertList: noop, getSkillPreferences: () => Promise.resolve({}),
+    } as unknown as PulseHost)
+    const tm = new ToolManager() as ToolManager
+    tm.applyPreferences({ enabledTools: BUILT_IN_TOOLS.map((t) => t.name) })
+    const tools = await collectEnabledTools(
+      { mcpToolOwner: new Map(), selectedBuiltinTools: [], selectedMcpTools: [], opts: { toolManager: tm, skillManager: undefined } as never },
+      tm,
+    )
+    const total = tools.reduce((sum, t) => sum + JSON.stringify({ name: t.name, description: t.description, input_schema: t.input_schema }).length, 0)
+    expect(total).toBeLessThan(21_800)
+  })
+
+  it('the `call` schema itself stays small — it rides every request (measured 562)', () => {
+    const { name, description, input_schema } = buildLazyCallTool()
+    expect(JSON.stringify({ name, description, input_schema }).length).toBeLessThan(700)
   })
 })

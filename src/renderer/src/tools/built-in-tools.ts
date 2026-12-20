@@ -15,7 +15,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Read a file. Lines carry absolute line-number prefixes ("N\\t", cat -n style) — coordinates for referencing, never part of the file; a --- File Metadata --- header shows path/size/range. Page large files with offset/limit, or jump to a pattern with context. PDF/DOCX/XLSX and other document formats auto-convert to markdown.',
     category: 'file',
-    triggers: ['read', 'open', 'cat', 'view'],
     input_schema: {
       type: 'object',
       properties: {
@@ -56,7 +55,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Recognize text in an IMAGE (screenshot / photo / scan) with a bundled PP-OCRv4 model — fully offline, no network or API key. Returns text plus per-line confidence in reading order; include_layout adds pixel boxes. Use for image files on disk (`read` refuses images and points here). Images the user attached are already visible — OCR only when exact text/coordinates/confidence matter. NOT for PDFs: text PDFs go through `read`; a scanned PDF must be turned into images first.',
     category: 'file',
-    triggers: ['ocr', '图片文字', '文字识别', 'recognize', 'scan'],
     input_schema: {
       type: 'object',
       properties: {
@@ -95,8 +93,12 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['file_path'],
     },
+    // PLAN-lazy-tool-call（2026-12-20，第一批裁定 5）：转懒加载——schema 与手册经
+    // pick_tool 的 help 结果进会话，调用走 call。行为约束在 pick_tool 描述的索引行
+    // 上留一句（builtin-gate.ts 的 BUILTIN_LAZY_NOTES），默认可见。
     instructions: toolInstructions.ocr,
     builtIn: true,
+    availability: 'gated',
   },
 
   // ── write ─────────────────────────────────────────────────────────
@@ -105,7 +107,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Write content to a file. Overwrites by default; append:true appends. Content >10KB auto-splits into chunks. Prefer edit for targeted changes. ALWAYS create files with this tool, never shell redirection/heredoc — the app auto-previews files written this way, and shell-written files bypass workspace isolation.',
     category: 'file',
-    triggers: ['write', 'save', 'create', 'output'],
     input_schema: {
       type: 'object',
       properties: {
@@ -132,33 +133,26 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'edit',
     description:
-      'Apply exact replacements, a unified diff, or an atomic multi-file git-style diff to files. Multi-file form changes several files in one all-or-nothing call.',
+      'Apply an exact text replacement to one file. Supply file_path plus old_str and new_str; old_str must match exactly (uniquely unless multi: true).',
     category: 'file',
-    triggers: ['edit', 'change', 'replace', 'update', 'fix', 'patch', 'diff'],
     input_schema: {
       type: 'object',
       properties: {
         file_path: {
           type: 'string',
-          description:
-            'Absolute path (search/replace and single-file diff); omit to run a multi-file diff (targets come from the diff headers).',
+          description: 'Absolute path of the file to edit.',
         },
         old_str: {
           type: 'string',
-          description: '(search/replace mode) Exact text to replace; must match uniquely (or set multi: true). Not needed with diff.',
+          description: 'Exact text to replace; must match uniquely (or set multi: true).',
         },
         new_str: {
           type: 'string',
-          description: '(search/replace mode) Replacement text. Not needed with diff.',
+          description: 'Replacement text (empty string deletes).',
         },
         multi: {
           type: 'boolean',
           description: 'Replace ALL occurrences of old_str.',
-        },
-        diff: {
-          type: 'string',
-          description:
-            '(diff mode) Unified diff. For a change inside ONE file prefer old_str/new_str — a hunk needs an exact start line AND exact text and is not re-anchored. Include 1-2 context lines. Multi-file: git-style `diff --git a/<path> b/<path>` sections (no file_path), applied ATOMICALLY — any failed hunk rejects the whole call; `--- /dev/null` creates new files.',
         },
       },
     },
@@ -169,9 +163,8 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── list_dir ──────────────────────────────────────────────────────
   {
     name: 'list_dir',
-    description: 'List directory contents with optional recursion.',
+    description: 'List directory contents with optional recursion (excludes hidden files).',
     category: 'file',
-    triggers: ['list', 'ls', 'dir', 'directory', 'folder'],
     input_schema: {
       type: 'object',
       properties: {
@@ -185,7 +178,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         limit: {
           type: 'integer',
-          description: 'Max entries (default first 100); use with offset to paginate.',
+          description: 'Max entries (default first 100); use with offset to paginate. A count equal to limit means there may be more — raise offset by limit.',
         },
         offset: {
           type: 'integer',
@@ -194,7 +187,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['dir_path'],
     },
-    instructions: toolInstructions.list_dir,
     builtIn: true,
   },
 
@@ -203,7 +195,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'search',
     description: 'Search for a pattern in files using ripgrep.',
     category: 'file',
-    triggers: ['search', 'find', 'grep', 'lookup', 'locate'],
     input_schema: {
       type: 'object',
       properties: {
@@ -242,9 +233,9 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── find ─────────────────────────────────────────────────────────
   {
     name: 'find',
-    description: 'Search for files by name pattern using glob (e.g. "*.ts"). For content search, use search tool.',
+    description:
+      'Search for files by name pattern using glob (e.g. "*.ts"). Auto-excludes node_modules, .git and .pulsemind; includes hidden files. For content search, use search tool. Prefer over shell find.',
     category: 'file',
-    triggers: ['find', 'locate', 'glob', 'lookup file', 'search file'],
     input_schema: {
       type: 'object',
       properties: {
@@ -267,7 +258,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
-    instructions: toolInstructions.find,
     builtIn: true,
   },
 
@@ -276,7 +266,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'ask_user',
     description: 'Present fixed options for user selection. Must be used for 2+ choices.',
     category: 'session',
-    triggers: ['choose', 'select', 'pick', 'option', 'selection'],
     input_schema: {
       type: 'object',
       properties: {
@@ -308,7 +297,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'exec',
     description: 'Execute a shell command on the local machine.',
     category: 'shell',
-    triggers: ['exec', 'run', 'command', 'shell', 'terminal', 'bash', 'powershell', 'execute'],
     input_schema: {
       type: 'object',
       properties: {
@@ -368,7 +356,8 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
 
   {
     name: 'exec_kill',
-    description: 'Stop a background process (exec with background:true) by its pid.',
+    description:
+      'Stop a background process (exec with background:true) by its pid. Only pids from this session are accepted; confirm exit with exec_logs(pid).',
     category: 'shell',
     input_schema: {
       type: 'object',
@@ -380,7 +369,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['pid'],
     },
-    instructions: toolInstructions.exec_kill,
     builtIn: true,
   },
 
@@ -388,13 +376,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'exec_list',
     description: 'List this conversation\'s background tasks (most recent first): pid, name, status (running / ended with exit code / killed), start time, command. Use after a context compaction or restart, or before polling a long build.',
     category: 'shell',
-    triggers: ['exec_list', 'background tasks', '后台任务列表'],
     input_schema: {
       type: 'object',
       properties: {},
       required: [],
     },
-    instructions: toolInstructions.exec_list,
     builtIn: true,
   },
 
@@ -430,8 +416,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['type'],
     },
+    // PLAN-lazy-tool-call（2026-12-20，第一批裁定 5）：转懒加载——schema 与手册经
+    // pick_tool 的 help 结果进会话，调用走 call。
     instructions: toolInstructions.install,
     builtIn: true,
+    availability: 'gated',
   },
 
   // ── webfetch ───────────────────────────────────────────────────────
@@ -456,8 +445,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },      },
       required: ['url'],
     },
+    // PLAN-lazy-tool-call（2026-12-20，第一批裁定 5）：转懒加载——schema 与手册经
+    // pick_tool 的 help 结果进会话，调用走 call。
     instructions: toolInstructions.webfetch,
     builtIn: true,
+    availability: 'gated',
   },
 
   // ── recall（PLAN-recall-unification，2026-10-25）──
@@ -467,9 +459,8 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // 工具的存在理由，不做激活门。
   {
     name: 'recall',
-    description: 'Search EVERYTHING local in one call — memory pages (preferences, decisions, facts, experiences), past conversation records, and the knowledge base (compiled wiki + raw documents). Nothing is injected automatically; this is the only view — on a task-bearing turn, recall BEFORE acting.',
+    description: 'Search EVERYTHING local in one call — memory pages (preferences, decisions, facts), past conversation records, and the knowledge base (compiled wiki + raw documents). Nothing is injected automatically; this is the only view — on a task-bearing turn, recall BEFORE acting.',
     category: 'memory',
-    triggers: ['memory', 'recall', 'remember', 'search', 'past context', 'knowledge', 'wiki', 'history', '记忆', '记得', '回忆', '上次', '之前', '知识', '文档', '历史', '找过'],
     input_schema: {
       type: 'object',
       properties: {
@@ -490,9 +481,12 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   },
 
   // ── memory_save ────────────────────────────────────────────────────
-  // Always in the toolset（user 2026-10-10，与 memory_search 同裁定）：记忆
-  // 读写是常驻区的配套通道，不该等激活。triggers 留着——关键词门读每个
-  // gated 工具的触发词来激活整个类目，这里仍是 tool_result_search 的中文门。
+  // Lazy（PLAN-lazy-tool-call，2026-12-20 第一批裁定 5，翻转 2026-10-10 的
+  // 「读写都常驻」）：recall 仍直出——检索是每回合都可能用到的读；写入是长尾，
+  // schema 与手册随 pick_tool 的 help 进会话一次，调用走 call。它的关键约束
+  // （只存关于用户的知识、fact/preference 一句话 ≤100 字符）在 pick_tool 描述的
+  // 索引行上留一句（builtin-gate.ts 的 BUILTIN_LAZY_NOTES），默认可见；长度那条
+  // 引擎本来就强制（executors/domain-tools.ts）。
   {
     // v3（2026-11-16，与 SessionReviewAgent A 节对齐）：memory_save 只维护记忆页
     // （preference/decision/fact，类型定义与「关于用户」导向同提取协议），经验页
@@ -502,7 +496,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'memory_save',
     description: "Save or update a memory page about THE USER. Types (same bar as automatic extraction): preference (how they want things done), decision (a choice they made or ratified), fact (durable truth about who they are — never tooling/codebase/environment behavior). A matching `title` UPDATES that page (content = full revised body; the page's type is kept); otherwise a new page is created. fact/preference: ONE sentence; decision: full structured content.",
     category: 'memory',
-    triggers: ['remember', 'save', 'important', 'note this', '重要', '记一下'],
     input_schema: {
       type: 'object',
       properties: {
@@ -533,19 +526,19 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     },
     instructions: toolInstructions.memory_save,
     builtIn: true,
-    availability: 'always',
+    availability: 'gated',
   },
 
   // ── tool_result_search ────────────────────────────────────────────────
   // 压缩结果的取回是上下文治理的取回半边。availability 是 'always' 而非
-  // gated——占位符出现在对话中段时模型必须能立即取回，不能等用户文本关键词
-  // 激活（2026-10-26 修正本注释：旧文说「仍 gated」与代码相悖；该工具当天还被
-  // 发现从未接过执行器，模型调用落到 shell 兜底路径以 exit 0 假成功收场）。
+  // gated——占位符出现在对话中段时模型必须能立即取回，不能先经 pick_tool
+  // 取一次（2026-10-26 修正本注释：旧文说「仍 gated」与代码相悖；该工具当天
+  // 还被发现从未接过执行器，模型调用落到 shell 兜底路径以 exit 0 假成功收场）。
+  // 2026-12-20 PLAN-lazy-tool-call 第二批裁定 ①：其余长尾转懒加载时它仍直出。
   {
     name: 'tool_result_search',
     description: 'Look up compressed/archived tool results by tool_result_id, or find them by keyword, file path or tool name.',
     category: 'memory',
-    triggers: ['tool result', 'lookup tool result', 'find tool result', 'search tool result'],
     input_schema: {
       type: 'object',
       properties: {
@@ -576,7 +569,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     builtIn: true,
     // Always available: compacted tool_results surface as ⟨archived: xxx⟩
     // placeholders mid-conversation, and the model must be able to resolve them
-    // without relying on user-text keyword triggers.
+    // on the spot — no pick_tool round trip first.
     availability: 'always',
   },
 
@@ -585,7 +578,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'pick_skill',
     description: 'Select and activate the most relevant skill — an installed skill or an experience learned from past conversations — by intent or name.',
     category: 'skills',
-    triggers: ['skill', 'pick skill', 'select skill', 'activate skill'],
     input_schema: {
       type: 'object',
       properties: {
@@ -608,7 +600,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── pick_tool ──────────────────────────────────────────────────────
   {
     name: 'pick_tool',
-    description: 'Select and activate hidden tools — MCP servers or gated built-in categories — by server, intent, or exact names. Call with NO arguments to list everything pick-able and which of it is already active.',
+    description: 'Load the schema and manual of a lazy tool — MCP tools or gated built-in categories that are not in your tool list — by exact names, server/category, or intent, then invoke it with `call`. Call with NO arguments to list every lazy tool and which ones you already loaded — do this instead of guessing whether a tool exists.',
     category: 'skills',
     input_schema: {
       type: 'object',
@@ -616,21 +608,20 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         intent: {
           type: 'string',
           description:
-            'What you want to accomplish; used to select the most relevant MCP tools. Ignored if "names" or "serverName" is provided.',
+            'What you want to accomplish; used to select the most relevant lazy tools. Ignored if "names" or "serverName" is provided.',
         },
         names: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Exact MCP tool names to activate. When provided, intent is ignored.',
+          description: 'Exact lazy tool names to load. When provided, intent is ignored.',
         },
         serverName: {
           type: 'string',
           description:
-            'Name of an MCP server to activate all its tools. Ignored if "names" is provided.',
+            'An MCP server id or a built-in category: loads all its tools. Ignored if "names" is provided.',
         },
       },
     },
-    instructions: toolInstructions.pick_tool,
     builtIn: true,
   },
 
@@ -644,7 +635,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'office_edit',
     description: "Edit a .docx/.xlsx/.pptx file in place through structured operations — the file's extension picks the editor. Byte-faithful: untouched parts are preserved exactly. Write-only: read content and get coordinates (paragraph indexes, cell addresses, shape ids) with office_read first, then send edits. Batches are atomic — any failed op writes nothing. Receipts carry deterministic delivery checks (fidelity/conservation/hygiene) and advisory warnings (docx text budget, pptx text-box overflow, placeholder residue); set dry_run to preview everything without writing.",
     category: 'office',
-    triggers: ['edit docx', 'edit word', '修改 word', '编辑文档', 'edit xlsx', 'edit excel', '修改 excel', '编辑表格', 'edit ppt', '修改 ppt', '编辑幻灯片'],
     input_schema: {
       type: 'object',
       properties: {
@@ -749,7 +739,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'office_inspect',
     description: 'Edit-time triage for an Office file (.docx/.xlsx/.pptx): structural inventory (paragraph/sheet/slide list with text previews, text budget, formulas, charts, images) — NOT a full-content reader. To read or summarize the file, use `read` (auto-converts to markdown). Read-only — no modification.',
     category: 'office',
-    triggers: ['inspect office', '检查文档', '盘点文档', 'office 清单'],
     input_schema: {
       type: 'object',
       properties: {
@@ -766,7 +755,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'office_read',
     description: "Read .docx/.xlsx/.pptx content in the file's own address space: docx paragraphs with FULL text + style + index (and table cell text), xlsx cell values by sheet/range (formulas shown as =expression → result), pptx shapes with shape ids and full text. The read to use before editing — `read` gives reflowed markdown for humans; office_read gives the exact indices/coordinates that office_edit consumes. Paged; the result states the next offset. Large files: start with outline: true (docx heading paragraphs / pptx slide titles), then page into the section you actually need.",
     category: 'office',
-    triggers: ['read docx', 'read xlsx', 'read pptx', '读取文档', '读表格', '读取 office'],
     input_schema: {
       type: 'object',
       properties: {
@@ -791,7 +779,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'office_search',
     description: "Content search inside a .docx/.xlsx/.pptx WITHOUT reading it whole: docx hits are paragraph indexes + snippets (the same index space office_read pages and office_edit edits), xlsx hits are cell addresses + the hit row's leading cells, pptx hits are slide + shape id. How you find key rows/columns in a big sheet or locate a section in a long document — read only the hits afterwards with office_read.",
     category: 'office',
-    triggers: ['search office', '搜索文档', '查找表格', 'office 搜索', '定位段落', '找单元格'],
     input_schema: {
       type: 'object',
       properties: {
@@ -837,7 +824,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'spawn_agent',
     description: 'Delegate a task to a sub-agent (isolated context, same tools as this session). When a plan is active, ALWAYS pass planNode so the delegation links to the plan node it implements.',
     category: 'plan',
-    triggers: ['delegate', 'subtask', 'sub-agent', 'spawn', 'background task'],
     input_schema: {
       type: 'object',
       properties: {
@@ -885,7 +871,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Create an execution DAG for multi-step tasks that will be DELEGATED (to experts or parallel sub-agents via spawn_agent): independent nodes run in PARALLEL, nodes with depends_on wait for their prerequisites. Array order never implies order — a step without depends_on starts immediately, so dependent steps MUST name their prerequisites. Once created, the scheduler runs the plan: READY nodes dispatch automatically, each delivery settles automatically. You are consulted only when a node FAILED (re-dispatch, or advance_plan fail/skip) and at completion (write the final answer). For work you execute YOURSELF, use todo_write instead.',
     category: 'plan',
-    triggers: ['plan', 'strategy', '步骤', '计划'],
     input_schema: {
       type: 'object',
       properties: {
@@ -933,7 +918,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'The plan\'s decision tool — the scheduler settles successful deliveries and dispatches READY nodes on its own, so do NOT report those. Use it when a node FAILED (action="fail" or "skip"; re-dispatching it yourself retries it), to correct a status by hand, or action="finish" to close the plan early. The final answer is written as your message, not via this tool.',
     category: 'plan',
-    triggers: ['next step', 'step complete', 'done', '进度', '下一步'],
     input_schema: {
       type: 'object',
       properties: {
@@ -954,7 +938,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['action'],
     },
-    instructions: toolInstructions.advance_plan,
     builtIn: true,
   },
 
@@ -969,7 +952,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Maintain a progress checklist for multi-step work you execute YOURSELF (no experts, no sub-agents — delegate via create_plan instead). Send the FULL list every time; keep exactly ONE step in_progress; mark steps waiting on something outside your control as blocked; update immediately after each step settles. Optional for trivial tasks (1-2 steps).',
     category: 'plan',
-    triggers: ['todo', '清单', '待办', 'progress', 'checklist', '步骤', '任务列表'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1020,7 +1002,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'git_status',
     description: 'Check the current state of a git repository: branch, ahead/behind, staged/unstaged/untracked files, and conflicts.',
     category: 'git',
-    triggers: ['git', 'status', 'branch', 'checkout', 'merge', 'rebase', 'stash', 'push', 'pull', '仓库', '分支', '合并'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1031,7 +1012,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
-    instructions: toolInstructions.git_status,
     builtIn: true,
     availability: 'gated',
   },
@@ -1039,9 +1019,9 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── git_diff ──────────────────────────────────────────────────────
   {
     name: 'git_diff',
-    description: 'Show the diff of a git repository — staged, unstaged, or both — with optional path filters and stat-only mode.',
+    description:
+      'Show the diff of a git repository — staged, unstaged, or both — with optional path filters and stat-only mode. Use after edits to verify changes; statOnly gives a quick impact overview.',
     category: 'git',
-    triggers: ['git diff', 'diff', 'changes'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1065,7 +1045,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
-    instructions: toolInstructions.git_diff,
     builtIn: true,
     availability: 'gated',
   },
@@ -1075,7 +1054,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'git_log',
     description: 'Show recent commit history, one line per commit (short hash + subject).',
     category: 'git',
-    triggers: ['git log', 'log', 'history', 'commit history', '提交历史'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1090,7 +1068,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: [],
     },
-    instructions: toolInstructions.git_log,
     builtIn: true,
     availability: 'gated',
   },
@@ -1099,9 +1076,8 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'git_commit',
     description:
-      'Create a commit in the git repository. Stages the given files (or the current staged changes) and commits with a Conventional Commits message.',
+      'Create a commit in the git repository. Stages the given files (or the current staged changes) and commits with a Conventional Commits message. One commit per logical change; the author is the user\'s configured git identity — never override it.',
     category: 'git',
-    triggers: ['git commit', 'commit', '提交'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1121,7 +1097,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['message'],
     },
-    instructions: toolInstructions.git_commit,
     builtIn: true,
     availability: 'gated',
   },
@@ -1129,9 +1104,9 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── git_restore ───────────────────────────────────────────────────
   {
     name: 'git_restore',
-    description: 'Revert tracked files back to their state at HEAD. By default returns a preview; pass confirm: true to execute.',
+    description:
+      'Revert tracked files back to their state at HEAD. By default returns a preview; pass confirm: true to execute. Never restore more files than necessary; untracked files are unaffected.',
     category: 'git',
-    triggers: ['git restore', 'restore', 'revert', 'discard', '回滚', '撤销修改'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1151,7 +1126,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['files'],
     },
-    instructions: toolInstructions.git_restore,
     builtIn: true,
     availability: 'gated',
   },
@@ -1161,7 +1135,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     name: 'git_worktree_list',
     description: 'List the git worktrees of a repository: path, branch, dirty count and ahead/behind vs the main checkout.',
     category: 'git',
-    triggers: ['worktree', '工作树', '并行分支'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1174,7 +1147,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     },
     instructions: toolInstructions.git_worktree_list,
     builtIn: true,
-    availability: 'gated',
   },
 
   // ── git_worktree_add ──────────────────────────────────────────────
@@ -1183,7 +1155,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Create a git worktree on a NEW branch at the repo\'s default base dir, so experimental or large changes stay isolated from the user\'s checkout. Deletion/merging is a user action in the worktree manager.',
     category: 'git',
-    triggers: ['worktree', '工作树', '实验性改动', '隔离改动'],
     input_schema: {
       type: 'object',
       properties: {
@@ -1204,7 +1175,6 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     },
     instructions: toolInstructions.git_worktree_add,
     builtIn: true,
-    availability: 'gated',
   },
 
   // The page_* family used to live in this array; it is extension-only now
@@ -1224,13 +1194,13 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // buildToolProtocols. It now lives in the `browser` BUILT_IN_SKILL
   // (skills/built-in/browser.ts), loaded on demand via pick_skill; the slim
   // instructions pointer and the tool description both route there. The tool
-  // itself stays always-on — the schema is ~0.7K, and hiding it behind a gate
-  // would add a pick_tool round trip before the first browser call for no
-  // meaningful floor saving. The settings toggle still removes it outright.
+  // itself is gated since PLAN-lazy-tool-call (2026-12-20): its schema and
+  // slim pointer arrive through pick_tool, and call invokes it. The settings
+  // toggle still removes it outright.
   {
     name: 'browser',
     description:
-      'Drive a real web browser in one `code` param (JS): pages, ARIA domSnapshot(), click/type/fill, screenshots, page JS — observe → decide → act per call. Locate elements ONLY from domSnapshot() facts. Browser last: static read-only → webfetch; open-page prose → tab.readText(); browser for login state, interaction, or visual judgment. Manual: pick_skill(name=\'browser\') first. Self-check: omit `code` to dump the live capability manifest.',
+      'Drive a real web browser in one `code` param (JS): pages, ARIA domSnapshot(), click/type/fill, screenshots, page JS — observe → decide → act per call. Locate elements ONLY from domSnapshot() facts. Browser last: static read-only → webfetch; open-page prose → tab.readText(); browser for login state, interaction, or visual judgment. Lazy tool (schema via pick_tool). Full manual: pick_skill(name=\'browser\'). Self-check: omit `code` to dump the live capability manifest.',
     category: 'browser',
     input_schema: {
       type: 'object',
@@ -1246,15 +1216,19 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
       },
     },
+    // PLAN-lazy-tool-call（2026-12-20，第一批裁定 5）：转懒加载——schema 与手册经
+    // pick_tool 的 help 结果进会话，调用走 call。行为约束在 pick_tool 描述的索引行
+    // 上留一句（builtin-gate.ts 的 BUILTIN_LAZY_NOTES），默认可见。
     instructions: toolInstructions.browser,
     builtIn: true,
+    availability: 'gated',
   },
 
   // ── 通用脚本执行模式（PLAN-code-mode，2026-11-28）──
   // 模型把多步工具循环打包成一段 JS：主进程 node:vm 沙盒执行，脚本经 agent.*
   // facade 直调既有工具服务（路径监狱/审计/白名单全部继承），中间数据留在脚本
-  // 内，只回精简结果。always-on 同 browser 裁定（schema ~0.6K 不值得 gated）；
-  // 核心手册自足在 instructions（2026-11-29 刀2：旧的「先 pick_skill」把首用
+  // 内，只回精简结果。始终 always-on（schema ~0.6K 不值得 gated；browser 已于
+  // PLAN-lazy-tool-call 转 gated）；核心手册自足在 instructions（2026-11-29 刀2：旧的「先 pick_skill」把首用
   // 变成三步、成本先付，实测几乎无人用），内置技能 script 只剩高级形态（background
   // 轮询/重试/browser 域/安全细节）。审批按 exec 档整脚本一次（tierOfTool 未命中
   // 回落），_allowKey='script-mode' 解锁第三键。
@@ -1353,12 +1327,11 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
         pixels: { type: 'number', description: 'Exact pixel distance; overrides `pages` when set.' },
         index: {
           type: 'integer',
-          description: 'Scroll this container instead of the window. Index from the latest page_get_content.',
+          description: 'Scroll this container instead of the window (an element flagged data-scrollable in page_get_content). Index from the latest page_get_content.',
         },
       },
       required: [],
     },
-    instructions: toolInstructions.page_scroll,
     builtIn: true,
   },
   {
@@ -1414,7 +1387,8 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'page_select',
-    description: 'Choose an option in a dropdown on the current page.',
+    description:
+      'Choose an option in a native <select> dropdown on the current page. A miss returns the available options — pick from those. Custom listboxes are driven with page_click instead.',
     category: 'page',
     input_schema: {
       type: 'object',
@@ -1425,7 +1399,6 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
       },
       required: ['index', 'option'],
     },
-    instructions: toolInstructions.page_select,
     builtIn: true,
   },
   {
@@ -1446,10 +1419,10 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'page_back',
-    description: 'Go back to the previous page in this tab.',
+    description:
+      'Go back to the previous page in this tab. The page changes, so re-read with page_get_content before acting.',
     category: 'page',
     input_schema: { type: 'object', properties: { tabId: PAGE_TAB_ID_PROPERTY }, required: [] },
-    instructions: toolInstructions.page_back,
     builtIn: true,
   },
   {
@@ -1487,7 +1460,6 @@ export const SUB_PLAN_BUILT_IN_TOOLS: ToolDefinition[] = [
     description:
       'Split YOUR node\'s remaining work back into the parent plan when it clearly exceeds one sub-agent — many independent sub-parts, far too long-running, or more output than one session can produce. Call it the moment you know: before starting, or mid-way when the remainder has outgrown you — never after finishing your scope. The parent\'s scheduler dispatches the new nodes once your node settles; they are NOT yours to execute.',
     category: 'plan',
-    triggers: ['split', 'too big', '拆分', '任务太重'],
     input_schema: {
       type: 'object',
       properties: {

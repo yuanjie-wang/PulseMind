@@ -24,7 +24,6 @@ const disk = new Map<string, Stat>()
 const diskContent = new Map<string, string>()
 let tick = 0
 let editCalls = 0
-let patchCalls = 0
 let writeCalls = 0
 let officeEditCalls = 0
 let officeExportCalls = 0
@@ -65,7 +64,6 @@ setHost({
   editXlsx: async (i: { filePath: string }) => { officeEditCalls++; touch(i.filePath); return { success: true, results: [] } },
   exportDocument: async (i: { filePath: string }) => { officeExportCalls++; touch(i.filePath); return { success: true, path: i.filePath, bytes: 10 } },
   editFile: async (i: { filePath: string }) => { editCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
-  patchFile: async (i: { filePath: string }) => { patchCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   writeFile: async (i: { filePath: string }) => { writeCalls++; touch(i.filePath); return { success: true } },
   convertFileToMarkdown: async (p: string) => ({ content: 'converted', cachePath: null, hit: false, sourcePath: p }),
 } as never)
@@ -78,7 +76,7 @@ beforeEach(() => {
   disk.clear()
   diskContent.clear()
   tick = 0
-  editCalls = 0; patchCalls = 0; writeCalls = 0
+  editCalls = 0; writeCalls = 0
   officeEditCalls = 0; officeExportCalls = 0
   readResult = { code: 0, output: 'line1\nline2' }
   officeReadResult = {
@@ -171,15 +169,54 @@ describe('read-before-write gate: edit', () => {
     expect(editCalls).toBe(2)
   })
 
-  it('gates the diff form by the same ledger', async () => {
+  it('rejects diff input — diff mode is removed, only old_str/new_str runs', async () => {
     disk.set(NOTES, sig())
-    const before = await doEdit({ file_path: 'notes.md', diff: '@@ -1,1 +1,1 @@\n-a\n+b' })
-    expect(before.output).toContain('edit requires a prior read')
-    expect(patchCalls).toBe(0)
     await doRead('notes.md')
     const after = await doEdit({ file_path: 'notes.md', diff: '@@ -1,1 +1,1 @@\n-a\n+b' })
-    expect(after.exitCode).toBe(0)
-    expect(patchCalls).toBe(1)
+    expect(after.output).toContain('edit no longer supports diff')
+    expect(after.output).toContain('old_str/new_str')
+    expect(editCalls).toBe(0)
+  })
+
+  it('exact-match pass: an unread file with a unique old_str is auto-read, ledgered and edited', async () => {
+    disk.set(NOTES, sig())
+    diskContent.set(NOTES, 'alpha\nbeta\ngamma\n')
+    const t = await doEdit({ file_path: 'notes.md', old_str: 'beta', new_str: 'BETA' })
+    expect(t.exitCode).toBe(0)
+    expect(editCalls).toBe(1)
+    expect(t.output).toContain('auto-read to confirm old_str matched exactly once')
+    // The ledger entry is live: a follow-up edit on the same file passes as read.
+    const t2 = await doEdit({ file_path: 'notes.md', old_str: 'gamma', new_str: 'GAMMA' })
+    expect(t2.exitCode).toBe(0)
+    expect(t2.output).not.toContain('auto-read')
+  })
+
+  it('exact-match pass refuses when old_str matches zero or several times on disk', async () => {
+    disk.set(NOTES, sig())
+    diskContent.set(NOTES, 'alpha\nalpha\n')
+    const multi = await doEdit({ file_path: 'notes.md', old_str: 'alpha', new_str: 'A' })
+    expect(multi.output).toContain('edit requires a prior read of /ws/notes.md')
+    expect(multi.output).toContain('2 occurrences')
+    const miss = await doEdit({ file_path: 'notes.md', old_str: 'zzz', new_str: 'A' })
+    expect(miss.output).toContain('edit requires a prior read of /ws/notes.md')
+    expect(miss.output).toContain('no occurrence')
+    expect(editCalls).toBe(0)
+  })
+
+  it('exact-match pass tolerates CRLF files (same normalization as svcEditFile)', async () => {
+    disk.set(NOTES, sig())
+    diskContent.set(NOTES, 'one\r\ntwo\r\nthree\r\n')
+    const t = await doEdit({ file_path: 'notes.md', old_str: 'one\ntwo', new_str: 'ONE\nTWO' })
+    expect(t.exitCode).toBe(0)
+    expect(editCalls).toBe(1)
+  })
+
+  it('exact-match pass never licenses write overwrites', async () => {
+    disk.set(NOTES, sig())
+    diskContent.set(NOTES, 'alpha\n')
+    const t = await doWrite({ file_path: 'notes.md', content: 'replacement' })
+    expect(t.output).toContain('already exists and has not been read in this session')
+    expect(writeCalls).toBe(0)
   })
 
   it('does not record a failed read (non-zero exit, no output)', async () => {

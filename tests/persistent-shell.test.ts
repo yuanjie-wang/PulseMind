@@ -270,9 +270,12 @@ describe('wiring', () => {
   })
 
   it('exec manual teaches persistence, the /dev/null stdin, the restart cost and the Windows exception', () => {
+    // PLAN-lazy-tool-call §13-A：cwd 事实随每条结果头到达（「每条结果
+    // 显示实际运行目录」），`cd &&` 教程退役 —— 手册只陈述持久化事实。
     const body = toolInstructions.exec
     expect(body).toContain('The shell persists across calls (macOS/Linux)')
-    expect(body).toContain('`cd`, `export`, `source .venv/bin/activate`, `nvm use` carry over')
+    expect(body).toContain('each result header shows the cwd the command ran in')
+    expect(body).not.toContain('`cd`, `export`, `source .venv/bin/activate`, `nvm use` carry over')
     expect(body).toContain("A command's stdin is /dev/null")
     expect(body).toContain('exported variables are gone')
     expect(body).toContain('`background: true` starts where the shell currently is')

@@ -92,7 +92,10 @@ export function composeExpertInstructions(
     lines.push(
       '',
       '## Allowed Connectors',
-      'No connectors (MCP servers) are available to you in this session — the user allowed none. Do not call pick_tool, and say so when a task needs an outside service.'
+      // PLAN-lazy-tool-call：pick_tool 不再只服务连接器——它也是内置懒加载工具
+      // （git / office / browser / webfetch …）的门。这里只封「找连接器」这一用途，
+      // 不能整句禁掉 pick_tool，否则零连接器的专家连内置工具都取不到。
+      'No connectors (MCP servers) are available to you in this session — the user allowed none, so do not go looking for one through pick_tool; say so when a task needs an outside service. Built-in lazy tools are unaffected: pick_tool still loads those.'
     )
   }
 
