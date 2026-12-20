@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   PANE_BORDER_WIDTH,
   PANE_DEFAULT_VIEWPORT,
+  PANE_DEFAULT_ZOOM,
   PANE_DEVICE_PRESETS,
   PANE_TOOLBAR_HEIGHT,
   PANE_VIEWPORT_MAX,
@@ -243,3 +244,16 @@ describe('address-bar normalization', () => {
     expect(normalizeAddressBarInput('about:blank')).toBe('about:blank')
   })
 })
+
+describe('default zoom is adaptive (2026-12-20)', () => {
+  it('PANE_DEFAULT_ZOOM is null (自适应), never a fixed percentage', () => {
+    expect(PANE_DEFAULT_ZOOM).toBeNull()
+    expect(PANE_ZOOM_PRESETS).not.toContain(PANE_DEFAULT_ZOOM)
+  })
+  it('default geometry uses fit scale, not 1:1', () => {
+    const g = webviewSlotGeometry(543, 305, PANE_DEFAULT_VIEWPORT.w, PANE_DEFAULT_VIEWPORT.h, PANE_DEFAULT_ZOOM)
+    expect(g.zoom).toBeLessThan(0.5)
+    expect(g.zoom).toBeCloseTo(Math.min(543 / PANE_DEFAULT_VIEWPORT.w, 305 / PANE_DEFAULT_VIEWPORT.h), 6)
+  })
+})
+

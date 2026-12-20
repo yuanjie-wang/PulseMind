@@ -7,7 +7,7 @@
 // bridge is available before any import).
 
 import { create } from 'zustand'
-import { PANE_DEFAULT_VIEWPORT, type BrowserPaneUpdate, type PaneBox } from '../../../shared/browser/pane'
+import { PANE_DEFAULT_VIEWPORT, PANE_DEFAULT_ZOOM, type BrowserPaneUpdate, type PaneBox } from '../../../shared/browser/pane'
 
 interface BrowserPaneStore {
   update: BrowserPaneUpdate
@@ -31,7 +31,7 @@ interface BrowserPaneStore {
 }
 
 export const useBrowserPaneStore = create<BrowserPaneStore>((set) => ({
-  update: { visible: false, width: 380, conversationId: null, tabs: [], viewportW: PANE_DEFAULT_VIEWPORT.w, viewportH: PANE_DEFAULT_VIEWPORT.h, zoom: null },
+  update: { visible: false, width: 380, conversationId: null, tabs: [], viewportW: PANE_DEFAULT_VIEWPORT.w, viewportH: PANE_DEFAULT_VIEWPORT.h, zoom: PANE_DEFAULT_ZOOM },
   chatAreaWidth: Math.max(600, typeof window !== 'undefined' ? window.innerWidth - 240 : 800),
   optimisticActiveId: null,
   webviewSlot: null,

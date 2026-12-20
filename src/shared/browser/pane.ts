@@ -284,6 +284,11 @@ export function paneDeviceOf(w: number, h: number): PaneDeviceType | 'custom' {
 export const PANE_VIEWPORT_MIN = 240
 export const PANE_VIEWPORT_MAX = 7680
 
+/** 默认缩放档：自适应（null）——按面板宽度/视口等比 fit，而不是固定 100%
+ *  （2026-12-20 用户裁定「浏览器的缩放比默认设为：自适应」）。主进程
+ *  BrowserService 与渲染端 browserPaneStore 的缺省态共用这一个值。 */
+export const PANE_DEFAULT_ZOOM: number | null = null
+
 /** 缩放档位（绝对 zoom；「自适应」= null，不在此列）。 */
 export const PANE_ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5]
 

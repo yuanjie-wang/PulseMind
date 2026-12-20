@@ -30,6 +30,7 @@ import {
   normalizeAddressBarInput,
   PANE_BORDER_WIDTH,
   PANE_DEFAULT_VIEWPORT,
+  PANE_DEFAULT_ZOOM,
   PANE_VIEWPORT_MAX,
   PANE_VIEWPORT_MIN,
   paneZoomFor,
@@ -192,7 +193,7 @@ export class BrowserService {
    *  缺省 1280×720 / 自适应 = 旧几何逐字节不变。 */
   private paneViewportW = PANE_DEFAULT_VIEWPORT.w
   private paneViewportH = PANE_DEFAULT_VIEWPORT.h
-  private paneZoom: number | null = null
+  private paneZoom: number | null = PANE_DEFAULT_ZOOM
   /** The user's selected tab per conversation inside the pane. */
   private paneActiveTab = new Map<string, string>()
 
@@ -246,7 +247,10 @@ export class BrowserService {
       if (browser?.paneWidth) this.paneWidth = browser.paneWidth
       if (browser?.paneViewportW) this.paneViewportW = browser.paneViewportW
       if (browser?.paneViewportH) this.paneViewportH = browser.paneViewportH
-      if (typeof browser?.paneZoom === 'number' && Number.isFinite(browser.paneZoom)) this.paneZoom = browser.paneZoom
+      this.paneZoom =
+        typeof browser?.paneZoom === 'number' && Number.isFinite(browser.paneZoom)
+          ? browser.paneZoom
+          : PANE_DEFAULT_ZOOM
     } catch {
       /* defaults stand */
     }

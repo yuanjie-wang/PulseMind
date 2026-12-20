@@ -24,6 +24,7 @@ describe('browserPaneStore', () => {
   it('updates the snapshot, clears the optimistic active id, and stores geometry', async () => {
     const { useBrowserPaneStore } = await import('../src/renderer/src/stores/browserPaneStore')
     const store = useBrowserPaneStore.getState()
+    expect(store.update.zoom).toBeNull() // default zoom = 自适应
     expect(store.optimisticActiveId).toBeNull()
     expect(store.webviewSlot).toBeNull()
     expect(store.chatAreaWidth).toBe(Math.max(600, window.innerWidth - 240))

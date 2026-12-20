@@ -14,7 +14,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebContents } from 'electron'
-import { webviewSlotGeometry } from '../src/shared/browser/pane'
+import { PANE_DEFAULT_ZOOM, webviewSlotGeometry } from '../src/shared/browser/pane'
 
 process.env.HOME = mkdtempSync(join(tmpdir(), 'pulsemind-pane-windows-'))
 
@@ -72,7 +72,7 @@ const reset = () => {
   const display = svc as unknown as { paneViewportW: number; paneViewportH: number; paneZoom: number | null }
   display.paneViewportW = 1280
   display.paneViewportH = 720
-  display.paneZoom = null
+  display.paneZoom = PANE_DEFAULT_ZOOM
 }
 
 const sendsTo = (sender: WebContents) => sent.filter((s) => s.sender === sender).map((s) => s.payload)
