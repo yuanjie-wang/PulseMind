@@ -11,6 +11,7 @@ import type { AgentMessage, TextBlock } from '../types/agent'
 import { MemoryPageCompileAgent, SessionReviewAgent } from '../agent/one-shot-agent'
 import { getHost } from '../agent/host'
 import { buildExtractionCatalog, isLivePage, type PageOp } from '../../../shared/memory-pages'
+import { buildExtractionSummary } from '../../../shared/memory/extraction-window'
 
 /**
  * Manages memory capture, storage, and retrieval.
@@ -45,13 +46,19 @@ export class MemoryManager {
   /** 防并发编译（单飞）。 */
   private _compiling = false
 
-  // P0 (PLAN-memory-extraction-dedup): failure backoff, process-lifetime.
-  // A conversation whose extraction LLM call just FAILED retried on every
-  // turn end before — same delta, same failure, once a turn. 1h per failure;
-  // three consecutive failures retire the conversation for this process run.
+  // P0 (PLAN-memory-extraction-dedup): failure backoff in this process run.
+  // A conversation whose extraction call just FAILED must not retry on every
+  // sweep with the same delta — but a permanent retirement after 3 failures
+  // left a transient outage (rate limit / network) starving the conversation
+  // until app restart. Exponential backoff, capped at 24h: 1h → 2h → 4h … .
   private extractionBackoff = new Map<string, { failedAt: number; attempts: number }>()
-  private static BACKOFF_MS = 60 * 60 * 1000
-  private static BACKOFF_MAX_ATTEMPTS = 3
+  private static BACKOFF_BASE_MS = 60 * 60 * 1000
+  private static BACKOFF_MAX_MS = 24 * 60 * 60 * 1000
+
+  static backoffWindowMs(attempts: number): number {
+    const exponent = Math.max(0, attempts - 1)
+    return Math.min(MemoryManager.BACKOFF_MAX_MS, MemoryManager.BACKOFF_BASE_MS * 2 ** exponent)
+  }
 
   /** Per-run harvest cap (user 2026-10-10: 低价值的内容不用进记忆) — the
    *  structural backstop to the prompt's yield bar (at most 3). A model that
@@ -59,12 +66,24 @@ export class MemoryManager {
    *  the cap holds even when the prompt fails. */
   static readonly MAX_EXTRACT_PER_RUN = 5
 
+  /** 单次 extractAndSaveAll 最多顺序处理几个输入块（每块一次 LLM 调用）。一次
+   *  长增量超出 12K 预算时游标只推进到本块覆盖处，残余留给下一轮（避免巨量
+   *  消息一次性烧掉很多调用，同时保证新消息不被静默截掉）。 */
+  static readonly MAX_EXTRACTION_CHUNKS_PER_RUN = 3
+
   /** True when this conversation is inside the failure backoff window. */
   isInBackoff(conversationId: string): boolean {
     const entry = this.extractionBackoff.get(conversationId)
     if (!entry) return false
-    if (entry.attempts >= MemoryManager.BACKOFF_MAX_ATTEMPTS) return true
-    return Date.now() - entry.failedAt < MemoryManager.BACKOFF_MS
+    return Date.now() - entry.failedAt < MemoryManager.backoffWindowMs(entry.attempts)
+  }
+
+  private recordExtractionFailure(conversationId: string): void {
+    const prev = this.extractionBackoff.get(conversationId)
+    const attempts = (prev?.attempts ?? 0) + 1
+    this.extractionBackoff.set(conversationId, { failedAt: Date.now(), attempts })
+    const windowMs = MemoryManager.backoffWindowMs(attempts)
+    console.warn(`[MemoryManager] conversation ${conversationId} extraction failed (attempt ${attempts}) — backing off ${Math.round(windowMs / 60000)}min`)
   }
 
   /** P2 watermark: how many memories existed at the last merge + when it ran,
@@ -278,11 +297,18 @@ export class MemoryManager {
         const missingSummary = p.summary ? '' : ' 〔summary 缺失——update 时补一句结论〕'
         return `- ${p.title} (${p.type})${idTag}${alias}${usage}${recurrence}${missingSummary}\n  正文: ${body.replace(/\n/g, ' ')}`
       })
-      const result = await this.compileAgent.execute(
+      const detailed = await this.compileAgent.executeDetailed(
         { pagesText: lines.join('\n'), mode: 'full', pageIndex: batch.map((p) => ({ id: p.id, title: p.title, type: p.type, aliases: p.aliases })), locale: undefined },
         { llmConfig: { adapter: this.adapter, apiKey: this.apiKey, baseURL: this.baseURL, model: this.model, modelMaxTokens: this.modelMaxTokens }, maxOutputTokens: 4000 },
       )
-      const ops = result.pages
+      if (detailed.failed) {
+        // LLM 调用/解析失败 ≠ 池子干净：只推重试钟（lastAttemptAt），不能落
+        // 成功钟（lastRunAt）把整理冻结 24h。游标照旧推进（毒切片不反复重试）。
+        console.warn(`[MemoryManager] compile pass failed (${detailed.error ?? 'unknown error'}), retry clock armed`)
+        this.compileWatermark = { ...this.compileWatermark, lastAttemptAt: Date.now(), lastCursorAt: cursorMs }
+        return false
+      }
+      const ops = detailed.output.pages
       let applied = 0
       if (ops.length > 0) {
         const results = await getHost().applyMemoryPageOps(ops)
@@ -358,7 +384,13 @@ export class MemoryManager {
      *  delta generalizes into near-duplicates; it waits and accumulates)，
      *  the startup backfill passes 1 (bounded, once per conversation). The
      *  cursor deliberately does NOT move on a skip — the delta keeps growing. */
-    options?: { minDelta?: number }
+    options?: {
+      minDelta?: number
+      /** 上一轮已落库的整会话摘要/关键词：本块 delta 提取时随输入传给
+       *  SessionReviewAgent，要求产出「合并后的整会话」摘要而不是只覆盖本块。 */
+      previousSummary?: string
+      previousKeywords?: string
+    }
   ): Promise<{
     memories: number
     /** v2：成功落库的页面 op 数（含经验页）。 */
@@ -394,21 +426,19 @@ export class MemoryManager {
       console.log(`[MemoryManager] Extracting memories+experiences for conversation ${conversationId}: ${textMessages.length - cursor} new msgs (cursor ${cursor}/${textMessages.length})`)
     }
 
-    // Anchor = last few already-processed messages for context; delta = new messages
-    const anchorStart = Math.max(0, cursor - 3)
-    const anchor = textMessages.slice(anchorStart, cursor)
-    const delta = textMessages.slice(cursor)
+    // Delta = text messages after the cursor. Anchor/statistics are assembled per
+    // chunk by buildExtractionSummary (顺序分块：游标只推进本块真正送进模型的数量，
+    // 剩余消息留给下一块/下一轮，不再靠 12000 前缀硬切丢掉最新消息）。
+    const deltaLen = textMessages.length - cursor
 
     // Minimum-increment gate: a skip leaves the cursor where it is, so the
     // next turn's delta includes everything seen here (载荷事实 4 of the plan).
     const minDelta = options?.minDelta ?? 1
-    if (conversationId && delta.length < minDelta) {
-      console.log(`[MemoryManager] delta ${delta.length} < minDelta ${minDelta} for conversation ${conversationId}, waiting to accumulate`)
+    if (conversationId && deltaLen < minDelta) {
+      console.log(`[MemoryManager] delta ${deltaLen} < minDelta ${minDelta} for conversation ${conversationId}, waiting to accumulate`)
       return { memories: 0, pages: 0, experienceTitle: null, experienceContent: null, experienceCategory: null }
     }
 
-    // Build session summary: anchor (context only) + delta (to analyze)
-    const summaryParts: string[] = []
     // Conversation statistics — counts tool usage for the experience qualification gate
     let toolCallCount = 0
     let toolErrorCount = 0
@@ -418,105 +448,139 @@ export class MemoryManager {
         else if (b.type === 'tool_result' && b.is_error) toolErrorCount++
       }
     }
-    summaryParts.push(`(Conversation statistics: ${toolCallCount} tool call(s), ${toolErrorCount} tool error(s))`)
-    if (anchor.length > 0) {
-      summaryParts.push('(PREVIOUSLY EXTRACTED MESSAGES — context only, do not extract from these)')
-      summaryParts.push(...anchor.map((m) => `[${m.role}]: ${m.content.slice(0, 2000)}`))
-    }
-    if (delta.length > 0) {
-      summaryParts.push('(NEW MESSAGES — extract memories and experiences from these)')
-      summaryParts.push(...delta.map((m) => `[${m.role}]: ${m.content.slice(0, 2000)}`))
-    }
-    const summary = summaryParts.join('\n\n').slice(0, 12000)
+    const statsLine = `(Conversation statistics: ${toolCallCount} tool call(s), ${toolErrorCount} tool error(s))`
 
-    // 写时归页的承重面：全量页面目录（title+别名；经验页带全文摘录）。
-    // 记忆与经验在这次调用里同时产出（PLAN-memory-wiki v2 统一协议）。
-    const allPages = await getHost().listMemoryPages()
-    const live = allPages.filter(isLivePage)
-    const catalog = buildExtractionCatalog(live.map((p) => ({ title: p.title, type: p.type, aliases: p.aliases, body: p.body })))
+    let totalMemories = 0
+    let totalPages = 0
+    let harvestUsed = 0
+    let previousSummary = options?.previousSummary
+    let previousKeywords = options?.previousKeywords
 
-    try {
-      const result = await this.sessionReviewAgent.execute(
-        {
-          sessionSummary: summary,
-          catalogText: catalog.text,
-          catalogMode: catalog.mode,
-          pageIndex: live.map((p) => ({ id: p.id, title: p.title, type: p.type, aliases: p.aliases })),
-          revisableTitles: catalog.revisableTitles,
-          locale,
-        },
-        { llmConfig: { adapter, apiKey, baseURL, model, modelMaxTokens: this.modelMaxTokens }, maxOutputTokens: 4000 }
-      )
+    for (let chunk = 0; chunk < MemoryManager.MAX_EXTRACTION_CHUNKS_PER_RUN; chunk++) {
+      // 写时归页的承重面：全量页面目录（title+别名；经验页带全文摘录）。
+      // 每块重新取一次——上一块的 applyMemoryPageOps 可能新建/取代了页面，
+      // 批前旧目录会让下一块看不见它们，重复 create 或错判 supersede。
+      const allPages = await getHost().listMemoryPages()
+      const live = allPages.filter(isLivePage)
+      const catalog = buildExtractionCatalog(live.map((p) => ({ title: p.title, type: p.type, aliases: p.aliases, body: p.body })))
 
-      // --- Save conversation summary ---
-      if (conversationId && result.summary) {
-        const trimmed = result.summary.slice(0, 200)
-        await getHost().updateConversationSummary(conversationId, trimmed).catch((e) => {
-          console.warn('[MemoryManager] Failed to save conversation summary:', e)
-        })
+      const plan = buildExtractionSummary(textMessages, cursor, { statsLine })
+      if (plan.included === 0) {
+        console.warn(`[MemoryManager] extraction window could not fit any message for conversation ${conversationId || 'unknown'} (cursor ${cursor})`)
+        break
       }
+      try {
+        const detailed = await this.sessionReviewAgent.executeDetailed(
+          {
+            sessionSummary: plan.summary,
+            catalogText: catalog.text,
+            catalogMode: catalog.mode,
+            pageIndex: live.map((p) => ({ id: p.id, title: p.title, type: p.type, aliases: p.aliases })),
+            revisableTitles: catalog.revisableTitles,
+            previousSummary,
+            previousKeywords,
+            locale,
+          },
+          { llmConfig: { adapter, apiKey, baseURL, model, modelMaxTokens: this.modelMaxTokens }, maxOutputTokens: 4000 }
+        )
+        if (detailed.failed) {
+          // LLM 调用/解析失败 ≠ 空产出：绝不推游标、绝不删退避。
+          console.warn(`[MemoryManager] extraction failed for conversation ${conversationId || 'unknown'} at cursor ${cursor}/${textMessages.length}: ${detailed.error ?? 'unknown error'}`)
+          if (conversationId) this.recordExtractionFailure(conversationId)
+          return { memories: totalMemories, pages: totalPages, experienceTitle: null, experienceContent: null, experienceCategory: null }
+        }
+        const result = detailed.output
 
-      // --- Save conversation keywords ---
-      if (conversationId && result.keywords) {
-        const joined = result.keywords
-          .filter((k: unknown) => typeof k === 'string' && k.trim())
-          .slice(0, 10)
-          .join('、')
-        if (joined) {
-          await getHost().updateConversationKeywords(conversationId, joined).catch((e) => {
-            console.warn('[MemoryManager] Failed to save conversation keywords:', e)
+        // --- Save conversation summary (cumulative whole-conversation) ---
+        if (conversationId && result.summary) {
+          const trimmed = result.summary.slice(0, 200)
+          await getHost().updateConversationSummary(conversationId, trimmed).catch((e) => {
+            console.warn('[MemoryManager] Failed to save conversation summary:', e)
+          })
+          previousSummary = trimmed
+        }
+
+        // --- Save conversation keywords ---
+        if (conversationId && result.keywords) {
+          const joined = result.keywords
+            .filter((k: unknown) => typeof k === 'string' && k.trim())
+            .slice(0, 10)
+            .join('、')
+          if (joined) {
+            await getHost().updateConversationKeywords(conversationId, joined).catch((e) => {
+              console.warn('[MemoryManager] Failed to save conversation keywords:', e)
+            })
+            previousKeywords = joined
+          }
+        }
+
+        // --- Apply page ops（op 级隔离：坏 op 不拖垮同批）---
+        // 开关按类型过滤：记忆关 → 只放行经验页 op；经验关 → 只放行非经验 op。
+        // update/alias 无 type 字段（它们修订既有页），仅在双开时放行；
+        // reinforce 只对经验页成立，归经验开关管。
+        const opsRaw: PageOp[] = result.pages.filter((op) => {
+          if (memoryOn && experienceOn) return true
+          if (op.action === 'reinforce') return experienceOn
+          if (op.type === 'experience') return experienceOn
+          if (op.action === 'create' || op.action === 'supersede') return memoryOn
+          return false
+        }).map((op) => (
+          // 经验页固化要凭 sourceConversationId 回溯证据；提取协议不自带指针，
+          // 统一打上本会话 id（已有指针的保留）。
+          conversationId && !op.sourceConversationId
+            ? { ...op, sourceConversationId: conversationId }
+            : op
+        ))
+        // 单次 extractAndSaveAll 的收获帽（MAX_EXTRACT_PER_RUN）：结构兜底
+        // prompt 的 yield bar，跨块累计；alias/reinforce 不改页内容，不占帽。
+        const ops: PageOp[] = []
+        for (const op of opsRaw) {
+          const harvest = op.action === 'create' || op.action === 'update' || op.action === 'supersede'
+          if (harvest) {
+            if (harvestUsed >= MemoryManager.MAX_EXTRACT_PER_RUN) {
+              console.warn(`[MemoryManager] extraction run cap ${MemoryManager.MAX_EXTRACT_PER_RUN} reached — dropping ${op.action} ${op.title ?? op.target ?? ''}`)
+              continue
+            }
+            harvestUsed++
+          }
+          ops.push(op)
+        }
+        const opResults = ops.length > 0 ? await getHost().applyMemoryPageOps(ops) : []
+        const pagesApplied = opResults.filter((r) => r.ok).length
+        const memoriesSaved = opResults.filter((r) => r.ok && r.op.type !== 'experience').length
+        for (const r of opResults.filter((x) => !x.ok)) {
+          console.warn(`[MemoryManager] page op failed (${r.op.action} ${r.op.target ?? r.op.title ?? ''}):`, r.error)
+        }
+        totalMemories += memoriesSaved
+        totalPages += pagesApplied
+
+        if (conversationId) this.extractionBackoff.delete(conversationId)
+
+        // Mark conversation as processed — bump BOTH counters (memory + experience)
+        // to the chunk's ACTUAL coverage (plan.nextCursor), never to textMessages.length.
+        // extractAndSaveAll extracts memories AND experiences together, so the
+        // startup backfill must see this as done or it will re-extract the same
+        // experiences from the same conversation.
+        if (conversationId) {
+          await getHost().updateConversationExtractedMsgCount(conversationId, plan.nextCursor).catch((e) => {
+            console.warn('[MemoryManager] Failed to update extracted message count:', e)
+          })
+          await getHost().updateConversationExperienceExtractedCount(conversationId, plan.nextCursor).catch((e) => {
+            console.warn('[MemoryManager] Failed to update experience extracted count:', e)
           })
         }
-      }
+        cursor = plan.nextCursor
+        console.log(`[MemoryManager] Applied ${pagesApplied} page op(s) from conversation ${conversationId || 'unknown'} (chunk cursor ${cursor}/${textMessages.length}, remaining ${plan.remaining})`)
 
-      // --- Apply page ops（op 级隔离：坏 op 不拖垮同批）---
-      // 开关按类型过滤：记忆关 → 只放行经验页 op；经验关 → 只放行非经验 op。
-      // update/alias 无 type 字段（它们修订既有页），仅在双开时放行；
-      // reinforce 只对经验页成立，归经验开关管。
-      const ops: PageOp[] = result.pages.filter((op) => {
-        if (memoryOn && experienceOn) return true
-        if (op.action === 'reinforce') return experienceOn
-        if (op.type === 'experience') return experienceOn
-        if (op.action === 'create' || op.action === 'supersede') return memoryOn
-        return false
-      })
-      const opResults = ops.length > 0 ? await getHost().applyMemoryPageOps(ops) : []
-      const pagesApplied = opResults.filter((r) => r.ok).length
-      const memoriesSaved = opResults.filter((r) => r.ok && r.op.type !== 'experience').length
-      for (const r of opResults.filter((x) => !x.ok)) {
-        console.warn(`[MemoryManager] page op failed (${r.op.action} ${r.op.target ?? r.op.title ?? ''}):`, r.error)
+        if (plan.remaining === 0) break
+      } catch (err) {
+        console.warn('[MemoryManager] extractAndSaveAll error:', err)
+        if (conversationId) this.recordExtractionFailure(conversationId)
+        return { memories: totalMemories, pages: totalPages, experienceTitle: null, experienceContent: null, experienceCategory: null }
       }
-
-      if (conversationId) this.extractionBackoff.delete(conversationId)
-
-      // Mark conversation as processed — bump BOTH counters (memory + experience).
-      // extractAndSaveAll extracts memories AND experiences together, so the
-      // startup backfill must see this as done or it will re-extract the same
-      // experiences from the same conversation.
-      if (conversationId) {
-        await getHost().updateConversationExtractedMsgCount(conversationId, textMessages.length).catch((e) => {
-          console.warn('[MemoryManager] Failed to update extracted message count:', e)
-        })
-        await getHost().updateConversationExperienceExtractedCount(conversationId, textMessages.length).catch((e) => {
-          console.warn('[MemoryManager] Failed to update experience extracted count:', e)
-        })
-      }
-
-      console.log(`[MemoryManager] Applied ${pagesApplied} page op(s) from conversation ${conversationId || 'unknown'}`)
-      // experience* 字段是 v1 调用方的兼容残影（M2c 拆除调用方后删除）
-      return { memories: memoriesSaved, pages: pagesApplied, experienceTitle: null, experienceContent: null, experienceCategory: null }
-    } catch (err) {
-      console.warn('[MemoryManager] extractAndSaveAll error:', err)
-      if (conversationId) {
-        const prev = this.extractionBackoff.get(conversationId)
-        const attempts = (prev?.attempts ?? 0) + 1
-        this.extractionBackoff.set(conversationId, { failedAt: Date.now(), attempts })
-        if (attempts >= MemoryManager.BACKOFF_MAX_ATTEMPTS) {
-          console.warn(`[MemoryManager] conversation ${conversationId} failed extraction ${attempts} times — retired for this process run`)
-        }
-      }
-      return { memories: 0, pages: 0, experienceTitle: null, experienceContent: null, experienceCategory: null }
     }
+    // experience* 字段是 v1 调用方的兼容残影（M2c 拆除调用方后删除）
+    return { memories: totalMemories, pages: totalPages, experienceTitle: null, experienceContent: null, experienceCategory: null }
   }
 
   // ===================================================================
@@ -577,15 +641,62 @@ export class MemoryManager {
    * with a text block). Used to keep the incremental extraction cursor on the
    * same unit the backfill's cursor counts (P1 #7: one flattening everywhere).
    */
-  private static toTextMessages(messages: readonly AgentMessage[]): { role: string; content: string }[] {
-    const out: { role: string; content: string }[] = []
+  private static clipToolNote(text: string, max: number): string {
+    const compact = text.replace(/\s+/g, ' ').trim()
+    return compact.length > max ? `${compact.slice(0, max)}…` : compact
+  }
+
+  /** 紧凑工具证据：资格门按 tool_use/tool_result 计数，提取输入就必须让模型
+   *  看见哪些工具被调过、失败在哪——只留名称/参数摘要/结果摘要，不搬运全文。 */
+  private static collectToolNotes(m: AgentMessage): string[] {
+    const notes: string[] = []
+    for (const b of m.contentBlocks ?? []) {
+      if (b.type === 'tool_use') {
+        let args = ''
+        try {
+          args = JSON.stringify(b.input ?? {})
+        } catch {
+          args = ''
+        }
+        const exit = typeof b.exitCode === 'number' ? ` exit=${b.exitCode}` : ''
+        const out = typeof b.output === 'string' && b.output.trim()
+          ? ` → ${MemoryManager.clipToolNote(b.output, 160)}`
+          : ''
+        notes.push(`[tool ${b.name}(${MemoryManager.clipToolNote(args, 140)})${exit}${out}]`)
+      } else if (b.type === 'tool_result') {
+        const out = MemoryManager.clipToolNote(b.content ?? '', 200)
+        notes.push(`[tool_result${b.is_error ? ' ERROR' : ''}: ${out}]`)
+      }
+    }
+    return notes
+  }
+
+  private static toTextMessages(messages: readonly AgentMessage[]): { role: string; content: string; toolNotes?: string[] }[] {
+    const out: { role: string; content: string; toolNotes?: string[] }[] = []
+    let pendingNotes: string[] = []
     for (const m of messages) {
       if (m.role !== 'user' && m.role !== 'assistant') continue
+      const notes = MemoryManager.collectToolNotes(m)
       const texts = (m.contentBlocks ?? [])
         .filter((b): b is TextBlock => b.type === 'text')
         .map((b) => b.text)
-      if (texts.length === 0) continue
-      out.push({ role: m.role, content: texts.join('\n') })
+      if (texts.length === 0) {
+        // 纯工具消息（tool_use / tool_result 无文本）不占文本游标，但证据不能丢：
+        // 挂到相邻的下一条文本消息上。
+        if (notes.length > 0) pendingNotes.push(...notes)
+        continue
+      }
+      const merged = [...pendingNotes, ...notes]
+      out.push({
+        role: m.role,
+        content: texts.join('\n'),
+        ...(merged.length > 0 ? { toolNotes: merged } : {}),
+      })
+      pendingNotes = []
+    }
+    if (pendingNotes.length > 0 && out.length > 0) {
+      const last = out[out.length - 1]
+      last.toolNotes = [...(last.toolNotes ?? []), ...pendingNotes]
     }
     return out
   }

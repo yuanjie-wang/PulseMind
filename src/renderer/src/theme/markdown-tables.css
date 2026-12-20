@@ -11,3 +11,75 @@
   max-width: 100%;
   overflow-x: auto;
 }
+
+/* 2026-12-19 视觉审计 #3：x-markdown 默认的 `--border-color` 是 #f0f0f0（浅）/
+   #303030（深），叠在白底/#141414 上几乎不可见——表格像没有线、表头与表体
+   分不开、引用块左侧 4px 竖条也消失在底色里；行内代码的 2% 底同样太淡。
+   三处一起改走应用色板：基础边框/表头/代码底统一指向 --pm-*，表头用 --pm-fill、
+   网格线与引用竖条单独用 --pm-border-strong（soft 在白底上仍近乎隐形）；单元格
+   左右内距提到 16px（数字列不再贴在一起）。双类名抬高优先序，本表相对
+   x-markdown 主题表的加载顺序不影响结果（浏览器里 App.tsx 把本表排在主题表之后，
+   探针的顺序实验仍能保持逐项一致）。 */
+.x-markdown-light.x-markdown-light {
+  --light-bg: var(--pm-code-bg, rgba(0, 0, 0, 0.06));
+  --border-color: var(--pm-border-soft, #e8e8e8);
+  --table-head-bg: var(--pm-fill, #f5f5f5);
+}
+.x-markdown-dark.x-markdown-dark {
+  --dark-bg: var(--pm-code-bg, rgba(255, 255, 255, 0.08));
+  --border-color: var(--pm-border-soft, #333333);
+  --table-head-bg: var(--pm-fill, #1f1f1f);
+}
+.x-markdown-light.x-markdown-light th,
+.x-markdown-light.x-markdown-light td {
+  padding: 10px 16px;
+  border-color: var(--pm-border-strong, #d0d0d0);
+}
+.x-markdown-dark.x-markdown-dark th,
+.x-markdown-dark.x-markdown-dark td {
+  padding: 10px 16px;
+  border-color: var(--pm-border-strong, #4d4d4d);
+}
+.x-markdown-light.x-markdown-light blockquote {
+  border-left-color: var(--pm-border-strong, #d0d0d0);
+}
+.x-markdown-dark.x-markdown-dark blockquote {
+  border-left-color: var(--pm-border-strong, #4d4d4d);
+}
+
+/* 2026-12-19 视觉审计 #2：主对话 1000px 列在 1440/1920 宽屏上正文一行近 70 个
+   汉字，阅读居中发累。只收正文块（段落/标题/列表/引用/hr）到 820px（约 60 字），
+   代码块、表格仍占整列——阅读行宽变短的收益不牺牲代码与表格的横向空间。
+   820 由 MessageGroup 经 --pm-chat-prose-width 写入（shared/ui/layout-widths 单源）。 */
+.pm-chat-prose .x-markdown > p,
+.pm-chat-prose .x-markdown > h1,
+.pm-chat-prose .x-markdown > h2,
+.pm-chat-prose .x-markdown > h3,
+.pm-chat-prose .x-markdown > h4,
+.pm-chat-prose .x-markdown > h5,
+.pm-chat-prose .x-markdown > h6,
+.pm-chat-prose .x-markdown > ul,
+.pm-chat-prose .x-markdown > ol,
+.pm-chat-prose .x-markdown > blockquote,
+.pm-chat-prose .x-markdown > hr {
+  max-width: var(--pm-chat-prose-width, 820px);
+}
+
+/* 2026-12-19 视觉审计小项：说明性正文的孤字（末行只剩一个字）用 pretty 让
+   浏览器回退断行；Chromium 132 已支持，旧内核默认忽略这条声明不影响布局。 */
+.pm-chat-prose .x-markdown p,
+.pm-chat-prose .x-markdown li {
+  text-wrap: pretty;
+}
+
+/* 2026-12-19 视觉审计「孤字换行」：设置页/表单的说明文字（antd Typography、
+   Form 附加说明、Alert 描述）与应用内显式标了 .pm-text-pretty 的说明块统一走
+   pretty——中文末行只剩一个字（如「效。」）时让浏览器回退断行。旧内核忽略该
+   声明不影响既有布局。 */
+.ant-typography,
+.ant-typography-secondary,
+.ant-form-item-extra,
+.ant-alert-description,
+.pm-text-pretty {
+  text-wrap: pretty;
+}

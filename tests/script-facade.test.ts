@@ -5,6 +5,8 @@
  * 分级。生产装配（真实 svc*）由 probe-script-mode 端到端覆盖。
  */
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createScriptFacade, type ScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { runScriptCode } from '../src/main/script/kernel'
 import { SCRIPT_SIGNATURES } from '../src/main/script/signatures'
@@ -32,10 +34,11 @@ function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
   }
 }
 
-function build(services: ScriptServices, opts?: { denyInstructionWrites?: boolean; writes?: Array<{ path: string; kind: 'created' | 'modified' }> }) {
+function build(services: ScriptServices, opts?: { denyInstructionWrites?: boolean; writes?: Array<{ path: string; kind: 'created' | 'modified' }>; reads?: string[] }) {
   const facade = createScriptFacade({
     scopeId: 'test',
     noteWrite: (path, kind) => opts?.writes?.push({ path, kind }),
+    noteRead: (path) => opts?.reads?.push(path),
     emitImage: () => {},
     denyInstructionWrites: opts?.denyInstructionWrites,
     services,
@@ -68,10 +71,13 @@ describe('agent.workspace', () => {
     expect(writes).toHaveLength(0)
   })
 
-  it('read 缺失 → 诚实报错；命中返回文本', async () => {
-    const agent = build(baseServices({ readFile: async (p) => (p === '/ws/ok.txt' ? 'text' : null) }))
+  it('read 缺失 → 诚实报错；命中返回文本；成功读取记 noteRead、失败不记', async () => {
+    const reads: string[] = []
+    const agent = build(baseServices({ readFile: async (p) => (p === '/ws/ok.txt' ? 'text' : null) }), { reads })
     await expect(agent.workspace.read('/ws/gone.txt')).rejects.toThrow('无法读取')
+    expect(reads).toEqual([])
     await expect(agent.workspace.read('/ws/ok.txt')).resolves.toBe('text')
+    expect(reads).toEqual(['/ws/ok.txt'])
   })
 
   it('edit 成功 → noteWrite modified；失败 → throw', async () => {
@@ -301,6 +307,23 @@ describe('workspace 扩展面（2026-11-29 去 shell 化随刀）', () => {
     const r = (await agent.workspace.edit('/ws/a.txt', 'x', 'y')) as { contextAfter?: { startLine: number } }
     expect(r.contextAfter?.startLine).toBe(3)
   })
+
+  it('searchContent：成功返回 { lines, truncated }；!ok 抛错（与 findFiles/read/write/edit 对齐）', async () => {
+    const okAgent = build(baseServices({
+      searchWorkspace: async () => ({ ok: true, lines: ['/ws/a.ts:1:hi'], truncated: true }),
+    }))
+    await expect(okAgent.workspace.searchContent('hi')).resolves.toEqual({ lines: ['/ws/a.ts:1:hi'], truncated: true })
+
+    const badAgent = build(baseServices({
+      searchWorkspace: async () => ({ ok: false, error: 'regex parse error' }),
+    }))
+    await expect(badAgent.workspace.searchContent('(')).rejects.toThrow('regex parse error')
+
+    const noMsgAgent = build(baseServices({
+      searchWorkspace: async () => ({ ok: false }),
+    }))
+    await expect(noMsgAgent.workspace.searchContent('x')).rejects.toThrow('搜索失败：/ws')
+  })
 })
 
 // ── telemetry / help / recipes（2026-12-08 首用成功率刀 4）──
@@ -484,5 +507,24 @@ describe('签名表漂移钉（PLAN-code-mode A4-r 同款：表跟对象走）',
     const body = await doc.get('recipes')
     expect(body).toContain('## agent.recipes (lookup)')
     expect(body).toContain('batchReplace')
+  })
+})
+
+describe('script shell/git continuity (WS5)', () => {
+  it('worktreeAdd 缺省省略 path（服务落默认基目录），显式 path 原样透传', async () => {
+    const actions: Array<Record<string, unknown>> = []
+    const agent = build(baseServices({ gitInvoke: async (a) => { actions.push(a as Record<string, unknown>); return { path: '/wt', branch: 'feat' } } }))
+    await agent.git.worktreeAdd('feat/x')
+    expect(actions[0]).toMatchObject({ action: 'worktree_add', cwd: '/ws', branch: 'feat/x' })
+    expect(actions[0]).not.toHaveProperty('path')
+    await agent.git.worktreeAdd('feat/y', '/repo', 'main', '/repo.wt/feat-y')
+    expect(actions[1]).toMatchObject({ action: 'worktree_add', cwd: '/repo', baseRef: 'main', path: '/repo.wt/feat-y' })
+  })
+
+  it('service 把 scopeId 作为 shellKey 传给前台/后台 exec（与 agent exec 同一条持久 shell）', () => {
+    const src = readFileSync(join(__dirname, '..', 'src/main/script/service.ts'), 'utf8')
+    expect(src).toContain("const shellKey = scopeId === 'unscoped' ? undefined : scopeId")
+    expect(src).toContain('}, shellKey)')
+    expect(src).toContain('svcExecuteBackground(command, cwd, shellKey, name)')
   })
 })

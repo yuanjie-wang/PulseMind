@@ -49,6 +49,7 @@ import { enqueueCompileForFile } from '../knowledge/compile-queue'
 import { createKnowledgeSaveAction } from './knowledge-save'
 import { stripMessageIdSuffix } from './message-segments'
 import { useMarkdownThemeClass } from '../../theme/mode'
+import { MESSAGE_PROSE_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 import { CollapseBody, POP_ANIM, SHAKE_ANIM } from './motion'
 import { hoverCardStyles } from '../common/hover-card'
 import { UserMessageClamp } from './UserMessageClamp'
@@ -876,7 +877,11 @@ export const MessageGroup = React.memo(function MessageGroup({
           if (!isUser) {
             if (block.type === 'text') {
               return (
-                <div key={i} className={mdClass} style={{ paddingLeft: 12 }}>
+                <div
+                  key={i}
+                  className={`${mdClass} pm-chat-prose`}
+                  style={{ paddingLeft: 12, '--pm-chat-prose-width': `${MESSAGE_PROSE_MAX_WIDTH}px` } as React.CSSProperties}
+                >
                   <FileRefChip
                     text={block.text}
                     // 流式与落地走同一个文本体（2026-11-13, step 2）：`live` 只是

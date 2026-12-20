@@ -135,30 +135,34 @@ describe('SettingsStore.get', () => {
 
   // 助手设置的两项运行上限（循环次数 / 并行专家）直接喂给引擎的边界判断：
   // 合法值原样通过，缺失 / 非法 / 越界一律回落默认（200 / 5），不放行坏值。
-  it('normalizes the agent run limits, falling back to 200 / 5', async () => {
+  it('normalizes the agent run limits, falling back to 200 / 5 / 2', async () => {
     const saved = await freshStore()
-    writeRaw({ ...RAW_BASE, maxLoopIterations: 80, maxParallelSubAgents: 3 })
+    writeRaw({ ...RAW_BASE, maxLoopIterations: 80, maxParallelSubAgents: 3, maxConcurrentLoops: 4 })
     const s = await saved.get()
     expect(s.maxLoopIterations).toBe(80)
     expect(s.maxParallelSubAgents).toBe(3)
+    expect(s.maxConcurrentLoops).toBe(4)
 
     const absent = await freshStore()
     writeRaw({ ...RAW_BASE })
     const s2 = await absent.get()
     expect(s2.maxLoopIterations).toBe(200)
     expect(s2.maxParallelSubAgents).toBe(5)
+    expect(s2.maxConcurrentLoops).toBe(2)
 
     const junk = await freshStore()
-    writeRaw({ ...RAW_BASE, maxLoopIterations: 'lots', maxParallelSubAgents: 99 })
+    writeRaw({ ...RAW_BASE, maxLoopIterations: 'lots', maxParallelSubAgents: 99, maxConcurrentLoops: 0 })
     const s3 = await junk.get()
     expect(s3.maxLoopIterations).toBe(200)
     expect(s3.maxParallelSubAgents).toBe(5)
+    expect(s3.maxConcurrentLoops).toBe(2)
 
     const bounds = await freshStore()
-    writeRaw({ ...RAW_BASE, maxLoopIterations: 501, maxParallelSubAgents: 2.9 })
+    writeRaw({ ...RAW_BASE, maxLoopIterations: 501, maxParallelSubAgents: 2.9, maxConcurrentLoops: 99 })
     const s4 = await bounds.get()
     expect(s4.maxLoopIterations).toBe(200) // over the 500 ceiling → default
     expect(s4.maxParallelSubAgents).toBe(2) // in range → floored
+    expect(s4.maxConcurrentLoops).toBe(2) // over the 16 ceiling → default
   })
 
   // 授权档位 is per conversation now (conversations.approval_mode): settings must

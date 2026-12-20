@@ -31,7 +31,6 @@ describe('hydrate content cap wiring (M3-T3)', () => {
     // the OTHER hydrate call sites keep the one-argument shape — continuation
     // (AgentEngine's next turn) and the sub-agent session view need full bodies
     for (const file of [
-      'src/renderer/src/hooks/useConversationPersistence.ts',
       'src/renderer/src/hooks/useHostedAgentSession.ts',
       'src/renderer/src/components/subagent/SubAgentSessionView.tsx',
     ]) {
@@ -40,5 +39,13 @@ describe('hydrate content cap wiring (M3-T3)', () => {
       const calls = src.match(/hydrateConversation\([a-zA-Z]\w*\)/g) ?? []
       expect(calls.length).toBeGreaterThan(0)
     }
+  })
+
+  it('cold open and popout adoption pass a finite cap', () => {
+    const persistence = read('src/renderer/src/hooks/useConversationPersistence.ts')
+    // both call sites: cold open (.then) and popout adoption (Promise.all)
+    const capped = persistence.match(/hydrateConversation\(key, \d+\)/g) ?? []
+    expect(capped.length).toBeGreaterThanOrEqual(2)
+    expect(persistence).not.toMatch(/hydrateConversation\(key\)/)
   })
 })

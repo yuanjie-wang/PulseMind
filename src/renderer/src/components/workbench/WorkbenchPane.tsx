@@ -33,23 +33,28 @@ const PlanGraphView = React.lazy(() => import('./PlanGraphView').then((m) => ({ 
 const TAB_STRIP_HEIGHT = 32
 
 // ── Dock open/close motion (2026-12-07, user「右侧边窗口弹出、关闭时增加动画」→
-// 「和左侧边栏看上去不一样」) ──
+// 「和左侧边栏看上去不一样」；2026-12-20 裁定「不要做成宽度收缩，而是平移」) ──
 // 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
 // `transition: all ${motionDurationMid}`——theme 把 mid 钉在 MOTION.base
-// =0.16s，时序函数取 CSS 缺省 ease）：内容逐步露出、对话列同步挤压。右侧
-// dock 的面板自身不能用宽度（拖拽手柄、对话列预留两方消费——红线见
-// AppLayout 的宽度注记），所以取同一套「露出」语言的等价物：
-// clip-path 从右缘向左揭示（内容不动、只揭边界），节奏与曲线逐值对齐 Sider
-// （0.16s ease）；对话列预留的 tween 由 ChatView 同频补齐——两半合成
-// 「右侧一列从窗口边缘长出来、对话列同步让位」。退出用同一时长反向，壳留场
-// 播完再卸载；reduced-motion 收拢成瞬时。入场无 fill mode（动画结束即自然
-// 样式，聊天动效模块同一规矩）。
+// =0.16s，时序函数取 CSS 缺省 ease），内容逐步露出、对话列同步挤压。右侧
+// dock 的面板自身不能用宽度（拖拽手柄、对话列预留、原生 webview inset 三方
+// 消费——红线见 AppLayout 的宽度注记），但也不能做成「揭示/裁切」式的宽度
+// 收缩观感：面板整块作 transform 平移——从窗口右缘外滑进（translateX(偏移)
+// → 0），退出反向滑出，节奏与曲线仍逐值对齐 Sider（0.16s ease）；transform
+// 走合成器，比裁切/重排便宜。对话列预留的 tween 由 ChatView 同频补齐——
+// 两半合成「右侧一列从窗口边缘滑入、对话列同步让位」。退出用同一时长反向，
+// 壳留场播完再卸载；reduced-motion 收拢成瞬时。入场无 fill mode（动画结束
+// 即自然样式，聊天动效模块同一规矩）。
+// 偏移量挂 `--pm-workbench-offset`：卡片形态的右缘距窗口还有
+// WORKBENCH_CARD_MARGIN（5px），只移 100% 会剩一条 5px 边；非卡片形态贴边，
+// 100% 即完全出窗。两端都显式写 transform，避免隐式端点回落到 none 时任何
+// 浏览器插值差异。
 const WORKBENCH_ENTER_CLASS = 'pm-workbench-enter'
 const WORKBENCH_EXIT_CLASS = 'pm-workbench-exit'
 const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.base) * 1000 + 60
 const WORKBENCH_MOTION_CSS = `
-@keyframes pm-workbench-in { from { clip-path: inset(0 0 0 100%); } }
-@keyframes pm-workbench-out { to { clip-path: inset(0 0 0 100%); } }
+@keyframes pm-workbench-in { from { transform: translateX(var(--pm-workbench-offset, 100%)); } to { transform: translateX(0); } }
+@keyframes pm-workbench-out { from { transform: translateX(0); } to { transform: translateX(var(--pm-workbench-offset, 100%)); } }
 .${WORKBENCH_ENTER_CLASS} { animation: pm-workbench-in ${MOTION.base} ease; }
 .${WORKBENCH_EXIT_CLASS} { animation: pm-workbench-out ${MOTION.base} ease forwards; }
 @media (prefers-reduced-motion: reduce) {
@@ -241,6 +246,8 @@ export function WorkbenchPane({
         right: card ? WORKBENCH_CARD_MARGIN : 0,
         bottom: card ? WORKBENCH_CARD_MARGIN : 0,
         width: effWidth,
+        // 滑出窗口右缘的起点：卡片形态要连同右缘留白一起移出，非卡片贴边 100% 即可。
+        ['--pm-workbench-offset' as string]: card ? `calc(100% + ${WORKBENCH_CARD_MARGIN}px)` : '100%',
         background: 'var(--pm-bg)',
         ...(card
           ? {

@@ -100,6 +100,17 @@ const COMPENSATION_SLACK_TOKENS = 512
 // `tool_result_id` + a path/command summary; ≤50 tokens each by construction
 // (see reminderPointerOf).
 const DROPPED_READ_REMINDER_CAP = 20
+// Forensic manifest carried INSIDE the history summary: beyond the 20-line
+// reminder, a long coding session needs a durable inventory of every file it
+// read and every failed call, so a compressed context never loses the
+// "already read" map (the DeepSWE 6× `edit requires a prior read` episode
+// began once dropped-read reminders overflowed). Reads cap wider than the
+// reminder because paths are cheap; failures cap tighter and keep one error
+// line. Both carry tool_result_id pointers so tool_result_search can fetch
+// the full archived result by id OR by query/path/tool.
+const FORENSIC_READ_CAP = 60
+const FORENSIC_ERROR_CAP = 15
+const FORENSIC_ERROR_LINE_MAX_CHARS = 160
 // Per-line argument summary cap for the all-tool pointer list: long paths /
 // commands / queries are shortened so 20 lines stay a few hundred tokens
 // instead of re-importing the dropped region.
@@ -988,8 +999,9 @@ function buildDroppedRegionText(region: AgentMessage[]): { text: string; covered
         const tu = block as ToolUseBlock
         lines.push(`[工具 ${summarizeToolCall(tu.name, tu.input)}]`)
       } else if (block.type === 'tool_result') {
-        const c = ((block as ToolResultBlock).content || '').slice(0, SUMMARY_RESULT_CAP)
-        if (c) lines.push(`[工具结果] ${c}`)
+        const trBlock = block as ToolResultBlock
+        const c = (trBlock.content || '').slice(0, SUMMARY_RESULT_CAP)
+        if (c) lines.push(`[${trBlock.is_error ? '工具失败' : '工具结果'}] ${c}`)
       }
       // thinking / redacted_thinking: skip — internal reasoning, no summary value
     }
@@ -1018,12 +1030,22 @@ export function buildRegionSuffix(
   return { text: '', coveredIds: [] }
 }
 
-function makeHistorySummaryMessage(text: string, coverageLine?: string | null): AgentMessage {
-  const body = coverageLine ? `${coverageLine}\n${text}` : text
+function makeHistorySummaryMessage(text: string, coverageLine?: string | null, forensicText?: string | null): AgentMessage {
+  const base = coverageLine ? `${coverageLine}\n${text}` : text
+  const body = forensicText ? `${base}\n\n${forensicText}` : base
   return {
     id: `summary_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     role: 'user',
     contentBlocks: [{ type: 'text', text: `【历史对话摘要】\n${body}` }],
+    createdAt: new Date().toISOString(),
+  }
+}
+
+function makeForensicManifestMessage(text: string): AgentMessage {
+  return {
+    id: `forensic_manifest_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    role: 'user',
+    contentBlocks: [{ type: 'text', text }],
     createdAt: new Date().toISOString(),
   }
 }
@@ -1227,13 +1249,218 @@ export function reminderTextOf(messages: AgentMessage[]): string | null {
   return null
 }
 
+const FORENSIC_MANIFEST_HEADER = '【压缩取证清单】'
+const FORENSIC_READS_LABEL = '已读文件：'
+const FORENSIC_ERRORS_LABEL = '失败调用：'
+
+interface ForensicSections {
+  reads: string[]
+  readOverflow: number
+  errors: string[]
+  errorOverflow: number
+}
+
+function emptyForensicSections(): ForensicSections {
+  return { reads: [], readOverflow: 0, errors: [], errorOverflow: 0 }
+}
+
+function forensicEntryKey(line: string): string {
+  return line.replace(/（tool_result_id: [^）]*）$/, '').trim()
+}
+
+function parseForensicText(text: string | null | undefined): ForensicSections | null {
+  if (!text) return null
+  const start = text.indexOf(FORENSIC_MANIFEST_HEADER)
+  if (start < 0) return null
+  const out = emptyForensicSections()
+  let mode: 'reads' | 'errors' | null = null
+  for (const raw of text.slice(start).split('\n').slice(1)) {
+    const line = raw.trim()
+    if (line === FORENSIC_READS_LABEL) { mode = 'reads'; continue }
+    if (line === FORENSIC_ERRORS_LABEL) { mode = 'errors'; continue }
+    if (!mode) continue
+    const overflow = /^（另有 (\d+) 个更早的(已读文件|失败调用)未列出）$/.exec(line)
+    if (overflow) {
+      if (overflow[2] === '已读文件') out.readOverflow += Number(overflow[1])
+      else out.errorOverflow += Number(overflow[1])
+      continue
+    }
+    if (!line.startsWith('- ')) continue
+    if (mode === 'reads') out.reads.push(line)
+    else out.errors.push(line)
+  }
+  return out.reads.length === 0 && out.errors.length === 0 ? null : out
+}
+
+function renderForensicSections(sections: ForensicSections): string | null {
+  if (sections.reads.length === 0 && sections.errors.length === 0) return null
+  const lines = [FORENSIC_MANIFEST_HEADER]
+  if (sections.reads.length > 0) {
+    lines.push(FORENSIC_READS_LABEL, ...sections.reads)
+    if (sections.readOverflow > 0) lines.push(`（另有 ${sections.readOverflow} 个更早的已读文件未列出）`)
+  }
+  if (sections.errors.length > 0) {
+    lines.push(FORENSIC_ERRORS_LABEL, ...sections.errors)
+    if (sections.errorOverflow > 0) lines.push(`（另有 ${sections.errorOverflow} 个更早的失败调用未列出）`)
+  }
+  return lines.join('\n')
+}
+
+function forensicErrorLine(pointer: string, content: string, resultId?: string): string {
+  const firstLine = content.replace(/\s+/g, ' ').trim().slice(0, FORENSIC_ERROR_LINE_MAX_CHARS)
+  const idNote = resultId ? `（tool_result_id: ${resultId}）` : ''
+  return `- ${pointer} → ${firstLine || '(no output)'}${idNote}`
+}
+
+/** Fresh forensic manifest for a cut: every successfully-read file and every
+ *  failed call whose result is leaving the visible tail. Unlike the 20-line
+ *  prompt reminder this inventory is durable (carried in the summary) and
+ *  deliberately includes error results — the failure trail is the part a
+ *  compressed coding agent most needs to avoid repeating. Newest first,
+ *  deduped per pointer, capped per section. */
+export function buildForensicManifest(dropped: AgentMessage[], truncated: AgentMessage[]): string | null {
+  const visibleInTail = new Set<string>()
+  for (const msg of truncated) {
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result') visibleInTail.add((block as ToolResultBlock).tool_use_id)
+    }
+  }
+  const resultsById = new Map<string, ToolResultBlock>()
+  for (const msg of dropped) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result') {
+        const tr = block as ToolResultBlock
+        resultsById.set(tr.tool_use_id, tr)
+      }
+    }
+  }
+  const reads = new Map<string, string>()
+  const errors = new Map<string, string>()
+  let readOverflow = 0
+  let errorOverflow = 0
+  for (let i = dropped.length - 1; i >= 0; i--) {
+    const msg = dropped[i]
+    if (msg.role !== 'assistant') continue
+    for (const block of msg.contentBlocks) {
+      if (block.type !== 'tool_use') continue
+      const tu = block as ToolUseBlock
+      if (visibleInTail.has(tu.id)) continue
+      const tr = resultsById.get(tu.id)
+      if (!tr) continue
+      const pointer = reminderPointerOf(tu)
+      if (tr.is_error) {
+        const line = forensicErrorLine(pointer, tr.content || '', tr.tool_result_id)
+        const key = forensicEntryKey(line)
+        if (errors.has(key)) continue
+        if (errors.size >= FORENSIC_ERROR_CAP) { errorOverflow++; continue }
+        errors.set(key, line)
+      } else if (tu.name === 'read') {
+        if (reads.has(pointer)) continue
+        if (reads.size >= FORENSIC_READ_CAP) { readOverflow++; continue }
+        reads.set(pointer, tr.tool_result_id ? `- ${pointer}（tool_result_id: ${tr.tool_result_id}）` : `- ${pointer}`)
+      }
+    }
+  }
+  return renderForensicSections({
+    reads: [...reads.values()],
+    readOverflow,
+    errors: [...errors.values()],
+    errorOverflow,
+  })
+}
+
+/** Forensic manifest already baked into a frozen base's summary, if any —
+ *  the carry source for the next cut. */
+export function forensicManifestTextOf(messages: AgentMessage[]): string | null {
+  for (const msg of messages) {
+    if (!msg.id.startsWith('summary_')) continue
+    const textBlock = msg.contentBlocks.find((b) => b.type === 'text')
+    if (textBlock && textBlock.type === 'text' && textBlock.text.includes(FORENSIC_MANIFEST_HEADER)) {
+      return textBlock.text.slice(textBlock.text.indexOf(FORENSIC_MANIFEST_HEADER))
+    }
+  }
+  return null
+}
+
+/** Merge carried + fresh manifests (fresh first, dedupe by entry key, shared
+ *  caps) so a cut landing on an older cut keeps every earlier read/failure. */
+export function mergeForensicManifest(carried: string | null, fresh: string | null): string | null {
+  const c = parseForensicText(carried) ?? emptyForensicSections()
+  const f = parseForensicText(fresh) ?? emptyForensicSections()
+  const mergeSection = (freshLines: string[], carriedLines: string[], cap: number, freshOverflow: number, carriedOverflow: number) => {
+    const out: string[] = []
+    const seen = new Set<string>()
+    let overflow = freshOverflow + carriedOverflow
+    for (const line of [...freshLines, ...carriedLines]) {
+      const key = forensicEntryKey(line)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (out.length >= cap) { overflow++; continue }
+      out.push(line)
+    }
+    return { lines: out, overflow }
+  }
+  const reads = mergeSection(f.reads, c.reads, FORENSIC_READ_CAP, f.readOverflow, c.readOverflow)
+  const errors = mergeSection(f.errors, c.errors, FORENSIC_ERROR_CAP, f.errorOverflow, c.errorOverflow)
+  return renderForensicSections({
+    reads: reads.lines,
+    readOverflow: reads.overflow,
+    errors: errors.lines,
+    errorOverflow: errors.overflow,
+  })
+}
+
+/** Successful read paths leaving the visible tail — fed back into the
+ *  executor's read-before-write ledger after a cut (and after an engine
+ *  restart that rehydrates a compacted history) so the summary's
+ *  "already read" claim and the live gate agree. */
+export function collectCompactedReadPaths(dropped: AgentMessage[], truncated: AgentMessage[]): string[] {
+  const visibleInTail = new Set<string>()
+  for (const msg of truncated) {
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result') visibleInTail.add((block as ToolResultBlock).tool_use_id)
+    }
+  }
+  const resultsById = new Map<string, ToolResultBlock>()
+  for (const msg of dropped) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result') {
+        const tr = block as ToolResultBlock
+        resultsById.set(tr.tool_use_id, tr)
+      }
+    }
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const msg of dropped) {
+    if (msg.role !== 'assistant') continue
+    for (const block of msg.contentBlocks) {
+      if (block.type !== 'tool_use') continue
+      const tu = block as ToolUseBlock
+      if (tu.name !== 'read' || visibleInTail.has(tu.id)) continue
+      const tr = resultsById.get(tu.id)
+      if (!tr || tr.is_error) continue
+      const fp = (tu.input as Record<string, unknown> | undefined)?.file_path
+      if (typeof fp !== 'string' || !fp.trim()) continue
+      const key = fp.trim()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(key)
+    }
+  }
+  return out
+}
+
 /** Synthetic messages a cut synthesizes itself. They carry no transcript
  *  identity: their text is re-derived (summary, task contract) or carried
  *  (reminder), so a new base must never treat them as droppable source
  *  material. */
 export function isSyntheticMessage(msg: AgentMessage): boolean {
   return msg.id.startsWith('summary_') || msg.id.startsWith('read_reminder_') ||
-    msg.id.startsWith('task_contract_') || msg.id.startsWith('file_backfill_')
+    msg.id.startsWith('task_contract_') || msg.id.startsWith('file_backfill_') ||
+    msg.id.startsWith('forensic_manifest_')
 }
 
 /** The pinned task contract message (PLAN-compaction-bands 4.9): the first
@@ -1503,6 +1730,12 @@ export interface ContextCompactorDeps {
    *  缺席（单测/无宿主）时回填整臂不参与，旧行为不变。处理失败/抛错一律当
    *  null（文件被删、越界、二进制）。 */
   readWorkspaceFile?(path: string): Promise<string | null>
+  /** Reconcile the executor's read-before-write ledger after a cut: every
+   *  successful read path still present in the pre-cut copy is re-seeded so
+   *  the summary's "already read" inventory and the live gate agree (after a
+   *  restart the in-memory ledger starts empty even though the summary says
+   *  the files were read). */
+  reconcileReadLedger?(paths: string[]): Promise<void> | void
 }
 
 export class ContextCompactor {
@@ -2259,13 +2492,24 @@ export class ContextCompactor {
     // whole-cycle drops and hard-truncated prefixes both surface, kept calls
     // and nano placeholders both stay out.
     const reminderText = mergeReminderText(opts?.carryReminder ?? null, buildDroppedReadReminder(original, truncated))
+    // Forensic inventory: rides inside the summary when one lands, or as its
+    // own synthetic message under plain truncation. Carried across cuts like
+    // the reminder so a summary extension never loses earlier files/failures.
+    const forensicText = mergeForensicManifest(
+      forensicManifestTextOf(original),
+      buildForensicManifest(original, truncated),
+    )
     this.lastInjectReplayCount = replays.length
     this.lastReplayIds = new Set(replays.map((m) => m.id))
     this.lastReminderCount = reminderText !== null ? 1 : 0
     const withCompensation = (summaryText: string | null, covered?: Set<string>): AgentMessage[] => [
       ...(taskContract !== null ? [makeTaskContractMessage(taskContract)] : []),
       ...replays,
-      ...(summaryText !== null ? [makeHistorySummaryMessage(summaryText, covered ? buildSummaryCoverageHeader(region, covered) : null)] : []),
+      ...(summaryText !== null
+        ? [makeHistorySummaryMessage(summaryText, covered ? buildSummaryCoverageHeader(region, covered) : null, forensicText)]
+        : forensicText !== null
+          ? [makeForensicManifestMessage(forensicText)]
+          : []),
       ...(reminderText !== null ? [makeDroppedReadReminderMessage(reminderText)] : []),
       ...makeFileBackfillMessages(opts?.fileBackfill ?? []),
       ...truncated,
@@ -3155,9 +3399,14 @@ export class ContextCompactor {
     const reminderReserve = carryReminder === null
       ? 0
       : this.contributionOf(makeDroppedReadReminderMessage(carryReminder))
+    const forensicReserveText = mergeForensicManifest(
+      forensicManifestTextOf(copy),
+      buildForensicManifest(copy, []),
+    )
+    const forensicReserve = forensicReserveText === null ? 0 : estimateTextTokens(forensicReserveText)
     const stepTarget = Math.max(
       0,
-      target - this.replayReserveTokens(copy) - contractReserve - backfillReserve - summaryReserve - reminderReserve - COMPENSATION_SLACK_TOKENS,
+      target - this.replayReserveTokens(copy) - contractReserve - backfillReserve - summaryReserve - reminderReserve - forensicReserve - COMPENSATION_SLACK_TOKENS,
     )
     // The ladder re-derives the compensation block from the pre-cut copy, so
     // its working copy starts synthetic-free. A placeholder-only cut re-prepends
@@ -3286,6 +3535,13 @@ export class ContextCompactor {
       }
     }
     strategies.push('epoch')
+    // The cut is real: re-seed the read ledger from every successful read the
+    // pre-cut copy evidences, so summaries claiming "already read" never meet
+    // an empty gate after a rehydrate/restart.
+    const compactedReadPaths = collectCompactedReadPaths(copy, [])
+    if (compactedReadPaths.length > 0) {
+      await this.deps.reconcileReadLedger?.(compactedReadPaths)
+    }
 
     // Read the live list AFTER the await: a message appended meanwhile puts
     // `epochStart` past it (it belongs to the tail, not the base), and the id

@@ -3,6 +3,7 @@ import { getDb } from './database'
 import { getBaseRawDir, KNOWLEDGE_RAW_DIR } from './index'
 import type { KnowledgeListOptions } from '../../shared/types/knowledge'
 import { chunkText } from '../../shared/knowledge/chunk'
+import { planKnowledgeFtsQuery, likePattern, excerptAround } from '../../shared/knowledge/search-query'
 
 // ── Knowledge Files CRUD ──
 
@@ -31,6 +32,7 @@ export interface KnowledgeFileRow {
   compiled_at: string | null
   wiki_outputs: string | null
   base_id: string
+  source_mtime_ms?: number | null
 }
 
 export function listKnowledgeFiles(opts?: KnowledgeListOptions): KnowledgeFileListResult {
@@ -123,14 +125,18 @@ export function getKnowledgeFileBySource(sourcePath: string, sourceUrl?: string,
 export function insertKnowledgeFile(row: {
   id: string; filePath: string; title: string; sourceType: string
   sourceUrl?: string | null; sourcePath?: string | null; convId?: string | null; contentHash?: string | null
-  baseId?: string
+  baseId?: string; sourceMtimeMs?: number | null
 }): void {
   const database = getDb()
   const now = new Date().toISOString()
   database.prepare(`
-    INSERT INTO knowledge_files (id, file_path, title, source_type, source_url, source_path, conv_id, content_hash, status, created_at, base_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'raw', ?, ?)
-  `).run(row.id, row.filePath, row.title, row.sourceType, row.sourceUrl ?? null, row.sourcePath ?? null, row.convId ?? null, row.contentHash ?? null, now, row.baseId ?? 'default')
+    INSERT INTO knowledge_files (id, file_path, title, source_type, source_url, source_path, conv_id, content_hash, status, created_at, base_id, source_mtime_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'raw', ?, ?, ?)
+  `).run(row.id, row.filePath, row.title, row.sourceType, row.sourceUrl ?? null, row.sourcePath ?? null, row.convId ?? null, row.contentHash ?? null, now, row.baseId ?? 'default', row.sourceMtimeMs ?? null)
+}
+
+export function updateKnowledgeFileSourceMtime(id: string, mtimeMs: number | null): void {
+  getDb().prepare('UPDATE knowledge_files SET source_mtime_ms = ? WHERE id = ?').run(mtimeMs, id)
 }
 
 export function updateKnowledgeFileStatus(id: string, status: 'compiled', wikiOutputs?: string[]): void {
@@ -250,24 +256,23 @@ export interface KnowledgeFtsResult {
 
 export function searchKnowledgeFts(query: string, limit: number = 10, baseId?: string): KnowledgeFtsResult[] {
   const database = getDb()
-  const escaped = query.replace(/[^\w\s一-鿿]/g, ' ').trim()
-  if (!escaped) return []
+  const plan = planKnowledgeFtsQuery(query)
+  if (!plan.escaped) return []
+  const { terms, longTerms, shortTerms, ftsQuery } = plan
   const baseClause = baseId !== undefined ? 'AND k.base_id = ?' : ''
   const baseParams = baseId !== undefined ? [baseId] : []
 
-  const terms = escaped.split(/\s+/).filter(Boolean)
-  const ftsTerms = terms.filter(t => [...t].length >= 3)
+  const results: KnowledgeFtsResult[] = []
+  const seen = new Set<string>()
+  const push = (r: KnowledgeFtsResult) => {
+    if (results.length >= limit || seen.has(r.id)) return
+    seen.add(r.id)
+    results.push(r)
+  }
 
-  if (ftsTerms.length > 0) {
-    const phrases: string[] = []
-    for (const t of ftsTerms) {
-      phrases.push(`"${t}"`)
-      const chars = [...t]
-      if (/[一-鿿]/.test(t) && chars.length > 4) phrases.push(`"${chars.slice(-4).join('')}"`)
-    }
-    const ftsQuery = phrases.join(' OR ')
+  if (ftsQuery && longTerms.length > 0) {
     try {
-      const results = database.prepare(`
+      const rows = database.prepare(`
         SELECT k.id, k.file_path AS filePath, k.title, k.source_type AS sourceType,
                snippet(knowledge_fts, 0, '…', '…', '…', 64) AS excerpt
         FROM knowledge_fts f
@@ -276,29 +281,64 @@ export function searchKnowledgeFts(query: string, limit: number = 10, baseId?: s
         ORDER BY rank
         LIMIT ?
       `).all(ftsQuery, ...baseParams, limit) as KnowledgeFtsResult[]
-      if (results.length > 0) return results
-    } catch { /* FTS5 syntax error */ }
+      for (const r of rows) push(r)
+    } catch { /* FTS5 syntax error — LIKE fallbacks below still run */ }
   }
 
+  // Short terms: trigram cannot match them, so probe chunks with LIKE. Mixed
+  // queries merge these hits with the long-term FTS hits instead of returning
+  // only one half.
+  for (const term of shortTerms) {
+    if (results.length >= limit) break
+    try {
+      const rows = database.prepare(`
+        SELECT k.id, k.file_path AS filePath, k.title, k.source_type AS sourceType,
+               f.content AS rawContent
+        FROM knowledge_fts f
+        JOIN knowledge_files k ON k.rowid = f.file_rowid
+        WHERE f.content LIKE ? ESCAPE '\\' ${baseClause}
+        LIMIT ?
+      `).all(likePattern(term), ...baseParams, limit) as (KnowledgeFtsResult & { rawContent: string })[]
+      for (const r of rows) push({
+        id: r.id, filePath: r.filePath, title: r.title, sourceType: r.sourceType,
+        excerpt: excerptAround(r.rawContent, [term])
+      })
+    } catch { /* table may not exist yet — title/path fallback below */ }
+  }
+  if (results.length > 0) return results.slice(0, limit)
+
+  // No content hit: try title/file_path with per-term OR (multi-word queries
+  // must not require the literal full phrase).
   try {
+    const titleClauses = terms.map(() => '(k.title LIKE ? ESCAPE \'\\\' OR k.file_path LIKE ? ESCAPE \'\\\')').join(' OR ')
+    const titleParams: string[] = []
+    for (const t of terms) { const pat = likePattern(t); titleParams.push(pat, pat) }
     const likeRows = database.prepare(`
-      SELECT id, file_path AS filePath, title, source_type AS sourceType, '' AS excerpt
-      FROM knowledge_files WHERE (title LIKE ? OR file_path LIKE ?) ${baseClause} LIMIT ?
-    `).all(`%${query}%`, `%${query}%`, ...baseParams, limit) as KnowledgeFtsResult[]
+      SELECT k.id, k.file_path AS filePath, k.title, k.source_type AS sourceType, '' AS excerpt
+      FROM knowledge_files k
+      WHERE (${titleClauses}) ${baseId !== undefined ? 'AND k.base_id = ?' : ''}
+      LIMIT ?
+    `).all(...titleParams, ...(baseId !== undefined ? [baseId] : []), limit) as KnowledgeFtsResult[]
     if (likeRows.length > 0) return likeRows
   } catch {
     // fall through
   }
 
   try {
-    return database.prepare(`
+    const contentClauses = terms.map(() => '(f.content LIKE ? ESCAPE \'\\\')').join(' OR ')
+    const contentParams = terms.map(likePattern)
+    const rows = database.prepare(`
       SELECT k.id, k.file_path AS filePath, k.title, k.source_type AS sourceType,
-             substr(f.content, 1, 200) AS excerpt
+             f.content AS rawContent
       FROM knowledge_fts f
       JOIN knowledge_files k ON k.rowid = f.file_rowid
-      WHERE f.content LIKE ? ${baseClause}
+      WHERE (${contentClauses}) ${baseClause}
       LIMIT ?
-    `).all(`%${escaped}%`, ...baseParams, limit) as KnowledgeFtsResult[]
+    `).all(...contentParams, ...baseParams, limit) as (KnowledgeFtsResult & { rawContent: string })[]
+    return rows.map(r => ({
+      id: r.id, filePath: r.filePath, title: r.title, sourceType: r.sourceType,
+      excerpt: excerptAround(r.rawContent, terms)
+    }))
   } catch {
     return []
   }

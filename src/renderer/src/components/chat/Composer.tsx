@@ -17,6 +17,7 @@ import { hsvToCss } from '../../../../shared/hash-color'
 import { PRESS_CLASS } from '../common/press'
 import { MAX_USER_INPUT_CHARS } from '../../agent/engine/engine-constants'
 import { useTranslation } from '../../i18n/useTranslation'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 
 /** The Sender's imperative handle. Derived from the component itself because the
  *  package root exports `SenderProps` but not `SenderRef`. */
@@ -358,7 +359,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           // the absolute containing block (position: relative) for aboveCard.
           containerType: 'inline-size',
           containerName: 'pm-composer',
-          ...(layout === 'floating' ? { maxWidth: 1000, margin: '0 auto' } : null),
+          ...(layout === 'floating' ? { maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto' } : null),
         }}
       >
         {/* The above-card slot anchors here — this column hugs the Sender card
@@ -499,8 +500,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ${isWin ? '' : 'backdrop-filter: blur(12px);'}
           ${isWin ? '' : '-webkit-backdrop-filter: blur(12px);'}
           /* 静置边框走 veil-weak（user 2026-12-18「减弱 composer 的边框」）：
-             比 veil 低一档（0.06/0.10 vs 0.08/0.14），聚焦态的 strong 不变——
-             静置越淡，聚焦的回应越分明。 */
+             比 veil 低一档（0.06/0.10 vs 0.08/0.14）。聚焦不换色（user 2026-12-20
+             「焦点在对话消息发送区时，不用将边框高亮」）：这里的
+             :focus-within → strong 一条已删；Sender 自身不带聚焦边框、内部
+             textarea 是 borderless，所以聚焦时边框原样留在 veil-weak——光标
+             即焦点信号。拖放虚线与语音红边两条状态色照旧，与聚焦无关。 */
           border: 1px solid var(--pm-border-veil-weak);
           border-radius: 20px !important;
           /* One content column everywhere: as wide as the chat message column
@@ -511,9 +515,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           /* Only colour/shadow ride the transition: the card's height is
              measured for the transcript's bottom reserve, so no size tween. */
           transition: border-color 0.16s ease, box-shadow 0.16s ease;
-        }
-        .pm-composer-root .ant-sender:focus-within {
-          border-color: var(--pm-border-strong);
         }
         /* Quick-attach drop target: the card reads as a dashed receptacle while
            a file drag hovers it (InputArea's drag counter drives the class on
@@ -537,9 +538,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
            Colour and opacity only, never size: the card's height is measured
            for the transcript's bottom reserve. Transcribing holds the red edge
            and the glow steady — the mic is closed, the card is still busy.
-           The busy rule out-specifies :focus-within above (3 classes vs 2 + a
-           pseudo-class, and it comes later) so the red edge survives the
-           focused textarea that dictation always has. */
+           The busy rule out-specifies the resting border on .ant-sender (3
+           classes vs 1, and it comes later), so the red edge lands on a
+           focused card exactly as on an unfocused one — focus no longer
+           paints this border at all (2026-12-20). */
         @keyframes pm-voice-breath {
           0%, 100% { border-color: var(--pm-border-veil-weak); }
           50% { border-color: var(--pm-rec-accent); }

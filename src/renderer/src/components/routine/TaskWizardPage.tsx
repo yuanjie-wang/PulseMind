@@ -826,6 +826,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                 <div>
                   <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('routineForm.nameLabel')}</div>
                   <Input
+                    style={{ maxWidth: 480 }}
                     value={kind === 'routine' ? draft.name : def.name}
                     onChange={(e) => {
                       const name = e.target.value
@@ -839,6 +840,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                 <div>
                   <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('routineForm.descLabel')}</div>
                   <Input
+                    style={{ maxWidth: 480 }}
                     value={kind === 'routine' ? draft.description : (def.description ?? '')}
                     onChange={(e) => {
                       const description = e.target.value

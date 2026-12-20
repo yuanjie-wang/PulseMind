@@ -52,9 +52,8 @@ function makeHost(pages: MemoryPageRecord[]) {
 function makeManager() {
   const mm = new MemoryManager()
   mm.setConfig('key', 'https://example.invalid', {} as never, 'test-model')
-  const execute = vi.fn(async () => ({ pages: [] }))
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ;(mm as unknown as { compileAgent: { execute: typeof execute } }).compileAgent = { execute }
+  const execute = vi.fn(async () => ({ output: { pages: [] }, failed: false }))
+  ;(mm as unknown as { compileAgent: { executeDetailed: typeof execute } }).compileAgent = { executeDetailed: execute }
   return { mm, execute }
 }
 
@@ -75,11 +74,31 @@ describe('the compile attempt gate（空转帽移植）', () => {
   it('成功走 24h 钟：产出应用后整日不再跑', async () => {
     makeHost(many(MIN_NEW))
     const { mm, execute } = makeManager()
-    execute.mockResolvedValueOnce({ pages: [{ action: 'alias', target: '页0', aliases: ['别名'] }] })
+    execute.mockResolvedValueOnce({ output: { pages: [{ action: 'alias', target: '页0', aliases: ['别名'] }] }, failed: false })
     expect(await mm.ensurePagesCompiled()).toBe(true)
     expect(execute).toHaveBeenCalledTimes(1)
     await mm.ensurePagesCompiled()
     expect(execute).toHaveBeenCalledTimes(1) // 24h 钟内不再开火
+  })
+
+  it('LLM/解析失败（failed=true）走 2h 重试钟而非 24h 成功钟', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now())
+    try {
+      makeHost(many(MIN_NEW))
+      const { mm, execute } = makeManager()
+      execute.mockResolvedValueOnce({ output: { pages: [] }, failed: true, error: 'bad json' })
+      expect(await mm.ensurePagesCompiled()).toBe(false)
+      expect(mm.getCompileWatermark().lastRunAt).toBe(0)
+      expect(mm.getCompileWatermark().lastAttemptAt).not.toBe(0)
+      await mm.ensurePagesCompiled()
+      expect(execute).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + RETRY_MS + 1000)
+      await mm.ensurePagesCompiled()
+      expect(execute).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('异常走 2h 重试钟：到点放行（advanceTimers）', async () => {
@@ -113,7 +132,7 @@ describe('due 判定（活页数差 ≥8；bootstrap）', () => {
     let pages = many(MIN_NEW)
     makeHost(pages)
     const { mm, execute } = makeManager()
-    execute.mockResolvedValueOnce({ pages: [{ action: 'alias', target: '页0', aliases: ['x'] }] })
+    execute.mockResolvedValueOnce({ output: { pages: [{ action: 'alias', target: '页0', aliases: ['x'] }] }, failed: false })
     await mm.ensurePagesCompiled() // 基线 = MIN_NEW
     // 时间推进越过 24h：增长 1 页（<8）→ 不跑
     vi.useFakeTimers()
@@ -139,7 +158,7 @@ describe('编译语义：不删不建', () => {
   it('op 应用经 applyMemoryPageOps；host 无 delete 调用面（编译层永不删除）', async () => {
     const { calls } = makeHost(many(MIN_NEW))
     const { mm, execute } = makeManager()
-    execute.mockResolvedValueOnce({ pages: [{ action: 'supersede', target: '页0', title: '规范页', type: 'fact', content: '合并正文' }] })
+    execute.mockResolvedValueOnce({ output: { pages: [{ action: 'supersede', target: '页0', title: '规范页', type: 'fact', content: '合并正文' }] }, failed: false })
     await mm.ensurePagesCompiled()
     expect(calls.appliedOps.length).toBe(1)
     expect(calls.appliedOps[0]).toMatchObject({ action: 'supersede' })
@@ -148,7 +167,7 @@ describe('编译语义：不删不建', () => {
   it('retire op 直达 applyMemoryPageOps（理由随 op 落审计面）', async () => {
     const { calls } = makeHost(many(MIN_NEW))
     const { mm, execute } = makeManager()
-    execute.mockResolvedValueOnce({ pages: [{ action: 'retire', target: '页0', reason: '内容已过时' }] })
+    execute.mockResolvedValueOnce({ output: { pages: [{ action: 'retire', target: '页0', reason: '内容已过时' }] }, failed: false })
     expect(await mm.ensurePagesCompiled()).toBe(true)
     expect(calls.appliedOps[0]).toMatchObject({ action: 'retire', target: '页0', reason: '内容已过时' })
   })
@@ -226,7 +245,7 @@ describe('分区整理（2026-10-27）：游标轮转装预算', () => {
       expect(mm.getCompileWatermark().lastCursorAt).toBe(Date.UTC(2026, 9, 1, 0, 0, 6))
       vi.setSystemTime(Date.now() + RETRY_MS + 1000)
       let secondSlice = ''
-      execute.mockImplementationOnce(async (input) => { secondSlice = (input as { pagesText: string }).pagesText; return { pages: [] } })
+      execute.mockImplementationOnce(async (input) => { secondSlice = (input as { pagesText: string }).pagesText; return { output: { pages: [] }, failed: false } })
       await mm.ensurePagesCompiled()
       expect(secondSlice).toContain('页07')
       expect(secondSlice).not.toContain('页00')

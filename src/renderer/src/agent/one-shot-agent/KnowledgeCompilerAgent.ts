@@ -6,6 +6,9 @@ export interface RawFileInfo {
   filePath: string
   title: string
   content: string
+  /** Present when a large source is compiled in windows: tells the model this
+   *  is only one part and that prior parts' pages are merge targets. */
+  chunkNote?: string
 }
 
 export interface WikiAction {
@@ -121,7 +124,7 @@ Return ONLY the JSON object, no other text.`
 
   protected buildUserMessages(input: CompilerInput): { role: string; content: string }[] {
     const rawSection = input.rawFiles
-      .map((f, i) => `## Raw File ${i + 1}: ${f.filePath}\n\nTitle: ${f.title}\n\n${f.content.slice(0, 30000)}`)
+      .map((f, i) => `## Raw File ${i + 1}: ${f.filePath}\n\nTitle: ${f.title}${f.chunkNote ? `\n\n${f.chunkNote}` : ''}\n\n${f.content.slice(0, 30000)}`)
       .join('\n\n---\n\n')
 
     return [{
@@ -168,7 +171,7 @@ Return ONLY the JSON object, no other text.`
 
 export interface WikiPlanInput {
   schema: string
-  rawFile: { filePath: string; title: string; content: string }
+  rawFile: { filePath: string; title: string; content: string; chunkNote?: string }
 }
 
 export interface WikiPlanOutput {
@@ -202,7 +205,7 @@ Rules:
     return [{
       role: 'user',
       content: `Raw file: ${input.rawFile.filePath}
-Title: ${input.rawFile.title}
+Title: ${input.rawFile.title}${input.rawFile.chunkNote ? `\n${input.rawFile.chunkNote}` : ''}
 
 ${input.rawFile.content}`
     }]

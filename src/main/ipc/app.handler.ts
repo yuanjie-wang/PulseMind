@@ -8,6 +8,7 @@ import { getBundledRipgrepPath, getPlatformName } from '../services/platform-inf
 import { safeExternalUrl, safeOpenPath, safeRevealPath } from '../utils/external-url'
 import { setTitleBarMaskAlpha } from '../window-chrome'
 import { logMain } from '../main-log'
+import { mainErrorMessage } from '../i18n'
 
 export interface PlatformInfo {
   platform: string
@@ -33,11 +34,12 @@ export interface DataPaths {
 let resumeAckReceived = false
 let resumeFallbackTimer: ReturnType<typeof setTimeout> | null = null
 
-// ── Renderer crash-reload conversation restoration ──────────────────
+// ── Renderer crash/reload conversation restoration ───────────────────
 // Tracks the last active conversation per webContents. Normal launches return
-// null; only `render-process-gone` reloads call `armCrashRecovery(wc.id)` so
-// the reloaded renderer re-attaches to the running session instead of landing
-// back on the welcome screen.
+// null; `render-process-gone` crash reloads and main-frame re-navigations
+// (HMR full reload / manual refresh) arm the same one-shot target so the
+// rebuilt renderer re-attaches to the running session instead of landing back
+// on the welcome screen.
 const activeConversationByWc = new Map<number, string>()
 const pendingCrashRestoreByWc = new Map<number, string>()
 
@@ -185,7 +187,7 @@ export function registerAppHandlers(): void {
     try {
       await stat(safe)
     } catch {
-      throw new Error(`文件不存在或已被移动：${safe}`)
+      throw new Error(await mainErrorMessage('fileMissing', { path: safe }))
     }
     shell.showItemInFolder(safe)
   })

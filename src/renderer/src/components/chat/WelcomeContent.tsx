@@ -177,7 +177,7 @@ export function WelcomeContent({
       </div>
       <Typography.Text
         type="secondary"
-        style={{ fontSize: 16, maxWidth: 400, display: 'block', margin: '0 auto', marginBottom: 24, marginTop: 20, flexShrink: 0 }}
+        style={{ fontSize: 16, maxWidth: 400, display: 'block', margin: '0 auto', marginBottom: 24, marginTop: 20, flexShrink: 0, textWrap: 'pretty' }}
       >
         {t('welcome.subtitle')}
         <Tooltip title={t('welcome.about')}>
@@ -213,8 +213,13 @@ export function WelcomeContent({
           // 滚动容器的内容盒从卡片边缘起算，上/侧阴影会被 overflow 裁平——
           // 10/12px 让 0 2px 8px 的柔影完整落在滚动区内。卡片列宽 952 不变
           //（band 本身预留了 SCROLL_GUTTER，吃掉这圈 padding 还有余）。
-          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: '10px 12px' }}>
-            <div style={{ maxWidth: QUICK_AREA_MAX_WIDTH, margin: '0 auto' }}>
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: '10px 12px', display: 'flex', flexDirection: 'column' }}>
+            {/* 1920×1080 等宽屏：band 被 flex:1 撑高后，快捷卡曾顶在 band 上缘，
+                与输入框之间空出一大片。auto top margin 在有余量时把卡片压向
+                输入区（anchored above the composer），内容溢出时 auto margin
+                归零、滚动仍从顶部开始（比 justify-content:flex-end 安全——后者
+                会裁掉滚动容器顶部不可达的内容）。 */}
+            <div style={{ maxWidth: QUICK_AREA_MAX_WIDTH, margin: 'auto auto 0', width: '100%' }}>
               <WelcomeSuggestions onOpenConversation={onOpenConversation} onStarterSend={onStarterSend} />
             </div>
           </div>

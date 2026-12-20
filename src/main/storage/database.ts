@@ -165,7 +165,8 @@ function createTables(): void {
       wiki_outputs  TEXT,
       created_at    TEXT NOT NULL,
       compiled_at   TEXT,
-      base_id       TEXT NOT NULL DEFAULT 'default'
+      base_id       TEXT NOT NULL DEFAULT 'default',
+      source_mtime_ms INTEGER
     );
 
     CREATE INDEX IF NOT EXISTS idx_knowledge_status ON knowledge_files(status);
@@ -457,6 +458,10 @@ function createTables(): void {
   // Ensure tool_results has the is_error column
   try { database.exec('ALTER TABLE tool_results ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0') } catch {}
   try { database.exec('ALTER TABLE knowledge_files ADD COLUMN wiki_outputs TEXT') } catch {}
+  // Source file mtime recorded at extraction/re-extraction: lets get/list
+  // surface `stale` when the user's original file changed after import
+  // without touching the DB on every read (legacy rows stay NULL → not stale).
+  try { database.exec('ALTER TABLE knowledge_files ADD COLUMN source_mtime_ms INTEGER') } catch {}
   try { database.exec("ALTER TABLE experiences ADD COLUMN triggers TEXT NOT NULL DEFAULT '[]'") } catch {}
   // PLAN-experience-iteration: `updated_at` marks a record as iterated (set only
   // when a targetName save lands with a changed content hash), `content_hash`
@@ -804,27 +809,11 @@ function migrateLegacyKnowledgeDirs(): void {
   }
 }
 
-export async function initializeDatabase(): Promise<void> {
-  console.log('[DB] Initializing database...')
-  db = openDb()
-  try {
-    createTables()
-    createMemoryFts(getDb())
-    console.log('[DB] Tables created/verified')
-
-    try {
-      getDb().prepare('SELECT rowid FROM memories_fts LIMIT 1').get()
-    } catch (ftsError: any) {
-      if (ftsError?.code === 'SQLITE_CORRUPT_VTAB') {
-        console.warn('[DB] FTS corruption detected at startup, rebuilding...')
-        const database = getDb()
-        database.exec('DROP TABLE IF EXISTS memories_fts')
-        createMemoryFts(database)
-      } else throw ftsError
-    }
-
-    console.log('[DB] Database initialized')
-
+/** Knowledge-schema migrations + FTS shape migrations/rebuilds. Idempotent via
+ *  shape detection; separated from initializeDatabase so startup can defer the
+ *  potentially large disk/FTS work until after the main window is visible. */
+function runKnowledgeSchemaMigrations(): void {
+  if (!db) return
     // Knowledge bases migration: migrate from group_id → base_id.
     // On fresh DBs the CREATE TABLE already has base_id; on old DBs we:
     // 1. Ensure knowledge_bases table exists
@@ -909,6 +898,38 @@ export async function initializeDatabase(): Promise<void> {
       getDb().exec('DROP TABLE knowledge_wiki_fts')
       getDb().exec("CREATE VIRTUAL TABLE knowledge_wiki_fts USING fts5(title, content, path UNINDEXED, base_id UNINDEXED, tokenize='trigram')")
     }
+}
+
+export async function initializeDatabase(options: { deferHeavyMigrations?: boolean } = {}): Promise<void> {
+  console.log('[DB] Initializing database...')
+  db = openDb()
+  try {
+    createTables()
+    createMemoryFts(getDb())
+    console.log('[DB] Tables created/verified')
+
+    try {
+      getDb().prepare('SELECT rowid FROM memories_fts LIMIT 1').get()
+    } catch (ftsError: any) {
+      if (ftsError?.code === 'SQLITE_CORRUPT_VTAB') {
+        console.warn('[DB] FTS corruption detected at startup, rebuilding...')
+        const database = getDb()
+        database.exec('DROP TABLE IF EXISTS memories_fts')
+        createMemoryFts(database)
+      } else throw ftsError
+    }
+
+    console.log('[DB] Database initialized')
+
+    // Heavy knowledge-schema migrations and FTS rebuilds can scan every raw/wiki
+    // file. Startup opens the DB with this option so the main window paints
+    // first; runDeferredDbSchemaMigrations picks them up right after
+    // ready-to-show. Other callers (probes, direct tests) keep the eager path.
+    if (options.deferHeavyMigrations) {
+      console.log('[DB] Heavy knowledge migrations deferred until after main window ready')
+    } else {
+      runKnowledgeSchemaMigrations()
+    }
 
     const count = (getDb().prepare('SELECT COUNT(*) as c FROM conversations').get() as { c: number }).c
     console.log(`[DB] ${count} conversations in database`)
@@ -935,11 +956,38 @@ export async function initializeDatabase(): Promise<void> {
   }
 }
 
+/** Yield one macrotask slice so a long maintenance pass never monopolizes the
+ *  main-process event loop while the window is already painting/streaming. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
+
 /** Post-window DB maintenance: wiki FTS disk sync, orphaned tool_results sweep,
- *  and query-planner optimization. Kept off the pre-window critical path so
- *  first paint never waits on full-table/disk sweeps. */
+ *  tool_name backfill and query-planner optimization. Every potentially large
+ *  pass is split into idle-time slices (yield between pages) instead of one
+ *  full-table `json_each` scan + transaction blocking the main thread. */
 export function runDeferredDbMaintenance(): void {
+  void runDeferredDbMaintenanceAsync().catch(err => {
+    console.warn('[DB] deferred maintenance failed:', err)
+  })
+}
+
+/** Awaitable form used by the real-DB probe; startup calls the fire-and-forget
+ *  wrapper above so the event loop stays responsive during the shards. */
+/** Run the schema migrations initializeDatabase's deferHeavyMigrations option
+ *  skipped. Called once from deferred startup maintenance before the wiki FTS
+ *  sync check (which depends on the base_id migration). */
+export function runDeferredDbSchemaMigrations(): void {
   if (!db) return
+  runKnowledgeSchemaMigrations()
+}
+
+export async function runDeferredDbMaintenanceAsync(): Promise<void> {
+  if (!db) return
+  try {
+    runKnowledgeSchemaMigrations()
+  } catch (err) { console.warn('[DB] deferred schema migration failed:', err) }
+  await yieldToEventLoop()
   try {
     const wikiFtsCount = (db.prepare('SELECT COUNT(*) as c FROM knowledge_wiki_fts').get() as { c: number }).c
     const onPage = countWikiPageFiles()
@@ -948,59 +996,97 @@ export function runDeferredDbMaintenance(): void {
       rebuildWikiFts()
     }
   } catch (err) { console.warn('[DB] wiki FTS sync check failed:', err) }
+  await yieldToEventLoop()
 
   try {
-    const orphanCount = (db.prepare(
-      `SELECT COUNT(*) as c FROM tool_results
-       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
-    ).get() as { c: number }).c
-    if (orphanCount > 0) {
-      db.prepare(
-        `DELETE FROM tool_results
-         WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)`
-      ).run()
-      console.log(`[DB] Cleaned ${orphanCount} orphaned tool_result rows`)
+    let totalRemoved = 0
+    for (;;) {
+      const rows = db.prepare(
+        `SELECT rowid AS rid FROM tool_results
+         WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = tool_results.message_id)
+         ORDER BY rowid LIMIT 500`
+      ).all() as Array<{ rid: number }>
+      if (rows.length === 0) break
+      const ids = rows.map(r => r.rid)
+      const result = db.prepare(
+        `DELETE FROM tool_results WHERE rowid IN (${ids.map(() => '?').join(',')})`
+      ).run(...ids)
+      totalRemoved += result.changes
+      await yieldToEventLoop()
+      if (rows.length < 500) break
     }
+    if (totalRemoved > 0) console.log(`[DB] Cleaned ${totalRemoved} orphaned tool_result rows`)
   } catch (err) { console.warn('[DB] orphan tool_results sweep failed:', err) }
+  await yieldToEventLoop()
 
-  backfillToolResultNames()
+  await backfillToolResultNames()
 
   runDbMaintenance()
 }
 
 /** 一次性回填 tool_results.tool_name（2026-12-16 性能刀的迁移臂）：升级前的
  *  历史行全为 NULL，统计侧的 `tool_name='script'` 与 `GROUP BY tool_name`
- *  查不到它们。做法：json_each 全库扫一遍 assistant 消息建 tool_use_id→name
- *  映射（一次性 ~1s，真库 42K 行实测），再按 ref_id 逐行 UPDATE。找不到配对
- *  块的孤儿行写 ''（不是留 NULL——留 NULL 会让「还有待回填行」的门槛每次
- *  启动都重跑全量映射；'' 在折叠侧与无名块同待遇，被丢弃）。 */
-function backfillToolResultNames(): void {
+ *  查不到它们。做法：json_each 扫 assistant 消息建 tool_use_id→name 映射，
+ *  再按 ref_id 逐行 UPDATE；全程按 rowid 分页并在页间让出事件循环，避免
+ *  升级首启一次全表 json_each + 大事务压死主线程。找不到配对块的孤儿行写
+ *  ''（不是留 NULL——留 NULL 会让「还有待回填行」的门槛每次启动都重跑全量
+ *  映射；'' 在折叠侧与无名块同待遇，被丢弃）。 */
+async function backfillToolResultNames(): Promise<void> {
   if (!db) return
   try {
     const pending = (db.prepare('SELECT COUNT(*) as c FROM tool_results WHERE tool_name IS NULL').get() as { c: number }).c
     if (pending === 0) return
     const nameById = new Map<string, string>()
-    for (const row of db.prepare(
+    const msgPageSize = 200
+    const selectMsgPage = db.prepare(
+      `SELECT rowid AS rid FROM messages
+       WHERE rowid > ? AND role = 'assistant' AND content_blocks LIKE '%tool_use%'
+       ORDER BY rowid LIMIT ?`
+    )
+    const selectBlocks = db.prepare(
       `SELECT je.value->>'id' AS id, je.value->>'name' AS name
        FROM messages m, json_each(m.content_blocks) je
-       WHERE m.role = 'assistant' AND m.content_blocks LIKE '%tool_use%' AND je.value->>'type' = 'tool_use'`
-    ).iterate() as Iterable<{ id: string | null; name: string | null }>) {
-      if (row.id && row.name && !nameById.has(row.id)) nameById.set(row.id, row.name)
+       WHERE m.rowid > ? AND m.rowid <= ? AND m.role = 'assistant'
+         AND m.content_blocks LIKE '%tool_use%' AND je.value->>'type' = 'tool_use'`
+    )
+    let nameCursor = 0
+    for (;;) {
+      const msgPage = selectMsgPage.all(nameCursor, msgPageSize) as Array<{ rid: number }>
+      if (msgPage.length === 0) break
+      const nextCursor = msgPage[msgPage.length - 1].rid
+      const rows = selectBlocks.all(nameCursor, nextCursor) as Array<{ id: string | null; name: string | null }>
+      for (const row of rows) {
+        if (row.id && row.name && !nameById.has(row.id)) nameById.set(row.id, row.name)
+      }
+      nameCursor = nextCursor
+      if (msgPage.length < msgPageSize) break
+      await yieldToEventLoop()
     }
     const update = db.prepare('UPDATE tool_results SET tool_name = ? WHERE ref_id = ? AND tool_name IS NULL')
-    // 先 .all() 收齐再开事务写：better-sqlite3 同一连接上 SELECT 迭代器还开着
-    // 时不许跑 UPDATE（connection busy），41K 行的数组代价可忽略。
-    const pendingRows = db.prepare('SELECT ref_id, tool_use_id FROM tool_results WHERE tool_name IS NULL').all() as Array<{ ref_id: string; tool_use_id: string }>
+    const selectPendingPage = db.prepare(
+      'SELECT rowid AS rid, ref_id, tool_use_id FROM tool_results WHERE rowid > ? AND tool_name IS NULL ORDER BY rowid LIMIT ?'
+    )
+    let fillCursor = 0
     let filled = 0
     let missing = 0
-    db.transaction(() => {
-      for (const row of pendingRows) {
-        const name = nameById.get(row.tool_use_id)
-        if (name === undefined) missing += 1
-        else filled += 1
-        update.run(name ?? '', row.ref_id)
-      }
-    })()
+    for (;;) {
+      // Page by rowid and apply each page in its own short transaction so the
+      // event loop gets a breath between shards (better-sqlite3 forbids writes
+      // while a SELECT iterator stays open — .all() closes it first).
+      const pendingRows = selectPendingPage.all(fillCursor, 500) as Array<{ rid: number; ref_id: string; tool_use_id: string }>
+      if (pendingRows.length === 0) break
+      fillCursor = pendingRows[pendingRows.length - 1].rid
+      db.transaction(() => {
+        for (const row of pendingRows) {
+          const name = nameById.get(row.tool_use_id)
+          if (name === undefined) missing += 1
+          else filled += 1
+          update.run(name ?? '', row.ref_id)
+        }
+      })()
+      if (pendingRows.length < 500) break
+      await yieldToEventLoop()
+    }
     console.log(`[DB] Backfilled tool_names for ${filled} tool_result rows (${missing} without a matching tool_use block)`)
   } catch (err) { console.warn('[DB] tool_name backfill failed:', err) }
 }

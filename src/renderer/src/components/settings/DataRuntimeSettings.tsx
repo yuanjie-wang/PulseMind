@@ -212,6 +212,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
             </Text>
             <Input
               size="small"
+              style={{ maxWidth: 480 }}
               placeholder="https://…"
               value={webhookUrl}
               disabled={disabled}
@@ -222,7 +223,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
             />
             <Input.Password
               size="small"
-              style={{ marginTop: 6 }}
+              style={{ marginTop: 6, maxWidth: 480 }}
               placeholder={t('dataRuntime.routineWebhookSecret')}
               value={webhookSecret}
               disabled={disabled}
@@ -242,6 +243,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
           </Text>
           <Input
             size="small"
+            style={{ maxWidth: 240 }}
             placeholder="408, 409"
             value={retryCodesText}
             disabled={disabled}
@@ -272,6 +274,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
           </div>
           <Input
             size="small"
+            style={{ maxWidth: 480 }}
             placeholder={PROXY_URL_EXAMPLE}
             value={proxyUrlText}
             disabled={disabled || settings.proxyEnabled === false}

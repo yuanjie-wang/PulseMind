@@ -41,6 +41,20 @@ describe('markdown tables in narrow panes', () => {
     expect(themes).toBeGreaterThan(0)
     expect(mine).toBeGreaterThan(themes)
   })
+
+  it('gives tables, quotes and inline code visible surfaces from the app palette (audit #3)', () => {
+    const css = read('src/renderer/src/theme/markdown-tables.css')
+    // 三处可见性都改走应用色板，而不是 x-markdown 近乎隐形的 #f0f0f0/#303030
+    // 与 2% 代码底；变量覆盖用双类名抬高优先序，主题表加载顺序不影响结果。
+    expect(css).toContain('--light-bg: var(--pm-code-bg')
+    expect(css).toContain('--dark-bg: var(--pm-code-bg')
+    expect(css).toContain('--border-color: var(--pm-border-soft')
+    expect(css).toContain('--table-head-bg: var(--pm-fill')
+    expect(css).toContain('border-left-color: var(--pm-border-strong')
+    expect(css).toMatch(/th,[\s\S]*?padding: 10px 16px/)
+    // 表格网格线也用 strong 阶：soft 在白底上仍像没有线。
+    expect(css.match(/border-color: var\(--pm-border-strong/g)?.length).toBe(2)
+  })
 })
 
 describe('settings section titles', () => {
@@ -61,13 +75,13 @@ describe('settings section titles', () => {
     }
   })
 
-  it('the two short numeric inputs are not stretched to the pane width', () => {
+  it('the short numeric inputs are not stretched to the pane width', () => {
     const src = settings('EnvironmentSettings')
-    // 每个 InputNumber 块内不许再有 width:'100%'（「200」「5」此前被拉到 712px）。
+    // 每个 InputNumber 块内不许再有 width:'100%'（「200」「5」「并行循环」此前被拉到 712px）。
     const blocks = Array.from(src.matchAll(/<InputNumber[\s\S]*?\/>/g)).map((m) => m[0])
-    expect(blocks.length).toBeGreaterThanOrEqual(2)
+    expect(blocks.length).toBeGreaterThanOrEqual(3)
     for (const block of blocks) expect(block, block.slice(0, 60)).not.toContain("width: '100%'")
-    expect(src.match(/style=\{\{ width: 160 \}\}/g)?.length).toBe(2)
+    expect(src.match(/style=\{\{ width: 160 \}\}/g)?.length).toBe(3)
     // 文本输入（工作区路径）保持全宽——只收窄数值框。
     expect(src).toContain("width: '100%'")
   })

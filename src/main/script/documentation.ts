@@ -37,7 +37,7 @@ const WORKSPACE_BODY = `## agent.workspace (lookup)
 - edit(path, oldStr, newStr, { multi? }?) → { path, replacements } — exact string replace; multi=true replaces all occurrences.
 - listDir(dir?) → [{ name, path, isDir }] of ONE level (default: the workspace root).
 - stat(path) → { size, birthtime, mtime, isDirectory } | null.
-- searchContent(query, { dir?, caseSensitive?, maxResults? }) → { ok, lines: ['path:line:text', …], truncated? } — fixed-string rg over the workspace (default root), capped (default 200).
+- searchContent(query, { dir?, caseSensitive?, maxResults? }) → { lines: ['path:line:text', …], truncated } — fixed-string rg over the workspace (default root), capped (default 200); throws on rg errors (bad regex/glob, missing path).
 
 Patterns: batch transform = listDir → read each → transform in JS → write back — three tool calls total, zero intermediate text in context.`
 

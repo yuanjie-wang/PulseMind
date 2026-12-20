@@ -48,12 +48,54 @@ function approvalKindFor(toolName: string): ApprovalKind {
   return 'shell'
 }
 
+/** Composite key: the same toolUseId can legitimately appear in two sessions,
+ *  so keying prompts by callId alone cross-talks sessions. */
+function promptKey(sessionId: string, callId: string): string {
+  return `${sessionId}\u0000${callId}`
+}
+
 class HostedPromptRouter {
   private sessions: AgentServiceSessions | null = null
   private unsubscribe: (() => void) | null = null
-  /** callId (= toolUseId) → in-flight confirmation. */
+  /** (sessionId, toolUseId) → in-flight confirmation. */
   private approvals = new Map<string, PendingPrompt>()
   private asks = new Map<string, PendingPrompt>()
+
+  /** Locate a pending prompt by the response's identity and verify that the
+   *  answering connection owns the prompt. With sessionId the lookup is exact;
+   *  legacy clients omit it and are accepted only when the callId is unique
+   *  across sessions. */
+  private findPending(
+    kind: 'approvals' | 'asks',
+    params: { callId?: unknown; sessionId?: unknown },
+    transport?: ClientTransport,
+  ): { key: string; entry: PendingPrompt } | null {
+    const map = kind === 'approvals' ? this.approvals : this.asks
+    const callId = String(params.callId ?? '')
+    const sessionId = typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : ''
+    let key: string | null = null
+    if (sessionId) {
+      const candidate = promptKey(sessionId, callId)
+      if (map.has(candidate)) key = candidate
+    } else {
+      const matches = [...map.entries()].filter(([, entry]) => entry.toolUseId === callId)
+      if (matches.length === 1) key = matches[0][0]
+      else if (matches.length > 1) {
+        console.warn(`[HostedPrompts] ${kind === 'approvals' ? 'approval' : 'ask_user'}.response for ambiguous callId across sessions: ${callId} (send sessionId)`)
+        return null
+      }
+    }
+    if (!key) {
+      console.warn(`[HostedPrompts] ${kind === 'approvals' ? 'approval' : 'ask_user'}.response for unknown callId: ${callId}${sessionId ? ` (session ${sessionId})` : ''}`)
+      return null
+    }
+    const entry = map.get(key)!
+    if (transport && entry.transport !== transport) {
+      console.warn(`[HostedPrompts] ${kind === 'approvals' ? 'approval' : 'ask_user'}.response from a connection that does not own the prompt: ${callId} (session ${entry.sessionId})`)
+      return null
+    }
+    return { key, entry }
+  }
 
   /** Wire to the effective session manager (startAgentService owns the lifetime). */
   attach(sessions: AgentServiceSessions): void {
@@ -76,29 +118,22 @@ class HostedPromptRouter {
    *  the ws server turns a false into an error reply so the remote client's
    *  button reports a stale answer (server-side timeouts reject silently; the
    *  panel's buttons can easily outlive their prompt). */
-  handleApprovalResponse(params: ApprovalResponseParams): boolean {
-    const entry = this.approvals.get(params.callId)
-    if (!entry) {
-      // No prompt under this callId: it timed out, or the session was never
-      // routed to a hosted client. Silence here hides a whole class of "the
-      // button does nothing" bugs — say so instead.
-      console.warn(`[HostedPrompts] approval.response for unknown callId: ${params.callId}`)
-      return false
-    }
-    this.clear('approvals', params.callId)
+  handleApprovalResponse(params: ApprovalResponseParams, transport?: ClientTransport): boolean {
+    const found = this.findPending('approvals', params, transport)
+    if (!found) return false
+    const { key, entry } = found
+    this.clear('approvals', key)
     this.engineCall(entry.sessionId, params.approved ? 'approveTool' : 'rejectTool', [entry.toolUseId])
     return true
   }
 
   /** Same contract as handleApprovalResponse: true when the question was still
    *  pending and the answer was dispatched into the engine. */
-  handleAskUserResponse(params: AskUserResponseParams): boolean {
-    const entry = this.asks.get(params.callId)
-    if (!entry) {
-      console.warn(`[HostedPrompts] ask_user.response for unknown callId: ${params.callId}`)
-      return false
-    }
-    this.clear('asks', params.callId)
+  handleAskUserResponse(params: AskUserResponseParams, transport?: ClientTransport): boolean {
+    const found = this.findPending('asks', params, transport)
+    if (!found) return false
+    const { key, entry } = found
+    this.clear('asks', key)
     this.engineCall(entry.sessionId, 'respondToTool', [entry.toolUseId, String(params.response ?? '')])
     return true
   }
@@ -140,19 +175,20 @@ class HostedPromptRouter {
     const transport = agentClientRegistry.get(sessionId)
     if (!transport || !isHostedClientId(transport.clientId)) return
     for (const tool of tools) {
-      if (this.approvals.has(tool.toolUseId)) continue // already prompted (re-emit guard)
+      const key = promptKey(sessionId, tool.toolUseId)
+      if (this.approvals.has(key)) continue // already prompted (re-emit guard)
       const entry: PendingPrompt = {
         sessionId,
         transport,
         toolUseId: tool.toolUseId,
         timer: setTimeout(() => {
-          if (this.approvals.delete(tool.toolUseId)) {
+          if (this.approvals.delete(key)) {
             this.audit(transport.clientId, sessionId, tool.name, 'timeout')
             this.engineCall(sessionId, 'rejectTool', [tool.toolUseId])
           }
         }, APPROVAL_TIMEOUT_MS),
       }
-      this.approvals.set(tool.toolUseId, entry)
+      this.approvals.set(key, entry)
       this.audit(transport.clientId, sessionId, tool.name, 'requested')
       transport.sendApprovalRequest({
         sessionId,
@@ -172,28 +208,29 @@ class HostedPromptRouter {
     // order — an entry only for tools.find(...) made every answer after the
     // first bounce with `unknown callId` (user report 2026-10-10, code -32602).
     for (const tool of tools.filter((t) => t.name === 'ask_user')) {
-      if (this.asks.has(tool.toolUseId)) continue // already prompted (re-emit guard)
+      const key = promptKey(sessionId, tool.toolUseId)
+      if (this.asks.has(key)) continue // already prompted (re-emit guard)
       const question = (tool.args as { prompt?: string } | undefined)?.prompt ?? tool.detail ?? '请选择'
       const entry: PendingPrompt = {
         sessionId,
         transport,
         toolUseId: tool.toolUseId,
         timer: setTimeout(() => {
-          if (this.asks.delete(tool.toolUseId)) {
+          if (this.asks.delete(key)) {
             this.engineCall(sessionId, 'respondToTool', [tool.toolUseId, '（超时未回答，请继续或换个方式）'])
           }
         }, ASK_USER_TIMEOUT_MS),
       }
-      this.asks.set(tool.toolUseId, entry)
+      this.asks.set(key, entry)
       transport.sendAskUserRequest({ sessionId, callId: tool.toolUseId, question })
     }
   }
 
-  private clear(kind: 'approvals' | 'asks', callId: string): void {
+  private clear(kind: 'approvals' | 'asks', key: string): void {
     const map = kind === 'approvals' ? this.approvals : this.asks
-    const entry = map.get(callId)
+    const entry = map.get(key)
     if (entry) clearTimeout(entry.timer)
-    map.delete(callId)
+    map.delete(key)
   }
 
   private engineCall(sessionId: string, method: string, args: unknown[]): void {

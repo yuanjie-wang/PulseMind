@@ -32,6 +32,7 @@ import { ConversationInfoPanel } from './sidebar-info-panel'
 import { hoverCardStyles, sidebarEdgeOffset } from '../common/hover-card'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { useProjectStore } from '../../stores/projectStore'
+import { useConvLightsStore } from '../../stores/convLightsStore'
 import type { ConversationLight } from '../../hooks/useConversationEngine'
 import type { ConversationListItem } from '../../types/conversation'
 
@@ -166,13 +167,10 @@ interface ConversationRowProps {
   /** 会话创建时刻的相对描述（悬停面板的「首次活动」行）——与 timeText
    *  同一套模糊口径（刚 / N分钟前 / N小时前 / N天前，更早才落到日期）。 */
   firstActiveText?: string | null
-  /** null = unlit; the light state derives from the conversation's mirrored
-   *  agentStatus (statusToLight): running is the slow-blinking blue dot, the
-   *  other three are static solid dots — waiting amber, error red, green. */
-  light: ConversationLight | null
-  /** 仍在跑的后台任务数（PLAN-background-tasks B）。灯未亮时灯槽画它的小
-   *  标记；亮着时让位（灯更紧急）。 */
-  backgroundCount: number
+  /** Per-conversation overrides for tests / non-store surfaces. When absent
+   *  the row subscribes to the lights store by key (selector leaves). */
+  lights?: Record<string, ConversationLight>
+  backgroundCounts?: Record<string, number>
   pinned: boolean
   /** Pointer is over the row: reveal the row menu, hide the pin. */
   hovered: boolean
@@ -199,7 +197,7 @@ interface ConversationRowProps {
 
 /** One conversation row: status gutter, single-line label with the relative
  *  time at its right, and a hover swap to the row menu. Pure presentation. */
-function ConversationRow({
+const ConversationRow = React.memo(function ConversationRow({
   convKey,
   label,
   timeText,
@@ -207,8 +205,8 @@ function ConversationRow({
   projectName,
   messageCount,
   firstActiveText,
-  light,
-  backgroundCount,
+  lights,
+  backgroundCounts,
   pinned,
   hovered,
   menuOpen,
@@ -224,6 +222,12 @@ function ConversationRow({
   onKeyDown
 }: ConversationRowProps): React.ReactElement {
   const { t } = useTranslation()
+  // Keyed selector leaves: a light flip only re-renders the row whose key
+  // changed, never the whole sidebar list.
+  const storeLight = useConvLightsStore((s) => s.convLights[convKey] ?? null)
+  const storeBackgroundCount = useConvLightsStore((s) => s.bgRunningCounts[convKey] ?? 0)
+  const light = lights ? (lights[convKey] ?? null) : storeLight
+  const backgroundCount = backgroundCounts ? (backgroundCounts[convKey] ?? 0) : storeBackgroundCount
   // 入场动画的一次性判定：挂载时会话 10s 内活跃才播短升——历史水合不动画，
   // 与 motion.tsx 的水合原则一致。惰性初始化只读一次时钟（useAnimatedNumber
   // 同纪律），严格模式双跑无害。
@@ -349,13 +353,13 @@ function ConversationRow({
       </div>
     </Dropdown>
   )
-}
+})
 
 function ConversationRows({
   conversations,
   activeKey,
-  lights = {},
-  backgroundCounts = {},
+  lights,
+  backgroundCounts,
   groupByDate = false,
   onSelect,
   onDelete,
@@ -440,7 +444,7 @@ function ConversationRows({
   const confirmDelete = (conv: ConversationListItem): void => {
     // 运行灯亮着就把后果点名（2026-12-12 Nielsen P2）：删除会立即中止运行中的
     // 任务——这个代价不该只靠用户自己把灯和确认框对上号。
-    const running = lights[conv.key] === 'running'
+    const running = (lights ? lights[conv.key] : useConvLightsStore.getState().convLights[conv.key]) === 'running'
     modal.confirm({
       title: t('conversationSidebar.deleteTitle'),
       content: (
@@ -514,8 +518,8 @@ function ConversationRows({
       active={conv.key === activeKey}
       projectName={conv.projectId ? projects.find((p) => p.id === conv.projectId)?.name : undefined}
       messageCount={conv.messageCount}
-      light={lights[conv.key] ?? null}
-      backgroundCount={backgroundCounts[conv.key] ?? 0}
+      lights={lights}
+      backgroundCounts={backgroundCounts}
       pinned={!!conv.pinned}
       hovered={hoveredKey === conv.key}
       menuOpen={openMenuKey === conv.key}

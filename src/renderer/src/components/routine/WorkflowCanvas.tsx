@@ -493,9 +493,10 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
 
   /** 运行查看态的首屏取景（user 2026-11-17「进入页面后流程图未居中，另外可适当
    *  缩小，现在有点大」）。默认 fitView 的 padding 只有 0.1 且**没有放大上限**，
-   *  少节点图会被放大到 ~1.3 倍并贴着边；这里统一口径：四周留 20%、最多 100%
-   *  （只缩小不放大）。 */
-  const runFitOptions = useMemo(() => ({ padding: 0.2, maxZoom: 1 }), [])
+   *  少节点图会被放大到 ~1.3 倍并贴着边；这里统一口径：四周留 12%、最多 100%
+   *  （只缩小不放大）。12% 比旧 20% 收紧（2026-12-19 视觉审计「流程图只占约四成
+   *  宽度，节点文字缩到不可读」——配合默认右栏 40%，画布获得约六成宽度再取景）。 */
+  const runFitOptions = useMemo(() => ({ padding: 0.12, maxZoom: 1 }), [])
   /** 用户一旦自己平移/缩放过，就永不再自动取景——「只刷新内容，不要改变位置和
    *  比例」（2026-11-15 裁定）在容器 resize（拖分隔条）时同样成立。 */
   const userMovedViewport = useRef(false)
@@ -506,7 +507,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
 
   // 首屏取景。两个触发面缺一不可：
   // ① 节点测量完成——RF 挂载时的 fitView 可能早于这一帧，量到的包围盒是空的；
-  // ② 容器尺寸变化——运行页的面板宽度是 mount 后才按 60% 落位的，画布先窄后
+  // ② 容器尺寸变化——运行页的面板宽度是 mount 后才按 40% 落位的，画布先窄后
   //    宽，RF 那次一次性 fitView 量到的是旧尺寸，图于是偏在一角。resize 防抖
   //    250ms 再取景（拖分隔条的每一帧不重算）。
   // 用户自己平移/缩放过之后两条都跳过（见 userMovedViewport）。
@@ -550,7 +551,7 @@ const CanvasBody: React.FC<WorkflowCanvasProps> = ({ def, mutate, onUndo, onRedo
     if (!target?.measured?.width) return // 测量未落：nodes 下一拍重建时这里会再进来
     appliedFocusNonce.current = runFocusNonce
     userMovedViewport.current = true
-    void rfFitView({ nodes: [{ id }], duration: 300, padding: 0.2, maxZoom: 1 })
+    void rfFitView({ nodes: [{ id }], duration: 300, padding: 0.12, maxZoom: 1 })
   }, [runMode, runFocusNonce, runFocusNodeId, nodes, rfFitView])
 
   /** 卡片右上角编辑钮的回调（user 2026-11-09：点节点本体不再开面板，只有这颗

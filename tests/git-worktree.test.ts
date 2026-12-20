@@ -451,6 +451,25 @@ describe('worktree_add 的路径守卫边界', () => {
     }
   })
 
+  it.runIf(process.platform !== 'win32')('省略 path：落默认基目录，slug 碰撞自动 -2 后缀', async () => {
+    const repo = makeRepo()
+    try {
+      commitAll(repo, 'a.txt', 'first')
+      const r1 = await invokeGitAction({ action: 'worktree_add', cwd: repo, branch: 'feat-auto' })
+      expect(r1.ok).toBe(true)
+      const p1 = r1.ok ? (r1.data as GitWorktreeMutation).path : ''
+      expect(p1).toBe(await realpath(join(defaultWorktreeBase(repo), 'feat-auto')))
+      // Different branch, same slug (underscore vs dash) → collision suffix.
+      const r2 = await invokeGitAction({ action: 'worktree_add', cwd: repo, branch: 'feat_auto' })
+      expect(r2.ok).toBe(true)
+      const p2 = r2.ok ? (r2.data as GitWorktreeMutation).path : ''
+      expect(p2).toBe(await realpath(join(defaultWorktreeBase(repo), 'feat-auto-2')))
+    } finally {
+      rmSync(`${repo}.worktrees`, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('首建：基目录不存在时递归预创建成功', async () => {
     const repo = makeRepo()
     try {

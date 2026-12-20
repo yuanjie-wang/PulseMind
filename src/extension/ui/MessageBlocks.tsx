@@ -677,6 +677,12 @@ export function ActionRow({ text, msg, turnStats }: { text: string; msg: ActionM
   // The panel has no i18n by ruling — the stamp composes the zh shape its
   // locale string would produce (zh.ts chatView.sentAtDate).
   const doneAtText = doneAt ? `${doneAt.month}月${doneAt.day}日 ${doneAt.clock}` : null
+  // 只有真有 token 项时才画前导竖线：旧条件把「仅有时间」也放进来，于是面板
+  // 出现「复制、下载、竖线、空、竖线、时间」的重复分隔（2026-12-19 审计）。
+  const hasTokens =
+    stats.inputTokens != null ||
+    stats.outputTokens != null ||
+    (stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0)
 
   return (
     <div className="pm-actions">
@@ -686,32 +692,37 @@ export function ActionRow({ text, msg, turnStats }: { text: string; msg: ActionM
       <button className="pm-action-btn" title="下载" aria-label="下载" onClick={() => downloadText(text, 'message.md')}>
         <Icon name="download" />
       </button>
-      {(doneAtText != null || stats.inputTokens != null || stats.outputTokens != null || stats.promptCacheHitTokens != null) && (
+      {(hasTokens || doneAtText != null) && (
         <span className="pm-stats">
-          <span className="pm-stats-divider">|</span>
-          {stats.inputTokens != null && (
-            <span className="pm-stats-item" title="上行 Token">
-              <Icon name="arrowUp" />
-              {formatTokenCount(stats.inputTokens)}
-            </span>
-          )}
-          {stats.outputTokens != null && (
-            <span className="pm-stats-item" title="下行 Token">
-              <Icon name="arrowDown" />
-              {formatTokenCount(stats.outputTokens)}
-            </span>
-          )}
-          {stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0 && (
-            <span className="pm-stats-item" title="缓存命中率">
-              <Icon name="aim" />
-              {cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)}
-            </span>
-          )}
-          {/* 2026-11-22 user ruling（与桌面端 MessageGroup 同刀）：完成时间挪
-              到 token（上下文信息）之后，前面补竖线——行序 = 按钮 | token | 时间。 */}
-          {doneAtText != null && (
+          {hasTokens && (
             <>
               <span className="pm-stats-divider">|</span>
+              {stats.inputTokens != null && (
+                <span className="pm-stats-item" title="上行 Token">
+                  <Icon name="arrowUp" />
+                  {formatTokenCount(stats.inputTokens)}
+                </span>
+              )}
+              {stats.outputTokens != null && (
+                <span className="pm-stats-item" title="下行 Token">
+                  <Icon name="arrowDown" />
+                  {formatTokenCount(stats.outputTokens)}
+                </span>
+              )}
+              {stats.promptCacheHitTokens != null && stats.inputTokens != null && stats.inputTokens > 0 && (
+                <span className="pm-stats-item" title="缓存命中率">
+                  <Icon name="aim" />
+                  {cacheHitRate(stats.promptCacheHitTokens, stats.inputTokens)}
+                </span>
+              )}
+            </>
+          )}
+          {/* 2026-11-22 user ruling（与桌面端 MessageGroup 同刀）：完成时间挪
+              到 token（上下文信息）之后，前面补竖线——行序 = 按钮 | token | 时间；
+              没有 token 时时间就是唯一项，不再前置一条竖线。 */}
+          {doneAtText != null && (
+            <>
+              {hasTokens && <span className="pm-stats-divider">|</span>}
               <span className="pm-stats-item" title="完成时间">{doneAtText}</span>
             </>
           )}

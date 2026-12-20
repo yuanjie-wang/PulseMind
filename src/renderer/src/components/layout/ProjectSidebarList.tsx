@@ -12,7 +12,7 @@
 // light, pin / rename / delete). Pre-0.4.0 conversations (the synthesized
 // default project) are not listed here — they have no workspace of their own.
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntdApp, Button, Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import {
@@ -37,6 +37,52 @@ import { useConvLightsStore } from '../../stores/convLightsStore'
 import { DEFAULT_PROJECT_ID } from '../../../../shared/types/project'
 import type { Project, ProjectSortMode } from '../../../../shared/types/project'
 import type { ConversationListItem } from '../../types/conversation'
+
+/** Project hover-info title. Its status summary subscribes to the lights store
+ *  with a per-project selector returning a primitive string, so a light flip in
+ *  another project never re-renders this list (the old full-map subscription
+ *  redrew every group header on every status change). */
+function ProjectInfoTitle({
+  name,
+  workspaceDir,
+  conversationCount,
+  messageCount,
+  firstActiveText,
+  lastActiveText,
+  convs
+}: {
+  name: string
+  workspaceDir: string
+  conversationCount: number
+  messageCount: number
+  firstActiveText: string | null
+  lastActiveText: string | null
+  convs: ConversationListItem[]
+}): React.ReactElement {
+  const { t } = useTranslation()
+  const statusText = useConvLightsStore((s) => {
+    const counts = { running: 0, waiting: 0, error: 0, unread: 0 }
+    for (const c of convs) {
+      const light = s.convLights[c.key]
+      if (light) counts[light]++
+    }
+    return (['running', 'waiting', 'error', 'unread'] as const)
+      .filter((k) => counts[k] > 0)
+      .map((k) => `${counts[k]} ${t(`conversationSidebar.light.${k}`)}`)
+      .join(' · ')
+  })
+  return (
+    <ProjectInfoPanel
+      name={name}
+      workspaceDir={workspaceDir}
+      conversationCount={conversationCount}
+      messageCount={messageCount}
+      firstActiveText={firstActiveText}
+      lastActiveText={lastActiveText}
+      statusText={statusText}
+    />
+  )
+}
 
 interface ProjectSidebarListProps {
   conversations: ConversationListItem[]
@@ -78,9 +124,6 @@ function ProjectSidebarList({
 }: ProjectSidebarListProps): React.ReactElement {
   const { t } = useTranslation()
   const { modal } = AntdApp.useApp()
-  // 灯自 store 订阅（引擎事件写点不经 React 渲染路径）：只有真画灯的叶子随
-  // 灯变化重渲染，App 根 / AppLayout 不动。
-  const convLights = useConvLightsStore((s) => s.convLights)
   const projects = useProjectStore((s) => s.projects)
   const reload = useProjectStore((s) => s.reload)
   // Collapsed group headers — a Set so toggling is O(1) and unknown ids read
@@ -219,14 +262,17 @@ function ProjectSidebarList({
     },
   })
 
-  const sorted = sortProjectGroups(
-    projects
-      .filter((p) => p.id !== DEFAULT_PROJECT_ID)
-      .map((project) => ({
-        project,
-        conversations: conversations.filter((c) => c.projectId === project.id)
-      })),
-    sortMode
+  const sorted = useMemo(
+    () => sortProjectGroups(
+      projects
+        .filter((p) => p.id !== DEFAULT_PROJECT_ID)
+        .map((project) => ({
+          project,
+          conversations: conversations.filter((c) => c.projectId === project.id)
+        })),
+      sortMode
+    ),
+    [projects, conversations, sortMode]
   )
 
   if (sorted.length === 0) {
@@ -257,15 +303,6 @@ function ProjectSidebarList({
         )
         const firstActiveText = describeRelativeTimeText(earliestAt, now, t)
         const messageTotal = convs.reduce((sum, c) => sum + (c.messageCount ?? 0), 0)
-        const counts = { running: 0, waiting: 0, error: 0, unread: 0 }
-        for (const c of convs) {
-          const light = convLights?.[c.key]
-          if (light) counts[light]++
-        }
-        const statusText = (['running', 'waiting', 'error', 'unread'] as const)
-          .filter((k) => counts[k] > 0)
-          .map((k) => `${counts[k]} ${t(`conversationSidebar.light.${k}`)}`)
-          .join(' · ')
         return (
           <div key={project.id}>
             {/* 项目行的上下边距：组间留白是 marginTop 与上一组末行 2px
@@ -328,14 +365,14 @@ function ProjectSidebarList({
                   one that was already showing. */}
               <Tooltip
                 title={
-                  <ProjectInfoPanel
+                  <ProjectInfoTitle
                     name={project.name}
                     workspaceDir={project.workspaceDir}
                     conversationCount={convs.length}
                     messageCount={messageTotal}
                     firstActiveText={firstActiveText}
                     lastActiveText={lastActiveText}
-                    statusText={statusText}
+                    convs={convs}
                   />
                 }
                 placement="right"
@@ -413,7 +450,6 @@ function ProjectSidebarList({
               <ConversationRows
                 conversations={convs}
                 activeKey={activeKey}
-                lights={convLights}
                 onSelect={onOpenConversation}
                 onDelete={onDelete}
                 onRename={onRename}
@@ -467,4 +503,4 @@ function ProjectSidebarList({
   )
 }
 
-export default ProjectSidebarList
+export default React.memo(ProjectSidebarList)

@@ -1298,13 +1298,13 @@ describe('canvas toolbox & simple model', () => {
   })
 
   it('运行查看态首屏取景：不放大 + 居中，用户接管视口后不再自动取景（user 2026-11-17）', () => {
-    // 取景口径只属于运行查看态：padding 20% / maxZoom 1。RF 默认 fitView 没有
+    // 取景口径只属于运行查看态：padding 12% / maxZoom 1。RF 默认 fitView 没有
     // 放大上限（少节点图会被放大到 1.3 倍并贴边），而用户要的是「适当缩小」。
-    expect(canvas).toMatch(/const runFitOptions = useMemo\(\(\) => \(\{ padding: 0\.2, maxZoom: 1 \}\), \[\]\)/)
+    expect(canvas).toMatch(/const runFitOptions = useMemo\(\(\) => \(\{ padding: 0\.12, maxZoom: 1 \}\), \[\]\)/)
     expect(canvas).toContain('fitViewOptions={runMode ? runFitOptions : undefined}')
     // 高图要缩得下去：默认 minZoom 0.5 会把 fit 夹在半路（编辑态不动）。
     expect(canvas).toContain('minZoom={runMode ? 0.25 : undefined}')
-    // 容器尺寸变化后重新取景：运行页的面板宽度是 mount 后才按 60% 落位的，RF
+    // 容器尺寸变化后重新取景：运行页的面板宽度是 mount 后才按 40% 落位的，RF
     // 挂载时那次 fitView 量到的是旧尺寸——不补这一次，图就偏在一角。防抖 250ms
     // （拖分隔条的每一帧不重算）。
     expect(canvas).toContain('new ResizeObserver(')

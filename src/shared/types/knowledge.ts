@@ -13,6 +13,10 @@ export interface KnowledgeFile {
   wikiOutputs: string[] | null  // wiki file paths produced by compilation
   /** Owning knowledge base. 'default' = the implicit default base. */
   baseId: string
+  /** True when the local source file's mtime moved past the mtime recorded
+   *  at last extraction — the raw copy (and any compiled wiki pages) may be
+   *  out of date. Always false for URL/experience/favorite sources. */
+  stale?: boolean
 }
 
 /** The always-present base every file falls back to. Cannot be deleted. */

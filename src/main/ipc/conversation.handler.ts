@@ -36,6 +36,7 @@ import {
   saveConversationPlan,
   getConversationPlan,
   getToolResultsByIds,
+  searchToolResults,
   getConversationProjectId,
 } from '../storage/conversation.db'
 import {
@@ -231,6 +232,16 @@ export function registerConversationHandlers(): void {
     (convId: string, title: string, messages: Message[]) => appendConversationMessages(convId, title, messages)
   ))
 
+  // Synchronous incremental append for beforeunload — blocks only for the
+  // dirty message rows instead of rewriting the whole conversation.
+  ipcMain.on(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, (_event, convId: string, title: string, messages: Message[]) => {
+    try {
+      appendConversationMessages(convId, title, messages)
+    } catch (e) {
+      console.error('[DB] append-sync error:', e)
+    }
+  })
+
   // Targeted metadata update (liked/favorited)
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA, voidHandler(
     IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA,
@@ -245,6 +256,11 @@ export function registerConversationHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET_TOOL_RESULT, passThrough(
     IPC_CHANNELS.CONVERSATION_GET_TOOL_RESULT,
     (ids: string[]) => getToolResultsByIds(ids),
+    []
+  ))
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SEARCH_TOOL_RESULTS, passThrough(
+    IPC_CHANNELS.CONVERSATION_SEARCH_TOOL_RESULTS,
+    (convId: string, filters: Parameters<typeof searchToolResults>[1]) => searchToolResults(convId, filters),
     []
   ))
 

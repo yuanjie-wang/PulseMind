@@ -49,7 +49,7 @@ describe('TurnToolSteer：计入口径', () => {
 })
 
 describe('TurnToolSteer：第 2 次同族落转向行（每族一次）', () => {
-  it('同族第 2 次 → 带计数与按工具的教学；之后只落计数行', () => {
+  it('同族第 2 次 → 带计数与按工具的教学；之后不再落裸计数行', () => {
     const t = new TurnToolSteer()
     expect(t.record('read', false).line).toBeNull()
     const second = t.record('read', false)
@@ -57,16 +57,18 @@ describe('TurnToolSteer：第 2 次同族落转向行（每族一次）', () => 
     expect(second.line).toContain('agent.workspace.read')
     expect(second.line).not.toContain('agent.recipes') // 2026-12-13 摘教学：recipes 只留在 documentation()/help 按需通道
     const third = t.record('search', false)
-    expect(third.line).toBe('[tool-steer] 本回合第 3 次工具调用') // 同族已提示，只报计数
-    expect(third.line).not.toContain('——')
+    expect(third.line).toBeNull() // 2026-12-19：同族已提示，不再落裸计数行
+    // 计数照常累计（summaryNote 仍看到全部调用数）
+    for (let i = 0; i < 3; i++) expect(t.record('read', false).line).toBeNull()
+    expect(t.summaryNote()).toContain('上一回合发了 6 次独立工具调用')
   })
 
-  it('不同族各自获得一次教学；他族首调只报计数', () => {
+  it('不同族各自获得一次教学；他族首调不落行', () => {
     const t = new TurnToolSteer()
     t.record('read', false)
     t.record('read', false) // workspace 教学在此触发
-    const otherFirst = t.record('exec', false) // shell 族首调 → 只报计数
-    expect(otherFirst.line).toBe('[tool-steer] 本回合第 3 次工具调用')
+    const otherFirst = t.record('exec', false) // shell 族首调 → 无行
+    expect(otherFirst.line).toBeNull()
     const execHint = t.record('exec', false) // shell 族第 2 次 → 教学行
     expect(execHint.line).toContain('agent.shell.exec')
     t.record('mcp_echo', true)

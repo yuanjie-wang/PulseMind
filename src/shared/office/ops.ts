@@ -324,11 +324,18 @@ export interface OfficeReadResult {
      *  the rendered cells, and the column span actually read. */
     sheet?: string
     startRow?: number
+    startColumn?: number
+    endRow?: number
+    totalRows?: number
+    totalColumns?: number
     cells?: string[][]
     columnCount?: number
     /** pptx — shapes with FULL text (paragraphs joined by \n), presentation
      *  order (sldIdLst — the same order the edit tool's `slide` counts). */
     slides?: Array<{ index: number; shapes: Array<{ shapeId: string; name: string; phType?: string; text: string }> }>
+    /** pptx — total slides in the deck (so a partial `slides` list can be
+     *  recognized as partial without guessing). */
+    slideCount?: number
     error?: string
   }
   error?: string

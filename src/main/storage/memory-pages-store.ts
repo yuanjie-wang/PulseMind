@@ -505,6 +505,7 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
         files: op.files ?? null,
         createdAt: now,
         updatedAt: now,
+        sourceConversationId: op.sourceConversationId ?? null,
       })
       // 30 条上限：把池子压回去，刚建的这一条不参与本轮淘汰。
       enforceExperienceCap(id)
@@ -514,9 +515,9 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
       database.prepare(`
         INSERT INTO memory_pages (id, title, type, summary, body, aliases, links, superseded_by, source_conversation_id,
           files_json, maturity, use_count, last_used_at, content_hash, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 0, NULL, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, NULL, ?, ?, ?)
       `).run(id, title, op.type!, op.summary ?? null, op.content ?? '', JSON.stringify(op.aliases ?? []), JSON.stringify(op.links ?? []),
-        op.files ? JSON.stringify(op.files) : null, deriveMaturity(op.files), memoryContentHash(op.content ?? ''), now, now)
+        op.sourceConversationId ?? null, op.files ? JSON.stringify(op.files) : null, deriveMaturity(op.files), memoryContentHash(op.content ?? ''), now, now)
       ftsUpsert({ id, title, aliases: op.aliases ?? [], body: op.content ?? '' })
     })
     run()
@@ -536,7 +537,9 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
       throw new Error(`截断防丢: 新正文 ${op.content.length} 字 < 旧正文 ${target.body.length} 字的 90%`)
     }
     const newHash = memoryContentHash(op.content)
-    if (newHash === memoryContentHash(target.body) && !(op.aliases ?? []).length && !(op.links ?? []).length) {
+    const newSourceConversationId = target.sourceConversationId ?? op.sourceConversationId ?? null
+    const pointerChanged = newSourceConversationId !== target.sourceConversationId
+    if (newHash === memoryContentHash(target.body) && !(op.aliases ?? []).length && !(op.links ?? []).length && !pointerChanged) {
       return { op, ok: true, pageId: targetId } // 无变化，幂等
     }
     const mergedAliases = mergeUniqueNocase(target.aliases, op.aliases)
@@ -554,12 +557,13 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
         files: target.files,
         createdAt: target.createdAt,
         updatedAt: now,
+        sourceConversationId: newSourceConversationId,
       })
       return { op, ok: true, pageId: targetId }
     }
     const run = database.transaction(() => {
-      database.prepare('UPDATE memory_pages SET body = ?, aliases = ?, links = ?, summary = ?, content_hash = ?, updated_at = ? WHERE id = ?')
-        .run(op.content!, JSON.stringify(mergedAliases), JSON.stringify(mergedLinks), newSummary, newHash, now, targetId)
+      database.prepare('UPDATE memory_pages SET body = ?, aliases = ?, links = ?, summary = ?, source_conversation_id = ?, content_hash = ?, updated_at = ? WHERE id = ?')
+        .run(op.content!, JSON.stringify(mergedAliases), JSON.stringify(mergedLinks), newSummary, newSourceConversationId, newHash, now, targetId)
       ftsUpsert({ id: targetId, title: target.title, aliases: mergedAliases, body: op.content! })
     })
     run()
@@ -708,6 +712,7 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
         files: joinedFiles.length > 0 ? joinedFiles : null,
         createdAt: groupPage.createdAt,
         updatedAt: now,
+        sourceConversationId: groupPage.sourceConversationId ?? op.sourceConversationId ?? joinTarget.sourceConversationId ?? null,
       })
       return { op, ok: true, pageId: existingGroupNewId }
     }
@@ -751,7 +756,7 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
       files: newFiles,
       createdAt: now,
       updatedAt: now,
-      sourceConversationId: target.sourceConversationId,
+      sourceConversationId: op.sourceConversationId ?? target.sourceConversationId ?? null,
     })
     if (target.type === 'experience') markExperienceSuperseded(targetId, newId)
     else database.prepare('UPDATE memory_pages SET superseded_by = ?, updated_at = ? WHERE id = ?').run(newId, now, targetId)
@@ -767,7 +772,7 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
         files_json, maturity, enabled, use_count, last_used_at, content_hash, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
     `).run(newId, newTitle, newType, op.summary ?? null, newBody, JSON.stringify(newAliases), JSON.stringify(links),
-      target.sourceConversationId, newFiles ? JSON.stringify(newFiles) : null, deriveMaturity(newFiles), target.enabled ? 1 : 0, memoryContentHash(newBody), now, now)
+      op.sourceConversationId ?? target.sourceConversationId ?? null, newFiles ? JSON.stringify(newFiles) : null, deriveMaturity(newFiles), target.enabled ? 1 : 0, memoryContentHash(newBody), now, now)
     database.prepare('UPDATE memory_pages SET superseded_by = ?, updated_at = ? WHERE id = ?').run(newId, now, targetId)
     ftsUpsert({ id: newId, title: newTitle, aliases: newAliases, body: newBody })
   })
@@ -897,6 +902,10 @@ export interface MemoryPageSearchInput {
   query: string
   type?: MemoryPageType
   limit?: number
+  /** 检索尾部是否给命中页记 use_count（默认 true，UI/显式搜索保留原行为）。
+   *  recall 传 false：它还有 2000 字总帽，被截断/省略的命中不该算「被用过」，
+   *  由 recall 只为完整渲染出来的命中显式 touchMemoryPage。 */
+  touch?: boolean
 }
 
 export interface MemoryPageSearchHit {
@@ -1007,17 +1016,19 @@ export function searchMemoryPages(input: MemoryPageSearchInput): MemoryPageSearc
   })
   const limited = hits.slice(0, limit)
 
-  const now = new Date().toISOString()
-  // 记账跟真源走：磁盘经验的 use_count/last_used_at 在 experience_uses（LRU 淘汰的
-  // 判据面），memory_pages 的 UPDATE 对它落 0 行。
-  const touch = database.transaction(() => {
-    const stmt = database.prepare('UPDATE memory_pages SET use_count = use_count + 1, last_used_at = ? WHERE id = ?')
-    for (const h of limited) {
-      if (h.record.type === 'experience') continue
-      stmt.run(now, h.record.id)
-    }
-  })
-  touch()
-  for (const h of limited) if (h.record.type === 'experience') touchExperienceUse(h.record.id)
+  if (input.touch !== false) {
+    const now = new Date().toISOString()
+    // 记账跟真源走：磁盘经验的 use_count/last_used_at 在 experience_uses（LRU 淘汰的
+    // 判据面），memory_pages 的 UPDATE 对它落 0 行。
+    const touch = database.transaction(() => {
+      const stmt = database.prepare('UPDATE memory_pages SET use_count = use_count + 1, last_used_at = ? WHERE id = ?')
+      for (const h of limited) {
+        if (h.record.type === 'experience') continue
+        stmt.run(now, h.record.id)
+      }
+    })
+    touch()
+    for (const h of limited) if (h.record.type === 'experience') touchExperienceUse(h.record.id)
+  }
   return limited
 }

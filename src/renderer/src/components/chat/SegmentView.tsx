@@ -8,6 +8,7 @@ import { ExecutionSegment } from './ExecutionSegment'
 import { ENTER_ANIM } from './motion'
 import type { Segment } from './message-segments'
 import type { TurnMessageStats } from '../../../../shared/agent-session/message-stats'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 
 /** The chat's message-column padding. It is what makes the bubbles line up with
  *  the composer: the column is 1000 wide, the composer card 952, and the 24px
@@ -191,7 +192,7 @@ export const SegmentBlock = React.memo(function SegmentBlock({
     <div
       id={anchorId ? `chat-msg-${anchorId}` : undefined}
       style={{
-        maxWidth: 1000,
+        maxWidth: MESSAGE_COLUMN_MAX_WIDTH,
         margin: '0 auto',
         padding: `0 ${contentInset}px`,
         transition: 'background 0.5s',

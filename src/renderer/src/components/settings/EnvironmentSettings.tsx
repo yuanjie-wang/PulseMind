@@ -38,6 +38,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
   const [localWorkspaceDir, setLocalWorkspaceDir] = useState(settings.workspaceDir || '')
   const [localLoopLimit, setLocalLoopLimit] = useState(settings.maxLoopIterations ?? 200)
   const [localParallelLimit, setLocalParallelLimit] = useState(settings.maxParallelSubAgents ?? 5)
+  const [localConcurrentLoops, setLocalConcurrentLoops] = useState(settings.maxConcurrentLoops ?? 2)
   const [busy, setBusy] = useState(false)
   const disabled = loading || saving || busy
 
@@ -56,8 +57,8 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
     })
   })
   const { isDirty, confirmLeave } = useSettingsDraft(
-    { workspaceDir: localWorkspaceDir, maxLoopIterations: localLoopLimit, maxParallelSubAgents: localParallelLimit },
-    { workspaceDir: settings.workspaceDir || '', maxLoopIterations: settings.maxLoopIterations ?? 200, maxParallelSubAgents: settings.maxParallelSubAgents ?? 5 },
+    { workspaceDir: localWorkspaceDir, maxLoopIterations: localLoopLimit, maxParallelSubAgents: localParallelLimit, maxConcurrentLoops: localConcurrentLoops },
+    { workspaceDir: settings.workspaceDir || '', maxLoopIterations: settings.maxLoopIterations ?? 200, maxParallelSubAgents: settings.maxParallelSubAgents ?? 5, maxConcurrentLoops: settings.maxConcurrentLoops ?? 2 },
     confirmDiscard,
   )
 
@@ -68,6 +69,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
       setLocalWorkspaceDir(settings.workspaceDir || '')
       setLocalLoopLimit(settings.maxLoopIterations ?? 200)
       setLocalParallelLimit(settings.maxParallelSubAgents ?? 5)
+      setLocalConcurrentLoops(settings.maxConcurrentLoops ?? 2)
       window.electronAPI
         .getDataPaths()
         .then(setDataPaths)
@@ -114,6 +116,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
         workspaceDir: localWorkspaceDir,
         maxLoopIterations: localLoopLimit,
         maxParallelSubAgents: localParallelLimit,
+        maxConcurrentLoops: localConcurrentLoops,
       })
       notify.success(t('environmentDrawer.saved'))
     } catch {
@@ -171,7 +174,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           <Select
             value={locale}
             onChange={handleLocaleChange}
-            style={{ width: '100%' }}
+            style={{ width: 220 }}
             options={[
               { value: 'zh', label: '中文' },
               { value: 'en', label: 'English' },
@@ -188,7 +191,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           <Select
             value={settings.theme ?? 'light'}
             onChange={handleThemeChange}
-            style={{ width: '100%' }}
+            style={{ width: 220 }}
             options={[
               { value: 'light', label: t('environmentDrawer.appearanceLight') },
               { value: 'dark', label: t('environmentDrawer.appearanceDark') },
@@ -212,12 +215,12 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           {heading('cleanup')}
           {toggle('autoCleanup', settings.autoCleanup ?? false, (value) => { void save({ autoCleanup: value }) })}
           <Text strong style={{ display: 'block', fontSize: 13, marginBottom: 8 }}>{t('dataRuntime.conversationRetention')}</Text>
-          <Select aria-label={t('dataRuntime.conversationRetention')} style={{ width: '100%' }} disabled={disabled}
+          <Select aria-label={t('dataRuntime.conversationRetention')} style={{ width: 260 }} disabled={disabled}
             value={settings.conversationRetentionDays ?? 0} options={options}
             onChange={(days: number) => { void save({ conversationRetentionDays: days }) }} />
           <Alert type="warning" showIcon style={{ marginTop: 8, marginBottom: 16 }} title={t('dataRuntime.conversationRetentionHelp')} />
           <Text strong style={{ display: 'block', fontSize: 13, marginBottom: 8 }}>{t('dataRuntime.runRetention')}</Text>
-          <Select aria-label={t('dataRuntime.runRetention')} style={{ width: '100%' }} disabled={disabled}
+          <Select aria-label={t('dataRuntime.runRetention')} style={{ width: 260 }} disabled={disabled}
             value={settings.routineRunRetentionDays ?? 0} options={options}
             onChange={(days: number) => { void save({ routineRunRetentionDays: days }) }} />
           <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 8 }}>{t('dataRuntime.runRetentionHelp')}</Text>
@@ -259,13 +262,30 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           />
         </div>
 
+        <div>
+          <Text strong style={{ display: 'block', marginBottom: 4 }}>
+            <ThunderboltOutlined style={{ marginRight: 6 }} />
+            {t('environmentDrawer.maxConcurrentLoops')}
+          </Text>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
+            {t('environmentDrawer.maxConcurrentLoopsHelp')}
+          </Text>
+          <InputNumber
+            min={1}
+            max={16}
+            value={localConcurrentLoops}
+            onChange={(val) => setLocalConcurrentLoops(val ?? 2)}
+            style={{ width: 160 }}
+          />
+        </div>
+
         {/* Default workspace — the one path surface left on this pane. */}
         <div>
           <Text strong style={{ display: 'block', marginBottom: 8 }}>
             <FolderOutlined style={{ marginRight: 6 }} />
             {t('environmentDrawer.workspace')}
           </Text>
-          <Space.Compact style={{ width: '100%' }}>
+          <Space.Compact style={{ width: '100%', maxWidth: 560 }}>
             <Input
               placeholder={dataPaths?.workspaceDir || t('environmentDrawer.workspacePlaceholder')}
               value={localWorkspaceDir}

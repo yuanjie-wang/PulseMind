@@ -58,6 +58,24 @@ async function phaseMain() {
   const clueC = mkClue('部署线索C')
   check('fixture: clue experience pages live', [clueId, clueB, clueC].every((id) => store.getMemoryPageById(id).maturity === 'clue'))
 
+  // ── sourceConversationId 指针：create 落库、update 保留、supersede 继承 ──
+  const pointed = store.applyPageOps([{
+    action: 'create', title: '带源指针经验', type: 'experience',
+    content: '## 背景\n线索正文足够长以便更新。', aliases: [], links: [],
+    sourceConversationId: 'conv_pointer_src',
+  }])
+  const pointedId = pointed[0].pageId
+  check('experience create 落 sourceConversationId', store.getMemoryPageById(pointedId).sourceConversationId === 'conv_pointer_src')
+  store.applyPageOps([{ action: 'update', target: '带源指针经验', content: '## 背景\n线索正文足够长以便更新，更新版。' }])
+  check('不带指针的 update 保留 sourceConversationId', store.getMemoryPageById(pointedId).sourceConversationId === 'conv_pointer_src')
+  const supPointer = store.applyPageOps([{
+    action: 'supersede', target: '带源指针经验', title: '带源指针经验 v2', type: 'experience',
+    content: '## 背景\n取代后的正文。', aliases: [], links: [],
+  }])
+  check('不带指针的 supersede 继承 sourceConversationId', store.getMemoryPageById(supPointer[0].pageId).sourceConversationId === 'conv_pointer_src')
+  const fact = store.applyPageOps([{ action: 'create', title: '带源指针事实', type: 'fact', content: '用户偏好短回复。', aliases: [], links: [], sourceConversationId: 'conv_fact_src' }])
+  check('非经验页 create 落 source_conversation_id', store.getMemoryPageById(fact[0].pageId).sourceConversationId === 'conv_fact_src')
+
   // ── parseSopVerdict 矩阵 ──
   const okVerdict = runner.parseSopVerdict('总结一句。\nSOP_RESULT: {"verdict":"sop","title":"部署SOP","summary":"发布流程脚本化"}')
   check('verdict=sop 解析（含 title/summary）', okVerdict?.verdict === 'sop' && okVerdict.title === '部署SOP')
@@ -167,7 +185,7 @@ async function launcher() {
   const { build } = await import('esbuild')
   await build({
     entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs', outfile: bundle,
-    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi', 'unzipper', '@aws-sdk/client-s3'],
+    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi', 'unzipper', '@aws-sdk/client-s3', 'sharp'],
     plugins: [{
       name: 'electron-stub',
       setup(b) {

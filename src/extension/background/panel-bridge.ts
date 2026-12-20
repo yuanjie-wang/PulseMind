@@ -274,7 +274,14 @@ export class PanelBridge {
           // still parked. After a server-side timeout (审批 2 分钟静默即拒) the
           // buttons can outlive their prompt — an unknown callId must reach the
           // panel as a failed answer, not vanish into a server-side warn.
-          await this.requireClient().request(Methods.approvalResponse, { callId: msg.callId, approved: msg.approved })
+          // Include this tab's sessionId so (sessionId, callId) can never
+          // cross-talk with another session that emitted the same toolUseId.
+          const sessionId = await getSessionForTab(tabId)
+          await this.requireClient().request(Methods.approvalResponse, {
+            callId: msg.callId,
+            approved: msg.approved,
+            ...(sessionId ? { sessionId } : {}),
+          })
           return { ok: true }
         }
 
@@ -282,7 +289,12 @@ export class PanelBridge {
           // Same shape as the approval relay: an unknown/timeout callId comes
           // back as an error the panel can show (the engine settles its own
           // timeouts with a timeout note, so the loop never stalls on it).
-          await this.requireClient().request(Methods.askUserResponse, { callId: msg.callId, response: msg.response })
+          const sessionId = await getSessionForTab(tabId)
+          await this.requireClient().request(Methods.askUserResponse, {
+            callId: msg.callId,
+            response: msg.response,
+            ...(sessionId ? { sessionId } : {}),
+          })
           return { ok: true }
         }
 

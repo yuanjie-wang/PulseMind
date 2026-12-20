@@ -11,7 +11,7 @@
 // and pushes the pane width to BrowserService while the browser tab is
 // frontmost — that IPC contract stays where it is.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 // 拖拽中的全局皮肤（手感批次 E，2026-12-05）：body 挂 pm-col-dragging 期间，
 // 光标锁列调整形、文本选区禁用——拖分隔条扫过正文时不再拖出一片蓝色选区。
@@ -50,6 +50,11 @@ export function useColumnDrag({ getStartWidth, direction, clamp, apply }: Option
 } {
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
   const [dragging, setDragging] = useState(false)
+  // Latest options via ref so the returned handlers keep a stable identity:
+  // AppLayout memoizes its sidebar slot and an inline options object per render
+  // would otherwise rebuild that slot on every streaming tick.
+  const optsRef = useRef({ getStartWidth, direction, clamp, apply })
+  optsRef.current = { getStartWidth, direction, clamp, apply }
 
   // body 类随 dragging 同步（unmount 一并清掉）：五个消费方的 handle 结构
   // 各异，全局类是它们共享的强调通道——handle 各自的高亮留待有共同类名再做。
@@ -59,13 +64,13 @@ export function useColumnDrag({ getStartWidth, direction, clamp, apply }: Option
     return () => { document.body.classList.remove('pm-col-dragging') }
   }, [dragging])
 
-  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+  const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return
-    drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: getStartWidth() }
+    drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: optsRef.current.getStartWidth() }
     e.currentTarget.setPointerCapture(e.pointerId)
     setDragging(true)
-  }
-  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+  }, [])
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>): void => {
     const d = drag.current
     if (!d || e.pointerId !== d.pointerId) return
     if (e.buttons === 0) {
@@ -73,13 +78,14 @@ export function useColumnDrag({ getStartWidth, direction, clamp, apply }: Option
       setDragging(false)
       return
     }
+    const { direction, clamp, apply } = optsRef.current
     apply(clamp(d.startWidth + direction * (e.clientX - d.startX)))
-  }
-  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+  }, [])
+  const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>): void => {
     if (drag.current && e.pointerId !== drag.current.pointerId) return
     drag.current = null
     setDragging(false)
-  }
+  }, [])
 
   return { dragging, onPointerDown, onPointerMove, onPointerUp }
 }

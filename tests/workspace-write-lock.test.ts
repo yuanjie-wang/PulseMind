@@ -153,7 +153,10 @@ describe('file-ops write serialization (real fs)', () => {
     try {
       const res = await svcEditFile({ filePath: target, oldStr: 'world', newStr: 'there', multi: false })
       expect(res.success).toBe(false)
-      expect(res.error).toBe('file changed on disk since it was read — re-read and retry')
+      expect(res.error).toContain('file changed on disk since it was read — re-read and retry')
+      // 2026-12-19：stale 错误回显当前磁盘行号与匹配片段
+      expect(res.error).toContain('old_str still matches at lines 1–1')
+      expect(res.error).toContain('1 | hello world')
       expect(readFileSync(target, 'utf-8')).toBe('hello world')
       expect(calls).toBe(2) // once before the read, once before the write — both checks ran
     } finally {

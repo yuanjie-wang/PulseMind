@@ -17,6 +17,8 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TurnDeliverablesCard } from '../src/renderer/src/components/chat/TurnDeliverablesCard'
+import { deliverableGlyph, KIND_GLYPH, MAX_EXT_GLYPH_LENGTH } from '../src/renderer/src/components/chat/DeliverableRows'
+import { detectFileKind } from '../src/shared/preview/file-kind'
 import { SegmentBlock } from '../src/renderer/src/components/chat/SegmentView'
 import { collectDeliverables } from '../src/renderer/src/components/chat/deliverables'
 import { usePreviewPaneStore } from '../src/renderer/src/stores/previewPaneStore'
@@ -75,6 +77,24 @@ async function mount(node: React.ReactElement): Promise<{ container: HTMLElement
 }
 
 const noop = () => {}
+
+describe('deliverableGlyph (2026-12-19 audit small item)', () => {
+  it('prefers the real file extension, uppercase and capped', () => {
+    expect(deliverableGlyph('report.md')).toBe('MD')
+    expect(deliverableGlyph('/ws/src/app.ts')).toBe('TS')
+    expect(deliverableGlyph('/ws/数据.xlsx')).toBe('XLSX')
+    expect(deliverableGlyph('/ws/archive.tar.gz')).toBe('GZ')
+    expect(deliverableGlyph('/ws/photo.JPG')).toBe('JPG')
+    expect(deliverableGlyph('x.verylongext')).toBe('VERY')
+    expect(MAX_EXT_GLYPH_LENGTH).toBe(4)
+  })
+
+  it('falls back to the kind glyph only when there is no extension', () => {
+    const expected = (p: string): string => KIND_GLYPH[detectFileKind(p)] ?? 'BIN'
+    expect(deliverableGlyph('/ws/README')).toBe(expected('/ws/README'))
+    expect(deliverableGlyph('/ws/.gitignore')).toBe(expected('/ws/.gitignore'))
+  })
+})
 
 describe('TurnDeliverablesCard', () => {
   it('renders nothing when the derivation is empty', async () => {

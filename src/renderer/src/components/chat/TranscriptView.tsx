@@ -5,7 +5,7 @@
  * follow the tail (tool studio, routine run records, the expert editor's
  * conversational form filler).
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AgentStatus, AgentMessage, ContentBlock, ToolUseBlock } from '../../types/agent'
 import { buildSegments, createLiveKeys, getSegmentKey, stripMessageIdSuffix, type Segment } from './message-segments'
 import { SegmentBlock, MESSAGE_COLUMN_INSET } from './SegmentView'
@@ -16,6 +16,8 @@ import { TurnElapsedLine } from './TurnElapsedLine'
 import { isWaitingOnUserStatus } from '../../agent/engine/turn-clock'
 import { ErrorDisplay } from './ErrorDisplay'
 import { useTailFollow } from '../../../../shared/ui/useTailFollow'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
+import { computeTranscriptWindow, initialTranscriptWindow, EST_SEGMENT_HEIGHT, type TranscriptSegmentWindow } from '../../utils/transcript-window'
 
 export interface TranscriptViewProps {
   messages: AgentMessage[]
@@ -100,7 +102,8 @@ export function TranscriptView({
   // that lands after the commit. This host used to keep its own followRef/pinnedRef
   // geometry — the source of both user reports (stalls mid-stream, a magnetic band
   // on scroll-up).
-  const follow = useTailFollow(() => scrollRef.current)
+  const [following, setFollowing] = useState(true)
+  const follow = useTailFollow(() => scrollRef.current, { onFollowingChange: setFollowing })
   const isStreaming = agentStatus.status === 'streaming'
 
   // Streaming tool_use chunks accumulate across renders (same rule as the chat).
@@ -132,6 +135,99 @@ export function TranscriptView({
   // settled (see the hook). Layout-effect driven, so the animation style is on
   // the element before its first paint.
   const freshSegKeys = useSegmentEntrance(segments, entranceKey)
+
+  // ── Segment virtualization ──
+  // A long transcript used to mount every segment on each streaming chunk;
+  // content-visibility skipped off-screen paint but not React rendering.
+  // Render only the viewport window (+ overscan) plus the tail, with measured
+  // heights cached per segment key and spacer divs preserving scroll geometry.
+  const segmentKeys = useMemo(() => segments.map((seg) => getSegmentKey(seg)), [segments])
+  const [viewportHeight, setViewportHeight] = useState(0)
+  const [measureVersion, setMeasureVersion] = useState(0)
+  const [windowRange, setWindowRange] = useState<TranscriptSegmentWindow>(() =>
+    initialTranscriptWindow(segments.length)
+  )
+  const heightsRef = useRef<Map<string, number>>(new Map())
+  const heightStatsRef = useRef({ sum: 0, count: 0 })
+  const scrollTopRef = useRef(0)
+
+  const measureRenderedSegments = useCallback(() => {
+    const root = scrollRef.current
+    if (!root) return
+    let changed = false
+    const stats = heightStatsRef.current
+    const heights = heightsRef.current
+    root.querySelectorAll<HTMLElement>('[data-pm-seg-key]').forEach((el) => {
+      const key = el.dataset.pmSegKey
+      if (!key) return
+      const h = el.getBoundingClientRect().height || el.offsetHeight
+      if (h <= 0) return
+      const prev = heights.get(key)
+      if (prev === undefined || Math.abs(prev - h) > 0.5) {
+        if (prev === undefined) stats.count += 1
+        stats.sum += h - (prev ?? 0)
+        heights.set(key, h)
+        changed = true
+      }
+    })
+    if (changed) setMeasureVersion((v) => v + 1)
+  }, [])
+
+  const recalcWindow = useCallback(() => {
+    const root = scrollRef.current
+    const vh = viewportHeight || root?.clientHeight || 0
+    const stats = heightStatsRef.current
+    const estimate = stats.count > 0 ? stats.sum / stats.count : EST_SEGMENT_HEIGHT
+    const next = computeTranscriptWindow({
+      keys: segmentKeys,
+      heights: heightsRef.current,
+      viewportHeight: vh,
+      scrollTop: scrollTopRef.current,
+      following,
+      estimate,
+    })
+    setWindowRange((prev) =>
+      prev.start === next.start && prev.end === next.end
+        && Math.abs(prev.topSpacer - next.topSpacer) < 0.5
+        && Math.abs(prev.middleSpacer - next.middleSpacer) < 0.5
+        ? prev
+        : next
+    )
+  }, [segmentKeys, viewportHeight, following])
+
+  // Measure after every commit (layout pass, before paint) and recalc the
+  // window once those heights or the segment list change.
+  useLayoutEffect(() => {
+    measureRenderedSegments()
+  })
+  useLayoutEffect(() => {
+    recalcWindow()
+  }, [recalcWindow, measureVersion])
+
+  // Viewport height + async item growth (late markdown/images). Re-observe the
+  // rendered wrappers whenever the segment set or window changes.
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root) return
+    const syncViewport = (): void => {
+      const h = root.clientHeight
+      setViewportHeight((prev) => (prev === h ? prev : h))
+    }
+    syncViewport()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      syncViewport()
+      measureRenderedSegments()
+    })
+    ro.observe(root)
+    root.querySelectorAll<HTMLElement>('[data-pm-seg-key]').forEach((el) => ro.observe(el))
+    return () => ro.disconnect()
+  }, [measureRenderedSegments, segmentKeys, windowRange.start, windowRange.end])
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    scrollTopRef.current = e.currentTarget.scrollTop
+    if (!following) recalcWindow()
+  }, [following, recalcWindow])
 
   // ── 回合级统计（2026-12-07，user「转写区 UX 和主对话保持一致」）──
   // 主对话按「回合最后一段且回合已落定」下发聚合、中间段撤行（ChatView
@@ -227,50 +323,72 @@ export function TranscriptView({
     if (was && !isStreaming) follow.resume()
   }, [follow, isStreaming])
 
+  const segCount = segments.length
+  const winStart = Math.min(windowRange.start, segCount)
+  const winEnd = Math.min(windowRange.end, segCount)
+  const tailOutside = segCount > 0 && winEnd < segCount
+
+  const renderSegment = (seg: Segment, i: number): React.ReactElement => {
+    const segKey = getSegmentKey(seg)
+    const isLastSegment = i === segCount - 1
+    const isAssistantSingle = seg.type === 'single' && seg.msg.role === 'assistant'
+    const turnFinal = isAssistantSingle && turnPlacements.finalKeys.has(segKey)
+    const block = (
+      <SegmentBlock
+        key={segKey}
+        seg={seg}
+        nextSeg={segments[i + 1]}
+        isLastSegment={isLastSegment}
+        isRequesting={isRequesting}
+        awaitingApproval={agentStatus.status === 'awaiting_approval'}
+        actions={actions}
+        contentInset={contentInset}
+        conversationId={conversationId}
+        turnStats={turnFinal ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined}
+        hideStats={isAssistantSingle && !turnFinal ? true : undefined}
+        enter={freshSegKeys.has(segKey)}
+        onApproveTool={approveTool}
+        onRejectTool={rejectTool}
+        onKillTool={killTool}
+        onPromoteTool={onPromoteTool ? promoteTool : undefined}
+        onRespondToTool={respondToTool}
+      />
+    )
+    // Settled off-screen rows in long sub-agent/routine transcripts skip
+    // layout & paint until scrolled near the viewport. Keep the live/tail
+    // segment unwrapped even with content-visibility; the measurement wrapper
+    // is unavoidable for virtualization but carries no style on those rows.
+    const wrapStyle: React.CSSProperties | undefined =
+      isLastSegment || (seg.type === 'single' && seg.live !== undefined)
+        ? undefined
+        : { contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }
+    return (
+      <div key={segKey} data-pm-seg-key={segKey} style={wrapStyle}>
+        {block}
+      </div>
+    )
+  }
+
+  const renderedRows: React.ReactElement[] = []
+  for (let i = winStart; i < winEnd; i += 1) renderedRows.push(renderSegment(segments[i], i))
+  if (tailOutside) renderedRows.push(renderSegment(segments[segCount - 1], segCount - 1))
+
   return (
-    <div ref={scrollRef} style={{ flex: 1, overflow: 'auto', padding: '12px 0 8px' }}>
+    <div ref={scrollRef} onScroll={handleScroll} style={{ flex: 1, overflow: 'auto', padding: '12px 0 8px' }}>
       {!hasMessages && restoring && restoringHint}
       {!hasMessages && !restoring && (emptyContent ?? (
         <div style={{ padding: '0 14px', color: 'var(--pm-text-muted)', fontSize: 13, whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>
           {emptyHint}
         </div>
       ))}
-      {segments.map((seg, i) => {
-        const segKey = getSegmentKey(seg)
-        const isLastSegment = i === segments.length - 1
-        const isAssistantSingle = seg.type === 'single' && seg.msg.role === 'assistant'
-        const turnFinal = isAssistantSingle && turnPlacements.finalKeys.has(segKey)
-        const block = (
-          <SegmentBlock
-            key={segKey}
-            seg={seg}
-            nextSeg={segments[i + 1]}
-            isLastSegment={isLastSegment}
-            isRequesting={isRequesting}
-            awaitingApproval={agentStatus.status === 'awaiting_approval'}
-            actions={actions}
-            contentInset={contentInset}
-            conversationId={conversationId}
-            turnStats={turnFinal ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined}
-            hideStats={isAssistantSingle && !turnFinal ? true : undefined}
-            enter={freshSegKeys.has(segKey)}
-            onApproveTool={approveTool}
-            onRejectTool={rejectTool}
-            onKillTool={killTool}
-            onPromoteTool={onPromoteTool ? promoteTool : undefined}
-            onRespondToTool={respondToTool}
-          />
-        )
-        // Settled off-screen rows in long sub-agent/routine transcripts skip
-        // layout & paint until scrolled near the viewport. Keep the live/tail
-        // segment unwrapped so tail-follow scrollHeight measurements stay exact.
-        if (isLastSegment || (seg.type === 'single' && seg.live !== undefined)) return block
-        return (
-          <div key={segKey} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}>
-            {block}
-          </div>
-        )
-      })}
+      {winStart > 0 && (
+        <div aria-hidden="true" style={{ height: windowRange.topSpacer }} />
+      )}
+      {renderedRows.slice(0, winEnd - winStart)}
+      {tailOutside && winEnd < segCount - 1 && windowRange.middleSpacer > 0 && (
+        <div aria-hidden="true" style={{ height: windowRange.middleSpacer }} />
+      )}
+      {tailOutside && renderedRows[renderedRows.length - 1]}
       {/* 运行指示单源（turnIndicator）：isRequesting 期间画「执行中，已运行 X」
           行；等人（paused 覆写，或 agentStatus 的等待态）冻结读数换「已暂停」
           ——两态都亮行，落定两态皆灭，与主对话徽章同一语义。紧贴分支取最后
@@ -286,7 +404,7 @@ export function TranscriptView({
           />
         )}
       {agentStatus.status === 'error' && (
-        <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+        <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
           <ErrorDisplay
             message={'error' in agentStatus ? agentStatus.error : 'Unknown error'}
             onDismiss={onClearError}

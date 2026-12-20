@@ -350,22 +350,39 @@ export function listConversations(): ConversationIndexEntry[] {
   const database = getDb()
   const rows = database
     .prepare(
-      `SELECT
+      `WITH eligible AS (
+        SELECT c.*
+        FROM conversations c
+        WHERE c.type = 'normal'
+          AND c.deleted_at IS NULL
+          AND ${hostedOriginExclusion('c')}
+          -- 零消息行不是历史会话（2026-11-04 用户裁定「走克制版」）。任何 binding
+          -- 写入（workspace mint / 授权 / 模型 / 项目 / 专家）都会经
+          -- stubInsertConversation 铸一行 title='新对话' 的空存根，重启后它会以
+          -- 「新对话」的身份留在侧栏——用户报的正是这个（浏览器任务容器零消息却
+          -- 在左侧历史里可见）。与 listConversationsByOrigin、welcome 切片的
+          -- messageCount > 0 同一条规则。容器自身的「无 DB 行」裁定不变：这里只是
+          -- 让存根不可见，不阻止它存在。
+          AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
+      ),
+      ranked AS (
+        -- One pass over messages of eligible conversations instead of a
+        -- correlated per-row subquery: row_number picks the latest message
+        -- (existing = the join itself, no second EXISTS probe).
+        SELECT m.conversation_id, m.content,
+          ROW_NUMBER() OVER (
+            PARTITION BY m.conversation_id
+            ORDER BY m.created_at DESC, m.rowid DESC
+          ) AS rn
+        FROM messages m
+        JOIN eligible c ON c.id = m.conversation_id
+      )
+      SELECT
         c.id, c.title, c.summary, c.keywords, c.pinned, c.created_at, c.updated_at, c.project_id, c.workspace_dir, c.expert_id, c.approval_mode, c.profile_id,
-        (SELECT content FROM messages WHERE conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_message,
+        r.content AS last_message,
         COALESCE(c.message_count, 0) AS message_count
-      FROM conversations c
-      WHERE c.type = 'normal'
-        AND c.deleted_at IS NULL
-        AND ${hostedOriginExclusion('c')}
-        -- 零消息行不是历史会话（2026-11-04 用户裁定「走克制版」）。任何 binding
-        -- 写入（workspace mint / 授权 / 模型 / 项目 / 专家）都会经
-        -- stubInsertConversation 铸一行 title='新对话' 的空存根，重启后它会以
-        -- 「新对话」的身份留在侧栏——用户报的正是这个（浏览器任务容器零消息却
-        -- 在左侧历史里可见）。与 listConversationsByOrigin、welcome 切片的
-        -- messageCount > 0 同一条规则。容器自身的「无 DB 行」裁定不变：这里只是
-        -- 让存根不可见，不阻止它存在。
-        AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
+      FROM eligible c
+      JOIN ranked r ON r.conversation_id = c.id AND r.rn = 1
       ORDER BY c.pinned DESC, c.created_at DESC`
     )
     .all(...HOSTED_ORIGINS) as Array<{
@@ -404,6 +421,7 @@ export function getConversation(id: string): Conversation | null {
 
   return {
     id: conv.id, title: conv.title, summary: conv.summary || undefined,
+    keywords: conv.keywords || undefined,
     historySummary: conv.history_summary || undefined,
     historySummaryFrontier: conv.history_summary_frontier || undefined,
     approvalMode: toSandboxApprovalMode(conv.approval_mode),
@@ -1265,22 +1283,96 @@ export function getToolResultsByIds(ids: string[]): Array<{
   }>
 }
 
-/** 定时清扫候选（PLAN-memory-wiki M2c）：有未提取增量且消息数粗筛 ≥5、
- *  30 分钟内不活跃的普通会话。msg_count 是全部消息数的上界（文本精确计数
- *  在载入后由 judgeSweepCandidate 判定）。 */
-export function listMemorySweepCandidates(beforeIso: string, limit: number): Array<{ id: string; extractedMsgCount: number; msgCount: number }> {
+export interface ToolResultSearchFilters {
+  /** Keywords matched against the archived content (whitespace = AND terms). */
+  query?: string
+  /** Path substring matched against the archived content (read results carry `Path: …`). */
+  path?: string
+  /** Exact tool name (e.g. `read`, `exec`, `edit`). */
+  tool?: string
+  limit?: number
+}
+
+export interface ToolResultSearchRow {
+  ref_id: string
+  tool_name: string | null
+  is_error: number
+  content: string
+}
+
+/** Keyword / path / tool-name search over one conversation's archived tool results
+ *  (2026-12-20 压缩取证断层): the old lookup only accepted verbatim ref ids, so
+ *  a model that lost the id after compaction re-ran the call instead of
+ *  retrieving it. Scoped to a single conversation on purpose — archived
+ *  results are session evidence, never cross-session recall. */
+export function searchToolResults(conversationId: string, filters: ToolResultSearchFilters): ToolResultSearchRow[] {
+  if (!conversationId) return []
+  const database = getDb()
+  const clauses: string[] = ['conversation_id = ?']
+  const args: unknown[] = [conversationId]
+  const escapeLike = (s: string): string => s.replace(/[\\%_]/g, '\\$&')
+  const terms = String(filters.query ?? '').trim().split(/\s+/).filter(Boolean)
+  for (const term of terms) {
+    clauses.push("content LIKE ? ESCAPE '\\'")
+    args.push(`%${escapeLike(term)}%`)
+  }
+  const pathFilter = String(filters.path ?? '').trim()
+  if (pathFilter) {
+    clauses.push("content LIKE ? ESCAPE '\\'")
+    args.push(`%${escapeLike(pathFilter)}%`)
+  }
+  const tool = String(filters.tool ?? '').trim()
+  if (tool) {
+    clauses.push('LOWER(COALESCE(tool_name, \'\')) = LOWER(?)')
+    args.push(tool)
+  }
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(filters.limit) || 10)))
+  // Snippet centres on the first keyword when present so the matched region
+  // is visible even in huge archived outputs; the full text stays reachable
+  // through getToolResultsByIds(ref_id).
+  const firstTerm = terms[0] ?? ''
+  const snippetExpr = firstTerm
+    ? "CASE WHEN instr(lower(content), lower(?)) > 0 THEN substr(content, max(1, instr(lower(content), lower(?)) - 200), 900) ELSE substr(content, 1, 900) END"
+    : 'substr(content, 1, 900)'
+  const selectArgs = firstTerm ? [firstTerm, firstTerm] : []
+  const rows = database.prepare(
+    `SELECT ref_id, tool_name, is_error, ${snippetExpr} AS content
+     FROM tool_results
+     WHERE ${clauses.join(' AND ')}
+     ORDER BY rowid DESC
+     LIMIT ?`
+  ).all(...selectArgs, ...args, limit) as ToolResultSearchRow[]
+  return rows
+}
+
+/** 定时清扫候选（PLAN-memory-wiki M2c）：有未提取增量且文本消息数 ≥ minTextMessages、
+ *  30 分钟内不活跃的普通会话。2026-12-19 对齐提取游标口径：SQL 直接数「含 text 块的
+ *  user/assistant 消息」（与 MemoryManager.toTextMessages / 游标同一单位），并在 SQL
+ *  里排除已提取到末尾的行——旧实现按全部消息计数，工具消息多的会话会永远占住窗口。 */
+export function listMemorySweepCandidates(beforeIso: string, limit: number, minTextMessages = 0): Array<{ id: string; extractedMsgCount: number; msgCount: number }> {
   const database = getDb()
   return database.prepare(`
-    SELECT c.id AS id, c.extracted_msg_count AS extractedMsgCount,
-      (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msgCount
-    FROM conversations c
-    WHERE c.type = 'normal'
+    WITH text_counts AS (
+      SELECT c.id AS id, c.extracted_msg_count AS extractedMsgCount, c.updated_at AS updatedAt,
+        (SELECT COUNT(*) FROM messages m
+          WHERE m.conversation_id = c.id
+            AND m.role IN ('user', 'assistant')
+            AND (CASE WHEN json_valid(m.content_blocks) THEN EXISTS (
+                  SELECT 1 FROM json_each(m.content_blocks) je
+                  WHERE json_extract(je.value, '$.type') = 'text'
+                ) ELSE 0 END)) AS msgCount
+      FROM conversations c
+      WHERE c.type = 'normal'
       AND c.deleted_at IS NULL
       AND c.updated_at <= ?
-      AND c.extracted_msg_count < (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id)
-    ORDER BY c.updated_at DESC
+    )
+    SELECT id, extractedMsgCount, msgCount
+    FROM text_counts
+    WHERE extractedMsgCount < msgCount
+      AND msgCount >= ?
+    ORDER BY updatedAt DESC
     LIMIT ?
-  `).all(beforeIso, limit) as Array<{ id: string; extractedMsgCount: number; msgCount: number }>
+  `).all(beforeIso, minTextMessages, limit) as Array<{ id: string; extractedMsgCount: number; msgCount: number }>
 }
 
 export function listConversationsForMemory(opts: {

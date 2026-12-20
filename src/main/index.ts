@@ -630,6 +630,7 @@ function createWindow(): void {
   const devOrigin = process.env.ELECTRON_RENDERER_URL
     ? new URL(process.env.ELECTRON_RENDERER_URL).origin
     : null
+  const mainWc = mainWindow.webContents
   mainWindow.webContents.on('will-navigate', (details) => {
     try {
       if (details.url === mainWindow?.webContents.getURL()) return
@@ -651,6 +652,16 @@ function createWindow(): void {
   const isPreviewNav = (url: string): boolean => url.startsWith('local-file://')
   mainWindow.webContents.on('did-start-navigation', (details) => {
     if (isPreviewNav(details.url)) writeLog('INFO', `preview-nav start frame=${details.isMainFrame ? 'main' : 'sub'} ${details.url.slice(0, 160)}`)
+    // A renderer reload (HMR full reload, manual refresh, crash reload) is a
+    // fresh document in the same webContents: arm the same one-shot recovery
+    // the crash path uses so the rebuilt renderer re-attaches to the active
+    // conversation instead of landing on welcome. Initial window load has no
+    // recorded conversation yet (activeConversationByWc is empty), so normal
+    // launches stay null; subframe/preview navigations are ignored.
+    if (details.isMainFrame && !details.isSameDocument) {
+      const armed = armCrashRecovery(mainWc.id)
+      if (armed) writeLog('INFO', `renderer: navigation armed recovery restore=${armed}`)
+    }
   })
   // `did-frame-navigate` fires post-commit — its main-frame variant is the
   // app's own business; subframe commits are the preview evidence (start
@@ -868,27 +879,10 @@ if (gotTheLock) {
   writeLog('INFO', 'startup: splash window created')
   ensureDataDir()
 
-  // Initialize DB before the IPC handlers open (needed by settings, skills, etc.)
-  await initializeDatabase()
+  // Open the DB before the IPC handlers can serve requests; heavy knowledge
+  // migrations/FTS rebuilds are deferred below until the main window paints.
+  await initializeDatabase({ deferHeavyMigrations: true })
   writeLog('INFO', 'startup: database initialized')
-  // Backfill conversations.workspace_dir before any session can be created
-  // (PLAN-0.4.0 M8): old conversations keep the global workspace, new ones
-  // mint their own timestamped folder on first use.
-  await backfillConversationWorkspaces()
-  // Projects created before their identity color was a stored field (2026-09-16)
-  // get it here, from the same name hash the renderer used to derive — so every
-  // existing color survives the switch to reading it back.
-  await backfillProjectColors()
-  // Project-mode conversations whose stub-insert swapped type/project_id
-  // (fixed 2026-09-17) were invisible to every type='normal' surface — put the
-  // columns back before anything lists or cleans them up.
-  repairSwappedProjectBindings()
-  // 对话管理 · 最长保留时长: expire conversations older than the policy allows
-  // before any session can resurrect one.
-  try { await cleanupExpiredConversations() } catch (err) { writeLog('WARN', `startup: conversation retention failed: ${err}`) }
-  // P1 (PLAN-security-hardening): rewrite settings.json whose secrets are
-  // still plaintext before the deferred backup retention pass expires backups.
-  try { await migrateEncryptedSecrets() } catch (err) { writeLog('WARN', `startup: secret migration failed: ${err}`) }
   registerIpcHandlers()
   writeLog('INFO', 'startup: ipc handlers registered')
 
@@ -1037,20 +1031,56 @@ if (gotTheLock) {
     }
   })()
 
-  // Deferred post-window maintenance: disk chmod sweep, backup/ASR-tmp cleanup,
-  // wiki FTS disk sync, orphan tool_results sweep, and WAL/planner hygiene.
-  // Kept off the pre-window critical path so first paint isn't held by sweeps.
-  setTimeout(() => {
-    if (process.platform !== 'win32') {
-      try { hardenDataDirPermissions() } catch (err) { writeLog('WARN', `startup: permission hardening failed: ${err}`) }
-    }
-    try { expireOldBackups() } catch (err) { writeLog('WARN', `startup: backup retention failed: ${err}`) }
-    try { cleanupAsrTmpInstalls() } catch (err) { writeLog('WARN', `startup: asr tmp cleanup failed: ${err}`) }
-    try { runDeferredDbMaintenance() } catch (err) { writeLog('WARN', `startup: deferred db maintenance failed: ${err}`) }
-    // 软删除保留期回收（2026-12-12）：过保留期的软删会话在这里真删（含 minted
-    // 工作区目录）。长驻进程由 resume 臂补刀。
-    void purgeExpiredDeletedConversations().catch((err) => writeLog('WARN', `startup: soft-delete purge failed: ${err}`))
-  }, 0)
+  // Deferred post-window maintenance: startup backfills/migrations (knowledge
+  // schema/FTS, workspace/color/retention/secret), disk chmod sweep, backup and
+  // ASR-tmp cleanup, wiki FTS sync, orphan tool_results sweep, and WAL/planner
+  // hygiene. Armed on the first main-window ready-to-show so none of it holds
+  // the splash or first paint; a safety valve still runs it if the window never
+  // emits ready. A single flag keeps tray relaunches from repeating the work.
+  let deferredMaintenanceArmed = false
+  const scheduleDeferredStartupMaintenance = (): void => {
+    if (deferredMaintenanceArmed) return
+    deferredMaintenanceArmed = true
+    setTimeout(() => {
+      void (async () => {
+        // Backfill conversations.workspace_dir before any session can be created
+        // (PLAN-0.4.0 M8): old conversations keep the global workspace, new ones
+        // mint their own timestamped folder on first use. resolveConversationWorkspace
+        // also calls this lazily, so a window-first startup is safe.
+        try { await backfillConversationWorkspaces() } catch (err) { writeLog('WARN', `startup: workspace backfill failed: ${err}`) }
+        // Projects created before their identity color was a stored field
+        // (2026-09-16) get it here, from the same name hash the renderer used to
+        // derive — so every existing color survives the switch to reading it back.
+        try { await backfillProjectColors() } catch (err) { writeLog('WARN', `startup: project color backfill failed: ${err}`) }
+        // Project-mode conversations whose stub-insert swapped type/project_id
+        // (fixed 2026-09-17) were invisible to every type='normal' surface — put
+        // the columns back before anything lists or cleans them up.
+        try { repairSwappedProjectBindings() } catch (err) { writeLog('WARN', `startup: project binding repair failed: ${err}`) }
+        // 对话管理 · 最长保留时长: expire conversations older than the policy allows
+        // before any session can resurrect one.
+        try { await cleanupExpiredConversations() } catch (err) { writeLog('WARN', `startup: conversation retention failed: ${err}`) }
+        // P1 (PLAN-security-hardening): rewrite settings.json whose secrets are
+        // still plaintext before the backup retention pass expires backups.
+        try { await migrateEncryptedSecrets() } catch (err) { writeLog('WARN', `startup: secret migration failed: ${err}`) }
+        if (process.platform !== 'win32') {
+          try { hardenDataDirPermissions() } catch (err) { writeLog('WARN', `startup: permission hardening failed: ${err}`) }
+        }
+        try { expireOldBackups() } catch (err) { writeLog('WARN', `startup: backup retention failed: ${err}`) }
+        try { cleanupAsrTmpInstalls() } catch (err) { writeLog('WARN', `startup: asr tmp cleanup failed: ${err}`) }
+        try { runDeferredDbMaintenance() } catch (err) { writeLog('WARN', `startup: deferred db maintenance failed: ${err}`) }
+        // 软删除保留期回收（2026-12-12）：过保留期的软删会话在这里真删（含 minted
+        // 工作区目录）。长驻进程由 resume 臂补刀。
+        void purgeExpiredDeletedConversations().catch((err) => writeLog('WARN', `startup: soft-delete purge failed: ${err}`))
+      })()
+    }, 0)
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.once('ready-to-show', scheduleDeferredStartupMaintenance)
+    // Safety valve for a renderer that never reaches first paint.
+    setTimeout(scheduleDeferredStartupMaintenance, 5000)
+  } else {
+    scheduleDeferredStartupMaintenance()
+  }
 
   // Tmp cleanup runs in the background (async fs, fire-and-forget) so it never
   // blocks window creation or the UI event loop. Also swept periodically for

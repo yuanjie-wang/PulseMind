@@ -70,6 +70,45 @@ describe('script kernel：真 vm 驱动', () => {
     expect(taps.writes).toEqual(r.writes)
   })
 
+  it('reads[] 侧信道：真实 facade 的 workspace.read 经 ctx.noteRead 上报并去重，失败读取不记', async () => {
+    const reads: string[] = []
+    const services: ScriptServices = {
+      readFile: async (p) => (p === '/ws/a' || p === '/ws/b' ? `text:${p}` : null),
+      writeFile: async () => ({ success: true }),
+      editFile: async () => ({ success: true, replacements: 1 }),
+      listDir: async () => ({ entries: [] }),
+      fileStat: async () => null,
+      searchWorkspace: async () => ({ ok: true, lines: [] }),
+      findFiles: async () => ({ ok: true, paths: [], truncated: false }),
+      executeCommand: async () => '',
+      executeBackground: async () => ({ pid: 1, processId: 'p1' }),
+      execLogs: async () => null,
+      execKill: async () => true,
+      execList: async () => [],
+      gitInvoke: async () => ({}),
+      browserExecute: async () => ({ ok: true }),
+      mcpListServers: () => [],
+      mcpCallTool: async () => ({ success: true, result: {} }),
+      workspaceDir: () => '/ws',
+    }
+    const r = await runScriptCode(
+      { code: `await agent.workspace.read('/ws/a'); await agent.workspace.read('/ws/a'); await agent.workspace.read('/ws/b'); try { await agent.workspace.read('/ws/gone') } catch {} return 'ok'` },
+      {
+        create: (ctx) => createScriptFacade({
+          scopeId: 'test',
+          noteWrite: ctx.noteWrite,
+          noteRead: (p) => { reads.push(p); ctx.noteRead(p) },
+          emitImage: ctx.emitImage,
+          services,
+        }),
+      },
+    )
+    expect(r.error).toBeUndefined()
+    expect(r.result.startsWith('ok')).toBe(true)
+    expect(r.reads).toEqual(['/ws/a', '/ws/b'])
+    expect(reads).toEqual(['/ws/a', '/ws/a', '/ws/b'])
+  })
+
   it('沙盒阴性：require / process / fs / Buffer 不可用', async () => {
     const r = await runScriptCode({ code: `return [typeof require, typeof process, typeof globalThis.fs, typeof Buffer]` }, facade(() => ({})))
     expect(JSON.parse(r.result)).toEqual(['undefined', 'undefined', 'undefined', 'undefined'])
@@ -199,6 +238,7 @@ describe('script wiring contract (source scans)', () => {
     expect(exec).toContain('this.fileChanges.note(w.path, w.kind)')
     expect(exec).toContain('await this.noteSourceEdits(r.writes.map((w) => w.path), text)')
     expect(exec).toContain('denyInstructionWrites: this.opts.spawnedToolset === true')
+    expect(exec).toContain('this.readFilePaths.set(fp')
     expect(exec).toContain("if (t.name === 'script') {")
     expect(exec).toContain('await this.execScript(t)')
   })

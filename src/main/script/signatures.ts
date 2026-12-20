@@ -44,7 +44,7 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     example: "const st = await agent.workspace.stat('big.json'); if (st && st.size > 1e6) …",
   },
   'workspace.searchContent': {
-    sig: "(query, { dir?, caseSensitive?, maxResults?, regex?, include?, exclude?, context?, outputMode? }) → { ok, lines: ['path:line:text', …], truncated? }（固定串 rg，帽 200）",
+    sig: "(query, { dir?, caseSensitive?, maxResults?, regex?, include?, exclude?, context?, outputMode? }) → { lines: ['path:line:text', …], truncated }（固定串 rg，帽 200；出错抛 Error）",
     example: "const { lines } = await agent.workspace.searchContent('TODO', { include: ['*.ts'] })",
   },
   'workspace.findFiles': {
@@ -96,7 +96,7 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     example: 'const wts = await agent.git.worktreeList()',
   },
   'git.worktreeAdd': {
-    sig: "(branch, cwd?, baseRef?) → { path, branch }（新分支；落在默认基目录；写/提交直接用返回的 path）",
+    sig: "(branch, cwd?, baseRef?, path?) → { path, branch }（新分支；省略 path 落在默认基目录 <repo>.worktrees/<slug>，显式 path 须在该基目录内；写/提交直接用返回的 path）",
     example: "const wt = await agent.git.worktreeAdd('feat/exp'); await agent.workspace.write(`${wt.path}/notes.md`, '…')",
   },
   'mcp.listServers': {

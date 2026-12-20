@@ -36,7 +36,7 @@ describe('listConversations drops zero-message rows', () => {
     // The soft-delete predicate (2026-12-12) sits between type and the origin
     // filter: a deleted row is not a history row either, on every surface.
     expect(CONV_DB).toMatch(
-      /WHERE c\.type = 'normal'\s*\n\s*AND c\.deleted_at IS NULL\s*\n\s*AND \$\{hostedOriginExclusion\('c'\)\}[\s\S]*?AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\n\s*ORDER BY c\.pinned DESC, c\.created_at DESC/,
+      /WHERE c\.type = 'normal'\s*\n\s*AND c\.deleted_at IS NULL\s*\n\s*AND \$\{hostedOriginExclusion\('c'\)\}[\s\S]*?AND EXISTS \(SELECT 1 FROM messages m WHERE m\.conversation_id = c\.id\)\s*\n\s*\)[\s\S]*?JOIN ranked r ON r\.conversation_id = c\.id AND r\.rn = 1\s*\n\s*ORDER BY c\.pinned DESC, c\.created_at DESC/,
     )
   })
 

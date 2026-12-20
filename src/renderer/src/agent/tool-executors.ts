@@ -25,12 +25,14 @@ import { execSpawnAgent as spawnAgentImpl } from './executors/spawn-tool'
 import { formatInspectResult, INSPECT_RESULT_TOKEN_BUDGET } from './office-inspect-format'
 import { formatOfficeReadResult } from './office-read-format'
 import { formatOfficeSearchResult } from './office-search-format'
+import type { OfficeReadResult } from '../../../shared/office/ops'
 import { formatOcrResult } from './ocr-result-format'
 import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpotCheckHint, summarizeTestOutput, verifyStreakHint, VERIFY_STREAK_THRESHOLD } from './verify-loop'
 import { parseMultiFileDiff, type MultiFileSection } from '../../../shared/diff/patch-utils'
 import { buildUnifiedDiff } from '../../../shared/diff/unified'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
 import { buildEditDiffModel, countChangedLines } from '../../../shared/tool-display/edit-diff'
+import { firstHunkNeedle, staleFileError } from '../../../shared/diff/edit-similarity'
 
 // ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
 // 汇总条的 +/- 必须与 edit 卡片上的「共 N 行变更」同源：两者都走
@@ -40,6 +42,40 @@ import { buildEditDiffModel, countChangedLines } from '../../../shared/tool-disp
 
 /** Text block → its line count. A trailing newline does not mint an empty line:
  *  'a\nb\n' is two lines, '' is none. */
+/** Whether an office_read result covered the WHOLE file (not a paged slice,
+ *  outline, sheet inventory or single slide). Only a complete read licenses
+ *  office_edit / overwriting the file — a partial read answers questions but
+ *  does not show the current bytes. Anything the result cannot prove complete
+ *  is treated as partial (fail closed). */
+function isOfficeReadComplete(
+  result: OfficeReadResult,
+  req: { offset?: number; outline?: boolean; slide?: number },
+): boolean {
+  const d = result.details ?? {}
+  if (result.format === 'docx') {
+    if (req.outline === true) return false
+    if (d.nextOffset !== undefined) return false
+    if ((req.offset ?? 1) > 1) return false
+    if (d.paragraphCount === undefined) return false
+    if (d.paragraphCount === 0) return true
+    return Array.isArray(d.paragraphs) && d.paragraphs.length >= d.paragraphCount
+  }
+  if (result.format === 'xlsx') {
+    if (!d.sheet) return false
+    if (d.startRow !== 1 || d.startColumn !== 1) return false
+    if (d.endRow === undefined || d.totalRows === undefined || d.endRow < d.totalRows) return false
+    if (d.columnCount === undefined || d.totalColumns === undefined || d.columnCount < d.totalColumns) return false
+    return true
+  }
+  if (result.format === 'pptx') {
+    if (req.outline === true || req.slide != null) return false
+    if (!Array.isArray(d.slides)) return false
+    if (d.slideCount === undefined || d.slides.length < d.slideCount) return false
+    return true
+  }
+  return false
+}
+
 function countTextLines(text: string): number {
   if (text === '') return 0
   const n = text.split('\n').length
@@ -360,7 +396,7 @@ export class ToolExecutor implements ToolExecContext {
    *  @internal not `private` on purpose — tests seed it directly to exercise
    *  the gated branches without driving a real read first (the same
    *  reach-in shape spawn-manager uses for parentPlanMerge). */
-  readFilePaths = new Map<string, { mtime: string; size: number }>()
+  readFilePaths = new Map<string, { mtime: string; size: number; partial?: boolean }>()
 
   /** 会话文件变更台账（2026-10-28 工作区树会话改动着色）: every path this
    *  session's write/edit/patch/office_edit/office_export SUCCEEDED on, with
@@ -444,12 +480,30 @@ export class ToolExecutor implements ToolExecContext {
    *  (file-ops.ts) so both surfaces teach the same recovery — this gate owns
    *  the window BETWEEN the model's read and its edit/write, while
    *  statSignature owns the read-modify-write window inside one svc op. */
-  private assertUnchangedOnDisk(
+  /** Partial reads satisfy "has seen some bytes" but not "may edit/replace":
+   *  a pattern hit or one page is a window into the file, not its contents. */
+  private assertNotPartialRead(fp: string, rec: { partial?: boolean }): void {
+    if (rec.partial) {
+      throw new Error(`${fp} was only partially read in this session — read the whole file before editing or replacing it (offset=1, no pattern, until EOF)`)
+    }
+  }
+
+  private async assertUnchangedOnDisk(
+    fp: string,
     cur: { mtime: string; size: number } | null,
     rec: { mtime: string; size: number },
-  ): void {
+    needle?: string,
+  ): Promise<void> {
     if (!cur || cur.mtime !== rec.mtime || cur.size !== rec.size) {
-      throw new Error('file changed on disk since it was read — re-read and retry')
+      // Enriched stale error: read the current disk text (best effort) so the
+      // model gets the actual line numbers + matching snippet instead of
+      // paying a full re-read just to locate its anchor again.
+      let current: string | null | undefined
+      try {
+        const host = getHost() as unknown as { readFile?: (filePath: string) => Promise<string | null> }
+        if (typeof host.readFile === 'function') current = await host.readFile(fp)
+      } catch { current = undefined }
+      throw new Error(staleFileError(fp, current, needle))
     }
   }
 
@@ -461,6 +515,22 @@ export class ToolExecutor implements ToolExecContext {
       const s = await getHost().getFileStat(fp)
       if (s) this.readFilePaths.set(fp, { mtime: s.mtime, size: s.size })
     } catch { /* the old entry stands */ }
+  }
+
+  /** Compaction reconciliation: the summary carries an inventory of files the
+   *  model already read, but the in-memory ledger can be empty after an engine
+   *  restart/rehydrate. Re-seed those paths with their CURRENT disk signature
+   *  so a later edit is not rejected with "read it first" for a file the
+   *  model demonstrably read before the context was compacted. Stat failures
+   *  skip silently — the normal read gate still applies. */
+  async noteCompactionReadPaths(paths: string[]): Promise<void> {
+    for (const raw of paths) {
+      try {
+        const fp = this.resolveWorkspacePath(raw)
+        const s = await getHost().getFileStat(fp)
+        if (s && !s.isDirectory) this.readFilePaths.set(fp, { mtime: s.mtime, size: s.size })
+      } catch { /* best-effort ledger reconciliation */ }
+    }
   }
 
   /** The verify streak's write-side half: a successful source-file edit/write
@@ -528,7 +598,8 @@ export class ToolExecutor implements ToolExecContext {
       }
       const rec = this.readFilePaths.get(fp)
       if (!rec) { unready.push(fp); continue }
-      this.assertUnchangedOnDisk(stat, rec)
+      this.assertNotPartialRead(fp, rec)
+      await this.assertUnchangedOnDisk(fp, stat, rec, firstHunkNeedle(section.diff))
     }
     if (unready.length > 0) {
       throw new Error(`multi-file edit requires a prior read of every target in this session — not yet read: ${unready.join(', ')} — call read on each, then retry`)
@@ -827,14 +898,19 @@ export class ToolExecutor implements ToolExecContext {
               totalLines = lines.length
               // `content` stays RAW: it is what the header measures. The
               // numbered form is presentation and rides t.output to the pane.
-              content = lines.slice(offset - 1, offset - 1 + limit).join('\n')
+              const pageLines = lines.slice(offset - 1, offset - 1 + limit)
+              content = pageLines.join('\n')
               t.status = 'completed'; t.exitCode = 0; t.output = numberReadLines(content, offset)
               // Convertible formats record too — deliberately. They can never
               // be edited by text write/edit (main-side officeBinaryReject),
               // but WITHOUT an entry the gate would loop the model on "read it
               // first" ↔ read(convert) ↔ edit: with one, the call sails past
               // this gate to the service's accurate 「用 office_edit」 message.
-              this.readFilePaths.set(filePath, { mtime: stat?.mtime ?? '', size: stat?.size ?? 0 })
+              const partialRead = offset > 1 || (totalLines > 0 && offset - 1 + pageLines.length < totalLines)
+              this.readFilePaths.set(filePath, {
+                mtime: stat?.mtime ?? '', size: stat?.size ?? 0,
+                ...(partialRead ? { partial: true } : {}),
+              })
               const note = result.cachePath
                 ? `Content converted from original file to markdown. Full conversion saved at: ${result.cachePath}${result.hit ? ' (cached)' : ''}`
                 : 'Content converted from original file to markdown.'
@@ -900,11 +976,17 @@ export class ToolExecutor implements ToolExecContext {
             this.addToolResult(t.id, msg, true, undefined, MAX_READ_RESULT_TOKENS)
             return
           }
-          // 台账（read-before-write 门的主入口）：模式与旧 shell 路径一致——
-          // 部分 page 也记账（staleness 复检在 edit 时兜底）；pattern 摘要同样
-          // 记（与 offset 页同类的「看过这段字节」）。size/mtime 取自本次页读
-          // 自己的 stat（2026-12-01：不再为台账多跑一次 getFileStat）。
-          this.readFilePaths.set(filePath, { mtime: page.mtime ?? '', size: page.size ?? 0 })
+          // 台账（read-before-write 门的主入口）：部分 page 与 pattern 摘要
+          // 也记账但标 partial——它们证明「看过这段字节」，不足以授权改写
+          // 整文件（edit/write/office_edit 的门会要求完整读过）。size/mtime
+          // 取自本次页读自己的 stat（2026-12-01：不再多跑 getFileStat）。
+          const readPartial = Boolean(patternInput)
+            || offset > 1
+            || ((page.totalLines ?? 0) > 0 && offset - 1 + splitReadLines(page.content ?? '').length < (page.totalLines ?? 0))
+          this.readFilePaths.set(filePath, {
+            mtime: page.mtime ?? '', size: page.size ?? 0,
+            ...(readPartial ? { partial: true } : {}),
+          })
           if (patternInput) {
             const segs = page.segments ?? []
             const body = segs.map((s) => numberReadLines(s.lines.join('\n'), s.start)).join('\n\n')
@@ -1094,7 +1176,8 @@ export class ToolExecutor implements ToolExecContext {
           if (!rec) {
             throw new Error(`${fp} already exists and has not been read in this session — read it before replacing it (or use a new file name / append: true)`)
           }
-          this.assertUnchangedOnDisk(existing, rec)
+          this.assertNotPartialRead(fp, rec)
+          await this.assertUnchangedOnDisk(fp, existing, rec)
         }
         const bytes = utf8ByteLength(content)
         const done = `Written ${bytes} bytes to ${fp}${append ? ' (appended)' : ''}`
@@ -1147,6 +1230,19 @@ export class ToolExecutor implements ToolExecContext {
           if (!OFFICE_EDIT_OPS[format].has(kind)) {
             throw new Error(`未知 op「${kind || '(缺失)'}」（${format} 的写入算子: ${[...OFFICE_EDIT_OPS[format]].join(', ')}）`)
           }
+        }
+        // Read-before-write gate (same contract as text write/edit): an
+        // existing office file must have been read IN FULL this session and
+        // must not have changed on disk since. dry_run previews also gate —
+        // they run the same engine against the same file.
+        const existingOffice = await getHost().getFileStat(fp)
+        if (existingOffice && !existingOffice.isDirectory) {
+          const rec = this.readFilePaths.get(fp)
+          if (!rec) {
+            throw new Error(`office_edit requires a prior read of ${fp} in this session — call office_read on it first, then retry`)
+          }
+          this.assertNotPartialRead(fp, rec)
+          await this.assertUnchangedOnDisk(fp, existingOffice, rec)
         }
         // dry_run (2026-12-19): the main-side engines still run (gates, checks
         // and warnings are the preview) but nothing is written, no backup is
@@ -1222,6 +1318,7 @@ export class ToolExecutor implements ToolExecContext {
           }
           let toolText = parts.join('\n')
           if (!isDryRun) {
+            await this.refreshReadSignature(fp)
             toolText = this.noteOfficeEdit(parts.join('\n'))
             // No delta on purpose: office diffs are the editors' own shape, not
             // unified text, and a docx "line" is not a source line.
@@ -1274,6 +1371,23 @@ export class ToolExecutor implements ToolExecContext {
           outline: t.input.outline === true,
         })
         if (result.success) {
+          // Read-before-write ledger: a complete structural read licenses a
+          // later office_edit; a paged/outline/inventory/single-slide read is
+          // recorded as partial and does not.
+          try {
+            const st = await getHost().getFileStat(fp)
+            if (st && !st.isDirectory) {
+              const complete = isOfficeReadComplete(result, {
+                offset: t.input.offset != null ? Number(t.input.offset) : undefined,
+                outline: t.input.outline === true,
+                slide: t.input.slide != null ? Number(t.input.slide) : undefined,
+              })
+              this.readFilePaths.set(fp, {
+                mtime: st.mtime, size: st.size,
+                ...(complete ? {} : { partial: true }),
+              })
+            }
+          } catch { /* ledger is best-effort; the gate re-demands a read */ }
           t.output = result.summary
           // The formatted read IS the answer (the inspect lesson, 2026-09-28):
           // the executor never ships the summary alone. formatOfficeReadResult
@@ -1343,10 +1457,21 @@ export class ToolExecutor implements ToolExecContext {
         const fp = this.resolveWorkspacePath(rawPath)
         t.output = `Exporting ${format.toUpperCase()} → ${fp}...`; this.notify()
         // Stat'd before the export so the change ledger knows whether this
-        // run minted the file or replaced an earlier export.
-        const existedBefore = (await getHost().getFileStat(fp)) != null
+        // run minted the file or replaced an earlier export — and so replacing
+        // an existing export is gated like every other overwrite.
+        const existingExport = await getHost().getFileStat(fp)
+        const existedBefore = existingExport != null
+        if (existingExport && !existingExport.isDirectory) {
+          const rec = this.readFilePaths.get(fp)
+          if (!rec) {
+            throw new Error(`${fp} already exists and has not been read in this session — read it before replacing it (or use a new file name)`)
+          }
+          this.assertNotPartialRead(fp, rec)
+          await this.assertUnchangedOnDisk(fp, existingExport, rec)
+        }
         const result = await getHost().exportDocument({ format: format as 'docx' | 'xlsx' | 'csv' | 'pptx' | 'pdf', content, sourcePath, htmlPath, fontSize, filePath: fp })
         if (result.success) {
+          await this.refreshReadSignature(result.path || fp)
           // No delta: an export writes a document/blob whose line count is not
           // a source-diff line count (csv/pdf/docx all land here).
           this.fileChanges.note(result.path || fp, existedBefore ? 'modified' : 'created')
@@ -1378,7 +1503,13 @@ export class ToolExecutor implements ToolExecContext {
           if (!rec) {
             throw new Error(`edit requires a prior read of ${fp} in this session — call read on it first, then retry (a path seen in search/list_dir output does not count)`)
           }
-          this.assertUnchangedOnDisk(await getHost().getFileStat(fp), rec)
+          this.assertNotPartialRead(fp, rec)
+          await this.assertUnchangedOnDisk(
+            fp,
+            await getHost().getFileStat(fp),
+            rec,
+            typeof t.input.old_str === 'string' ? String(t.input.old_str) : firstHunkNeedle(String(diffInput || '')),
+          )
 
           const diff = diffInput
           if (diff) {
@@ -1592,6 +1723,23 @@ export class ToolExecutor implements ToolExecContext {
       const code = String(t.input?.code || '')
       const timeoutMs = Number(t.input?.timeoutMs) || undefined
       const r = await getHost().scriptRunCode(code, { timeoutMs, conversationId: this.opts.conversationId, denyInstructionWrites: this.opts.spawnedToolset === true })
+      // Script reads license later direct edits/writes: register each path
+      // read through agent.workspace.read into the read-before-write ledger,
+      // fingerprinted by the post-run stat (so a script's own write/refresh is
+      // already current). Failed runs return no result text, so they do not
+      // count as "seen" — only successful runs record reads.
+      if (!r.error && r.reads.length > 0) {
+        const seen = new Set<string>()
+        for (const p of r.reads) {
+          const fp = this.resolveWorkspacePath(p)
+          if (seen.has(fp)) continue
+          seen.add(fp)
+          try {
+            const st = await getHost().getFileStat(fp)
+            if (st && !st.isDirectory) this.readFilePaths.set(fp, { mtime: st.mtime, size: st.size })
+          } catch { /* stat failure leaves the ledger untouched */ }
+        }
+      }
       const parts: string[] = []
       if (r.error) parts.push(`Error: ${r.error}`)
       parts.push(r.result.includes('\n') ? `Result:\n${r.result}` : `Result: ${r.result}`)

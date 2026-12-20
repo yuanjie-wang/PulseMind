@@ -207,7 +207,7 @@ describe('wiring: the separation is real in source', () => {
     const src = readFileSync(join(ROOT, 'src/renderer/src/agent/one-shot-agent/OneShotAgent.ts'), 'utf-8')
     expect(src).toMatch(/options\.llmConfig\.modelMaxTokens \?\? 4096/)
     expect(src).not.toMatch(/options\.maxTokens/)
-    expect(src).toMatch(/parseResponse\(enforceMaxOutputTokens\(raw, options\.maxOutputTokens\)/)
+    expect(src).toMatch(/enforceMaxOutputTokens\(raw, options\.maxOutputTokens\)[\s\S]{0,200}parseResponseStrict\(capped, input\)/)
   })
 
   it('memory-extraction: the capped-wire site is gone with the salvage path', () => {

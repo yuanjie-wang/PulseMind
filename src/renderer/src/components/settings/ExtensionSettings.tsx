@@ -119,8 +119,8 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
       <Text type="secondary" style={{ fontSize: 12 }}>
         {label}
       </Text>
-      <div style={{ display: 'flex', gap: 12, marginTop: 4 }}>
-        <Input value={value} readOnly size="small" />
+      <div style={{ display: 'flex', gap: 12, marginTop: 4, maxWidth: 560 }}>
+        <Input style={{ flex: 1, minWidth: 0 }} value={value} readOnly size="small" />
         {copyKey && (
           <Button size="small" onClick={() => copy(value, copyKey)}>
             {t('extensionSettings.copy')}
@@ -176,8 +176,8 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     {t('extensionSettings.token')}
                   </Text>
-                  <div style={{ display: 'flex', gap: 12, marginTop: 4 }}>
-                    <Input.Password value={service?.token || ''} readOnly size="small" />
+                  <div style={{ display: 'flex', gap: 12, marginTop: 4, maxWidth: 560 }}>
+                    <Input.Password style={{ flex: 1, minWidth: 0 }} value={service?.token || ''} readOnly size="small" />
                     <Button size="small" onClick={() => copy(service?.token || '', 'extensionSettings.tokenCopied')}>
                       {t('extensionSettings.copy')}
                     </Button>
@@ -244,7 +244,7 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
           </Space>
           {service?.extensionDir && (
             <div style={{ marginTop: 8 }}>
-              <Input value={service.extensionDir} readOnly size="small" />
+              <Input style={{ maxWidth: 560 }} value={service.extensionDir} readOnly size="small" />
             </div>
           )}
         </div>

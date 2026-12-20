@@ -214,7 +214,7 @@ export class SpawnManager {
       const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, '0')
       const slug = worktreeSlug(title?.trim() || 'expert')
       const branch = `sub/${slug.slice(0, 40)}-${hhmmss}-${suffix}`
-      const r = await getHost().gitInvoke({ action: 'worktree_add', cwd: repoDir, path: '', branch })
+      const r = await getHost().gitInvoke({ action: 'worktree_add', cwd: repoDir, branch })
       if (!r.ok) throw new Error(r.error?.message ?? 'git invoke failed')
       const tree = r.data as { path: string; branch: string | null }
       const treePath = tree.path

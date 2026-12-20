@@ -5,6 +5,9 @@
 export const SWEEP_MIN_MESSAGES = 5
 export const SWEEP_MIN_DELTA = 4
 export const SWEEP_ACTIVE_WINDOW_MS = 30 * 60 * 1000
+/** 闲置兜底提取窗（2026-12-19）：会话停用满 24h 后，哪怕尾部只有 1-3 条
+ *  增量（通常永远达不到 minDelta=4）也放行一次提取——否则尾巴永久滞留。 */
+export const SWEEP_IDLE_FLUSH_MS = 24 * 60 * 60 * 1000
 export const SWEEP_BATCH_LIMIT = 10
 export const DEFAULT_MEMORY_EXTRACT_INTERVAL_HOURS = 6
 
@@ -22,15 +25,20 @@ export interface SweepCandidate {
 export function judgeSweepCandidate(
   c: SweepCandidate,
   now: number,
-  opts: { minMessages?: number; minDelta?: number; activeWindowMs?: number } = {}
+  opts: { minMessages?: number; minDelta?: number; activeWindowMs?: number; idleFlushMs?: number } = {}
 ): SweepVerdict {
   const minMessages = opts.minMessages ?? SWEEP_MIN_MESSAGES
   const minDelta = opts.minDelta ?? SWEEP_MIN_DELTA
   const activeWindowMs = opts.activeWindowMs ?? SWEEP_ACTIVE_WINDOW_MS
+  const idleFlushMs = opts.idleFlushMs ?? SWEEP_IDLE_FLUSH_MS
   if (c.cursor >= c.totalTextMessages) return 'skip-current' // 近期已提取的不再提取
   if (c.totalTextMessages < minMessages) return 'skip-thin' // 轮数太少的不提取
   if (now - c.lastActiveAt < activeWindowMs) return 'skip-active' // 可能正在使用
-  if (c.totalTextMessages - c.cursor < minDelta) return 'wait-accumulate' // 薄增量攒到下轮
+  if (c.totalTextMessages - c.cursor < minDelta) {
+    // 薄增量通常攒到下轮；但会话已经闲置足够久（没人会再补消息）→ 放行，别让尾巴永久滞留
+    if (now - c.lastActiveAt >= idleFlushMs) return 'extract'
+    return 'wait-accumulate'
+  }
   return 'extract'
 }
 

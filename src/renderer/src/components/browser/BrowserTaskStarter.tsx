@@ -19,6 +19,7 @@ import { useBrowserPaneStore } from '../../stores/browserPaneStore'
 import { browserTaskDisplayName } from '../../utils/browser-task-title'
 import { PromptChip } from '../chat/PromptChip'
 import type { PaneTabInfo } from '../../../../shared/browser/pane'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 
 /** The tab whose name the greeting speaks for: the pane's ACTIVE tab, else the
  *  first one. Only tabs of THIS conversation qualify — the pane snapshot can
@@ -43,7 +44,7 @@ export function BrowserTaskStarter({
   const chips = [t('welcome.browserTaskStarter1'), t('welcome.browserTaskStarter2'), t('welcome.browserTaskStarter3')]
 
   return (
-    <div data-browser-task-starter style={{ maxWidth: 1000, margin: '16vh auto 0', padding: '0 24px' }}>
+    <div data-browser-task-starter style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '16vh auto 0', padding: '0 24px' }}>
       <div style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.5, color: 'var(--pm-text-strong)' }}>
         {name ? t('welcome.browserTaskOpened', { name }) : t('welcome.browserTaskOpening')}
       </div>

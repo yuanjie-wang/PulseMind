@@ -28,6 +28,19 @@ export const KIND_GLYPH: Record<string, string> = {
   binary: 'BIN'
 }
 
+/** 产物行首徽标：优先该文件的真实扩展名（`report.ts` → TS、`数据.xlsx` →
+ *  XLSX），无扩展名或扩展名过长时才回落到种类字形。此前全按种类画
+ *  M↓/TXT/DOC，`.ts` 与 `.json` 都显示 `TXT`、`.png` 与 `.jpg` 都是 `IMG`，
+ *  用户得读文件名才知道是什么文件。 */
+export const MAX_EXT_GLYPH_LENGTH = 4
+export function deliverableGlyph(path: string): string {
+  const name = baseName(path)
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot + 1).toUpperCase().replace(/[^A-Z0-9]/g, '') : ''
+  if (ext.length > 0) return ext.slice(0, MAX_EXT_GLYPH_LENGTH)
+  return KIND_GLYPH[detectFileKind(path)] ?? 'BIN'
+}
+
 /** docx/xlsx rows carry the office badge the preview pane's own renderer
  *  names them by (OfficePreview's conversions); other kinds are covered by the
  *  kind glyph and get none. */
@@ -131,7 +144,7 @@ export function DeliverableRows({
                 letterSpacing: 0.2
               }}
             >
-              {KIND_GLYPH[detectFileKind(row.path)] ?? 'BIN'}
+              {deliverableGlyph(row.path)}
             </span>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{display}</span>
             {badge && (

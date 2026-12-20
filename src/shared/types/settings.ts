@@ -154,6 +154,9 @@ export interface AppSettings {
   /** 同一会话内并行运行的子代理（专家）数量上限，超出的排队等待。保存后对
    *  下一次 spawn 生效。默认 5。 */
   maxParallelSubAgents?: number
+  /** 全局同时运行的会话回合（agent loop）数量上限，超出的会话按「当前活跃回合数
+   *  最少者优先」公平排队。保存后立即对后续排队/新回合生效。默认 2。 */
+  maxConcurrentLoops?: number
   /**
    * 调试用：把每次 LLM 请求的完整报文原样写到 ~/.pulsemind/logs/llm-requests/。
    * 开发版默认开启；打包版需显式设为 true（读取按文件 mtime 缓存，改完下一次请求即生效）。

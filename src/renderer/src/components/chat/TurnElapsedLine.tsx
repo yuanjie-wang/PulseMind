@@ -10,6 +10,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { formatDurationHms } from '../../../../shared/ui/message-stats'
 import { MESSAGE_COLUMN_INSET } from './SegmentView'
 import { TurnStopwatchIcon } from './TurnStopwatchIcon'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 
 export function TurnElapsedLine({
   startedAt,
@@ -49,7 +50,7 @@ export function TurnElapsedLine({
     <div
       data-pm-turn-status
       style={{
-        maxWidth: 1000,
+        maxWidth: MESSAGE_COLUMN_MAX_WIDTH,
         margin: tight ? '-8px auto 0' : '0 auto',
         padding: tight ? `0 ${contentInset}px 4px` : `10px ${contentInset}px 4px`,
       }}

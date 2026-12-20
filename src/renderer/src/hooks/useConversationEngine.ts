@@ -659,10 +659,11 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
    *  is enough to have both the session and the mirror exist. */
   const seedSessionSnapshot = useCallback((key: string, snapshot: {
     messages: unknown[]
-    status: { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string; epochTarget?: number }
+    status: { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string; epochTarget?: number; turnMs?: number }
     streamingBlocks: unknown[]
     plan: unknown
     fileChanges?: unknown
+    lastCompaction?: unknown
   }) => {
     const st = ensureSession(key)
     seedSessionState(st, snapshot)

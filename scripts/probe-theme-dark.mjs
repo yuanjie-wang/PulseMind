@@ -329,6 +329,7 @@ import { ConfigProvider } from 'antd'
 import '@ant-design/x-markdown/es/XMarkdown/index.css'
 import '@ant-design/x-markdown/themes/light.css'
 import '@ant-design/x-markdown/themes/dark.css'
+import './src/renderer/src/theme/markdown-tables.css'
 import { TranslationProvider } from './src/renderer/src/i18n/useTranslation'
 import { TranscriptView } from './src/renderer/src/components/chat/TranscriptView'
 import { MessageGroup } from './src/renderer/src/components/chat/MessageGroup'
@@ -2814,14 +2815,16 @@ const LIGHT_EXPECT = {
   p: { color: 'rgba(0, 0, 0, 0.85)', marginBottom: '14px' },
   li: { color: 'rgba(0, 0, 0, 0.85)', marginTop: '0px', marginBottom: '14px' },
   liFirst: { marginTop: '0px', marginBottom: '14px' },
-  codeInline: { backgroundColor: 'rgba(0, 0, 0, 0.04)', color: 'rgba(0, 0, 0, 0.85)', paddingTop: '2px', paddingLeft: '6px', borderRadius: '4px' },
+  // 2026-12-19 视觉审计 #3：markdown-tables.css 把 x-markdown 的代码底/边框/表头
+  // 指回应用色板——浅色代码底 6%、表头 --pm-fill(#f5f5f5)、引用竖条 --pm-border-strong。
+  codeInline: { backgroundColor: 'rgba(0, 0, 0, 0.06)', color: 'rgba(0, 0, 0, 0.85)', paddingTop: '2px', paddingLeft: '6px', borderRadius: '4px' },
   pre: { marginTop: '14px', marginBottom: '14px' },
-  codeBlock: { backgroundColor: 'rgba(0, 0, 0, 0.04)', color: 'rgba(0, 0, 0, 0.85)', paddingTop: '16px', paddingLeft: '16px', borderRadius: '6px', display: 'block' },
-  thead: { backgroundColor: 'rgb(250, 250, 250)' },
+  codeBlock: { backgroundColor: 'rgba(0, 0, 0, 0.06)', color: 'rgba(0, 0, 0, 0.85)', paddingTop: '16px', paddingLeft: '16px', borderRadius: '6px', display: 'block' },
+  thead: { backgroundColor: 'rgb(245, 245, 245)' },
   tbody: { backgroundColor: 'rgb(255, 255, 255)' },
-  th: { color: 'rgb(0, 0, 0)' },
-  td: { color: 'rgba(0, 0, 0, 0.85)' },
-  blockquote: { backgroundColor: 'rgba(0, 0, 0, 0.1)', borderLeftColor: 'rgb(240, 240, 240)', borderLeftWidth: '4px' },
+  th: { color: 'rgb(0, 0, 0)', borderTopColor: 'rgb(208, 208, 208)', paddingTop: '10px', paddingLeft: '16px' },
+  td: { color: 'rgba(0, 0, 0, 0.85)', borderTopColor: 'rgb(208, 208, 208)', paddingTop: '10px', paddingLeft: '16px' },
+  blockquote: { backgroundColor: 'rgba(0, 0, 0, 0.1)', borderLeftColor: 'rgb(208, 208, 208)', borderLeftWidth: '4px' },
   // 21px = base's `--hr-margin: 1.5em 0` at 14px, not the theme's own 24px — the same
   // nearer-declaration shadowing as --margin-pre above.
   hr: { borderTopColor: 'rgba(5, 5, 5, 0.06)', borderTopWidth: '1px', marginTop: '21px' },
@@ -2847,13 +2850,14 @@ const DARK_EXPECT = {
   h2: { color: 'rgb(255, 255, 255)' },
   p: { color: 'rgba(255, 255, 255, 0.85)' },
   li: { color: 'rgba(255, 255, 255, 0.85)' },
-  codeInline: { backgroundColor: 'rgba(255, 255, 255, 0.1)', color: 'rgba(255, 255, 255, 0.85)' },
-  codeBlock: { backgroundColor: 'rgba(255, 255, 255, 0.1)', color: 'rgba(255, 255, 255, 0.85)' },
-  thead: { backgroundColor: 'rgb(29, 29, 29)' },
+  // 同 §2：深色代码底 8%、表头 --pm-fill(#1f1f1f)、引用竖条 --pm-border-strong(#4d4d4d)。
+  codeInline: { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: 'rgba(255, 255, 255, 0.85)' },
+  codeBlock: { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: 'rgba(255, 255, 255, 0.85)' },
+  thead: { backgroundColor: 'rgb(31, 31, 31)' },
   tbody: { backgroundColor: 'rgb(20, 20, 20)' },
-  th: { color: 'rgb(255, 255, 255)' },
-  td: { color: 'rgba(255, 255, 255, 0.85)' },
-  blockquote: { backgroundColor: 'rgba(255, 255, 255, 0.1)', borderLeftColor: 'rgb(48, 48, 48)' },
+  th: { color: 'rgb(255, 255, 255)', borderTopColor: 'rgb(77, 77, 77)', paddingTop: '10px', paddingLeft: '16px' },
+  td: { color: 'rgba(255, 255, 255, 0.85)', borderTopColor: 'rgb(77, 77, 77)', paddingTop: '10px', paddingLeft: '16px' },
+  blockquote: { backgroundColor: 'rgba(255, 255, 255, 0.1)', borderLeftColor: 'rgb(77, 77, 77)' },
   hr: { borderTopColor: 'rgba(253, 253, 253, 0.12)' },
 }
 for (const [role, expected] of Object.entries(DARK_EXPECT)) {
@@ -2871,7 +2875,7 @@ check('深色只改颜色：几何与浅色逐项相同', geoDiff.length === 0, 
 console.log('\n=== 4. 非空验证与往返 ===')
 const swapped = await page.evaluate(() => window.__swapClass('x-markdown-light'))
 const swappedVec = await vec()
-check('类名就是开关：深色下换回 light 类，取值回到浅色', swapped === 'x-markdown-light' && swappedVec.h2.color === 'rgb(0, 0, 0)' && swappedVec.thead.backgroundColor === 'rgb(250, 250, 250)', `h2 = ${swappedVec.h2.color}`)
+check('类名就是开关：深色下换回 light 类，取值回到浅色', swapped === 'x-markdown-light' && swappedVec.h2.color === 'rgb(0, 0, 0)' && swappedVec.thead.backgroundColor === 'rgb(245, 245, 245)', `h2 = ${swappedVec.h2.color}`)
 await page.evaluate(() => window.__swapClass('x-markdown-dark'))
 
 const darkStream = await page.evaluate(() => window.__streamColor())
@@ -3567,11 +3571,11 @@ if (dump) console.log('  [dump] code light =', JSON.stringify(CODE_LIGHT, null, 
 // `codeTagProps` replaces the theme's code-tag default, so the inner <code> is
 // unstyled and the card is the only paint (measured, not assumed).
 const CODE_LIGHT_EXPECT = {
-  card: { backgroundColor: 'rgba(0, 0, 0, 0.04)', color: 'rgb(56, 58, 66)', textShadow: 'none' },
+  card: { backgroundColor: 'rgba(0, 0, 0, 0.06)', color: 'rgb(56, 58, 66)', textShadow: 'none' },
   cardCode: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(56, 58, 66)', fontSize: '14px', lineHeight: '22.4px' },
   token: { color: 'rgb(166, 38, 164)' },
   tokenNum: { color: 'rgb(183, 107, 1)' },
-  plain: { backgroundColor: 'rgba(0, 0, 0, 0.04)', color: 'rgb(51, 51, 51)' },
+  plain: { backgroundColor: 'rgba(0, 0, 0, 0.06)', color: 'rgb(51, 51, 51)' },
   // the chat's fence — the same tokens, but inside x-markdown's theme
   chatToken: { color: 'rgb(166, 38, 164)' },
 }
@@ -3614,11 +3618,11 @@ await page.waitForTimeout(150)
 const CODE_DARK = await codeVec()
 if (dump) console.log('  [dump] code dark =', JSON.stringify(CODE_DARK, null, 1))
 const CODE_DARK_EXPECT = {
-  card: { backgroundColor: 'rgba(255, 255, 255, 0.1)', color: 'rgb(171, 178, 191)', textShadow: 'rgba(0, 0, 0, 0.3) 0px 1px 0px' },
+  card: { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: 'rgb(171, 178, 191)', textShadow: 'rgba(0, 0, 0, 0.3) 0px 1px 0px' },
   cardCode: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(171, 178, 191)' },
   token: { color: 'rgb(198, 120, 221)' },
   tokenNum: { color: 'rgb(209, 154, 102)' },
-  plain: { backgroundColor: 'rgba(255, 255, 255, 0.1)', color: 'rgb(236, 236, 236)' },
+  plain: { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: 'rgb(236, 236, 236)' },
   chatToken: { color: 'rgb(198, 120, 221)' },
 }
 for (const [role, expected] of Object.entries(CODE_DARK_EXPECT)) {

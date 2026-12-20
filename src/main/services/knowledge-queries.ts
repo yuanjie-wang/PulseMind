@@ -43,6 +43,7 @@ import {
 } from '../storage/knowledge-store'
 import { ripgrepBinary, parseRgLine, buildRgSearchArgs, isSearchEngineFailure } from '../utils/ripgrep'
 import { getDb } from '../storage/database'
+import { planWikiQueryTerms, likePattern, excerptAround } from '../../shared/knowledge/search-query'
 import type { KnowledgeFile, KnowledgeBase } from '../../shared/types/knowledge'
 
 export interface WikiSearchMatch {
@@ -343,7 +344,7 @@ export async function svcSearchWiki(query: string, baseId?: string): Promise<Wik
       args.push('-F')
       for (const t of terms) args.push('-e', t)
     } else {
-      args.push('-F', '-e', query)
+      args.push('-F', '-e', terms[0] ?? query.trim())
     }
     args.push('--')
     args.push(dir)
@@ -376,14 +377,20 @@ export async function svcSearchWiki(query: string, baseId?: string): Promise<Wik
       })
     })
     if (results.length === 0 && terms.length > 1) {
-      terms.length = 0; terms.push(query)
-      await new Promise<void>((resolve) => {
-        execFile(ripgrepBinary(), rgArgs, { timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-          if (err && !stdout) { if (isSearchEngineFailure(err)) engineFailure = true; resolve(); return }
-          parseOutput(stdout, dir)
-          resolve()
+      // 多词 OR 零命中后，再按整句字面量试一次（用户通常想搜的是一个短语）。
+      // 旧代码把 terms 改成 [query] 却仍复用上面的 rgArgs（里面还是逐词 -e），
+      // 等于把同一条命令又跑一遍、空转一次；这里必须按整句重建参数。
+      terms.length = 0; terms.push(query.trim())
+      const retryArgs = buildRgSearchArgs(query, dir, undefined, { wholeQuery: true })
+      if (retryArgs) {
+        await new Promise<void>((resolve) => {
+          execFile(ripgrepBinary(), retryArgs, { timeout: 10000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+            if (err && !stdout) { if (isSearchEngineFailure(err)) engineFailure = true; resolve(); return }
+            parseOutput(stdout, dir)
+            resolve()
+          })
         })
-      })
+      }
     }
     if (results.length === 0 && process.platform !== 'win32') {
       await new Promise<void>((resolve) => {
@@ -418,32 +425,71 @@ export async function svcSearchWiki(query: string, baseId?: string): Promise<Wik
 }
 
 
-/** FTS search over wiki pages (K4): bm25-ranked, one result per page. */
+/** FTS search over wiki pages (K4): bm25-ranked, one result per page.
+ *  Trigram FTS cannot match <3-char terms (AI / 缓存 / Go); those terms are
+ *  probed with LIKE and merged with the long-term FTS hits. Without this a
+ *  short query produced FTS [] and fell into the rg branch — on every query,
+ *  while mixed queries silently ignored their short terms. */
 function searchWikiFts(query: string, limit: number, baseId?: string): WikiSearchMatch[] {
-  const terms = query.trim().split(/\s+/).filter(Boolean).filter((t) => [...t].length >= 3)
+  const { terms, ftsTerms, shortTerms } = planWikiQueryTerms(query)
   if (terms.length === 0 || wikiFtsCount(baseId) === 0) return []
-  const ftsQuery = terms.map((t) => `"${t}"`).join(' OR ')
   const scoped = baseId !== undefined
-  try {
-    const rows = getDb().prepare(`
-      SELECT path, title,
-             snippet(knowledge_wiki_fts, 1, '…', '…', '…', 48) AS excerpt,
-             snippet(knowledge_wiki_fts, 1, '', '', '', 1) AS marker
-      FROM knowledge_wiki_fts
-      WHERE knowledge_wiki_fts MATCH ?${scoped ? ' AND base_id = ?' : ''}
-      ORDER BY rank
-      LIMIT ?
-    `).all(...(scoped ? [ftsQuery, baseId, limit] : [ftsQuery, limit])) as { path: string; title: string; excerpt: string; marker: string }[]
-    return rows.map((r) => ({
-      wikiPath: r.path,
-      title: r.title || guessTitleFromPath(r.path),
-      type: r.path.split('/')[0] as WikiPageType,
-      lineNum: 0,
-      content: r.excerpt.slice(0, 200),
-    }))
-  } catch {
-    return []
+  const results: WikiSearchMatch[] = []
+  const seen = new Set<string>()
+  const push = (r: WikiSearchMatch) => {
+    if (results.length >= limit || seen.has(r.wikiPath)) return
+    seen.add(r.wikiPath)
+    results.push(r)
   }
+
+  if (ftsTerms.length > 0) {
+    const ftsQuery = ftsTerms.map((t) => `"${t}"`).join(' OR ')
+    try {
+      const rows = getDb().prepare(`
+        SELECT path, title,
+               snippet(knowledge_wiki_fts, 1, '…', '…', '…', 48) AS excerpt,
+               snippet(knowledge_wiki_fts, 1, '', '', '', 1) AS marker
+        FROM knowledge_wiki_fts
+        WHERE knowledge_wiki_fts MATCH ?${scoped ? ' AND base_id = ?' : ''}
+        ORDER BY rank
+        LIMIT ?
+      `).all(...(scoped ? [ftsQuery, baseId, limit] : [ftsQuery, limit])) as { path: string; title: string; excerpt: string; marker: string }[]
+      for (const r of rows) {
+        push({
+          wikiPath: r.path,
+          title: r.title || guessTitleFromPath(r.path),
+          type: r.path.split('/')[0] as WikiPageType,
+          lineNum: 0,
+          content: r.excerpt.slice(0, 200),
+        })
+      }
+    } catch { /* FTS5 syntax error — short-term LIKE still runs */ }
+  }
+
+  for (const term of shortTerms) {
+    if (results.length >= limit) break
+    try {
+      const rows = getDb().prepare(`
+        SELECT path, title, content
+        FROM knowledge_wiki_fts
+        WHERE (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')${scoped ? ' AND base_id = ?' : ''}
+        LIMIT ?
+      `).all(...(scoped
+        ? [likePattern(term), likePattern(term), baseId, limit]
+        : [likePattern(term), likePattern(term), limit])) as { path: string; title: string; content: string }[]
+      for (const r of rows) {
+        push({
+          wikiPath: r.path,
+          title: r.title || guessTitleFromPath(r.path),
+          type: r.path.split('/')[0] as WikiPageType,
+          lineNum: 0,
+          content: excerptAround(r.content, [term]),
+        })
+      }
+    } catch { /* table/index missing: no FTS path */ }
+  }
+
+  return results.slice(0, limit)
 }
 
 function guessTitleFromPath(wikiPath: string): string {

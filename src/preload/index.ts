@@ -186,6 +186,9 @@ const electronAPI = {
   },
   appendConversationMessages: (convId: string, title: string, messages: Message[]): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES, convId, title, messages),
+  appendConversationMessagesSync: (convId: string, title: string, messages: Message[]): void => {
+    ipcRenderer.sendSync(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, convId, title, messages)
+  },
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA, msgId, data),
   deleteConversation: (id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_DELETE, id, opts),
@@ -204,6 +207,11 @@ const electronAPI = {
   ): Promise<
     Array<{ ref_id: string; conversation_id: string; message_id: string; block_index: number; tool_use_id: string; content: string; is_error: number }>
   > => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_GET_TOOL_RESULT, ids),
+  searchToolResults: (
+    conversationId: string,
+    filters: { query?: string; path?: string; tool?: string; limit?: number },
+  ): Promise<Array<{ ref_id: string; tool_name: string | null; is_error: number; content: string }>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SEARCH_TOOL_RESULTS, conversationId, filters),
   persistToolResults: (convId: string, results: ToolResultBatchEntry[]): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_PERSIST_TOOL_RESULTS, convId, results),
   getConversationExtractedMsgCount: (id: string): Promise<number> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_GET_EXTRACTED_MSG_COUNT, id),
@@ -604,7 +612,7 @@ const electronAPI = {
   listMemoryPages: (type?: MemoryPageType) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_LIST, type),
   listExperienceFiles: () => ipcRenderer.invoke(IPC_CHANNELS.EXPERIENCE_FILE_LIST),
   getMemoryPage: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_GET, id),
-  searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number }) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SEARCH, data),
+  searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SEARCH, data),
   applyMemoryPageOps: (ops: PageOp[]) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_APPLY_OPS, ops),
   touchMemoryPage: (pageId: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_TOUCH, pageId),
   setMemoryPageEnabled: (pageId: string, enabled: boolean) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SET_ENABLED, pageId, enabled),

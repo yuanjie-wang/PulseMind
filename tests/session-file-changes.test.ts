@@ -351,9 +351,11 @@ describe('ToolExecutor records into the session ledger', () => {
 
   it('office_edit records modified; export_document created-or-modified by prior existence', async () => {
     touch(`${WS}/doc.docx`)
+    await run('read', { file_path: 'doc.docx' })
     await run('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text', find: 'a', replace: 'b' }] })
     await run('office_export', { format: 'docx', content: '# hi', file_path: 'out.docx' })
     touch(`${WS}/again.docx`)
+    await run('read', { file_path: 'again.docx' })
     await run('office_export', { format: 'docx', content: '# hi', file_path: 'again.docx' })
     expect(kinds()).toEqual({ [`${WS}/doc.docx`]: 'modified', [`${WS}/out.docx`]: 'created', [`${WS}/again.docx`]: 'modified' })
   })
@@ -430,6 +432,7 @@ describe('ToolExecutor records into the session ledger', () => {
     expect(ex.fileChanges.diffFor(`${WS}/b.ts`)).toContain('+LINE1')
     // Office edits produce no text segment (and no counts) — nothing to fake.
     touch(`${WS}/doc.docx`)
+    await run('read', { file_path: 'doc.docx' })
     await run('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text', find: 'a', replace: 'b' }] })
     expect(ex.fileChanges.diffFor(`${WS}/doc.docx`)).toBeNull()
   })

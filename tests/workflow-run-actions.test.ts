@@ -203,7 +203,7 @@ describe('执行链导航：右栏前进/后退 + 画布定位（源码扫描）
     expect(canvas).toContain('runFocus?: { nodeId: string; nonce: number }')
     // 定位的 id 必须是 RF 节点 id（stageNodeId 前缀），不是 def 节点 id
     expect(canvas).toMatch(/const id = stageNodeId\(runFocusNodeId\)/)
-    expect(canvas).toMatch(/rfFitView\(\{ nodes: \[\{ id \}\], duration: 300, padding: 0\.2, maxZoom: 1 \}\)/)
+    expect(canvas).toMatch(/rfFitView\(\{ nodes: \[\{ id \}\], duration: 300, padding: 0\.12, maxZoom: 1 \}\)/)
     // nonce 记账：同一次导航只拍一次，轮询重建 nodes 不得把视口反复拽回
     expect(canvas).toMatch(/appliedFocusNonce\.current = runFocusNonce/)
     // 聚焦是显式用户动作：落定后接管视口，resize 的全图 fitView 不再拽回

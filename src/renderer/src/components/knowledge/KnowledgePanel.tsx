@@ -4,6 +4,7 @@ import {
   LinkOutlined,
   DeleteOutlined,
   FileTextOutlined,
+  FolderOpenOutlined,
   GlobalOutlined,
   BulbOutlined,
   StarOutlined,
@@ -14,7 +15,8 @@ import {
   FileSearchOutlined,
   ReadOutlined,
   GroupOutlined,
-  LoadingOutlined
+  LoadingOutlined,
+  WarningOutlined
 } from '@ant-design/icons'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -1033,7 +1035,24 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
         dataSource={files}
         rowKey="id"
         loading={loading}
-        locale={{ emptyText: t('knowledgePanel.empty') }}
+        locale={{
+          emptyText: (
+            <div style={{ padding: '20px 0', textWrap: 'pretty' }}>
+              <div style={{ color: 'var(--pm-text-secondary)', marginBottom: 12 }}>{t('knowledgePanel.empty')}</div>
+              <Space size={8}>
+                <Button size="small" type="primary" icon={<FileTextOutlined />} onClick={() => void handleAddFile()}>
+                  {t('knowledgePanel.addFile')}
+                </Button>
+                <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void handleAddFolder()}>
+                  {t('knowledgePanel.addFolder')}
+                </Button>
+                <Button size="small" icon={<LinkOutlined />} onClick={() => setShowUrlInput(true)}>
+                  {t('knowledgePanel.addUrl')}
+                </Button>
+              </Space>
+            </div>
+          ),
+        }}
         rowSelection={{
           type: 'checkbox',
           selectedRowKeys: Array.from(selectedIds),
@@ -1109,9 +1128,16 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
             filteredValue: searchQuery ? [searchQuery] : [],
             render: (_, record) => (
               <div>
-                <Text style={{ fontSize: 13, lineHeight: '20px' }} ellipsis>
-                  {record.title || record.filePath}
-                </Text>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                  <Text style={{ fontSize: 13, lineHeight: '20px' }} ellipsis>
+                    {record.title || record.filePath}
+                  </Text>
+                  {record.stale && (
+                    <Tooltip title={t('knowledgePanel.staleSourceTooltip')}>
+                      <WarningOutlined style={{ fontSize: 12, color: 'var(--pm-gold-accent)', flexShrink: 0 }} />
+                    </Tooltip>
+                  )}
+                </div>
                 <Text type="secondary" style={{ fontSize: 11, display: 'block', lineHeight: '16px' }} ellipsis={{ tooltip: record.filePath }}>
                   {record.filePath}
                 </Text>

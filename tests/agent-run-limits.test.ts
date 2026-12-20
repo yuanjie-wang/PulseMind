@@ -89,6 +89,17 @@ describe('settings-configured loop limit (设置 → 助手设置 · 单次任�
     expect(engine.maxLoopCount).toBe(7)
   })
 
+  it('reset and loadConversation both clear the read-before-write ledger', () => {
+    const engine = makeEngine()
+    engine.toolExecutor.readFilePaths.set('/ws/a.ts', { mtime: 'm1', size: 1 })
+    engine.loadConversation([])
+    expect(engine.toolExecutor.readFilePaths.size).toBe(0)
+
+    engine.toolExecutor.readFilePaths.set('/ws/a.ts', { mtime: 'm2', size: 1 })
+    engine.reset()
+    expect(engine.toolExecutor.readFilePaths.size).toBe(0)
+  })
+
   it('falls back to the pinned default when nothing is configured', () => {
     expect(getLoopIterationLimit()).toBe(200)
     const engine = makeEngine()

@@ -398,6 +398,12 @@ export async function startAgentService(
               // isHostedClientId 同源：bare（非扩展）客户端没有反向通道执行
               // page 工具，钉了只会把它的工具集清空。resume 与新建两条路同一把门。
               const pageToolWhitelist = isHostedClientId(conn.clientId) ? [...PAGE_SESSION_ALLOWED_TOOLS] : undefined
+              if (requestedId) {
+                const existingOrigin = store.origin(requestedId)
+                if (existingOrigin && existingOrigin !== conn.origin) {
+                  throw Object.assign(new Error('not your session'), { code: ErrorCodes.forbidden })
+                }
+              }
               if (sessionId && !sessions.hasSession(sessionId)) {
                 const conv = store.hydrate(sessionId)
                 if (conv) {
@@ -452,7 +458,14 @@ export async function startAgentService(
               let approvalMode: SandboxApprovalMode | undefined
               try { approvalMode = store.approvalMode(sessionId) } catch { /* best effort */ }
               send(makeResult(msg.id ?? null, { sessionId, agentId: agentId ?? 'default', resumed, approvalMode }))
-            })().catch((err) => send(makeError(msg.id ?? null, ErrorCodes.internal, errorMessage(err))))
+            })().catch((err) => {
+              // Preserve an explicit JSON-RPC code (the cross-origin ownership
+              // refusal throws forbidden); everything else is an internal fault.
+              const code = typeof (err as { code?: unknown } | null)?.code === 'number'
+                ? (err as { code: number }).code
+                : ErrorCodes.internal
+              send(makeError(msg.id ?? null, code, errorMessage(err)))
+            })
             break
           }
           case Methods.sessionList: {
@@ -602,6 +615,14 @@ export async function startAgentService(
               send(makeError(msg.id ?? null, ErrorCodes.invalidParams, 'sessionId is required'))
               break
             }
+            // Ownership guard: a paired client must not hijack another client's
+            // (or the desktop's) session binding — that stranded the real
+            // driver's parked approval prompts on a connection nobody watches.
+            const ownerOrigin = store.origin(sessionId)
+            if (ownerOrigin && ownerOrigin !== conn.origin) {
+              send(makeError(msg.id ?? null, ErrorCodes.forbidden, 'not your session'))
+              break
+            }
             conn.sessions.add(sessionId)
             // Bound to the connection, not to this ask: the engine parks on the
             // client (awaiting_approval / awaiting_user_input) and this RPC
@@ -650,7 +671,7 @@ export async function startAgentService(
             // panel sends these as requests so an unknown callId (server-side
             // timeout already rejected it) reaches the button as an error;
             // notification senders (Anywhere compat) get no reply, as before.
-            const handled = hostedPromptRouter.handleApprovalResponse(params as unknown as ApprovalResponseParams)
+            const handled = hostedPromptRouter.handleApprovalResponse(params as unknown as ApprovalResponseParams, transport)
             if (msg.id !== undefined && msg.id !== null) {
               if (handled) send(makeResult(msg.id, { ok: true }))
               else send(makeError(msg.id, ErrorCodes.invalidParams, `unknown callId: ${String((params as { callId?: unknown }).callId)}`))
@@ -658,7 +679,7 @@ export async function startAgentService(
             break
           }
           case Methods.askUserResponse: {
-            const handled = hostedPromptRouter.handleAskUserResponse(params as unknown as AskUserResponseParams)
+            const handled = hostedPromptRouter.handleAskUserResponse(params as unknown as AskUserResponseParams, transport)
             if (msg.id !== undefined && msg.id !== null) {
               if (handled) send(makeResult(msg.id, { ok: true }))
               else send(makeError(msg.id, ErrorCodes.invalidParams, `unknown callId: ${String((params as { callId?: unknown }).callId)}`))

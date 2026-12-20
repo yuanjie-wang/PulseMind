@@ -239,6 +239,8 @@ Not for small talk. Any other turn that could touch the user's standing preferen
 
 The read half of compaction: when the context pipeline archives an old tool result, its content is replaced by an \`⟨archived: <uuid>⟩\` placeholder (or a \`tool_result_id=<uuid>\` pointer) while the full text is persisted. Pass those ids here, copied VERBATIM, to read the originals back.
 
+If the id was lost, search the archived results of THIS conversation with \`query\` (keywords), \`path\` (file path substring) and/or \`tool\` (exact tool name) — search returns matching pointers + snippets; pass the returned ids to fetch full content. Search only covers archived results of this session.
+
 - NEVER guess, shorten or reconstruct an id — a fabricated id matches nothing and the call fails; only ids that literally appeared in the conversation resolve.
 - This tool only reads: it cannot archive, extend or re-run anything. It is not a second recall — for memory pages, past conversations or knowledge, use \`recall\`.
 - Unmatched ids are reported per-id alongside the ones that resolved; relay that honestly instead of claiming the content never existed. Needing an archived result again is normal — retrieve it rather than re-running the same tool call.`,
@@ -643,7 +645,7 @@ Run ONE JavaScript program (\`code\`) instead of a multi-turn tool loop — \`aw
 
 \`code\` is an async function body over \`agent\` (top-level \`await\` and \`return\` work):
 
-- \`await agent.workspace.listDir(dir?)\` → \`[{ name, path, isDir }]\` · \`read(path)\` → text (throws if missing — usable as a try/catch probe) · \`write(path, content)\` → \`{ path, kind }\` · \`edit(path, oldStr, newStr)\` → \`{ path, replacements }\` · \`searchContent(q, { dir? })\` → \`{ ok, lines: ['path:line:text', …] }\`
+- \`await agent.workspace.listDir(dir?)\` → \`[{ name, path, isDir }]\` · \`read(path)\` → text (throws if missing — usable as a try/catch probe) · \`write(path, content)\` → \`{ path, kind }\` · \`edit(path, oldStr, newStr)\` → \`{ path, replacements }\` · \`searchContent(q, { dir? })\` → \`{ lines: ['path:line:text', …], truncated }\` (throws on error)
 - \`await agent.shell.exec(cmd, { cwd?, timeoutMs? })\` → output text. Shell redirection / heredoc / tee is REFUSED — write files through \`agent.workspace.write\`.
 - \`await agent.shell.background(cmd, { cwd?, name? })\` → \`{ pid }\`, then \`logs(pid)\` / \`kill(pid)\` / \`list()\`; \`await agent.sleep(ms)\` (single call ≤30s) — there is no setTimeout.
 - \`agent.git.*\` (status/diff/log/commit/restore) · \`agent.browsers.*\` (browser domain; manual: \`await agent.browsers.documentation()\`).

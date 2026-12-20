@@ -29,7 +29,7 @@ describe('hydrateConversation applies the cap in SQL', () => {
 describe('opening a conversation reads the rows once', () => {
   it('the renderer goes straight to hydrateConversation — no getConversation pre-pass', () => {
     const persistence = src('src/renderer/src/hooks/useConversationPersistence.ts')
-    expect(persistence).toContain('window.electronAPI.hydrateConversation(key).then')
+    expect(persistence).toContain('window.electronAPI.hydrateConversation(key, 4000).then')
     expect(persistence).not.toContain('window.electronAPI.getConversation(key).then')
   })
 })

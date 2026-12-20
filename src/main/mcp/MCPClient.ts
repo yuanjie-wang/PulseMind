@@ -9,6 +9,11 @@ import { ensureLaunchHooks, getHookEnv } from '../hooks-runner'
 const HEARTBEAT_INTERVAL_MS = 30_000
 const HEARTBEAT_TIMEOUT_MS = 15_000
 
+// ── Tool discovery ───────────────────────────────────────────────────
+// MCP servers paginate tools/list with an opaque nextCursor. Bound the walk
+// so a buggy server that keeps returning cursors cannot pin startup forever.
+const MAX_TOOLS_LIST_PAGES = 100
+
 // ── Tool-call budget ─────────────────────────────────────────────────
 // Data-heavy tools (search, DB queries, LLM-backed servers) regularly exceed
 // the generic 60s request budget; a hung tool call must still not hold a turn
@@ -164,23 +169,36 @@ export class MCPClient {
       this.handleDisconnect()
     }
 
-    // Connect with startup timeout
+    // Connect with startup timeout. Handshake and discovery share an abort
+    // signal so a timed-out / cancelled start settles immediately instead of
+    // leaving a pending JSON-RPC request dangling until the 60s request budget.
+    const startAbort = new AbortController()
+    let timedOut = false
     const timer = setTimeout(() => {
+      timedOut = true
+      startAbort.abort()
       this.transport?.disconnect().catch(() => {})
-      this.transport = null
     }, timeoutMs)
 
     try {
       await this.transport.connect()
-      await this.initialize()
+      if (startAbort.signal.aborted) throw new Error('Request aborted')
+      await this.initialize(startAbort.signal)
+      await this.discoverTools(startAbort.signal)
       clearTimeout(timer)
       this._connected = true
-      await this.discoverTools()
       this.startHeartbeat()
     } catch (err) {
       clearTimeout(timer)
-      this.transport?.disconnect().catch(() => {})
+      startAbort.abort()
+      this._connected = false
+      this.rejectPending(new Error('MCP client stopped'))
+      const transport = this.transport
       this.transport = null
+      transport?.disconnect().catch(() => {})
+      this._tools = []
+      this._serverInfo = null
+      if (timedOut) throw new Error(`MCP startup timed out after ${timeoutMs}ms`)
       throw err
     }
   }
@@ -193,11 +211,7 @@ export class MCPClient {
 
     // In-flight calls must reject, not dangle (PLAN-parallel-experts T11):
     // clearing `pending` without rejecting left callers awaiting forever.
-    for (const [, req] of this.pending) {
-      clearTimeout(req.timeoutHandle)
-      req.reject(new Error('MCP client stopped'))
-    }
-    this.pending.clear()
+    this.rejectPending(new Error('MCP client stopped'))
 
     this.sendNotification('shutdown')
 
@@ -218,12 +232,7 @@ export class MCPClient {
     // Abort any hanging transport reads/POSTs (SSE stream, Streamable HTTP)
     this.transport?.disconnect().catch(() => {})
     this.transport = null
-    for (const [, req] of this.pending) {
-      clearTimeout(req.timeoutHandle)
-      req.cleanup?.()
-      req.reject(new Error('MCP server disconnected'))
-    }
-    this.pending.clear()
+    this.rejectPending(new Error('MCP server disconnected'))
     this.onDisconnect?.(this.id)
   }
 
@@ -263,12 +272,12 @@ export class MCPClient {
 
   // ── Internal MCP protocol ────────────────────────────────────────────
 
-  private async initialize(): Promise<void> {
+  private async initialize(signal?: AbortSignal): Promise<void> {
     const result = (await this.request('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'pulsemind', version: '1.0' },
-    })) as {
+    }, signal)) as {
       protocolVersion: string
       capabilities: MCPServerCapabilities
       serverInfo: { name: string; version: string }
@@ -278,14 +287,46 @@ export class MCPClient {
     this.sendNotification('notifications/initialized')
   }
 
-  private async discoverTools(): Promise<void> {
+  private async discoverTools(signal?: AbortSignal): Promise<void> {
+    const collected: MCPToolDefinition[] = []
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    let pages = 0
     try {
-      const result = (await this.request('tools/list', {})) as { tools: MCPToolDefinition[] }
-      this._tools = result.tools || []
+      while (true) {
+        if (signal?.aborted) throw new Error('Request aborted')
+        const params = cursor === undefined ? {} : { cursor }
+        const result = (await this.request('tools/list', params, signal)) as {
+          tools?: MCPToolDefinition[]
+          nextCursor?: unknown
+        }
+        if (!result || !Array.isArray(result.tools)) {
+          throw new Error('invalid tools/list response: missing tools[]')
+        }
+        collected.push(...result.tools)
+        const next = typeof result.nextCursor === 'string' && result.nextCursor.length > 0
+          ? result.nextCursor
+          : undefined
+        if (!next) break
+        if (seenCursors.has(next)) {
+          throw new Error(`tools/list pagination loop detected at cursor "${next}"`)
+        }
+        seenCursors.add(next)
+        pages += 1
+        if (pages >= MAX_TOOLS_LIST_PAGES) {
+          throw new Error(`tools/list pagination exceeded ${MAX_TOOLS_LIST_PAGES} pages`)
+        }
+        cursor = next
+      }
+      this._tools = collected
       console.log(`[MCP:${this.config.name}] Discovered ${this._tools.length} tools`)
     } catch (err) {
-      console.log(`[MCP:${this.config.name}] tools/list failed:`, err)
+      const message = err instanceof Error ? err.message : String(err)
+      console.log(`[MCP:${this.config.name}] tools/list failed:`, message)
       this._tools = []
+      // Discovery failure is a startup failure: surface it to the manager
+      // instead of connecting a server that silently exposes zero tools.
+      throw new Error(`MCP:${this.config.name} tools/list failed: ${message}`)
     }
   }
 
@@ -298,35 +339,74 @@ export class MCPClient {
     }
 
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      this.send(msg)
+      const reqAbort = new AbortController()
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+      let onAbort: (() => void) | undefined
 
-      const timeoutHandle = setTimeout(() => {
-        const p = this.pending.get(id)
-        if (p) {
-          p.cleanup?.()
-          this.pending.delete(id)
-          reject(new Error(`MCP request timed out: ${method}`))
+      const cleanup = () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle)
+          timeoutHandle = undefined
         }
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      }
+
+      const fail = (error: Error, cancelReason: string) => {
+        const p = this.pending.get(id)
+        if (!p) return
+        p.cleanup?.()
+        this.pending.delete(id)
+        this.sendCancellation(id, cancelReason)
+        reqAbort.abort()
+        reject(error)
+      }
+
+      timeoutHandle = setTimeout(() => {
+        fail(new Error(`MCP request timed out: ${method}`), 'timeout')
       }, timeoutMs)
-      const existing = this.pending.get(id)
-      if (existing) existing.timeoutHandle = timeoutHandle
 
       if (signal) {
-        const onAbort = () => {
-          const p = this.pending.get(id)
-          if (p) {
-            clearTimeout(p.timeoutHandle)
-            this.pending.delete(id)
-            reject(new Error('Request aborted'))
-          }
-        }
+        onAbort = () => fail(new Error('Request aborted'), 'aborted')
         signal.addEventListener('abort', onAbort, { once: true })
-        // Clean up the listener if the promise settles normally
-        const cleanup = () => signal.removeEventListener('abort', onAbort)
-        this.pending.get(id)!.cleanup = cleanup
+      }
+
+      this.pending.set(id, {
+        resolve: (value) => { cleanup(); resolve(value) },
+        reject,
+        timeoutHandle,
+        cleanup,
+      })
+
+      if (signal?.aborted) {
+        fail(new Error('Request aborted'), 'aborted')
+        return
+      }
+
+      try {
+        this.send(msg, reqAbort.signal)
+      } catch (err) {
+        cleanup()
+        this.pending.delete(id)
+        reject(err instanceof Error ? err : new Error(String(err)))
       }
     })
+  }
+
+  private rejectPending(error: Error): void {
+    for (const [, req] of this.pending) {
+      clearTimeout(req.timeoutHandle)
+      req.cleanup?.()
+      req.reject(error)
+    }
+    this.pending.clear()
+  }
+
+  private sendCancellation(requestId: number, reason: string): void {
+    try {
+      this.sendNotification('notifications/cancelled', { requestId, reason })
+    } catch {
+      // best effort — the transport may already be gone
+    }
   }
 
   private sendNotification(method: string, params: unknown = {}): void {
@@ -334,9 +414,9 @@ export class MCPClient {
     this.send(msg)
   }
 
-  private send(raw: string): void {
+  private send(raw: string, signal?: AbortSignal): void {
     if (!this.transport) throw new Error('MCP server not running')
-    this.transport.send(raw)
+    this.transport.send(raw, signal)
   }
 
   private handleMessage(msg: Record<string, unknown>): void {

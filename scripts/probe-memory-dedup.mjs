@@ -103,7 +103,7 @@ async function main() {
     let compileCalls = 0
     const mm = new MemoryManager()
     mm.setConfig('k', 'b', {} as never, 'm')
-    ;(mm as any).compileAgent = { execute: async () => { compileCalls++; return { pages: [] } } }
+    ;(mm as any).compileAgent = { executeDetailed: async () => { compileCalls++; return { output: { pages: [] }, failed: false } } }
 
     const ran1 = await mm.ensurePagesCompiled()
     check('水位为空且活页 ≥ COMPILE_MIN_NEW → 首次编译执行一次 LLM', () => {

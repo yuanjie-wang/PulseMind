@@ -36,6 +36,9 @@ export interface ScriptRunOutput {
   images: FacadeImage[]
   console: string[]
   writes: ScriptWriteRecord[]
+  /** Paths successfully read through agent.workspace.read during the run —
+   *  execScript feeds them into the renderer's read-before-write ledger. */
+  reads: string[]
   error?: string
 }
 
@@ -54,7 +57,11 @@ export interface ScriptKernelDeps {
    *  the kernel-owned side channels — noteWrite feeds the writes[] manifest,
    *  emitImage feeds the images[] out-of-band channel. opCount (2026-12-08 首
    *  用成功率刀) 供 ROI 脚注；缺席按 0（不落脚注）。 */
-  create: (ctx: { noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void; emitImage: (image: FacadeImage) => void }) => { agent: object; opCount?: () => number }
+  create: (ctx: {
+    noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void
+    noteRead: (path: string) => void
+    emitImage: (image: FacadeImage) => void
+  }) => { agent: object; opCount?: () => number }
 }
 
 /** The live capability manifest — derived by walking an ACTUAL facade instance
@@ -101,16 +108,18 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
   // proactive discovery, not guess-then-read-the-error. The probe facade is
   // never invoked (the walk only reads the object graph).
   if (!input.code.trim()) {
-    const probe = deps.create({ noteWrite: () => {}, emitImage: () => {} })
-    return { result: describeScriptCapabilities(probe.agent), truncated: false, images: [], console: [], writes: [] }
+    const probe = deps.create({ noteWrite: () => {}, noteRead: () => {}, emitImage: () => {} })
+    return { result: describeScriptCapabilities(probe.agent), truncated: false, images: [], console: [], writes: [], reads: [] }
   }
 
   const images: FacadeImage[] = []
   const consoleLines: string[] = []
   const writes: ScriptWriteRecord[] = []
+  const reads: string[] = []
 
   const facade = deps.create({
     noteWrite: (path, kind) => writes.push({ path, kind }),
+    noteRead: (path) => { if (!reads.includes(path)) reads.push(path) },
     emitImage: (image) => images.push(image),
   })
   const line = (...args: unknown[]) => consoleLines.push(args.map(fmt).join(' '))
@@ -151,12 +160,13 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
       images,
       console: consoleLines,
       writes,
+      reads,
       error: hintForAwaitOutsideAsync(hintForMissingGlobal(err instanceof Error ? err.message : String(err), NO_TIMER_HINT)),
     }
   }
 
   const { text, truncated } = serializeResult(value)
-  return { result: text + roiFooter(facade.opCount?.() ?? 0), truncated, images, console: consoleLines, writes }
+  return { result: text + roiFooter(facade.opCount?.() ?? 0), truncated, images, console: consoleLines, writes, reads }
 }
 
 function fmt(v: unknown): string {

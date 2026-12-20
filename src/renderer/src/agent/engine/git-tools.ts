@@ -55,7 +55,7 @@ export function buildGitAction(name: string, input: Record<string, unknown>, cwd
         const branch = String(input.branch || '').trim()
         if (!branch) throw new Error('git_worktree_add requires `branch`')
         const baseRef = typeof input.baseRef === 'string' && input.baseRef.trim() ? input.baseRef.trim() : undefined
-        return { action: 'worktree_add', cwd, path: '', branch, baseRef }
+        return { action: 'worktree_add', cwd, branch, baseRef }
       }
       default:
         throw new Error(`Unknown git tool: ${name}`)

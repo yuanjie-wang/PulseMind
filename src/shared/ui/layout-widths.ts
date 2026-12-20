@@ -20,6 +20,13 @@ export function clampSidebarWidth(desired: number, windowWidth: number): number 
   return Math.min(Math.max(Math.round(desired), SIDEBAR_MIN_WIDTH), max)
 }
 
+/** 主对话转写列（以及居中的输入框根、消息导航、浏览器任务开场）的宽度。
+ *  组内此前各自散落 1000 字面量——改列宽只改这里。 */
+export const MESSAGE_COLUMN_MAX_WIDTH = 1000
+/** 助手正文的阅读行宽（约 60 个汉字/行）。只约束段落/标题/列表/引用，
+ *  代码块与表格留在 MESSAGE_COLUMN_MAX_WIDTH 的整列里。 */
+export const MESSAGE_PROSE_MAX_WIDTH = 820
+
 /** 工作区 tab's tree column (left of the preview). */
 export const TREE_MIN_WIDTH = 150
 /** The preview column's floor. On a pane too narrow to satisfy both, the

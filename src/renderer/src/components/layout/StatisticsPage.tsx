@@ -7,10 +7,11 @@
 // 后三个板块；token 趋势保持固定三窗口（12h/7d/6mo）。切换时不清数据——
 // 旧板块留在屏上直到新数据落地（查询是一次性聚合，无中间 loading 态）。
 //
-// The charts wear ZCode's usage palette (its `--color-usage-chart` tokens: sky
-// leads, teal second, and the dark column swaps in the brighter rungs —
-// sky-600→500, teal-600→400 — exactly like its `.dark` overrides); cached
-// input adds violet as the third hue. The built-in echarts 'dark' theme is
+// The charts no longer carry a private Tailwind palette: series colours come
+// from the app's own semantic tokens (`--pm-warn` orange for output; cached and
+// uncached input share the link-blue family in two shades: `--pm-link-soft` /
+// `--pm-link`) and are read through PALETTE because echarts canvases cannot
+// consume CSS vars. The built-in echarts 'dark' theme is
 // deliberately NOT used: it paints its own #100c2a background, which showed as
 // three navy blocks on the page's #141414 ground. Every colour is set
 // explicitly per mode instead, and setOption runs with notMerge on each mode
@@ -24,6 +25,7 @@ import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/compon
 import { CanvasRenderer } from 'echarts/renderers'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useThemeMode } from '../../theme/mode'
+import { PALETTE } from '../../theme/palette'
 import { FONT_SIZE, TABULAR_NUMS } from '../../theme/tokens'
 import CenteredPage from './CenteredPage'
 import { EmptyState } from '../common/EmptyState'
@@ -37,11 +39,14 @@ const { Text, Title } = Typography
 // 页面路由本就懒加载，这砍的是「打开统计页」的首开，不是应用启动。
 echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
-/** ZCode usage-chart-1/2 (sky/teal) + violet as the cached third hue. Output is
- *  the page's lead series; cached sits between output and uncached input. */
-const OUTPUT_COLOR = { light: '#0284c7', dark: '#0ea5e9' }
-const INPUT_COLOR = { light: '#0d9488', dark: '#2dd4bf' }
-const CACHED_COLOR = { light: '#7c3aed', dark: '#a78bfa' }
+/** Three chart series borrow the app's semantic tokens (2026-12-19 audit #5):
+ *  output = warn orange; cached and uncached input are the same link-blue family
+ *  in two shades (cached = link-soft light rung, uncached = link base) so the
+ *  stacked input reads as one quantity split by cache hit. Output is the page's
+ *  lead series; cached sits between output and uncached input. */
+const OUTPUT_COLOR = { light: PALETTE.light['--pm-warn'], dark: PALETTE.dark['--pm-warn'] }
+const INPUT_COLOR = { light: PALETTE.light['--pm-link'], dark: PALETTE.dark['--pm-link'] }
+const CACHED_COLOR = { light: PALETTE.light['--pm-link-soft'], dark: PALETTE.dark['--pm-link-soft'] }
 
 /** Segmented 的「全部」用 0 表示（Segmented 值要可比较），映射回 null。 */
 type RangeValue = 7 | 30 | 0
@@ -54,26 +59,28 @@ const EST_OUTPUT_TOKENS_PER_ROUND_TRIP = 850
 
 const TOOLS_MAX_ROWS = 20
 
-/** Chart chrome per mode, resolved to literals — echarts cannot read CSS vars. */
+/** Chart chrome per mode, resolved from the palette — echarts cannot read CSS vars.
+ *  Each side maps the role it used to hardcode onto the nearest system token. */
 function chartChrome(isDark: boolean) {
+  const p = isDark ? PALETTE.dark : PALETTE.light
   return isDark
     ? {
-        axisLabel: '#8c8c8c',
-        legend: '#a6a6a6',
-        axisLine: 'rgba(255, 255, 255, 0.14)',
-        splitLine: 'rgba(255, 255, 255, 0.08)',
-        tooltipBg: '#1f1f1f',
-        tooltipBorder: 'rgba(255, 255, 255, 0.14)',
-        tooltipText: '#f0f0f0',
+        axisLabel: p['--pm-text-muted'],
+        legend: p['--pm-text-secondary'],
+        axisLine: p['--pm-border-veil'],
+        splitLine: p['--pm-hover'],
+        tooltipBg: p['--pm-elevated'],
+        tooltipBorder: p['--pm-border-veil'],
+        tooltipText: p['--pm-text-title'],
       }
     : {
-        axisLabel: '#999999',
-        legend: '#666666',
-        axisLine: '#e8e8e8',
-        splitLine: '#f0f0f0',
-        tooltipBg: '#ffffff',
-        tooltipBorder: '#e8e8e8',
-        tooltipText: '#262626',
+        axisLabel: p['--pm-text-faint'],
+        legend: p['--pm-text-dim'],
+        axisLine: p['--pm-border-soft'],
+        splitLine: p['--pm-border'],
+        tooltipBg: p['--pm-elevated'],
+        tooltipBorder: p['--pm-border-soft'],
+        tooltipText: p['--pm-text'],
       }
 }
 

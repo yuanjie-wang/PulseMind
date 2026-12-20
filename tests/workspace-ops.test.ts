@@ -129,6 +129,19 @@ describe('svcSearchWorkspace', () => {
     expect(res.lines).toEqual([])
   })
 
+  it('denies protected roots (deny-roots read jail) and empty dir honestly', async () => {
+    mkdirSync(join(homeDir, '.ssh'), { recursive: true })
+    writeFileSync(join(homeDir, '.ssh', 'id_rsa'), 'SECRET_TOKEN\n')
+    const denied = await svcSearchWorkspace({ query: 'SECRET_TOKEN', dir: join(homeDir, '.ssh'), rgPath: rgBin })
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toContain('protected')
+    expect(denied.lines ?? []).toEqual([])
+
+    const emptyDir = await svcSearchWorkspace({ query: 'SECRET_TOKEN', dir: '', rgPath: rgBin })
+    expect(emptyDir.ok).toBe(false)
+    expect(emptyDir.error).toContain('搜索目录不能为空')
+  })
+
   it('finds hits in `path:line:text` form', async () => {
     const res = await svcSearchWorkspace({ query: 'alpha', dir: ws, rgPath: rgBin })
     expect(res.ok).toBe(true)
@@ -480,6 +493,22 @@ describe('svcFindFiles（find 去 shell 化）', () => {
     expect(res.error).toBeTruthy()
   })
 
+  it('search_dir 传单个文件：按 basename 匹配该文件本身（不再报不是目录）', async () => {
+    const f = join(fws, 'a.ts')
+    const all = await svcFindFiles({ dir: f })
+    expect(all.ok).toBe(true)
+    expect(all.paths).toHaveLength(1)
+    expect(all.paths?.[0].endsWith('/a.ts')).toBe(true)
+    expect(all.truncated).toBe(false)
+
+    const hit = await svcFindFiles({ dir: f, pattern: '*.TS' })
+    expect(hit.paths).toHaveLength(1)
+    const miss = await svcFindFiles({ dir: f, pattern: '*.md' })
+    expect(miss).toEqual({ ok: true, paths: [], truncated: false })
+    const dirOnly = await svcFindFiles({ dir: f, type: 'd' })
+    expect(dirOnly).toEqual({ ok: true, paths: [], truncated: false })
+  })
+
   it('deny-roots 照挡（~/.ssh）；dir 缺席按空串走错误路', async () => {
     const denied = await svcFindFiles({ dir: '~/.ssh' })
     expect(denied.ok).toBe(false)
@@ -640,6 +669,25 @@ describe('svcEditFile contextAfter（edit 落点回执）', () => {
     expect(res.replacements).toBe(3)
     expect(res.contextAfter?.startLine).toBe(1)
     expect(res.contextAfter?.text.split('\n')[0]).toBe('y')
+    rmSync(p)
+  })
+
+  it('empty oldStr is rejected without touching the file', async () => {
+    const p = join(ws, 'ctx-empty-old.txt')
+    writeFileSync(p, 'abc')
+    const res = await svcEditFile({ filePath: p, oldStr: '', newStr: 'X', multi: true })
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('old_str must not be empty')
+    expect(readFileSync(p, 'utf-8')).toBe('abc')
+    rmSync(p)
+  })
+
+  it('new_str is literal: $&, $1, $$ and $` are not interpreted as replacement patterns', async () => {
+    const p = join(ws, 'ctx-literal-new.txt')
+    writeFileSync(p, 'before NEEDLE after\n')
+    const res = await svcEditFile({ filePath: p, oldStr: 'NEEDLE', newStr: '$&-$1-$$-$`', multi: false })
+    expect(res.success).toBe(true)
+    expect(readFileSync(p, 'utf-8')).toBe('before $&-$1-$$-$` after\n')
     rmSync(p)
   })
 })

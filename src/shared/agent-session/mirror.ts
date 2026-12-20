@@ -86,7 +86,45 @@ export function mirroredStatus(snapshot: StatusSnapshot): AgentStatus {
       ...(snapshot.contextWindow != null ? { contextWindow: snapshot.contextWindow } : {}),
     }
   }
+  if (snapshot.status === 'queued') {
+    return {
+      status: 'queued',
+      ...(snapshot.queuePosition != null ? { queuePosition: snapshot.queuePosition } : {}),
+      ...(snapshot.queueLength != null ? { queueLength: snapshot.queueLength } : {}),
+      ...(snapshot.queueLimit != null ? { queueLimit: snapshot.queueLimit } : {}),
+    }
+  }
+  if ((snapshot.status === 'awaiting_approval' || snapshot.status === 'awaiting_user_input') && snapshot.tools) {
+    return {
+      status: snapshot.status,
+      tools: snapshot.tools.map((t) => {
+        let input: Record<string, unknown> = {}
+        if (t.args && typeof t.args === 'object') input = t.args as Record<string, unknown>
+        else if (t.detail) {
+          try {
+            const parsed = JSON.parse(t.detail)
+            if (parsed && typeof parsed === 'object') input = parsed as Record<string, unknown>
+          } catch { /* detail is a truncated preview — keep empty input */ }
+        }
+        return { type: 'tool_use', id: t.toolUseId, name: t.name, input, status: 'pending' } as ToolUseBlock
+      }),
+    }
+  }
   return { status: snapshot.status } as AgentStatus
+}
+
+/** Is a main-side snapshot a live session that must be re-attached instead of
+ *  DB-hydrated? Content beats an empty cold session; an active status matters
+ *  even with zero messages because the first turn may still be materializing.
+ *  A snapshot with neither is indistinguishable from a just-created pending
+ *  session — let the DB path rebuild history. */
+export function isLiveSessionSnapshot(snap: {
+  messages: unknown[]
+  status: StatusSnapshot
+} | null | undefined): boolean {
+  if (!snap || !Array.isArray(snap.messages)) return false
+  if (snap.messages.length > 0) return true
+  return isActiveStatus(mirroredStatus(snap.status))
 }
 
 export function isActiveStatus(status: AgentStatus): boolean {

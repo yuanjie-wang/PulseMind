@@ -1,4 +1,5 @@
 import { getHost } from './host'
+import { matchExperienceHints, formatExperienceHints, type ExperienceHintRecord } from '../../../shared/memory/experience-hint'
 import { resolveToolFilePath } from './agent-utils'
 import type { AgentMessage, TextBlock, Plan } from '../types/agent'
 import type { AgentEngineOptions } from './AgentEngine'
@@ -959,14 +960,13 @@ function matchSkills(userText: string, opts: AgentEngineOptions): string | null 
 }
 
 
-/** 经验 hint v2（PLAN-capability-followups E6）：experience 记忆页的 aliases
- *  关键词命中（matchSkills 同款 substring），命中页 hint 内联全文（title + summary
- *  (E3)/正文首段 + body）——与 recall 彻底隔离（E7 收窄：列表召回排除 experience）。
- *  索引 60s TTL（沿用旧经验池历史先例）。 */
+/** 经验 hint v3（2026-12-20）：title/alias/summary/正文标题匹配（不再只认 alias），
+ *  命中后只发紧凑 hint（title + maturity + summary + pick_skill 指针），全文由
+ *  pick_skill 按需拉取——旧实现每轮工具循环都内联整篇 body，重复付全文 token。
+ *  与 recall 彻底隔离（E7 收窄：列表召回排除 experience）。缓存 60s TTL。 */
 const EXP_HINT_CACHE_TTL_MS = 60_000
-let expHintCache: { at: number; pages: Array<{ title: string; summary: string | null; body: string; aliases: string[] }> } | null = null
+let expHintCache: { at: number; pages: ExperienceHintRecord[] } | null = null
 
-const EXP_HINT_INLINE_CAP = 2000
 const EXP_HINT_MAX = 3
 
 async function matchExperiences(
@@ -984,24 +984,23 @@ async function matchExperiences(
         at: now,
         // 停用的经验不进提示（matchSkills 只看 getEnabledSkills 的同款语义）；只有显式 false 才算停用；
         // 退役页同排除（园丁判它过时）
-        pages: all.filter((p) => isLivePage(p) && p.enabled !== false).map((p) => ({ title: p.title, summary: p.summary, body: p.body, aliases: p.aliases })),
+        pages: all.filter((p) => isLivePage(p) && p.enabled !== false).map((p) => ({
+          id: p.id,
+          title: p.title,
+          summary: p.summary,
+          body: p.body,
+          aliases: p.aliases,
+          maturity: p.maturity,
+        })),
       }
     } catch {
       return null
     }
   }
   if (expHintCache.pages.length === 0) return null
-  const lowered = userText.toLowerCase()
-  const matched = expHintCache.pages.filter((p) => p.aliases.some((a) => a && lowered.includes(a.toLowerCase())))
+  const matched = matchExperienceHints(userText, expHintCache.pages, EXP_HINT_MAX)
   if (matched.length === 0) return null
-  const items = matched.slice(0, EXP_HINT_MAX).map((p) => {
-    const head = p.summary ? p.summary : p.body.slice(0, 120)
-    const body = p.body.length <= EXP_HINT_INLINE_CAP
-      ? p.body
-      : `${p.body.slice(0, 800)}…（正文被截断，技能中心查看全文）`
-    return `<experience><title>${p.title}</title><summary>${head}</summary><body>${body}</body></experience>`
-  })
-  return '[Possible experiences: <experiences>' + items.join('') + '</experiences>]'
+  return formatExperienceHints(matched)
 }
 
 /**

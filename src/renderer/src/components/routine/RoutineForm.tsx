@@ -50,17 +50,15 @@ const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 
 const DEFAULT_TIME = '09:00'
 const ROW_LABEL = { fontSize: 12, color: 'var(--pm-text-secondary)' } as const
-const CAPTION = { fontSize: 11, color: 'var(--pm-text-muted)', marginTop: 4 } as const
+const CAPTION = { fontSize: 11, color: 'var(--pm-text-muted)', marginTop: 4, textWrap: 'pretty' } as const
 
-/** The recessed card the enabled schedule body sits in — one hairline box
- *  groups the picker, the per-kind rows and the missed-fire policy, so the
- *  header switch reads as the toggle of the whole block. */
+/** The enabled schedule body: the wizard step card already carries the single
+ *  outer rounded border, so this block only adds a hairline separator instead
+ *  of nesting a second bordered rounded box (2026-12-19 visual audit). */
 const SCHED_PANEL = {
   marginTop: 10,
-  padding: 12,
-  background: 'var(--pm-fill-ghost)',
-  border: '1px solid var(--pm-border-hairline)',
-  borderRadius: 10,
+  paddingTop: 10,
+  borderTop: '1px solid var(--pm-separator-faint)',
 } as const
 
 /** One config line inside the panel, above the hint. */
@@ -244,7 +242,7 @@ function CustomScheduleRow({ sched, onChange }: { sched: Extract<ScheduleConfig,
   const { t } = useTranslation()
   return (
     <Input
-      style={{ marginTop: 10 }}
+      style={{ marginTop: 10, maxWidth: 320 }}
       value={sched.cron}
       onChange={(e) => onChange({ kind: 'custom', cron: e.target.value })}
       placeholder={t('routineForm.cronPlaceholder')}
@@ -316,9 +314,8 @@ export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState;
           </div>
           <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--pm-border-hairline)' }}>
             <FieldLabel text={t('routineForm.catchUpLabel')} />
-            {/* antd 6 removed Select's `block`; width:100% is the documented equivalent */}
             <Select
-              style={{ width: '100%' }}
+              style={{ width: 240 }}
               value={draft.catchUp}
               onChange={(catchUp) => onChange({ ...draft, catchUp })}
               options={[
@@ -478,7 +475,7 @@ export function BatchSection({ draft, onChange, concurrency }: {
           {error && <div style={{ ...CAPTION, color: 'var(--pm-error)', marginTop: 8 }}>{error}</div>}
           {preview && (
             <>
-              <div style={{ border: '1px solid var(--pm-border-hairline)', borderRadius: 8, overflow: 'hidden', marginTop: 10 }} data-routine-batch-preview>
+              <div style={{ borderTop: '1px solid var(--pm-separator-faint)', borderBottom: '1px solid var(--pm-separator-faint)', overflow: 'hidden', marginTop: 10 }} data-routine-batch-preview>
                 <div style={{ display: 'flex', background: 'var(--pm-fill)' }}>
                   {shownHeaders.map((h) => {
                     const param = draft.params.find((p) => p.key === h)
@@ -599,9 +596,9 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
     <div>
       <div>
         <FieldLabel text={t('routineForm.workspaceLabel')} />
-        <div style={{ display: 'flex', gap: 8 }} data-routine-field="workspace">
+        <div style={{ display: 'flex', gap: 8, maxWidth: 560 }} data-routine-field="workspace">
           <Input
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
             value={value.workspaceDir ?? ''}
             placeholder={t('routineForm.workspacePlaceholder')}
             onChange={(e) => onChange({ workspaceDir: e.target.value })}
@@ -626,7 +623,7 @@ export function TaskRunContextFields({ value, onChange, models, activeModelId }:
       <div style={{ marginTop: 14 }} data-routine-field="model">
         <FieldLabel text={t('routineForm.modelLabel')} />
         <Select
-          style={{ width: '100%' }}
+          style={{ width: '100%', maxWidth: 480 }}
           value={modelValue}
           placeholder={activeModel?.name
             ? t('routineForm.modelPlaceholderNamed', { name: activeModel.name })
@@ -1028,11 +1025,11 @@ export function RoutineForm({ draft, onChange, appliedAssistantPatch, onUndoAssi
       {appliedAssistantPatch && <RoutineAppliedBar applied={appliedAssistantPatch} onUndo={onUndoAssistantPatch} />}
       <div>
         <FieldLabel text={t('routineForm.nameLabel')} />
-        <Input value={draft.name} onChange={(e) => onChange({ ...draft, name: e.target.value })} placeholder={t('routineForm.namePlaceholder')} autoFocus />
+        <Input style={{ maxWidth: 480 }} value={draft.name} onChange={(e) => onChange({ ...draft, name: e.target.value })} placeholder={t('routineForm.namePlaceholder')} autoFocus />
       </div>
       <div>
         <FieldLabel text={t('routineForm.descLabel')} />
-        <Input value={draft.description} onChange={(e) => onChange({ ...draft, description: e.target.value })} placeholder={t('routineForm.descPlaceholder')} />
+        <Input style={{ maxWidth: 480 }} value={draft.description} onChange={(e) => onChange({ ...draft, description: e.target.value })} placeholder={t('routineForm.descPlaceholder')} />
       </div>
       <PromptContentSection draft={draft} onChange={onChange} />
             <BatchSection draft={draft} onChange={onChange} />

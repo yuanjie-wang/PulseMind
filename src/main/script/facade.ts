@@ -111,6 +111,10 @@ export interface ScriptFacadeDeps {
   /** Kernel-owned side channel: every successful facade write lands here so
    *  the engine can fold them into the session file ledger after the run. */
   noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void
+  /** Kernel-owned side channel: every successful facade read lands here so
+   *  execScript can put the path into the session read-before-write ledger
+   *  after the run settles (the script's reads license later direct edits). */
+  noteRead?: (path: string) => void
   emitImage: (image: FacadeImage) => void
   /** 子代理拒写臂（PLAN-code-mode）：script 的 workspace.write/edit 不走
    *  execution-flow 的 write 档 partitionWrites（script 是 exec 档块），不堵
@@ -159,6 +163,7 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
     read: async (filePath: string): Promise<string> => {
       const text = await s.readFile(filePath)
       if (text === null) throw new Error(`无法读取：${filePath}（不存在，或被沙盒拒绝——deny-roots 见 documentation 的 safety 节）`)
+      deps.noteRead?.(filePath)
       return text
     },
     write: async (filePath: string, content: string, opts?: { append?: boolean }): Promise<{ path: string; kind: ScriptWriteRecord['kind'] }> => {
@@ -191,10 +196,11 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
         context?: number
         outputMode?: 'content' | 'files_with_matches' | 'count'
       },
-    ) =>
-      s.searchWorkspace({
+    ): Promise<{ lines: string[]; truncated: boolean }> => {
+      const dir = opts?.dir ?? requireWorkspaceDir()
+      const r = await s.searchWorkspace({
         query,
-        dir: opts?.dir ?? requireWorkspaceDir(),
+        dir,
         caseSensitive: opts?.caseSensitive,
         maxResults: opts?.maxResults,
         regex: opts?.regex,
@@ -202,7 +208,12 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
         exclude: opts?.exclude,
         context: opts?.context,
         outputMode: opts?.outputMode,
-      }),
+      })
+      // 与 findFiles/read/write/edit 同一错误约定（2026-12-19）：!ok 抛错，
+      // 不再把 { ok:false, error } 原样交回脚本（模型随后 .lines.slice 崩成 TypeError）。
+      if (!r.ok) throw new Error(r.error || `搜索失败：${dir}`)
+      return { lines: r.lines ?? [], truncated: r.truncated === true }
+    },
     /** 文件名搜索（2026-11-29 与 find 工具同源）：basename glob 大小写不敏感。 */
     findFiles: async (opts?: { dir?: string; pattern?: string; maxDepth?: number; type?: 'f' | 'd'; maxResults?: number }) => {
       const r = await s.findFiles({ dir: opts?.dir ?? requireWorkspaceDir(), pattern: opts?.pattern, maxDepth: opts?.maxDepth, type: opts?.type, maxResults: opts?.maxResults })
@@ -234,8 +245,14 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
       s.gitInvoke({ action: 'commit', cwd: cwd ?? requireWorkspaceDir(), message, files }),
     restore: async (files: string[], cwd?: string) => s.gitInvoke({ action: 'restore', cwd: cwd ?? requireWorkspaceDir(), files }),
     worktreeList: async (cwd?: string) => s.gitInvoke({ action: 'worktree_list', cwd: cwd ?? requireWorkspaceDir() }),
-    worktreeAdd: async (branch: string, cwd?: string, baseRef?: string) =>
-      s.gitInvoke({ action: 'worktree_add', cwd: cwd ?? requireWorkspaceDir(), path: '', branch, baseRef }),
+    worktreeAdd: async (branch: string, cwd?: string, baseRef?: string, path?: string) =>
+      s.gitInvoke({
+        action: 'worktree_add',
+        cwd: cwd ?? requireWorkspaceDir(),
+        ...(path && path.trim() ? { path } : {}),
+        branch,
+        baseRef,
+      }),
   }, 'agent.git')
 
   const browserFacade = createBrowserFacade({

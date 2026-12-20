@@ -78,3 +78,24 @@ describe('固化运行的关键语义（源码锚点）', () => {
     expect(read('src/renderer/src/i18n/locales/en.ts')).toContain('distillSop:')
   })
 })
+
+describe('经验指针与清扫失败记账接线（2026-12-20 第一批）', () => {
+  it('提取路径给 page ops 打 sourceConversationId（提取 + memory_save）', () => {
+    const mm = read('src/renderer/src/memory/MemoryManager.ts')
+    expect(mm).toContain('sourceConversationId: conversationId')
+    const tools = read('src/renderer/src/agent/executors/domain-tools.ts')
+    expect(tools).toContain('const sourceConversationId = ex.opts?.conversationId')
+    expect(tools).toContain('...(sourceConversationId ? { sourceConversationId } : {})')
+  })
+  it('store 的 create/update/supersede 分支落库并继承 sourceConversationId', () => {
+    const store = read('src/main/storage/memory-pages-store.ts')
+    expect(store).toContain('sourceConversationId: op.sourceConversationId ?? null')
+    expect(store).toContain('target.sourceConversationId ?? op.sourceConversationId ?? null')
+    expect(store).toContain('op.sourceConversationId ?? target.sourceConversationId ?? null')
+  })
+  it('SOP 清扫早退失败也记 attempt（瞬时互斥除外）', () => {
+    const sm = read('src/main/agent/session-manager.ts')
+    expect(sm).toContain("result.error !== '该经验已在固化中'")
+    expect(sm).toContain('recordSopFailedAttempt(c.id)')
+  })
+})

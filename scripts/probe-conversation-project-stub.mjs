@@ -232,7 +232,7 @@ async function launcher() {
   // poisoned rows just stay invisible, which looks like the original bug.
   console.log('\n② the startup sequence actually runs the repair')
   const main = readFileSync(join(REPO_ROOT, 'src/main/index.ts'), 'utf-8')
-  const dbInit = main.indexOf('await initializeDatabase()')
+  const dbInit = main.indexOf('await initializeDatabase(')
   const colors = main.indexOf('await backfillProjectColors()')
   const repair = main.indexOf('repairSwappedProjectBindings()')
   const cleanup = main.indexOf('cleanupExpiredConversations()')

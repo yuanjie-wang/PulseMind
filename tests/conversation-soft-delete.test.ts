@@ -57,7 +57,7 @@ describe('软删除：DB 层', () => {
   // 七处面向用户的查询面：桌面列表 / 扩展列表 / 保留期候选 / 记忆 sweep /
   // 记忆提取窗口 / 会话关键词搜索 / 消息正文搜索。
   it('listConversations 过滤软删行', () => {
-    expect(dbSource).toContain("WHERE c.type = 'normal'\n        AND c.deleted_at IS NULL")
+    expect(dbSource).toContain("WHERE c.type = 'normal'\n          AND c.deleted_at IS NULL")
   })
   it('listConversationsByOrigin 过滤软删行（扩展面板历史）', () => {
     expect(dbSource).toContain('WHERE c.origin = ?\n         AND c.deleted_at IS NULL')
@@ -167,7 +167,7 @@ describe('软删除：渲染端撤销接线', () => {
   })
 
   it('确认框对运行中的会话点名「删除将中止任务」', () => {
-    expect(rowsSource).toMatch(/const running = lights\[conv\.key\] === 'running'/)
+    expect(rowsSource).toMatch(/const running = \(lights \? lights\[conv\.key\] : useConvLightsStore\.getState\(\)\.convLights\[conv\.key\]\) === 'running'/)
     expect(rowsSource).toMatch(/running && <span>\{t\('conversationSidebar\.deleteRunningContent'\)\}/)
   })
 })

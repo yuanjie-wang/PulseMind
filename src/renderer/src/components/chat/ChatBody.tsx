@@ -48,6 +48,7 @@ import { TurnStopwatchIcon } from './TurnStopwatchIcon'
 import type { NewTaskMode } from '../../stores/newTaskStore'
 import type { TailFollow } from '../../../../shared/ui/useTailFollow'
 import type { CacheHitRate } from '../../../../shared/agent-session/cache-hit-rate'
+import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 
 // The chat scrollers are inset from the pane's right edge by this much. The
 // 6px global scrollbar paints flush at the container edge, and that edge is a
@@ -524,7 +525,7 @@ function ChatBody({
         {renderedSegments.length === 0 && !emptySlot && isRequesting && (
           <div
             data-pm-pending-turn
-            style={{ maxWidth: 1000, margin: '0 auto', padding: '4px 24px', color: 'var(--pm-text-quiet)', fontSize: 13 }}
+            style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '4px 24px', color: 'var(--pm-text-quiet)', fontSize: 13 }}
           >
             {agentStatus.status === 'queued' ? t('chatView.pendingTurn.queued') : t('chatView.pendingTurn.sending')}
           </div>
@@ -550,7 +551,7 @@ function ChatBody({
           return (
             <React.Fragment key={getSegmentKey(seg)}>
               {renderSegment(seg, abs, cardInMessage ? card : undefined)}
-              {!cardInMessage && card && <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>{card}</div>}
+              {!cardInMessage && card && <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>{card}</div>}
             </React.Fragment>
           )
         })}
@@ -578,7 +579,7 @@ function ChatBody({
             <div
               data-pm-turn-status
               style={{
-                maxWidth: 1000,
+                maxWidth: MESSAGE_COLUMN_MAX_WIDTH,
                 // 段→徽章的距离 = 占位行→徽章的距离（2026-11-28 三刀 user「这两行
                 // 的间距很棒，需要将【execution segment】和徽章的间距也调整为这个
                 // 距离」）：占位与徽章是两条紧贴的 34px 行（间距 0），所以上方是执行
@@ -689,7 +690,7 @@ function ChatBody({
               silently recreates a plain, git-less folder on the tree path.
               挂在转录底部（ErrorDisplay 同带），恢复动作不随滚动丢失。 */}
           {workspaceDangling && workspaceDir && conversationId && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
               <WorktreeDanglingBanner
                 convId={conversationId}
                 workspaceDir={workspaceDir}
@@ -701,14 +702,14 @@ function ChatBody({
 
           {/* Error state */}
           {isError && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
               <ErrorDisplay message={'error' in agentStatus ? agentStatus.error : 'Unknown error'} onDismiss={onClearError} onRetry={onRetryLast} />
             </div>
           )}
 
           {/* Retry indicator */}
           {isRetrying && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
               <div
                 style={{
                   display: 'flex',
@@ -744,14 +745,14 @@ function ChatBody({
 
           {/* Pause — resume or fully stop */}
           {isAwaitingContinue && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
               <SubAgentStopPrompt onConfirm={onStopExecution} onResume={onResumeExecution} />
             </div>
           )}
 
           {/* Loop extension prompt */}
           {isAwaitingExtension && (
-            <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
               <ExtensionPrompt
                 currentCount={'currentCount' in agentStatus ? agentStatus.currentCount : 50}
                 limit={'limit' in agentStatus ? agentStatus.limit : 50}

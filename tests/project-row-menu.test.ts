@@ -35,8 +35,15 @@ describe('project row ⋯ menu', () => {
     // here grew the menu leftward instead — 2026-10-30「一个向左下、一个向右下」;
     // the direction itself is pinned by scripts/probe-row-menus.mjs (real
     // Chromium, measures the overflow on each side of the trigger).
-    expect(src).not.toContain('placement=')
-    expect(read('renderer/src/components/layout/ConversationRows.tsx')).not.toContain('placement=')
+    // Scope to the Dropdown itself: the hover info Tooltip elsewhere in this
+    // file passes placement="right" by design (2026-12-04).
+    const dropdown = src.slice(src.indexOf('<Dropdown'), src.indexOf('</Dropdown>'))
+    expect(dropdown).toContain('<Dropdown')
+    expect(dropdown).not.toContain('placement=')
+    const rowsSrc = read('renderer/src/components/layout/ConversationRows.tsx')
+    const menuDropdown = rowsSrc.slice(rowsSrc.indexOf('<Dropdown open={menuOpen}'), rowsSrc.indexOf('</Dropdown>', rowsSrc.indexOf('<Dropdown open={menuOpen}')))
+    expect(menuDropdown).toContain('<Dropdown open={menuOpen}')
+    expect(menuDropdown).not.toContain('placement=')
     expect(src).toContain('data-project-more={project.id}')
     // The reveal must include the open state, or the cluster unmounts mid-menu.
     expect(src).toContain('{(hoveredId === project.id || openMenuId === project.id) && (')

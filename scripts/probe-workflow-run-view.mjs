@@ -303,7 +303,7 @@ await page.waitForSelector('.react-flow__node')
 await page.waitForTimeout(500)
 
 // ── §1b 首屏取景（user 2026-11-17「进入页面后流程图未居中，另外可适当缩小」）──
-// 面板宽度是 mount 后才按 60% 落位的，RF 挂载时那次 fitView 量到的是旧尺寸，
+// 面板宽度是 mount 后才按 40% 落位的，RF 挂载时那次 fitView 量到的是旧尺寸，
 // 图于是偏在一角；且默认 fitView 无放大上限，少节点图会被放大到 1.3 倍。补齐后
 // 断言两件事：scale ≤ 1（只缩小不放大）、节点包围盒中心 ≈ 画布中心。
 await page.waitForTimeout(400)
@@ -717,7 +717,7 @@ await runRow.click()
 await page.waitForSelector('.react-flow__node', { timeout: 8000 })
 check('真实路径：行点击直达（无展开面、无「查看运行图」中间钮）', (await page.locator('button', { hasText: '查看运行图' }).count()) === 0)
 check('真实路径：运行页打开且画布在', (await page.locator('[data-workflow-run-panel]').count()) === 1)
-// 首屏取景在真实入口上同样成立（面板宽度 60% 落位 + 防抖重取景之后）。
+// 首屏取景在真实入口上同样成立（右栏 40% 落位 + 防抖重取景之后）。
 await page.waitForTimeout(500)
 const framingReal = await measureFraming()
 check(

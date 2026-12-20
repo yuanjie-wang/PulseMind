@@ -253,7 +253,7 @@ describe('sidebar grouping wiring', () => {
 
   it('the grouped list is fed the non-project slice, and only that', () => {
     const appLayout = sourceOf('AppLayout.tsx')
-    expect(appLayout).toContain('looseConversations = conversations.filter((c) => !c.projectId)')
+    expect(appLayout).toContain('const looseConversations = useMemo(() => conversations.filter((c) => !c.projectId), [conversations])')
     expect(tagOf(appLayout, 'ConversationSidebar')).toContain('conversations={looseConversations}')
   })
 })

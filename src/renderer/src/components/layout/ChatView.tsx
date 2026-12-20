@@ -48,9 +48,10 @@ import { MOTION, TABULAR_NUMS } from '../../theme/tokens'
 // 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
 // `transition: all ${motionDurationMid}` = 0.16s，CSS 缺省 ease），对话列随宽度
 // 平滑挤压。右侧 dock 的面板自身不能用宽度（红线：拖拽手柄/预留两方消费），
-// 它的揭示由 WorkbenchPane 的 clip 动画承担；这里补另一半：
+// 它的入场/退场由 WorkbenchPane 的整块平移动画承担（2026-12-20 裁定「不要
+// 做成宽度收缩，而是平移」）；这里补另一半：
 // 对话列的预留（paddingRight）只在**开合翻转的那一拍**做同频过渡（同 0.16s
-// ease），合成观感就是「右侧一列从窗口边缘长出来、对话列同步让位」。
+// ease），合成观感就是「右侧一列从窗口边缘滑入、对话列同步让位」。
 // 其余时刻保持 1:1 瞬时——拖拽逐帧写宽度、窗口 resize 的 clamp、切会话换宽都
 // 不能被 160ms 的过渡拖住（宽度注记里「拖拽必须跟手」的同一条）。
 // 类名由翻转窗口挂/摘，与 WorkbenchPane 的留场计时同一节奏；reduced-motion
@@ -1344,7 +1345,7 @@ function ChatView({
         // Reserve the workbench strip so chat content never flows under the
         // docked pane (PLAN-workbench W1: one width, one reserve — the old
         // browser+preview additive stack is gone). Transitions只有开合翻转的
-        // 那一拍（reserveTween 类，模块头部同源）：与面板的 clip 揭示同频，
+        // 那一拍（reserveTween 类，模块头部同源）：与面板的平移滑入同频，
         // 对话列像左侧边栏一样平滑让位；其余时刻（拖拽 1:1、resize clamp、
         // 切会话换宽）瞬时。The reserve clamps the stored
         // width like the pane itself does: a persisted width larger than

@@ -23,6 +23,12 @@ export interface SessionReviewInput {
   pageIndex: PageIndexEntry[]
   /** update 可用的页 title 集合（全文可见且未截断）。 */
   revisableTitles: string[]
+  /** Whole-conversation summary from earlier extraction runs (if any) — the
+   *  model merges it with the new messages instead of overwriting with a
+   *  delta-only recap. */
+  previousSummary?: string
+  /** Existing 、-joined keywords from earlier runs. */
+  previousKeywords?: string
   locale?: string
 }
 
@@ -102,8 +108,8 @@ Return ONLY a JSON object:
   "pages": [
     {"action":"create|update|alias|supersede|reinforce", "target":"<only for update/alias/supersede/reinforce>", "title":"<for create/supersede>", "type":"preference|decision|fact|experience", "content":"...", "aliases":["..."], "links":["..."], "note":"<reinforce only>"}
   ],
-  "summary": "<max 200 chars describing this conversation>",
-  "keywords": ["<max 10, prefer the conversation's language>"]
+  "summary": "<max 200 chars describing the WHOLE conversation so far. If a PREVIOUS CONVERSATION SUMMARY is supplied, merge it with the new messages — never replace it with a recap of only the newest messages>",
+  "keywords": ["<max 10, prefer the conversation's language; carry forward still-relevant existing keywords>"]
 }`
   }
 
@@ -114,15 +120,29 @@ Return ONLY a JSON object:
     const modeNote = input.catalogMode === 'bucketed'
       ? '\n(catalog is over budget and grouped by type — update is unavailable this round; use create/alias/supersede only)'
       : ''
+    const priorParts: string[] = []
+    if (input.previousSummary?.trim()) priorParts.push(`Summary: ${input.previousSummary.trim()}`)
+    if (input.previousKeywords?.trim()) priorParts.push(`Keywords: ${input.previousKeywords.trim()}`)
+    const priorBlock = priorParts.length > 0
+      ? `\n\nPREVIOUS CONVERSATION SUMMARY — merge with the new messages below; the returned summary and keywords must cover the WHOLE conversation, not only the newest messages:\n${priorParts.join('\n')}`
+      : ''
     return [{
       role: 'user',
-      content: `Review this conversation and maintain the memory pages.\n${langInstruction}\n\nPAGE CATALOG (every live page; update targets must come verbatim from here):${modeNote}\n${input.catalogText}\n\n${input.sessionSummary}`,
+      content: `Review this conversation and maintain the memory pages.\n${langInstruction}\n\nPAGE CATALOG (every live page; update targets must come verbatim from here):${modeNote}\n${input.catalogText}${priorBlock}\n\n${input.sessionSummary}`,
     }]
   }
 
   protected parseResponse(raw: string, input: SessionReviewInput): SessionReviewOutput {
+    return this.parseResponseStrict(raw, input) ?? this.getDefaultOutput()
+  }
+
+  protected parseResponseStrict(raw: string, input: SessionReviewInput): SessionReviewOutput | null {
     const parsed = extractJson<{ pages?: unknown[]; summary?: string; keywords?: unknown[] }>(raw)
-    if (!parsed) return this.getDefaultOutput()
+    if (!parsed) return null
+    // Missing pages array = truncated / wrong-shaped output, not an empty
+    // success: treating `{}` as `{pages:[]}` advanced the extraction cursor and
+    // permanently dropped that stretch of conversation from memory.
+    if (!Array.isArray(parsed.pages)) return null
 
     const refs = new Set<string>()
     for (const p of input.pageIndex) {
@@ -140,7 +160,7 @@ Return ONLY a JSON object:
     const memoryOps: PageOp[] = []
     const experienceOps: PageOp[] = []
     const reinforceOps: PageOp[] = []
-    for (const raw of Array.isArray(parsed.pages) ? (parsed.pages as RawPageOp[]) : []) {
+    for (const raw of parsed.pages as RawPageOp[]) {
       const op = normalizeOp(raw, refs, revisable, refToTitle)
       if (!op) continue
       if (op.action === 'reinforce') reinforceOps.push(op)

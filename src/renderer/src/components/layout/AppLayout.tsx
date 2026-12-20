@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Layout, Button, theme, Tooltip, Dropdown } from 'antd'
 import { useTranslation } from '../../i18n/useTranslation'
 import {
@@ -213,28 +213,105 @@ function AppLayout({
   activeConversationKey,
   totalSessions,
   autoCleanup,
-  onCreateNew,
-  onDeleteConversation,
-  onRenameConversation,
-  onSelectConversation,
-  onTogglePinConversation,
-  onPopoutConversation,
-  onFocusPoppedConversation,
-  onEnterProjectWindow,
-  onReloadConversations,
+  onCreateNew: onCreateNewProp,
+  onDeleteConversation: onDeleteConversationProp,
+  onRenameConversation: onRenameConversationProp,
+  onSelectConversation: onSelectConversationProp,
+  onTogglePinConversation: onTogglePinConversationProp,
+  onPopoutConversation: onPopoutConversationProp,
+  onFocusPoppedConversation: onFocusPoppedConversationProp,
+  onEnterProjectWindow: onEnterProjectWindowProp,
+  onReloadConversations: onReloadConversationsProp,
   skills,
-  onToggleSkill,
+  onToggleSkill: onToggleSkillProp,
   tools,
-  onToggleTool,
-  onImportSkill,
-  onRefreshSkills,
-  onDeleteSkill,
+  onToggleTool: onToggleToolProp,
+  onImportSkill: onImportSkillProp,
+  onRefreshSkills: onRefreshSkillsProp,
+  onDeleteSkill: onDeleteSkillProp,
   importError,
   memoryManager,
   knowledgeManager,
   activeConvShowCycle,
   children,
 }: AppLayoutProps): React.ReactElement {
+  // AppContent re-renders at streaming cadence and several callbacks arrive as
+  // fresh closures each time. Mirror the latest props in a ref and hand the
+  // memoized sidebar/header/palette slots stable identities, so a stream tick
+  // changes only the children prop and stops at those slot boundaries.
+  const latestProps = useRef({
+    onCreateNew: onCreateNewProp,
+    onDeleteConversation: onDeleteConversationProp,
+    onRenameConversation: onRenameConversationProp,
+    onSelectConversation: onSelectConversationProp,
+    onTogglePinConversation: onTogglePinConversationProp,
+    onPopoutConversation: onPopoutConversationProp,
+    onFocusPoppedConversation: onFocusPoppedConversationProp,
+    onEnterProjectWindow: onEnterProjectWindowProp,
+    onReloadConversations: onReloadConversationsProp,
+    onToggleSkill: onToggleSkillProp,
+    onToggleTool: onToggleToolProp,
+    onImportSkill: onImportSkillProp,
+    onRefreshSkills: onRefreshSkillsProp,
+    onDeleteSkill: onDeleteSkillProp,
+  })
+  useEffect(() => {
+    latestProps.current = {
+      onCreateNew: onCreateNewProp,
+      onDeleteConversation: onDeleteConversationProp,
+      onRenameConversation: onRenameConversationProp,
+      onSelectConversation: onSelectConversationProp,
+      onTogglePinConversation: onTogglePinConversationProp,
+      onPopoutConversation: onPopoutConversationProp,
+      onFocusPoppedConversation: onFocusPoppedConversationProp,
+      onEnterProjectWindow: onEnterProjectWindowProp,
+      onReloadConversations: onReloadConversationsProp,
+      onToggleSkill: onToggleSkillProp,
+      onToggleTool: onToggleToolProp,
+      onImportSkill: onImportSkillProp,
+      onRefreshSkills: onRefreshSkillsProp,
+      onDeleteSkill: onDeleteSkillProp,
+    }
+  })
+  const onCreateNew = useCallback(() => latestProps.current.onCreateNew(), [])
+  const onDeleteConversation = useCallback((key: string) => latestProps.current.onDeleteConversation(key), [])
+  const onRenameConversation = useCallback((key: string, label: string) => latestProps.current.onRenameConversation(key, label), [])
+  const onSelectConversation = useCallback((key: string) => latestProps.current.onSelectConversation(key), [])
+  const onTogglePinConversation = useCallback((key: string, pinned: boolean) => latestProps.current.onTogglePinConversation(key, pinned), [])
+  const hasPopoutConversation = !!onPopoutConversationProp
+  const onPopoutConversation = useMemo(
+    () => (hasPopoutConversation ? (key: string, label: string) => latestProps.current.onPopoutConversation?.(key, label) : undefined),
+    [hasPopoutConversation],
+  )
+  const onFocusPoppedConversation = useCallback((key: string) => latestProps.current.onFocusPoppedConversation?.(key), [])
+  const onEnterProjectWindow = useCallback((projectId: string, name: string) => latestProps.current.onEnterProjectWindow?.(projectId, name), [])
+  const onReloadConversations = useCallback(() => latestProps.current.onReloadConversations?.(), [])
+  const hasToggleSkill = !!onToggleSkillProp
+  const onToggleSkill = useMemo(
+    () => (hasToggleSkill ? (name: string) => latestProps.current.onToggleSkill?.(name) : undefined),
+    [hasToggleSkill],
+  )
+  const hasToggleTool = !!onToggleToolProp
+  const onToggleTool = useMemo(
+    () => (hasToggleTool ? (name: string) => latestProps.current.onToggleTool?.(name) : undefined),
+    [hasToggleTool],
+  )
+  const hasImportSkill = !!onImportSkillProp
+  const onImportSkill = useMemo(
+    () => (hasImportSkill ? () => latestProps.current.onImportSkill?.() : undefined),
+    [hasImportSkill],
+  )
+  const hasRefreshSkills = !!onRefreshSkillsProp
+  const onRefreshSkills = useMemo(
+    () => (hasRefreshSkills ? () => latestProps.current.onRefreshSkills?.() : undefined),
+    [hasRefreshSkills],
+  )
+  const hasDeleteSkill = !!onDeleteSkillProp
+  const onDeleteSkill = useMemo(
+    () => (hasDeleteSkill ? (name: string) => latestProps.current.onDeleteSkill?.(name) : undefined),
+    [hasDeleteSkill],
+  )
+
   const [collapsed, setCollapsed] = useState(false)
   // ── Sidebar drag handle (2026-10-26) ──
   // The Sider used to be a fixed 280; the right edge now carries a 6px
@@ -252,6 +329,10 @@ function AppLayout({
     clamp: (w) => clampSidebarWidth(w, window.innerWidth),
     apply: setSidebarWidth,
   })
+  const sidebarDragging = sidebarDrag.dragging
+  const sidebarOnPointerDown = sidebarDrag.onPointerDown
+  const sidebarOnPointerMove = sidebarDrag.onPointerMove
+  const sidebarOnPointerUp = sidebarDrag.onPointerUp
   const effSidebarWidth = clampSidebarWidth(rawSidebarWidth, window.innerWidth)
   const view = useNavigationStore((s) => s.view)
   // True from ViewHost's mount until the first view it reveals has faded in
@@ -308,10 +389,10 @@ function AppLayout({
   // over the real file.
   const { settings, loading: settingsLoading, saveSettings } = useSettings()
   const projectSortMode: ProjectSortMode = settings.projectSortMode ?? 'created'
-  const changeProjectSort = (mode: ProjectSortMode): void => {
+  const changeProjectSort = useCallback((mode: ProjectSortMode): void => {
     if (mode === projectSortMode || settingsLoading) return
     void saveSettings({ ...settings, projectSortMode: mode })
-  }
+  }, [projectSortMode, settingsLoading, settings, saveSettings])
 
   // The sidebar's 浅色/深色 toggle acts on the RESOLVED mode (`useThemeMode`
   // follows a `system` preference too) and writes the opposite concrete
@@ -319,10 +400,10 @@ function AppLayout({
   // two surfaces cannot disagree. The settingsLoading guard is changeProjectSort's:
   // a click that races the initial load must not persist DEFAULT_SETTINGS.
   const themeMode = useThemeMode()
-  const toggleTheme = (): void => {
+  const toggleTheme = useCallback((): void => {
     if (settingsLoading) return
     void saveSettings({ ...settings, theme: themeMode === 'dark' ? 'light' : 'dark' })
-  }
+  }, [settingsLoading, settings, saveSettings, themeMode])
 
   const canCreateNew = autoCleanup || totalSessions < MAX_SESSIONS
   // The open conversation, resolved once: `''` while nothing is open, which is
@@ -340,11 +421,11 @@ function AppLayout({
   // chat → files → browser → chat，按会话生效；图标/文案随当前模式换挡。
   // 换挡动作（含 files/browser 时补开 dock）在 primary-cycle.ts——会话弹出
   // 窗口用同一份。
-  const cyclePrimary = (): void => cyclePrimaryMode(wbKey, primary)
+  const cyclePrimary = useCallback((): void => cyclePrimaryMode(wbKey, primary), [wbKey, primary])
   const CycleIcon = PRIMARY_CYCLE_ICON[primary]
   // The 对话 tab covers the loose — project-less — conversations; project-bound
   // ones live under the 项目 tab, so the two tabs never duplicate each other.
-  const looseConversations = conversations.filter((c) => !c.projectId)
+  const looseConversations = useMemo(() => conversations.filter((c) => !c.projectId), [conversations])
 
   // 新建任务（按钮本体与对话列表的 +）：固定进入普通对话形态，与侧栏
   // 历史列表选中的 对话/项目 pill 及当前会话的主视图无关（2026-12-16 用户
@@ -360,29 +441,29 @@ function AppLayout({
   // history list's + (chats tab, via handleTabAdd) — so the guidance shake is
   // raised exactly here, targeted at the composer (user 2026-09-23: 「左右摇晃」).
   // The no-guide entries below cancel instead.
-  const handleNewTask = (): void => {
+  const handleNewTask = useCallback((): void => {
     useNewTaskStore.getState().setMode('chat')
     useNewTaskStore.getState().setProjectId(null)
     useNewTaskStore.getState().requestShake('composer')
     onCreateNew()
-  }
+  }, [onCreateNew])
 
   // 新建任务子菜单的档位分流（PLAN-layout-modes 十四期）：对话/项目/浏览器
   // 三档各自进对应形态的 welcome——setMode 后 welcome 切换器自动高亮同档；
   // 浏览器档的引导面是 URL 输入框（shake 'browserUrl'）。直接点按钮本体走
   // handleNewTask（固定对话形态）。
-  const handleNewTaskWithMode = (mode: NewTaskMode): void => {
+  const handleNewTaskWithMode = useCallback((mode: NewTaskMode): void => {
     useNewTaskStore.getState().setMode(mode)
     useNewTaskStore.getState().setProjectId(null)
     useNewTaskStore.getState().requestShake(mode === 'project' ? 'projectPicker' : mode === 'browser' ? 'browserUrl' : 'composer')
     void navigate({ kind: 'chat' })
     if (canCreateNew) onCreateNew()
-  }
+  }, [navigate, canCreateNew, onCreateNew])
 
   // 新增: chats tab → the same fresh form as SidebarNav's 新建任务 (its tooltip
   // says 新建对话, so it must not land in a project form carrying an earlier
   // pick); projects tab → the project create modal.
-  const handleTabAdd = (): void => {
+  const handleTabAdd = useCallback((): void => {
     if (listTab === 'projects') {
       setProjectEditTarget(null) // create mode, even if an edit modal just closed
       setProjectModalOpen(true)
@@ -390,7 +471,7 @@ function AppLayout({
     }
     void navigate({ kind: 'chat' })
     if (canCreateNew) handleNewTask()
-  }
+  }, [listTab, navigate, canCreateNew, handleNewTask])
 
   // 项目行's 新建任务 and the sidebar create modal's success path: land on the
   // welcome form with the project preselected — the same deferred flow as the
@@ -398,13 +479,13 @@ function AppLayout({
   // actually sent. No guidance shake here (the user named the project by
   // clicking the row) — and a cancel, not silence: within the shake grace
   // window this mount would otherwise replay a just-clicked picker shake.
-  const handleProjectNewTask = (projectId: string): void => {
+  const handleProjectNewTask = useCallback((projectId: string): void => {
     useNewTaskStore.getState().setMode('project')
     useNewTaskStore.getState().setProjectId(projectId)
     useNewTaskStore.getState().requestShake(null)
     void navigate({ kind: 'chat' })
     if (canCreateNew) onCreateNew()
-  }
+  }, [navigate, canCreateNew, onCreateNew])
 
   // ── Native menu / accelerator actions ──
   // macOS: the real application menu's accelerators; Windows/Linux: the
@@ -413,7 +494,7 @@ function AppLayout({
   // commit through a ref (assignment lives in an effect — render-period ref
   // writes are forbidden), so menu activations always see the current
   // closures without re-subscribing on every streamed-token render.
-  const startPlainNewTask = (): void => {
+  const startPlainNewTask = useCallback((): void => {
     // Same semantics as the sidebar's 新建任务: a plain conversation, any
     // project pick cleared, nothing created until the first message. Deliberately
     // no guidance shake (the palette/accelerator path was not part of the
@@ -424,7 +505,7 @@ function AppLayout({
     useNewTaskStore.getState().requestShake(null)
     void navigate({ kind: 'chat' })
     if (canCreateNew) onCreateNew()
-  }
+  }, [navigate, canCreateNew, onCreateNew])
   const menuActionRef = useRef<(action: string) => void>(() => {})
   useEffect(() => {
     menuActionRef.current = (action: string): void => {
@@ -474,12 +555,11 @@ function AppLayout({
   }, [])
 
   // ── Command palette items ──
-  // Rebuilt per render on purpose: the run closures capture live state
-  // (listTab-adjacent stores, workbenchOpen), and AppLayout re-renders on
-  // every streamed token anyway — memoizing would trade correctness for
-  // nothing. ~30 items, built only to be filtered on demand.
+  // Memoized on the state the run closures actually capture. AppLayout re-renders
+  // at streaming cadence; rebuilding ~30 items on every token churned the palette
+  // even while it was closed.
   const isMac = /mac/i.test(navigator.platform)
-  const paletteItems = buildCommandItems({
+  const paletteItems = useMemo(() => buildCommandItems({
     labels: {
       groupActions: t('palette.groupActions'),
       groupViews: t('palette.groupViews'),
@@ -535,8 +615,8 @@ function AppLayout({
       },
       toggleSidebar: () => setCollapsed((c) => !c),
       toggleWorkbench: () => {
-        // Items rebuild every render, so this closes over the current pane
-        // state directly — no ref indirection needed. 开臂只补开（setOpen）：
+        // Items are memoized on workbenchOpen/wbKey, so this closes over the
+        // current pane state directly — no ref indirection needed. 开臂只补开（setOpen）：
         // 重开恢复该会话记住的 tab，无记忆回落工作区（同快捷键臂）。
         if (workbenchOpen) useWorkbenchStore.getState().setOpen(wbKey, false)
         else useWorkbenchStore.getState().setOpen(wbKey, true)
@@ -551,7 +631,7 @@ function AppLayout({
       },
       newTaskInProject: handleProjectNewTask,
     },
-  })
+  }), [t, settings.shortcuts, isMac, conversations, projects, startPlainNewTask, handleProjectNewTask, navigate, guardedNavigateKind, onSelectConversation, workbenchOpen, wbKey, setCollapsed])
 
   // Sidebar highlight key: only while a chat view is open. Both history tabs
   // (对话 and 项目) take it, so the open conversation reads as active in either.
@@ -572,7 +652,7 @@ function AppLayout({
   // Plain buttons driven by the registry's centers submenu — one data source for the
   // sidebar flyout and this switcher, and no antd-internal styling to fight.
   const isCentersView = view.kind === 'capability' || view.kind === 'knowledge' || view.kind === 'tools'
-  const centersSwitcher = isCentersView ? (
+  const centersSwitcher = useMemo(() => (isCentersView ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: 4, WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
       {CENTERS_SUBMENU.map((item) => (
         <Button
@@ -586,13 +666,13 @@ function AppLayout({
         </Button>
       ))}
     </div>
-  ) : null
+  ) : null), [isCentersView, view.kind, guardedNavigateKind, t])
 
 
   // Sits at the left of the header's action cluster, where it keeps its place whether the
   // sidebar is open or shut. It must never be a *sibling* of a drag region: there the
   // no-drag opt-out is ignored and the click is swallowed as a window drag.
-  const sidebarToggle = (
+  const sidebarToggle = useMemo(() => (
     <Tooltip title={collapsed ? t('appLayout.expandSidebar') : t('appLayout.collapseSidebar')}>
       <Button
         type="text"
@@ -602,10 +682,9 @@ function AppLayout({
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       />
     </Tooltip>
-  )
+  ), [collapsed, t])
 
-  return (
-    <Layout style={{ height: '100vh', overflow: 'hidden' }}>
+  const sidebar = useMemo(() => (
       <Sider
         width={effSidebarWidth}
         collapsedWidth={0}
@@ -617,7 +696,7 @@ function AppLayout({
         style={{
           borderRight: `1px solid ${token.colorBorderSecondary}`,
           background: SIDEBAR_BACKGROUND,
-          transition: sidebarDrag.dragging ? 'none' : undefined,
+          transition: sidebarDragging ? 'none' : undefined,
         }}
       >
         {/* Space for the macOS traffic lights; the sidebar title deliberately sits below
@@ -799,10 +878,10 @@ function AppLayout({
         {!collapsed && (
           <div
             data-pm-sidebar-drag-handle
-            onPointerDown={sidebarDrag.onPointerDown}
-            onPointerMove={sidebarDrag.onPointerMove}
-            onPointerUp={sidebarDrag.onPointerUp}
-            onPointerCancel={sidebarDrag.onPointerUp}
+            onPointerDown={sidebarOnPointerDown}
+            onPointerMove={sidebarOnPointerMove}
+            onPointerUp={sidebarOnPointerUp}
+            onPointerCancel={sidebarOnPointerUp}
             style={
               {
                 position: 'absolute',
@@ -819,8 +898,9 @@ function AppLayout({
           />
         )}
       </Sider>
+  ), [effSidebarWidth, collapsed, setCollapsed, token.colorBorderSecondary, sidebarDragging, sidebarOnPointerDown, sidebarOnPointerMove, sidebarOnPointerUp, t, navigate, canCreateNew, handleNewTask, handleNewTaskWithMode, listTab, projectSortMode, changeProjectSort, handleTabAdd, looseConversations, activeChatKey, isPoppedOut, onFocusPoppedConversation, onSelectConversation, onDeleteConversation, onRenameConversation, onTogglePinConversation, onPopoutConversation, conversations, handleProjectNewTask, setProjectEditTarget, onEnterProjectWindow, routeToProjectWindow, themeMode, toggleTheme, guardedNavigateKind, view.kind, navigateKind])
 
-      <Layout style={{ minHeight: 0, overflow: 'hidden' }}>
+  const header = useMemo(() => (
         <Header
           style={
             {
@@ -948,6 +1028,14 @@ function AppLayout({
             </div>
           )}
         </Header>
+  ), [token.colorBgContainer, headerLeft, sidebarToggle, isCentersView, centersSwitcher, headerTitle, view.kind, activeConvKey, activeConvShowCycle, primary, CycleIcon, cyclePrimary, onPopoutConversation, activeConvTitle, t, workbenchOpen, wbKey, themeMode])
+
+  return (
+    <Layout style={{ height: '100vh', overflow: 'hidden' }}>
+      {sidebar}
+
+      <Layout style={{ minHeight: 0, overflow: 'hidden' }}>
+        {header}
         <Content
           style={{
             position: 'relative',

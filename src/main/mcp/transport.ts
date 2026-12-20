@@ -8,7 +8,7 @@ import { withProxyDispatcher } from '../utils/proxy'
 
 export interface MCPTransport {
   connect(): Promise<void>
-  send(data: string): void
+  send(data: string, signal?: AbortSignal): void
   disconnect(): Promise<void>
   onMessage: ((data: string) => void) | null
   onError: ((error: Error) => void) | null
@@ -258,7 +258,7 @@ export class SSETransport implements MCPTransport {
     }
   }
 
-  send(data: string): void {
+  send(data: string, signal?: AbortSignal): void {
     if (!this.session?.messageUrl) {
       throw new Error('MCP SSE 尚未连接完毕')
     }
@@ -268,7 +268,9 @@ export class SSETransport implements MCPTransport {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.headers },
       body: data,
+      signal,
     }).catch((err) => {
+      if ((err as Error).name === 'AbortError') return
       this.onError?.(err instanceof Error ? err : new Error(String(err)))
     })
   }
@@ -341,7 +343,7 @@ export class StreamableHTTPTransport implements MCPTransport {
     }
   }
 
-  send(data: string): void {
+  send(data: string, signal?: AbortSignal): void {
     if (!this.connected) {
       throw new Error('MCP Streamable HTTP 尚未连接')
     }
@@ -354,6 +356,7 @@ export class StreamableHTTPTransport implements MCPTransport {
         ...this.headers,
       },
       body: data,
+      signal,
     })
       .then(async (response) => {
         if (!response.ok) {

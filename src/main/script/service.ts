@@ -45,6 +45,10 @@ export interface ScriptRunPayload {
  *  the channels they already ride. */
 export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOutput> {
   const scopeId = payload.scopeId || 'unscoped'
+  // Script `shell` shares the agent's persistent shell/cwd continuity: the
+  // session id is the shellKey the agent exec path passes (a script `cd` moves
+  // the foreground; a later exec/background starts where it left off).
+  const shellKey = scopeId === 'unscoped' ? undefined : scopeId
   auditStore.record({
     scope: 'project',
     actor: scopeId,
@@ -57,6 +61,7 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
       createScriptFacade({
         scopeId,
         noteWrite: ctx.noteWrite,
+        noteRead: ctx.noteRead,
         emitImage: ctx.emitImage,
         denyInstructionWrites: payload.denyInstructionWrites === true,
         services: {
@@ -80,14 +85,14 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
                 output: (_pid, _type, data) => { out += data },
                 exit: (_pid, c, s) => { code = c; signal = s; resolve() },
                 error: (_pid, message) => { errMsg = message },
-              })
+              }, shellKey)
               void r.catch(() => resolve())
             })
             await exited
             const suffix = (code !== null && code !== 0 ? `\n[exit code ${code}${signal ? ` (${signal})` : ''}]` : '') + (errMsg ? `\n[error] ${errMsg}` : '')
             return out + suffix
           },
-          executeBackground: (command, cwd, name) => svcExecuteBackground(command, cwd, undefined, name),
+          executeBackground: (command, cwd, name) => svcExecuteBackground(command, cwd, shellKey, name),
           execLogs: async (pid, tailBytes) => svcExecLogs(pid, tailBytes),
           execKill: async (pid) => svcExecKill(pid),
           execList: async () => svcListBackground(scopeId),

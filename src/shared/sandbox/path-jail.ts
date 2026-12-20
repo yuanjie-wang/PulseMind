@@ -148,23 +148,28 @@ export function resolveTarget(workspaceDir: string | undefined, target: string):
   return resolve(input)
 }
 
-function hitsDenyRoots(decision: { denyRoots: string[]; resolved: string; realTarget?: string | null }): boolean {
-  return decision.denyRoots.some((root) =>
-    isSubpath(root, decision.resolved) ||
-    (decision.realTarget ? isSubpath(root, decision.realTarget) : false)
-  )
+/** The one carve-out from a deny root: the session workspace lives INSIDE that
+ *  root (the default workspace sits under ~/.pulsemind). It must be strictly
+ *  nested in the lexical coordinate — a workspace at $HOME is an ANCESTOR of
+ *  ~/.ssh / ~/.pulsemind and must never throw those open merely because every
+ *  target under $HOME is "in workspace". (Realpath escape is already blocked
+ *  by `inWorkspace`'s two-coordinate membership.) */
+function workspaceCarvesRoot(workspaceDir: string | undefined, root: string): boolean {
+  if (!workspaceDir) return false
+  if (normalize(workspaceDir) === normalize(root)) return false
+  return isSubpath(root, workspaceDir)
 }
 
 export function guardPath(input: GuardPathInput): PathDecision {
   const resolved = resolveTarget(input.workspaceDir, input.target)
-  const extra: { realTarget?: string | null } = input.realTarget != null ? { realTarget: input.realTarget } : {}
 
-  // The session's own workspace is exempt from deny roots: the default workspace
-  // lives under the protected ~/.pulsemind root, so a blanket deny would lock the
-  // agent out of its own working directory (PLAN-0.4.0 M8.1). Writes stay jailed
-  // to the workspace below. The exemption needs BOTH the lexical target and the
-  // realpath (when known) inside the workspace — a symlink that leads out does
-  // not count, keeping deny roots effective for link escapes.
+  // The session's own workspace is exempt from deny roots it is nested under
+  // (default workspace lives under the protected ~/.pulsemind root — PLAN-0.4.0
+  // M8.1); a workspace that merely CONTAINS a deny root does not exempt it.
+  // Writes stay jailed to the workspace below. The exemption needs BOTH the
+  // lexical target and the realpath (when known) inside the workspace — a
+  // symlink that leads out does not count, keeping deny roots effective for
+  // link escapes.
   const lexicalInside = !!input.workspaceDir && isSubpath(input.workspaceDir, resolved)
   const realInside = input.workspaceDir && input.realTarget != null
     ? isSubpath(input.workspaceReal ?? input.workspaceDir, input.realTarget)
@@ -185,7 +190,12 @@ export function guardPath(input: GuardPathInput): PathDecision {
   // but only lift the DENY — they never join the write jail below.
   const inReadable = (input.extraReadableRoots ?? []).some(inExtraRoot)
 
-  if (!inWorkspace && !inExtra && !inReadable && hitsDenyRoots({ denyRoots: input.denyRoots, resolved, ...extra })) {
+  const hitsDenyRoot = (root: string): boolean =>
+    isSubpath(root, resolved) || (input.realTarget ? isSubpath(root, input.realTarget) : false)
+  const blockedByDenyRoot = input.denyRoots.some(
+    (root) => hitsDenyRoot(root) && !(inWorkspace && workspaceCarvesRoot(input.workspaceDir, root)),
+  )
+  if (!inExtra && !inReadable && blockedByDenyRoot) {
     return { ok: false, resolved, reason: `Path is protected: ${resolved}` }
   }
 

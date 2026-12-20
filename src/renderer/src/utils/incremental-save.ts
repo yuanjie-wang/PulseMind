@@ -140,14 +140,34 @@ export class ConversationSaveQueue<S extends PersistableSnapshot> {
   /** The IPC main handlers are synchronous SQLite transactions. sendSync issued
    * after an async invoke is the final write on that sender's channel. Cancel
    * queued work and invalidate old acks so their promise completions cannot
-   * replace this newer baseline or send a stale retry after the sync flush. */
-  saveSync(id: string, snapshot: S, write: (snapshot: S) => void): void {
+   * replace this newer baseline or send a stale retry after the sync flush.
+   *
+   * `write` receives the incremental plan too: with no in-flight lane the
+   * beforeunload flush can send only the dirty messages through the sync
+   * append channel instead of serializing and rewriting the whole transcript.
+   * When a lane is active (or the content reverted to baseline mid-flight) we
+   * keep the full write so it still supersedes the already-dispatched IPC. */
+  saveSync(
+    id: string,
+    snapshot: S,
+    write: (snapshot: S, plan: Exclude<ContentSavePlan, { mode: 'none' }>) => void,
+  ): void {
     this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1)
     const baseline = fingerprint(snapshot)
-    // A live value may have reverted to the baseline while a DIFFERENT value
-    // is in flight. It still needs the final sync write to supersede that IPC.
-    if (!this.lanes.has(id) && contentPlan(baseline, this.baselines.get(id)).mode === 'none') return
-    write(snapshot)
+    const plan = contentPlan(baseline, this.baselines.get(id))
+    const hasLane = this.lanes.has(id)
+    let operation: Exclude<ContentSavePlan, { mode: 'none' }>
+    if (hasLane) {
+      // A live value may have reverted to the baseline while a DIFFERENT value
+      // is in flight. It still needs the final full sync write to supersede
+      // that already-dispatched IPC.
+      operation = { mode: 'full' }
+    } else if (plan.mode === 'none') {
+      return
+    } else {
+      operation = plan
+    }
+    write(snapshot, operation)
     this.baselines.set(id, baseline)
   }
 

@@ -1770,6 +1770,120 @@ describe('session.handoff — 扩展会话移交桌面端', () => {
       await handle.close()
     }
   })
+
+  it('hosted asks/approvals are keyed by (sessionId, callId): same toolUseId in two sessions never cross-talks', async () => {
+    const { handle, sessions } = await start()
+    try {
+      const a = await openWithSession(handle, 'pulsemind-extension', 'a')
+      const b = await openWithSession(handle, 'pulsemind-extension', 'b')
+
+      // Two sessions legitimately emit the same toolUseId (forked/duplicated
+      // transcripts or replayed fixtures). Keying pending prompts by callId
+      // alone routed the second session's answer into the first.
+      sessions.emit(a.sessionId, {
+        type: 'status',
+        status: 'awaiting_user_input',
+        tools: [{ toolUseId: 'tu_shared', name: 'ask_user', detail: '{"prompt":"A?"}', args: { prompt: 'A?' } }],
+      })
+      sessions.emit(b.sessionId, {
+        type: 'status',
+        status: 'awaiting_user_input',
+        tools: [{ toolUseId: 'tu_shared', name: 'ask_user', detail: '{"prompt":"B?"}', args: { prompt: 'B?' } }],
+      })
+      await a.client.waitFor('ask_user.request')
+      await b.client.waitFor('ask_user.request')
+
+      // Answer A by exact (session, call): only A's engine call fires.
+      const answeredA = await a.client.request(
+        'ask_user.response',
+        { sessionId: a.sessionId, callId: 'tu_shared', response: '甲' },
+        8_000,
+      )
+      expect(answeredA.result).toMatchObject({ ok: true })
+      expect(sessions.engineCalls.filter((c) => c.method === 'respondToTool')).toEqual([
+        { sessionId: a.sessionId, method: 'respondToTool', args: ['tu_shared', '甲'] },
+      ])
+
+      // Legacy callId-only frames are refused while ambiguous — guessing would
+      // settle the wrong session.
+      const ambiguous = await a.client.request('ask_user.response', { callId: 'tu_shared', response: '乙' }, 8_000)
+      expect(ambiguous.error?.code).toBe(ErrorCodes.invalidParams)
+      expect(sessions.engineCalls.filter((c) => c.method === 'respondToTool')).toHaveLength(1)
+
+      // A different connection must not answer A's prompt, even with the exact key.
+      sessions.emit(a.sessionId, {
+        type: 'status',
+        status: 'awaiting_approval',
+        tools: [{ toolUseId: 'tu_approve', name: 'write', detail: '{}' }],
+      })
+      await a.client.waitFor('approval.request')
+      // Clear B's pending ask first so the reconnect isn't dominated by it; irrelevant to approval.
+      const steal = await b.client.request(
+        'approval.response',
+        { sessionId: a.sessionId, callId: 'tu_approve', approved: true },
+        8_000,
+      )
+      expect(steal.error?.code).toBe(ErrorCodes.invalidParams)
+      expect(sessions.engineCalls.some((c) => c.method === 'approveTool')).toBe(false)
+
+      // The owner still settles its own prompt and B's ask still answers later.
+      const owned = await a.client.request(
+        'approval.response',
+        { sessionId: a.sessionId, callId: 'tu_approve', approved: true },
+        8_000,
+      )
+      expect(owned.result).toMatchObject({ ok: true })
+      expect(sessions.engineCalls.some((c) => c.method === 'approveTool' && c.args[0] === 'tu_approve')).toBe(true)
+      const answeredB = await b.client.request(
+        'ask_user.response',
+        { sessionId: b.sessionId, callId: 'tu_shared', response: '乙' },
+        8_000,
+      )
+      expect(answeredB.result).toMatchObject({ ok: true })
+      const asks = sessions.engineCalls.filter((c) => c.method === 'respondToTool')
+      expect(asks).toContainEqual({ sessionId: b.sessionId, method: 'respondToTool', args: ['tu_shared', '乙'] })
+
+      a.client.close()
+      b.client.close()
+    } finally {
+      await handle.close()
+    }
+  })
+
+  it('a client cannot hijack another origin session via agent.ask or session.create', async () => {
+    const { handle, sessions, store } = await start()
+    try {
+      const ext = await openWithSession(handle)
+      store.rows.set(ext.sessionId, {
+        title: 'ext',
+        origin: 'pulsemind-extension',
+        updatedAt: new Date().toISOString(),
+      })
+
+      const foreign = new TestClient(`ws://127.0.0.1:${handle.port}/?token=${handle.token}`)
+      await foreign.open()
+      await foreign.hello('some-other-client')
+
+      // Hijacking the live binding would strand the extension's parked
+      // approvals on a connection nobody watches.
+      const ask = await foreign.request('agent.ask', { sessionId: ext.sessionId, content: 'steal' }, 8_000)
+      expect(ask.error?.code).toBe(ErrorCodes.forbidden)
+      expect(sessions.asks).toHaveLength(0)
+
+      const resume = await foreign.request('session.create', { sessionId: ext.sessionId }, 8_000)
+      expect(resume.error?.code).toBe(ErrorCodes.forbidden)
+      expect(sessions.created).toHaveLength(1)
+
+      // The owner is unaffected.
+      const own = await ext.client.request('agent.ask', { sessionId: ext.sessionId, content: 'ok' }, 8_000)
+      expect(own.result).toMatchObject({ accepted: true })
+
+      foreign.close()
+      ext.client.close()
+    } finally {
+      await handle.close()
+    }
+  })
 })
 
 /** 独立的 fake 组装：与 start() 相同，但把 sessions/store 暴露给需要注入

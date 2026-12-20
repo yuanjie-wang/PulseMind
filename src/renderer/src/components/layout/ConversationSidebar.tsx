@@ -7,7 +7,6 @@
 import React from 'react'
 import { useTranslation } from '../../i18n/useTranslation'
 import ConversationRows from './ConversationRows'
-import { useConvLightsStore } from '../../stores/convLightsStore'
 import type { ConversationListItem } from '../../types/conversation'
 
 interface ConversationSidebarProps {
@@ -32,10 +31,6 @@ function ConversationSidebar({
   onPopout
 }: ConversationSidebarProps): React.ReactElement {
   const { t } = useTranslation()
-  // 灯/计数自 store 订阅（引擎事件写点不经 React 渲染路径）：只有这里和
-  // ProjectSidebarList 这两个真画灯的叶子随灯变化重渲染，App 根不动。
-  const convLights = useConvLightsStore((s) => s.convLights)
-  const bgRunningCounts = useConvLightsStore((s) => s.bgRunningCounts)
 
   if (conversations.length === 0) {
     return (
@@ -50,8 +45,6 @@ function ConversationSidebar({
       <ConversationRows
         conversations={conversations}
         activeKey={activeKey}
-        lights={convLights}
-        backgroundCounts={bgRunningCounts}
         groupByDate
         onSelect={onSelect}
         onDelete={onDelete}

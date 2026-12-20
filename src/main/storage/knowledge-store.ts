@@ -12,6 +12,7 @@ import {
   insertKnowledgeFile,
   deleteKnowledgeFile,
   updateKnowledgeFileStatus,
+  updateKnowledgeFileSourceMtime,
   getKnowledgeStats,
   knowledgeFtsAdd,
   searchKnowledgeFts,
@@ -37,6 +38,7 @@ import {
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from '../../shared/types/knowledge'
 import { stringToHue } from '../../shared/hash-color'
 import { wikiPageSources, wikiPageIsOrphan } from '../../shared/knowledge/wiki'
+import { isKnowledgeSourceStale } from '../../shared/knowledge/stale'
 export { wikiPageSources, wikiPageIsOrphan }
 
 export interface ContentMatch {
@@ -47,7 +49,16 @@ export interface ContentMatch {
   excerpts: string[]
 }
 
+/** Stat a source path without throwing (missing/permission errors → null). */
+function sourceMtimeMs(path: string | null | undefined): number | null {
+  if (!path) return null
+  try { return Math.trunc(statSync(path).mtimeMs) } catch { return null }
+}
+
 function toKnowledgeFile(row: KnowledgeFileRow): KnowledgeFile {
+  const stale = row.source_type === 'file' && row.source_mtime_ms != null
+    ? isKnowledgeSourceStale(sourceMtimeMs(row.source_path), row.source_mtime_ms)
+    : false
   return {
     id: row.id,
     filePath: row.file_path,
@@ -61,7 +72,8 @@ function toKnowledgeFile(row: KnowledgeFileRow): KnowledgeFile {
     createdAt: row.created_at,
     compiledAt: row.compiled_at,
     wikiOutputs: row.wiki_outputs ? JSON.parse(row.wiki_outputs) : null,
-    baseId: row.base_id
+    baseId: row.base_id,
+    stale
   }
 }
 
@@ -807,7 +819,8 @@ function ingestExtractedFile(filePath: string, extraction: { title: string; cont
       sourceType: 'file',
       sourcePath: filePath,
       contentHash,
-      baseId: targetBaseId
+      baseId: targetBaseId,
+      sourceMtimeMs: sourceMtimeMs(filePath)
     })
 
     syncKnowledgeFileToFts(id)
@@ -844,6 +857,7 @@ export async function reextractKnowledge(id: string): Promise<KnowledgeImportRes
   })
   writeFileSync(fullPath, frontmatter + cleanContent, 'utf-8')
   getDb().prepare("UPDATE knowledge_files SET content_hash = ?, status = 'raw', wiki_outputs = NULL, compiled_at = NULL WHERE id = ?").run(contentHash, id)
+  updateKnowledgeFileSourceMtime(id, sourceMtimeMs(row.source_path))
   syncKnowledgeFileToFts(id)
   return { success: true, file: getFile(id)! }
 }

@@ -59,7 +59,7 @@ async function phaseAnalytics() {
   const { getCacheDailyStats, getCacheByProfile, getScriptRoiRows, getToolCallCounts, getToolErrorRows } = await import('../src/main/storage/stats.db')
   const { buildUsageAnalytics } = await import('../src/main/storage/analytics-report')
   const { roiFooter } = await import('../src/main/script/kernel')
-  const { runDeferredDbMaintenance } = await import('../src/main/storage/database')
+  const { runDeferredDbMaintenanceAsync } = await import('../src/main/storage/database')
 
   // ── fixtures（走真实写路径）───────────────────────────────────────────
   // 块的落位是真实协议形态（2026-12-16 实锤）：tool_use 在 assistant 消息上，
@@ -204,7 +204,7 @@ async function phaseAnalytics() {
   // 模拟升级前历史行：全部抹成 NULL，跑延后维护，断言回填
   const before = db.prepare('SELECT COUNT(*) AS c FROM tool_results').get().c
   db.prepare('UPDATE tool_results SET tool_name = NULL').run()
-  runDeferredDbMaintenance()
+  await runDeferredDbMaintenanceAsync()
   const nullAfter = db.prepare('SELECT COUNT(*) AS c FROM tool_results WHERE tool_name IS NULL').get().c
   const emptyAfter = db.prepare("SELECT COUNT(*) AS c FROM tool_results WHERE tool_name = ''").get().c
   const scriptNamed = db.prepare("SELECT COUNT(*) AS c FROM tool_results WHERE tool_name = 'script'").get().c
@@ -214,7 +214,7 @@ async function phaseAnalytics() {
     `null=${nullAfter} empty=${emptyAfter} script=${scriptNamed}`,
   )
   // 回填的幂等门槛：再跑一遍不再全量映射（无日志可断，验数据不变即可）
-  runDeferredDbMaintenance()
+  await runDeferredDbMaintenanceAsync()
   check('backfill is a no-op once no NULL rows remain', db.prepare('SELECT COUNT(*) AS c FROM tool_results WHERE tool_name IS NULL').get().c === 0)
 
   // ── script ROI ────────────────────────────────────────────────────────

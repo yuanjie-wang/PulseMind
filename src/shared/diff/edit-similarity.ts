@@ -242,6 +242,7 @@ export function editAmbiguousError(filePath: string, content: string, oldStr: st
   // move the next start line), and the list stops after CAP+1 starts: the
   // count comes from `total`, not from how far the scan ran.
   const starts: number[] = []
+  const offsets: number[] = []
   let scanned = 0
   let line = 1
   for (;;) {
@@ -249,6 +250,7 @@ export function editAmbiguousError(filePath: string, content: string, oldStr: st
     if (at < 0) break
     for (; scanned < at; scanned++) if (content.charCodeAt(scanned) === 10) line++
     starts.push(line)
+    if (starts.length <= AMBIGUOUS_LIST_CAP) offsets.push(at)
     if (starts.length > AMBIGUOUS_LIST_CAP) break
     for (let i = at; i < at + oldStr.length; i++) if (content.charCodeAt(i) === 10) line++
     scanned = at + oldStr.length
@@ -256,7 +258,107 @@ export function editAmbiguousError(filePath: string, content: string, oldStr: st
   if (starts.length === 0) return base + tail
   const listed = starts.slice(0, AMBIGUOUS_LIST_CAP).join(', ')
   const more = total > AMBIGUOUS_LIST_CAP ? ` (+${total - AMBIGUOUS_LIST_CAP} more)` : ''
-  return `${base} Occurrences start at lines: ${listed}${more}.${tail}`
+  // Echo the actual line at each capped occurrence (2026-12-19): the line
+  // numbers alone tell the model WHERE, the line text tells it WHAT differs
+  // around the anchor so it can extend old_str without another read. Slicing
+  // is bounded to the cap (≤10 lines, one line each), keeping the scan linear.
+  const snippets = offsets
+    .map((at, i) => `  ${starts[i]} | ${clipLine(lineTextAt(content, at))}`)
+    .join('\n')
+  return `${base} Occurrences start at lines: ${listed}${more}.${tail}\nMatched lines:\n${snippets}`
+}
+
+/** The single source line containing `at`, clipped to 200 chars. Used by the
+ *  ambiguous/stale error surfaces so they echo the real text, not just line
+ *  numbers. Linear in the line length — never rescans the file prefix. */
+function lineTextAt(content: string, at: number): string {
+  let start = content.lastIndexOf('\n', at - 1) + 1
+  if (start < 0) start = 0
+  let end = content.indexOf('\n', at)
+  if (end < 0) end = content.length
+  if (end < start) end = start
+  return content.slice(start, end)
+}
+
+function clipLine(raw: string): string {
+  return raw.length > PREVIEW_MAX_LINE_CHARS ? `${raw.slice(0, PREVIEW_MAX_LINE_CHARS)}…` : raw
+}
+
+/** Render a line-numbered window (0-based inclusive bounds), head/tail folded
+ *  when over `maxLines` — the same shape findSimilarRegion's preview uses. */
+function renderLineWindow(fileLines: string[], startIdx: number, endIdx: number, maxLines = PREVIEW_MAX_LINES): string {
+  const windowLen = endIdx - startIdx + 1
+  const fmtLine = (idx: number): string => `  ${idx + 1} | ${clipLine(fileLines[idx])}`
+  const previewLines: string[] = []
+  if (windowLen <= maxLines) {
+    for (let k = 0; k < windowLen; k++) previewLines.push(fmtLine(startIdx + k))
+  } else {
+    const head = Math.ceil((maxLines - 1) / 2)
+    const tail = maxLines - 1 - head
+    for (let k = 0; k < head; k++) previewLines.push(fmtLine(startIdx + k))
+    previewLines.push(`  … (+${windowLen - head - tail} more lines)`)
+    for (let k = windowLen - tail; k < windowLen; k++) previewLines.push(fmtLine(startIdx + k))
+  }
+  return previewLines.join('\n')
+}
+
+
+/** Extract the expected text of a unified diff's first hunk (context + removed
+ *  lines, prefixes stripped) — the needle staleFileError locates in the
+ *  current file when a patch goes stale. Returns undefined when no hunk lines
+ *  carry text. */
+export function firstHunkNeedle(diff: string): string | undefined {
+  const lines = diff.replace(/\r\n/g, '\n').split('\n')
+  let inHunk = false
+  const expected: string[] = []
+  for (const l of lines) {
+    if (l.startsWith('@@')) {
+      if (inHunk) break
+      inHunk = true
+      continue
+    }
+    if (!inHunk) continue
+    if (l.startsWith('\\')) continue // "\ No newline at end of file"
+    if (l.startsWith(' ') || l.startsWith('-')) expected.push(l.slice(1))
+    else if (!l.startsWith('+')) break
+  }
+  const needle = expected.join('\n')
+  return needle.trim() ? needle : undefined
+}
+
+/** The stale half of the read-before-write gates, enriched (2026-12-19):
+ *  "file changed on disk since it was read — re-read and retry" alone forces
+ *  a full re-read, yet the model mostly needs the current line numbers and
+ *  the matching text around its anchor. The base sentence is preserved
+ *  verbatim (every surface and pin matches it); the rest reports what the
+ *  file now holds on disk.
+ *
+ *  `currentContent` tri-state: string = fresh disk text, null = file gone,
+ *  undefined = unknown (caller could not read it — keep the bare base so the
+ *  gate never claims a fact it did not observe). */
+export function staleFileError(filePath: string, currentContent: string | null | undefined, needle?: string): string {
+  const base = 'file changed on disk since it was read — re-read and retry'
+  if (currentContent === undefined) return base
+  if (currentContent === null) return `${base} The file ${filePath} no longer exists on disk.`
+  const normalized = currentContent.includes('\r\n') ? currentContent.replace(/\r\n/g, '\n') : currentContent
+  const lines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n')
+  const totalLines = lines.length
+  const header = `The current file has ${totalLines} line(s).`
+  const normalizedNeedle = needle ? needle.replace(/\r\n/g, '\n') : ''
+  if (normalizedNeedle.trim()) {
+    const at = normalized.indexOf(normalizedNeedle)
+    if (at >= 0) {
+      const startLine = normalized.slice(0, at).split('\n').length
+      const span = normalizedNeedle.split('\n').length
+      const endLine = startLine + span - 1
+      return `${base} ${header} old_str still matches at lines ${startLine}–${endLine} in the current file:\n${renderLineWindow(lines, startLine - 1, Math.min(totalLines - 1, endLine - 1))}`
+    }
+    const region = findSimilarRegion(normalized, normalizedNeedle)
+    if (region) {
+      return `${base} ${header} old_str no longer matches verbatim; the closest current region is at lines ${region.startLine}–${region.endLine}:\n${region.preview}`
+    }
+  }
+  return `${base} ${header} Current file begins:\n${renderLineWindow(lines, 0, Math.min(totalLines - 1, 7))}${totalLines > 8 ? `\n  … (+${totalLines - 8} more lines)` : ''}`
 }
 
 /** Non-overlapping occurrence count. For a non-empty needle this is the same

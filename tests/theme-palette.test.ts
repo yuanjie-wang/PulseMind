@@ -49,9 +49,10 @@ describe('PALETTE', () => {
     // The code card's wash (M2/T5) — the value is x-markdown's own `--light-bg`,
     // which is what paints the inner `<code>` inside the chat's markdown (the §8
     // probe measures both), so the standalone card and the chat's block agree.
-    // Lifted to 2% (user 2026-10-31: 都统一为 2%) — light and dark now share the
-    // same alpha over their respective base colors.
-    expect(PALETTE.light['--pm-code-bg']).toBe('rgba(0, 0, 0, 0.02)')
+    // 2026-12-19 视觉审计 #3：2%（user 2026-10-31「都统一为 2%」）在纯白 /
+    // #141414 上看不出底色，浅色抬到 6%、深色抬到 8%。
+    expect(PALETTE.light['--pm-code-bg']).toBe('rgba(0, 0, 0, 0.06)')
+    expect(PALETTE.dark['--pm-code-bg']).toBe('rgba(255, 255, 255, 0.08)')
     // The shell interior's own literals (M3/T0) — the same pin, for the same
     // reason: every one of these was carried inline by a component before the
     // migration, and a "tidier" value here would be a light-mode change.
@@ -160,6 +161,30 @@ describe('PALETTE', () => {
       const light = direction(ladder.map((k) => lum(PALETTE.light[k])))
       const dark = direction(ladder.map((k) => lum(PALETTE.dark[k])))
       expect(dark).toBe(-light)
+    }
+  })
+
+  it('chart series borrow the app semantic tokens, not a private Tailwind palette (audit #5)', () => {
+    // 序列色不再另起一套 --pm-chart-*：输出=warn 橙；缓存命中与未命中输入
+    // 用同一 link 蓝系深浅（缓存=link-soft 浅档、未命中=link 基准），用户
+    // 2026-12-19 裁定不要紫、输入两段同色系、橙蓝搭配（输出橙/输入蓝）。
+    // echarts 画布读不到 CSS 变量，所以 StatisticsPage 从 PALETTE 取字面量。
+    const page = read('src/renderer/src/components/layout/StatisticsPage.tsx')
+    expect(page).toContain("import { PALETTE } from '../../theme/palette'")
+    for (const token of ['--pm-warn', '--pm-link', '--pm-link-soft']) {
+      expect(page, token).toContain(`PALETTE.light['${token}']`)
+      expect(page, token).toContain(`PALETTE.dark['${token}']`)
+      expect(PALETTE.light[token], token).toBeTruthy()
+      expect(PALETTE.dark[token], token).toBeTruthy()
+    }
+    expect(PALETTE.light['--pm-link-soft']).toBe('#69b1ff')
+    expect(PALETTE.dark['--pm-link-soft']).toBe('#91caff')
+    // 独立的 --pm-chart-* 令牌已退役，统计页也不再消费 verdict / success 色系。
+    expect(PALETTE.light['--pm-chart-0']).toBeUndefined()
+    expect(PALETTE.dark['--pm-chart-0']).toBeUndefined()
+    // 旧私有色值不得回流（Tailwind 序列色与 9 条硬编码 chrome 灰）。
+    for (const literal of ['#0284c7', '#0ea5e9', '#0d9488', '#2dd4bf', '#7c3aed', '#a78bfa', '#8c8c8c', '#a6a6a6', '#999999', '#e8e8e8', '#f0f0f0', '#1f1f1f', '#262626', '--pm-verdict-4', '--pm-verdict-5', '--pm-retry-ink', '--pm-success', '--pm-success-status']) {
+      expect(page, literal).not.toContain(`'${literal}'`)
     }
   })
 

@@ -70,7 +70,7 @@ async function main2() {
       const s = await agent.workspace.searchContent('alpha', { dir: ${JSON.stringify(WS)} })
       return s
     `)
-    check('search.hit', /"ok":\s*true/.test(r.result) && r.result.includes('a.txt'), r.result.slice(0, 110))
+    check('search.hit', r.result.includes('"lines"') && r.result.includes('a.txt') && !r.result.includes('"ok":false'), r.result.slice(0, 110))
   }
 
   // ⑤ 路径监狱阴性：deny-root（~/.ssh）写被拒，writes 保持空

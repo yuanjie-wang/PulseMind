@@ -13,6 +13,7 @@ import type { SessionEngineHandle } from './useConversationEngine'
 import { agentMessagesToConversation, storedMessagesToAgentMessages } from '../utils/message-utils'
 import { ConversationSaveQueue, teardownConversation, sweepKeyOf, sweepKeysMatch, type SweepKey } from '../utils/incremental-save'
 import type { Conversation } from '../../../shared/types/conversation'
+import { isLiveSessionSnapshot } from '../../../shared/agent-session/mirror'
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
 import { conversationKeyOf } from '../../../shared/conversation-key'
@@ -103,10 +104,11 @@ interface UseConversationPersistenceOptions {
   // engine's live transcript.
   seedSessionSnapshot: (key: string, snapshot: {
     messages: unknown[]
-    status: { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string }
+    status: { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string; turnMs?: number; epochTarget?: number }
     streamingBlocks: unknown[]
     plan: unknown
     fileChanges?: unknown
+    lastCompaction?: unknown
   }) => void
   seedSessionHistory: (key: string, msgs: AgentMessage[], summary?: { text: string; firstKeptId: string } | null) => void
   // Mirror eviction (MAX_CACHED_CONVERSATIONS, 12h-run memory bound): the
@@ -224,7 +226,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
   }, [snapshotConversation, savesEnabled])
 
   const saveCurrentConversation = useCallback(
-    () => saveConversationById(convIdRef.current, true), [saveConversationById]
+    () => saveConversationById(convIdRef.current), [saveConversationById]
   )
   const saveNewRef = useRef<() => Promise<unknown>>(null as unknown as () => Promise<unknown>)
   // eslint-disable-next-line react-hooks/refs -- latest-conversation-id bridge for the sync saver; read only from callers after commit
@@ -232,14 +234,27 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
 
   const saveConversationByIdSync = useCallback((convId: string) => {
     if (!convId || !savesEnabled) return
+    const engine = enginesRef.current.get(convId)
+    if (!engine) return
+    // The verified-save ledger is the cheap clean gate: skip assembling and
+    // fingerprinting the whole transcript for unchanged engines on unload.
+    if (sweepKeysMatch(sweepCleanKeysRef.current.get(convId), sweepKeyOf(engine))) return
     const snapshot = snapshotConversation(convId)
     if (!snapshot) return
     try {
-      saveQueueRef.current.saveSync(convId, snapshot, value => window.electronAPI.saveConversationSync(value))
+      saveQueueRef.current.saveSync(convId, snapshot, (value, plan) => {
+        if (plan.mode === 'full') {
+          window.electronAPI.saveConversationSync(value)
+        } else {
+          window.electronAPI.appendConversationMessagesSync(
+            convId, value.title, plan.indices.map(i => value.messages[i])
+          )
+        }
+      })
     } catch (err) {
       console.error('[Chat] synchronous conversation save failed:', err)
     }
-  }, [snapshotConversation, savesEnabled])
+  }, [snapshotConversation, savesEnabled, enginesRef])
 
   const saveConversationSync = useCallback(() => {
     saveConversationByIdSync(convIdRef.current)
@@ -418,7 +433,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // Capture the ID before switching; the queue reads only that engine and
     // compares content, including same-ID edits and changes outside the tail.
     const prevConvId = convIdRef.current
-    if (prevConvId) void saveConversationById(prevConvId, true)
+    if (prevConvId) void saveConversationById(prevConvId)
     activeEngineIdRef.current = key
     // Opening the conversation is the read receipt (status lights): the clear
     // rides HERE, not activateEngine — this switch path never routes through it.
@@ -449,10 +464,53 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
         loadingIdsRef.current.add(key)
         getOrCreateEngine(key).reset()
 
+        // Snapshot and DB hydrate run in parallel. A live main-hosted session
+        // (renderer crash/reload, or a session driven by a popout/background
+        // work) must be re-attached from its snapshot — hydrating the DB over
+        // it would clobber live content and drop events the dead renderer
+        // missed. A genuinely cold conversation has no live snapshot and takes
+        // the DB hydrate path below.
+        const snapPromise = window.electronAPI.agentSessionSnapshot(key).catch(() => null)
+
         // ONE hydration round-trip: hydrateConversation builds on the same
         // rows getConversation returns, so the pre-pass below used to parse
-        // and IPC-serialize the whole conversation twice per open.
-        window.electronAPI.hydrateConversation(key).then(conv => {
+        // and IPC-serialize the whole conversation twice per open. Cold open
+        // caps every restored tool_result at 4K chars in SQL: a long session's
+        // full tool_results payload otherwise crosses IPC and JSON.stringify
+        // as one giant object on every open. Full bodies stay in the DB for
+        // tool_result_search / archive-driven reads.
+        window.electronAPI.hydrateConversation(key, 4000).then(async conv => {
+          const snap = await snapPromise
+          if (activeEngineIdRef.current !== key) return
+          const engine = enginesRef.current.get(key)
+          if (!engine) return
+
+          // Live snapshot wins over the DB: seed the mirror (then push the
+          // slices into React below) and NEVER call engine.loadConversation.
+          // The save baseline stays the DB truth, exactly as adoptConversation
+          // does, so the sweep appends only the live tail.
+          if (isLiveSessionSnapshot(snap)) {
+            seedSessionSnapshot(key, snap!)
+            if (conv) {
+              const dbMsgs = conv.messages?.length ? storedMessagesToAgentMessages(conv.messages) : []
+              const baseline = agentMessagesToConversation(dbMsgs, key, conv.title)
+              baseline.historySummary = conv.historySummary
+              baseline.historySummaryFrontier = conv.historySummaryFrontier
+              saveQueueRef.current.seed(key, baseline)
+            }
+            if (activeEngineIdRef.current === key) {
+              setMessages([...engine.messages])
+              setAgentStatus(engine.agentStatus)
+              setTurnMs(engine.turnMs)
+              setEpochTarget(engine.epochTarget)
+              setLastCompaction(engine.lastCompaction)
+              setStreamingBlocks([...engine.streamingBlocks])
+              setPlan(engine.plan ? { ...engine.plan, nodes: engine.plan.nodes.map(n => ({ ...n })) } : null)
+              setIsLoadingConversation(false)
+            }
+            return
+          }
+
           if (!conv || conv.messages.length === 0) {
             // A failed read yields no snapshot to seed, and the engine stays
             // empty; loadingId release happens in .finally below.
@@ -460,23 +518,19 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
             if (activeEngineIdRef.current === key) setIsLoadingConversation(false)
             return
           }
-          if (activeEngineIdRef.current !== key) return
-          const engine = enginesRef.current.get(key)
-          if (engine && engine.messages.length > 0) return
+          if (engine.messages.length > 0) return
 
           const fullConv = conv
           // Hydration awaited IPC: re-check the engine before replacing live data.
-          if (enginesRef.current.get(key) !== engine || (engine && engine.messages.length > 0)) return
+          if (enginesRef.current.get(key) !== engine || engine.messages.length > 0) return
           const agentMsgs = storedMessagesToAgentMessages(fullConv.messages)
-          if (engine) {
-            engine.loadConversation(agentMsgs)
-            engine.seedHistorySummary(fullConv.historySummary, fullConv.historySummaryFrontier)
-            engine.loadPlan(key)
-            // 压缩事实的冷恢复（2026-12-05）：hydrateConversation 一并带回
-            // 持久化事件（含会话级累计次数/释放量），否则重启后环形浮窗的
-            // 「压缩策略」统计行归零。live 事件优先由 seedLastCompaction 守卫。
-            engine.seedLastCompaction(fullConv.lastCompaction ?? null)
-          }
+          engine.loadConversation(agentMsgs)
+          engine.seedHistorySummary(fullConv.historySummary, fullConv.historySummaryFrontier)
+          engine.loadPlan(key)
+          // 压缩事实的冷恢复（2026-12-05）：hydrateConversation 一并带回
+          // 持久化事件（含会话级累计次数/释放量），否则重启后环形浮窗的
+          // 「压缩策略」统计行归零。live 事件优先由 seedLastCompaction 守卫。
+          engine.seedLastCompaction(fullConv.lastCompaction ?? null)
           if (activeEngineIdRef.current === key) {
             setMessages(agentMsgs)
             setAgentStatus({ status: 'idle' })
@@ -493,6 +547,10 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
           baseline.historySummary = fullConv.historySummary
           baseline.historySummaryFrontier = fullConv.historySummaryFrontier
           saveQueueRef.current.seed(key, baseline)
+          // Freshly hydrated engine == DB baseline: the sweep/beforeunload clean
+          // gates can skip snapshot assembly immediately instead of waiting for
+          // the first periodic sweep to record it.
+          sweepCleanKeysRef.current.set(key, sweepKeyOf(engine))
         }).catch(err => {
           console.error('[Chat] Failed to load conversation:', err)
           // Never leave the view stuck blank if the load fails while the user
@@ -505,7 +563,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     setActiveConversationKey(key)
     convIdRef.current = key
   }, [saveConversationById, setActiveConversationKey, getOrCreateEngine, markConversationRead,
-      enginesRef, activeEngineIdRef, setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan])
+      enginesRef, activeEngineIdRef, seedSessionSnapshot, setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan])
 
   // ── Popout adoption (PLAN-conversation-popout, single-writer) ──
   // The MAIN window is the only transcript writer. When a popout opens a
@@ -523,7 +581,9 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
       getOrCreateEngine(key)
       const [snap, conv] = await Promise.all([
         window.electronAPI.agentSessionSnapshot(key).catch(() => null),
-        window.electronAPI.hydrateConversation(key).catch(() => null),
+        // Same 4K cap as cold open: adoption mirrors a session only to derive
+        // rows/baseline, never to ship every full tool_result body over IPC.
+        window.electronAPI.hydrateConversation(key, 4000).catch(() => null),
       ])
       const engine = enginesRef.current.get(key)
       if (!engine) return
@@ -653,7 +713,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // different conversation ID. A conversation the cleanup above just deleted
     // must NOT be flushed here — this was the last resurrection path: the full
     // save re-upserted the row the sweep's append had already brought back.
-    if (oldConvId && !evictedIds.has(oldConvId)) void saveConversationById(oldConvId, true)
+    if (oldConvId && !evictedIds.has(oldConvId)) void saveConversationById(oldConvId)
   }, [conversations, autoCleanup, enginesRef, saveConversationById,
       setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan,
       activeEngineIdRef, setActiveConversationKey, removeConversation])

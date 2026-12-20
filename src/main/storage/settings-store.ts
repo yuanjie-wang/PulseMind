@@ -588,6 +588,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   voiceLanguage: 'zh',
   maxLoopIterations: 200,
   maxParallelSubAgents: 5,
+  maxConcurrentLoops: 2,
   debugLlmRequests: false,
   debugPerfLogs: false,
   // 网络代理（抓包调试）：开关缺省开（走不走由开关决定，地址只管填哪），
@@ -679,6 +680,7 @@ export class SettingsStore {
           voiceLanguage: readVoiceLanguage(parsed.voiceLanguage),
           maxLoopIterations: readIntInRange(parsed.maxLoopIterations, 200, 1, 500),
           maxParallelSubAgents: readIntInRange(parsed.maxParallelSubAgents, 5, 1, 10),
+          maxConcurrentLoops: readIntInRange(parsed.maxConcurrentLoops, 2, 1, 16),
           debugLlmRequests: parsed.debugLlmRequests === true,
           debugPerfLogs: parsed.debugPerfLogs === true,
           // 网络代理（抓包调试，2026-10-27）：URL 原样保留（归一化与校验在
@@ -770,6 +772,7 @@ export class SettingsStore {
       voiceLanguage: 'zh',
       maxLoopIterations: 200,
       maxParallelSubAgents: 5,
+      maxConcurrentLoops: 2,
       debugLlmRequests: false,
       debugPerfLogs: false
     }

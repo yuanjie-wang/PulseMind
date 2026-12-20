@@ -6,9 +6,10 @@
 // 本模块只观测、只教学，绝不阻断（loop-guard 同一哲学：hint 骑在工具结果尾
 // 部——那是模型必读且缓存契约最便宜的位子）：
 //
-//   - record()：每个计入的工具调用在结果尾部落一行。第 2 次同族调用落「转向
-//     提示」（每族每回合最多一次，之后只落计数行）——它出现在模型刚发现任务
-//     很批量化的一拍，比系统提示里的静态规则强一个量级。
+//   - record()：第 2 次同族调用在结果尾部落一次「转向提示」（每族每回合最多
+//     一次）——它出现在模型刚发现任务很批量化的一拍，比系统提示里的静态规则
+//     强一个量级。之后的调用只累计计数、不再落裸计数行（2026-12-19：数据库
+//     实测 95% 的 steer 行是无指令的「第 N 次工具调用」纯噪音）。
 //   - summaryNote()：回合收尾时（prepareTurn 在 reset 前调）若独立工具调用
 //     达阈值，铸一段给下一回合 state block 的一次性小结——「上回合 N 次调用，
 //     批量场景改用一个 script 打包」。
@@ -109,7 +110,8 @@ export class TurnToolSteer {
       this.hinted.add(family)
       return { line: `[tool-steer] 本回合第 ${this.total} 次工具调用 —— ${HINT_BY_TOOL[toolName] ?? HINT_BY_FAMILY[family]}`, family }
     }
-    if (this.total >= 2) return { line: `[tool-steer] 本回合第 ${this.total} 次工具调用`, family }
+    // 2026-12-19：不再落裸计数行（「本回合第 N 次工具调用」无行动信息，长会话
+    // 每条工具结果都挂一遍）。total 照常累计，供 summaryNote 用。
     return { line: null, family }
   }
 

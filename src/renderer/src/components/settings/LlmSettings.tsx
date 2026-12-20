@@ -338,7 +338,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
             <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
               {t('settingsDrawer.providerHint')}
             </Text>
-            <Space.Compact style={{ width: '100%' }}>
+            <Space.Compact style={{ width: '100%', maxWidth: 520 }}>
               <Select
                 value={editingProviderId}
                 onChange={switchEditingProvider}
@@ -367,6 +367,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 12 }}>
               <Field label={t('settingsDrawer.providerName')}>
                 <Input
+                  style={{ maxWidth: 480 }}
                   placeholder={t('settingsDrawer.providerNamePlaceholder')}
                   aria-label={t('settingsDrawer.providerName')}
                   value={draftProvider.name}
@@ -378,7 +379,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                 <Select
                   value={draftProvider.apiFormat ?? 'anthropic'}
                   onChange={(val) => updateDraftProvider(draftProvider.id, { apiFormat: val as 'anthropic' | 'openai' })}
-                  style={{ width: '100%' }}
+                  style={{ width: 320 }}
                   options={[
                     { value: 'anthropic', label: 'Anthropic' },
                     { value: 'openai', label: 'OpenAI Compatible' }
@@ -388,6 +389,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
 
               <Field label={t('settingsDrawer.baseURL')}>
                 <Input
+                  style={{ maxWidth: 480 }}
                   placeholder={draftProvider.apiFormat === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com'}
                   value={draftProvider.baseURL}
                   onChange={(e) => updateDraftProvider(draftProvider.id, { baseURL: e.target.value })}
@@ -396,6 +398,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
 
               <Field label={t('settingsDrawer.apiKey')}>
                 <Input.Password
+                  style={{ maxWidth: 480 }}
                   placeholder={t('settingsDrawer.apiKeyPlaceholder')}
                   aria-label={t('settingsDrawer.apiKey')}
                   value={draftProvider.apiKey || ''}
@@ -492,7 +495,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
             <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
               {t('settingsDrawer.modelHint')}
             </Text>
-            <Space.Compact style={{ width: '100%' }}>
+            <Space.Compact style={{ width: '100%', maxWidth: 520 }}>
               <Select
                 value={draftModel?.id ?? ''}
                 onChange={switchEditingModel}
@@ -523,6 +526,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 12 }}>
                 <Field label={t('settingsDrawer.modelName')}>
                   <Input
+                    style={{ maxWidth: 480 }}
                     placeholder={t(draftProvider.apiFormat === 'anthropic' ? 'settingsDrawer.modelPlaceholderAnthropic' : 'settingsDrawer.modelPlaceholderOpenai')}
                     aria-label={t('settingsDrawer.modelName')}
                     value={draftModel.model}
@@ -532,6 +536,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
 
                 <Field label={t('settingsDrawer.modelDisplayName')}>
                   <Input
+                    style={{ maxWidth: 480 }}
                     placeholder={t('settingsDrawer.modelDisplayNamePlaceholder')}
                     aria-label={t('settingsDrawer.modelDisplayName')}
                     value={draftModel.name ?? ''}
@@ -546,7 +551,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                     step={1024}
                     value={draftModel.maxTokens}
                     onChange={(val) => updateDraftModel(draftProvider.id, draftModel.id, { maxTokens: val ?? 32768 })}
-                    style={{ width: '100%' }}
+                    style={{ width: 200 }}
                   />
                 </Field>
 
@@ -557,7 +562,7 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                     step={4096}
                     value={draftModel.contextLength}
                     onChange={(val) => updateDraftModel(draftProvider.id, draftModel.id, { contextLength: val ?? undefined })}
-                    style={{ width: '100%' }}
+                    style={{ width: 200 }}
                   />
                 </Field>
 

@@ -90,6 +90,7 @@ export const HOST_METHOD_KEYS = [
   'saveMemory',
   'searchConversationsByKeyword',
   'getToolResult',
+  'searchToolResults',
   'getConversation',
   // persistence
   'saveConversation',

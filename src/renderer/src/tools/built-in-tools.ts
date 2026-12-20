@@ -254,7 +254,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         search_dir: {
           type: 'string',
-          description: 'Directory to search in.',
+          description: 'Directory to search in, or a single file to match its own name.',
         },
         max_depth: {
           type: 'integer',
@@ -543,7 +543,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // 发现从未接过执行器，模型调用落到 shell 兜底路径以 exit 0 假成功收场）。
   {
     name: 'tool_result_search',
-    description: 'Look up the original content of compressed tool results by tool_result_id.',
+    description: 'Look up compressed/archived tool results by tool_result_id, or find them by keyword, file path or tool name.',
     category: 'memory',
     triggers: ['tool result', 'lookup tool result', 'find tool result', 'search tool result'],
     input_schema: {
@@ -552,10 +552,25 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         ids: {
           type: 'array',
           items: { type: 'string' },
-          description: 'One or more tool_result_id values to look up.',
+          description: 'One or more tool_result_id values to look up (full original content).',
+        },
+        query: {
+          type: 'string',
+          description: 'Keyword(s) to search inside archived tool results (space-separated terms are ANDed). Use when the id was lost to compaction.',
+        },
+        path: {
+          type: 'string',
+          description: 'File path substring to find archived results that mention it (read results carry their Path: header).',
+        },
+        tool: {
+          type: 'string',
+          description: 'Restrict the search to one tool name (e.g. read, exec, edit).',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum search hits to list (default 10, max 50).',
         },
       },
-      required: ['ids'],
     },
     instructions: toolInstructions.tool_result_search,
     builtIn: true,

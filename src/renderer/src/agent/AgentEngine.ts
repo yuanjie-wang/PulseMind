@@ -672,6 +672,7 @@ export class AgentEngine implements EngineCore {
         return null
       }
     },
+    reconcileReadLedger: (paths) => this.toolExecutor.noteCompactionReadPaths(paths),
   })
 
   // ── 归档图片的 OCR 读取（PLAN-0.5.3 二修订，2026-11-29） ──────────────
@@ -2260,6 +2261,9 @@ export class AgentEngine implements EngineCore {
     // A fresh conversation has changed no files yet: the ledger (and the tree
     // rows it paints) go with the history. Emits only if there was anything.
     this.toolExecutor.fileChanges.clear()
+    // Read-before-write gate is per-session too: a fresh conversation must not
+    // be able to edit a path just because a previous session read it.
+    this.toolExecutor.readFilePaths.clear()
     // The 已压缩 chip describes the old history's copy pressure — it does not
     // survive the history it described (same discipline as the ledger above).
     this.lastCompaction = null
@@ -2294,6 +2298,8 @@ export class AgentEngine implements EngineCore {
     // re-assembles its own seam from the structural wedge (D11: the epoch is
     // not persisted, so a restart pays one full-price request, same as cold).
     this.compactor.clearEpoch()
+    // 读台账同样是会话范围的：换历史后不能凭旧会话的读记录直接改文件。
+    this.toolExecutor.readFilePaths.clear()
     // 恢复不是冻结：上面清场把 isCancelled 关上（防御性，恢复时刻并没有活回合），
     // 但恢复后的第一个用户决定——回答 ask_user 卡片 / 审批放行——经 addToolResult
     // → continueLoop 续跑，而那是唯一不经过 prepareTurn 复位闸门的入口（新消息 /

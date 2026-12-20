@@ -35,9 +35,13 @@ describe('composer ground: the strip', () => {
     // 负外边距抵消自身高度：滚动几何与 data-pm-composer-spacer 的探针都不受影响。
     expect(marginTop).toBe(-168)
     // 渐隐铺满整条（user 2026-12-07「直接渐变到输入区的上方」）：条带顶缘
-    // （输入卡上方）全透，底缘全不透明——没有 px 断点，stop 由盒子高度决定。
-    expect(style).toContain('linear-gradient(to bottom, transparent, var(--pm-bg))')
-    expect(style).not.toMatch(/--pm-bg\) \d+px/)
+    // （输入卡上方）全透；2026-12-19 视觉审计 #4 把终点提前到卡片下沿——卡片
+    // 底部距条带底缘 24px（根节点下内距），终点之后保持全不透明，滚过卡片的
+    // 文字不再从那一带透出来。
+    expect(ground).toContain('const COMPOSER_GROUND_TAIL_PX = 24')
+    expect(ground).toContain('var(--pm-bg) calc(100% - ${COMPOSER_GROUND_TAIL_PX}px)')
+    expect(ground).toContain('var(--pm-bg) 100%)')
+    expect(style).toContain('linear-gradient(to bottom, transparent 0%, var(--pm-bg) calc(100% - 24px), var(--pm-bg) 100%)')
   })
 
   it('rides inside the scroller — sticky, never fixed', () => {
@@ -80,10 +84,10 @@ describe('composer ground: the host', () => {
     expect(body).toContain('const composerPad = Math.max(160, composerBand + TRANSCRIPT_TAIL_GAP) + aboveCardReserve')
     expect(body).toContain('const composerFadeHeight = Math.max(160, composerBand) + TRANSCRIPT_TAIL_GAP')
     // 宿主只给高度；渐变铺满整条是 ComposerGround 自己的事（user 裁定），
-    // 不再接受「底部一条窄渐变」的旧形态。
+    // 不再接受「底部一条窄渐变」的旧形态。终点提前由组件自己的 tail 常量负责。
     expect(body).toContain('<ComposerGround height={composerFadeHeight} />')
     expect(body).not.toContain('fade={')
-    expect(ground).toMatch(/background: 'linear-gradient\(to bottom, transparent, var\(--pm-bg\)\)'/)
+    expect(ground).toContain('background: `linear-gradient(to bottom, transparent 0%, var(--pm-bg)')
   })
 
   it('does not make the transcript a sticky citizen', () => {

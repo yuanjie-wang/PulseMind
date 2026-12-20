@@ -356,7 +356,7 @@ export interface CompactionEvent {
  *  `epochTarget`（2026-11-22）：当前请求的 epoch 切深线（每次 build 刷新），
  *  环的 nano 投影按它定价 tail。热态 p75 线与冷启动可差 ±30K，cut-only 的
  *  CompactionEvent 在 directCut 清空样本后会立刻陈旧，故走 status 载体。 */
-export type StatusSnapshot = { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string; currentCount?: number; limit?: number; contextWindow?: number; turnMs?: number; epochTarget?: number }
+export type StatusSnapshot = { status: string; error?: string; attempt?: number; maxRetries?: number; delayMs?: number; message?: string; currentCount?: number; limit?: number; contextWindow?: number; turnMs?: number; epochTarget?: number; queuePosition?: number; queueLength?: number; queueLimit?: number; tools?: StatusToolInfo[] }
 
 /** One file the session's own tools created or rewrote (2026-10-28 工作区树
  *  会话改动着色). `kind` is fixed at the FIRST touch and never revised: a file
@@ -495,6 +495,10 @@ export interface ApprovalRequestParams {
 export interface ApprovalResponseParams {
   callId: string
   approved: boolean
+  /** Session that owns the parked prompt. Optional for older clients; the
+   *  server keys prompts by (sessionId, callId) and rejects ambiguous
+   *  callId-only replies. */
+  sessionId?: string
 }
 
 export interface AskUserRequestParams {
@@ -506,6 +510,8 @@ export interface AskUserRequestParams {
 export interface AskUserResponseParams {
   callId: string
   response: string
+  /** Same scope as ApprovalResponseParams.sessionId. */
+  sessionId?: string
 }
 
 export interface IterationLimitParams {

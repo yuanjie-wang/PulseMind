@@ -221,6 +221,7 @@ export interface ElectronAPI {
   saveConversation: (conv: Conversation) => Promise<void>
   saveConversationSync: (conv: Conversation) => void
   appendConversationMessages: (convId: string, title: string, messages: Message[]) => Promise<void>
+  appendConversationMessagesSync: (convId: string, title: string, messages: Message[]) => void
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }) => Promise<void>
   /** 软删除（2026-12-12 Nielsen 审查 P0-2）：用户面删除只打 deleted_at 标记，
    *  行与消息保留 30 天（SOFT_DELETE_RETENTION_DAYS），期间删除 toast 带
@@ -269,6 +270,10 @@ export interface ElectronAPI {
   ) => Promise<
     Array<{ ref_id: string; conversation_id: string; message_id: string; block_index: number; tool_use_id: string; content: string; is_error: number }>
   >
+  searchToolResults: (
+    conversationId: string,
+    filters: { query?: string; path?: string; tool?: string; limit?: number },
+  ) => Promise<Array<{ ref_id: string; tool_name: string | null; is_error: number; content: string }>>
   persistToolResults: (convId: string, results: ToolResultBatchEntry[]) => Promise<void>
 
   // Token Statistics
@@ -515,6 +520,7 @@ export interface ElectronAPI {
     images: Array<{ mime: string; base64: string }>
     console: string[]
     writes: Array<{ path: string; kind: 'created' | 'modified' }>
+    reads: string[]
     error?: string
   }>
   /** Hosted (reverse-RPC) page tool: forwarded over the local agent service to
@@ -778,7 +784,7 @@ export interface ElectronAPI {
    *  MemoryPageRecord 同形的记录，让上层消费面不必分辨真源。 */
   listExperienceFiles: () => Promise<MemoryPageRecord[]>
   getMemoryPage: (id: string) => Promise<MemoryPageRecord | null>
-  searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number }) => Promise<(MemoryPageRecord & { viaFts: boolean })[]>
+  searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => Promise<(MemoryPageRecord & { viaFts: boolean })[]>
   applyMemoryPageOps: (ops: PageOp[]) => Promise<PageOpResult[]>
   touchMemoryPage: (pageId: string) => Promise<void>
   /** 经验卡开关（2026-10-27）：停用 = 不进候选表/提示/自动固化。 */

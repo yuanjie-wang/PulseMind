@@ -27,8 +27,11 @@ export function buildRgSearchArgs(
   query: string,
   dir: string,
   base: string[] = ['-n', '--no-heading', '-i', '--max-columns', '300', '--max-count', '5'],
+  opts?: { wholeQuery?: boolean },
 ): string[] | null {
-  const terms = query.split(/\s+/).filter(Boolean)
+  const trimmed = query.trim()
+  if (!trimmed) return null
+  const terms = opts?.wholeQuery ? [trimmed] : query.split(/\s+/).filter(Boolean)
   if (terms.length === 0) return null
   const args = [...base, '-F']
   for (const t of terms) args.push('-e', t)

@@ -305,6 +305,10 @@ export async function svcReadOffice(input: OfficeReadInput): Promise<OfficeReadR
       const details: OfficeReadResult['details'] = {
         sheet: ws.name,
         startRow,
+        startColumn: startCol,
+        endRow,
+        totalRows,
+        totalColumns: totalCols,
         cells,
         columnCount: endCol - startCol + 1,
         ...(endRow < totalRows ? { nextOffset: endRow + 1 } : {}),
@@ -357,7 +361,7 @@ export async function svcReadOffice(input: OfficeReadInput): Promise<OfficeReadR
             shapeId: titleShape ? titleShape.id : null,
           })
         }
-        return { success: true, format: 'pptx', summary: `PowerPoint 目录: ${slideNames.length} 页`, details: { slideTitles } }
+        return { success: true, format: 'pptx', summary: `PowerPoint 目录: ${slideNames.length} 页`, details: { slideTitles, slideCount: slideNames.length } }
       }
       const wanted = input.slide != null ? Math.floor(input.slide) : null
       if (wanted !== null && (wanted < 1 || wanted > slideNames.length)) {
@@ -390,7 +394,7 @@ export async function svcReadOffice(input: OfficeReadInput): Promise<OfficeReadR
         wanted !== null
           ? `PowerPoint: 第 ${wanted} 页（${slides[0]?.shapes.length ?? 0} 形状）`
           : `PowerPoint: 全部 ${slideNames.length} 页（${shapeTotal} 形状）`
-      return { success: true, format: 'pptx', summary, details: { slides } }
+      return { success: true, format: 'pptx', summary, details: { slides, slideCount: slideNames.length } }
     } catch (err: any) {
       return { success: false, format: 'pptx', summary: `解析失败: ${err.message}`, details: {}, error: err.message }
     }

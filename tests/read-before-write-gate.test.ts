@@ -21,11 +21,20 @@ import type { ToolUseBlock } from '../src/renderer/src/types/agent'
 type Stat = { size: number; birthtime: string; mtime: string; isDirectory: boolean }
 
 const disk = new Map<string, Stat>()
+const diskContent = new Map<string, string>()
 let tick = 0
 let editCalls = 0
 let patchCalls = 0
 let writeCalls = 0
+let officeEditCalls = 0
+let officeExportCalls = 0
 let readResult = { code: 0, output: 'line1\nline2' }
+let officeReadResult: Record<string, unknown> = {
+  success: true,
+  format: 'docx',
+  summary: 'read',
+  details: { paragraphs: [{ index: 0, style: null, text: 'hello' }], paragraphCount: 1 },
+}
 
 const sig = (): Stat => ({
   size: 10,
@@ -37,14 +46,24 @@ const touch = (p: string): void => disk.set(p, sig())
 
 setHost({
   getFileStat: async (p: string) => disk.get(p) ?? null,
+  // 2026-12-19：stale 错误回显当前磁盘行号/片段时用（缺失时退 base 句）。
+  readFile: async (p: string) => diskContent.get(p) ?? null,
   // 2026-11-29 去 shell 化：read 文本臂走 readFilePage（output 为空 = 读失败，
   // 台账不记——旧 execCommandSync code/output 桩的同一语义）。2026-12-01 起
   // size/mtime 由页读自己带回（台账不再单独 getFileStat），这里从同一份 disk 取。
-  readFilePage: async (i: { filePath: string }) => {
+  readFilePage: async (i: { filePath: string; pattern?: string }) => {
     if (!readResult.output) return { ok: false, error: 'read failed' }
     const s = disk.get(i.filePath)
+    if (i.pattern) {
+      return { ok: true, segments: [{ start: 1, lines: ['line1'] }], matchCount: 1, totalLines: 2, size: s?.size, mtime: s?.mtime, truncated: false }
+    }
     return { ok: true, content: readResult.output, totalLines: 2, size: s?.size, mtime: s?.mtime }
   },
+  readOffice: async () => officeReadResult,
+  editDocx: async (i: { filePath: string }) => { officeEditCalls++; touch(i.filePath); return { success: true, results: [] } },
+  editPptx: async (i: { filePath: string }) => { officeEditCalls++; touch(i.filePath); return { success: true, results: [] } },
+  editXlsx: async (i: { filePath: string }) => { officeEditCalls++; touch(i.filePath); return { success: true, results: [] } },
+  exportDocument: async (i: { filePath: string }) => { officeExportCalls++; touch(i.filePath); return { success: true, path: i.filePath, bytes: 10 } },
   editFile: async (i: { filePath: string }) => { editCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   patchFile: async (i: { filePath: string }) => { patchCalls++; touch(i.filePath); return { success: true, replacements: 1 } },
   writeFile: async (i: { filePath: string }) => { writeCalls++; touch(i.filePath); return { success: true } },
@@ -57,9 +76,17 @@ let ex: InstanceType<typeof ToolExecutor>
 
 beforeEach(() => {
   disk.clear()
+  diskContent.clear()
   tick = 0
   editCalls = 0; patchCalls = 0; writeCalls = 0
+  officeEditCalls = 0; officeExportCalls = 0
   readResult = { code: 0, output: 'line1\nline2' }
+  officeReadResult = {
+    success: true,
+    format: 'docx',
+    summary: 'read',
+    details: { paragraphs: [{ index: 0, style: null, text: 'hello' }], paragraphCount: 1 },
+  }
   ex = new ToolExecutor(
     { workspaceDir: WS, platformInfo: { platform: 'darwin' } } as never,
     new Map(), {} as never, {} as never, () => {}, () => {},
@@ -112,12 +139,15 @@ describe('read-before-write gate: edit', () => {
     expect(t.exitCode).toBe(0)
   })
 
-  it('rejects an edit after the file changed on disk since the read', async () => {
+  it('rejects an edit after the file changed on disk since the read — with current line + snippet', async () => {
     disk.set(NOTES, sig())
     await doRead('notes.md')
     touch(NOTES) // external writer between read and edit
-    const t = await doEdit({ file_path: 'notes.md', old_str: 'a', new_str: 'b' })
+    diskContent.set(NOTES, 'line1\ntarget a\nline3')
+    const t = await doEdit({ file_path: 'notes.md', old_str: 'target a', new_str: 'b' })
     expect(t.output).toContain('file changed on disk since it was read')
+    expect(t.output).toContain('old_str still matches at lines 2–2')
+    expect(t.output).toContain('2 | target a')
     expect(t.exitCode).toBe(-1)
     expect(editCalls).toBe(0)
   })
@@ -235,6 +265,87 @@ describe('read-before-write gate: session isolation', () => {
     await child.execWorkspaceTool(t)
     expect(t.output).toContain('edit requires a prior read')
     expect(editCalls).toBe(0)
+  })
+})
+
+describe('read-before-write gate: partial reads do not license writes', () => {
+  it('a paged read (offset > 1) licenses nothing; a full read afterwards does', async () => {
+    disk.set(NOTES, sig())
+    const partial = block('read', { file_path: 'notes.md', offset: 2 })
+    await ex.execReadOnlyTools([partial])
+    expect(partial.exitCode).toBe(0)
+    const blocked = await doEdit({ file_path: 'notes.md', old_str: 'a', new_str: 'b' })
+    expect(blocked.output).toContain('only partially read')
+    expect(editCalls).toBe(0)
+    await doRead('notes.md')
+    const allowed = await doEdit({ file_path: 'notes.md', old_str: 'a', new_str: 'b' })
+    expect(allowed.exitCode).toBe(0)
+    expect(editCalls).toBe(1)
+  })
+
+  it('a pattern read does not license an overwrite', async () => {
+    disk.set(NOTES, sig())
+    const partial = block('read', { file_path: 'notes.md', pattern: 'line1' })
+    await ex.execReadOnlyTools([partial])
+    expect(partial.exitCode).toBe(0)
+    const blocked = await doWrite({ file_path: 'notes.md', content: 'x' })
+    expect(blocked.output).toContain('only partially read')
+    expect(writeCalls).toBe(0)
+  })
+
+  it('office_read records a complete read; office_edit refuses an unread or partial file', async () => {
+    disk.set(`${WS}/doc.docx`, sig())
+    const unread = block('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text' }] })
+    await ex.execWorkspaceTool(unread)
+    expect(unread.output).toContain('office_edit requires a prior read')
+    expect(officeEditCalls).toBe(0)
+
+    officeReadResult = {
+      success: true, format: 'docx', summary: 'read',
+      details: { paragraphs: [{ index: 0, style: null, text: 'hello' }], paragraphCount: 3, nextOffset: 2 },
+    }
+    await ex.execWorkspaceTool(block('office_read', { file_path: 'doc.docx' }))
+    const partialEdit = block('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text' }] })
+    await ex.execWorkspaceTool(partialEdit)
+    expect(partialEdit.output).toContain('only partially read')
+    expect(officeEditCalls).toBe(0)
+
+    officeReadResult = {
+      success: true, format: 'docx', summary: 'read',
+      details: { paragraphs: [
+        { index: 0, style: null, text: 'a' },
+        { index: 1, style: null, text: 'b' },
+        { index: 2, style: null, text: 'c' },
+      ], paragraphCount: 3 },
+    }
+    await ex.execWorkspaceTool(block('office_read', { file_path: 'doc.docx' }))
+    const allowed = block('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text' }] })
+    await ex.execWorkspaceTool(allowed)
+    expect(allowed.exitCode).toBe(0)
+    expect(officeEditCalls).toBe(1)
+    // post-edit refresh: a second edit is not stale-rejected by the first's write
+    const second = block('office_edit', { file_path: 'doc.docx', ops: [{ op: 'replace_text' }] })
+    await ex.execWorkspaceTool(second)
+    expect(second.exitCode).toBe(0)
+    expect(officeEditCalls).toBe(2)
+  })
+
+  it('office_export gates replacing an existing export and refreshes on success', async () => {
+    disk.set(`${WS}/out.docx`, sig())
+    const blocked = block('office_export', { format: 'docx', content: '# hi', file_path: 'out.docx' })
+    await ex.execWorkspaceTool(blocked)
+    expect(blocked.output).toContain('already exists and has not been read')
+    expect(officeExportCalls).toBe(0)
+
+    await doRead('out.docx')
+    const allowed = block('office_export', { format: 'docx', content: '# hi', file_path: 'out.docx' })
+    await ex.execWorkspaceTool(allowed)
+    expect(allowed.exitCode).toBe(0)
+    expect(officeExportCalls).toBe(1)
+    const again = block('office_export', { format: 'docx', content: '# hi2', file_path: 'out.docx' })
+    await ex.execWorkspaceTool(again)
+    expect(again.exitCode).toBe(0)
+    expect(officeExportCalls).toBe(2)
   })
 })
 

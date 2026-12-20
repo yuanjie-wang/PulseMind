@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { editAmbiguousError, editMissError, findSimilarRegion, hunkMismatchError, stripReadNumbering } from '../src/shared/diff/edit-similarity'
+import { editAmbiguousError, editMissError, findSimilarRegion, firstHunkNeedle, hunkMismatchError, staleFileError, stripReadNumbering } from '../src/shared/diff/edit-similarity'
 import { patchContent } from '../src/shared/diff/patch-utils'
 
 // ── PLAN-coding-contract (harness 反馈层): a failed edit used to surface the
@@ -361,7 +361,18 @@ describe('editAmbiguousError — the uniqueness gate refusal', () => {
     const msg = editAmbiguousError('/ws/m.js', MULTI, '  return 1')
     expect(msg).toContain('old_str matches 2 places in /ws/m.js')
     expect(msg).toContain('Occurrences start at lines: 2, 6')
+    expect(msg).toContain('Matched lines:')
+    expect(msg).toContain('2 |   return 1')
+    expect(msg).toContain('6 |   return 1')
     expect(msg).toContain('multi: true')
+  })
+
+  it('echoes the actual source line around each occurrence (not just line numbers)', () => {
+    const src = ["const first = 'foo' // alpha", "const second = 'foo' // beta"].join('\n')
+    const msg = editAmbiguousError('/ws/c.js', src, "'foo'")
+    expect(msg).toContain('Occurrences start at lines: 1, 2')
+    expect(msg).toContain("1 | const first = 'foo' // alpha")
+    expect(msg).toContain("2 | const second = 'foo' // beta")
   })
 
   it('a multi-line needle reports the line its first line starts on', () => {
@@ -401,5 +412,44 @@ describe('editAmbiguousError — the uniqueness gate refusal', () => {
     expect(msg).toContain('matches 4000 places')
     expect(msg).toContain('(+3990 more)')
     expect(elapsed).toBeLessThan(2000) // 旧实现同输入秒级到分钟级
+  })
+})
+
+describe('staleFileError — current disk location and snippet', () => {
+  it('reports the current match line + snippet when old_str still exists', () => {
+    const msg = staleFileError('/ws/a.ts', 'line1\nconst x = 1\nline3\n', 'const x = 1')
+    expect(msg).toContain('file changed on disk since it was read — re-read and retry')
+    expect(msg).toContain('old_str still matches at lines 2–2')
+    expect(msg).toContain('2 | const x = 1')
+  })
+
+  it('reports the closest current region when old_str no longer matches verbatim', () => {
+    const msg = staleFileError('/ws/a.ts', 'line1\nconst x = 1  // changed\n', 'const x = 1')
+    expect(msg).toContain('file changed on disk since it was read — re-read and retry')
+    // exact substring still exists in the changed line; use a whitespace-only drift instead
+    const drifted = staleFileError('/ws/a.ts', 'line1\nconst x = 1\nconst y = 99\n', 'const x = 1\nconst y = 2')
+    expect(drifted).toContain('old_str no longer matches verbatim')
+    expect(drifted).toContain('lines 2–3')
+    expect(drifted).toContain('2 | const x = 1')
+    expect(drifted).toContain('3 | const y = 99')
+  })
+
+  it('reports the current file head with line numbers when no needle is given', () => {
+    const msg = staleFileError('/ws/a.txt', 'alpha\nbeta\ngamma', undefined)
+    expect(msg).toContain('The current file has 3 line(s).')
+    expect(msg).toContain('1 | alpha')
+    expect(msg).toContain('2 | beta')
+    expect(msg).toContain('3 | gamma')
+  })
+
+  it('distinguishes a missing file from an unreadable one (null vs undefined)', () => {
+    expect(staleFileError('/ws/gone.ts', null, 'x')).toContain('no longer exists on disk')
+    expect(staleFileError('/ws/a.ts', undefined, 'x')).toBe('file changed on disk since it was read — re-read and retry')
+  })
+
+  it('firstHunkNeedle extracts the first hunk context/removed text', () => {
+    const diff = '@@ -1,3 +1,3 @@\n keep\n-old\n+new\n after\n@@ -9,1 +9,1 @@\n-second'
+    expect(firstHunkNeedle(diff)).toBe('keep\nold\nafter')
+    expect(firstHunkNeedle('no hunk')).toBeUndefined()
   })
 })

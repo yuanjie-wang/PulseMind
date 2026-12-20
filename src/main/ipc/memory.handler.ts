@@ -208,7 +208,7 @@ export function registerMemoryPageHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.MEMORY_PAGE_SEARCH,
-    withRawResponse(async (data: { query: string; type?: MemoryPageType; limit?: number }) =>
+    withRawResponse(async (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) =>
       searchMemoryPages(data).map(toSearchHit)
     )
   )

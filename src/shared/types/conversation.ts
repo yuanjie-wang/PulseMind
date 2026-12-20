@@ -75,6 +75,9 @@ export interface Conversation {
   createdAt: string
   updatedAt: string
   summary?: string
+  /** LLM-generated 、-joined keywords (memory extraction carries them forward so a
+   *  delta run merges instead of overwriting the whole-conversation recap). */
+  keywords?: string
   /** LLM-generated summary of the leading history dropped by hardTruncate (API-copy only, never shown). */
   historySummary?: string
   /** id of the first kept message at the time the summary was generated. */

@@ -74,8 +74,12 @@ Return ONLY a JSON object: {"pages":[{"action":"supersede|alias|update|retire","
   }
 
   protected parseResponse(raw: string, input: MemoryPageCompileInput): MemoryPageCompileOutput {
+    return this.parseResponseStrict(raw, input) ?? this.getDefaultOutput()
+  }
+
+  protected parseResponseStrict(raw: string, input: MemoryPageCompileInput): MemoryPageCompileOutput | null {
     const parsed = extractJson<{ pages?: unknown[] }>(raw)
-    if (!parsed || !Array.isArray(parsed.pages)) return { pages: [] }
+    if (!parsed || !Array.isArray(parsed.pages)) return null
 
     // target 解析（2026-11-12 记忆防重）：裸名（title/alias）命中多页时是**歧义**——
     // 旧实现 refs.set 让后者覆盖前者，两个 supersede 会双双落到同一页，合并组只

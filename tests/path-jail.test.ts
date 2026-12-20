@@ -171,6 +171,20 @@ describe('guardPath — workspace under a deny root (M8.1)', () => {
     const baselineRoots = buildBaselineDenyRoots(HOME, 'darwin')
     expect(guardPath({ denyRoots: baselineRoots, target: `${HOME}/.pulsemind/workspace/x`, operation: 'write' }).ok).toBe(true)
   })
+
+  it('a workspace at $HOME does NOT waive nested deny roots (~/.ssh, ~/.pulsemind)', () => {
+    const homeWs = { denyRoots, workspaceDir: HOME }
+    expect(guardPath({ ...homeWs, target: `${HOME}/.ssh/id_rsa`, operation: 'read' }).ok).toBe(false)
+    expect(guardPath({ ...homeWs, target: `${HOME}/.ssh/id_rsa`, operation: 'write' }).ok).toBe(false)
+    expect(guardPath({ ...homeWs, target: `${HOME}/.pulsemind/settings.json`, operation: 'read' }).ok).toBe(false)
+    expect(guardPath({ ...homeWs, target: `${HOME}/notes.md`, operation: 'write' }).ok).toBe(true)
+  })
+
+  it('a workspace equal to a deny root is not carved out either', () => {
+    const wsRoot = { denyRoots, workspaceDir: `${HOME}/.pulsemind` }
+    expect(guardPath({ ...wsRoot, target: `${HOME}/.pulsemind/settings.json`, operation: 'read' }).ok).toBe(false)
+    expect(guardPath({ ...wsRoot, target: `${HOME}/.pulsemind/db/pulsemind.db`, operation: 'write' }).ok).toBe(false)
+  })
 })
 
 describe('guardPath — dual-coordinate workspace (workspaceReal)', () => {

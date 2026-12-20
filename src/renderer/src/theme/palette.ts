@@ -127,6 +127,9 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-veil': 'rgba(0, 5, 10, 0.06)',
     '--pm-veil-strong': 'rgba(0, 5, 10, 0.08)',
     '--pm-link': LINK,
+    /** A lighter rung of link blue (antd blue-4): the same-hue second shade
+     *  paired with `--pm-link` for the statistics chart's stacked input. */
+    '--pm-link-soft': '#69b1ff',
     /** A link-tinted wash over the chat ground (the jump-to-message highlight). */
     '--pm-link-bg': 'rgba(22, 119, 255, 0.08)',
     '--pm-warn': '#d46b08',
@@ -247,8 +250,13 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  preview, text preview) shows the same wash the chat's blocks do. Prism's
      *  token colours cannot be a variable (they are a JS object), so the card is
      *  the half of a code block the sheet can carry; the tokens ride
-     *  CodeHighlight's own subscription. */
-    '--pm-code-bg': 'rgba(0, 0, 0, 0.02)',
+     *  CodeHighlight's own subscription.
+     *
+     *  2026-12-19 视觉审计 #3：2%（用户 2026-10-31 统一到 2%）叠在纯白/深色
+     *  #141414 上肉眼看不出底色，行内代码只剩等宽字体；浅色抬到 6%、深色
+     *  抬到 8%，markdown-tables.css 把 x-markdown 的 `--light-bg` / `--dark-bg`
+     *  也指回这里，聊天围栏与独立代码卡共用同一层底。 */
+    '--pm-code-bg': 'rgba(0, 0, 0, 0.06)',
     '--pm-sidebar': 'linear-gradient(180deg, #f5f7fa 0%, #faf7f5 100%)',
     '--pm-scrollbar': '#d0d0d0',
     '--pm-scrollbar-active': '#b0b0b0',
@@ -478,6 +486,7 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-veil': 'rgba(255, 255, 255, 0.08)',
     '--pm-veil-strong': 'rgba(255, 255, 255, 0.12)',
     '--pm-link': '#4096ff',
+    '--pm-link-soft': '#91caff',
     '--pm-link-bg': 'rgba(64, 150, 255, 0.16)',
     '--pm-warn': '#d89614',
     '--pm-warn-bg': '#2b2111',
@@ -538,7 +547,7 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-prompt-pill-border': '#424242',
     '--pm-hover-faint': 'rgba(255, 255, 255, 0.05)',
     '--pm-logo-filter': 'invert(1)',
-    '--pm-code-bg': 'rgba(255, 255, 255, 0.02)',
+    '--pm-code-bg': 'rgba(255, 255, 255, 0.08)',
     // Lifted 2026-09-20 (user: 深色侧边栏要浅一些) — the sider now reads as a
     // distinct, slightly elevated surface instead of melting into the #141414
     // content ground. Top stays the lighter end (same shape as light).

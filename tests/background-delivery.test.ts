@@ -71,7 +71,7 @@ describe('deliverBackgroundNotice — the gate matrix (in-body order)', () => {
     const reentry = body.indexOf('this.deliveringBackground.has(sessionId)')
     const empty = body.indexOf('backgroundNotices.length === 0')
     const active = body.indexOf('isActiveStatus(entry.engine.agentStatus)')
-    const slots = body.indexOf('this.runningLoops >= MAX_CONCURRENT_LOOPS')
+    const slots = body.indexOf('this.runningLoops >= this.maxConcurrentLoops')
     for (const idx of [reentry, empty, active, slots]) expect(idx, 'a gate went missing').toBeGreaterThan(-1)
     expect(reentry).toBeLessThan(empty)
     expect(empty).toBeLessThan(active)

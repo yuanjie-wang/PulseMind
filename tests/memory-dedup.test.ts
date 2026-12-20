@@ -62,7 +62,7 @@ describe('the extraction idempotence machine is GONE (user 2026-11-12)', () => {
 })
 
 describe('extraction backoff + minDelta (P0 #5 / P1 #6)', () => {
-  it('the backoff state machine: failure sets, 1h refuses, success clears, 3 retires', async () => {
+  it('the backoff state machine: bounded exponential 1h→24h (never permanent retirement)', async () => {
     vi.resetModules()
     const { MemoryManager } = await import('../src/renderer/src/memory/MemoryManager')
     const mm = new MemoryManager()
@@ -72,8 +72,17 @@ describe('extraction backoff + minDelta (P0 #5 / P1 #6)', () => {
     expect(mm.isInBackoff('c1')).toBe(true)
     backoff.set('c1', { failedAt: Date.now() - 2 * 60 * 60 * 1000, attempts: 1 })
     expect(mm.isInBackoff('c1')).toBe(false) // window expired
-    backoff.set('c2', { failedAt: Date.now(), attempts: 3 })
-    expect(mm.isInBackoff('c2')).toBe(true) // retired for the process run
+    expect(MemoryManager.backoffWindowMs(1)).toBe(60 * 60 * 1000)
+    expect(MemoryManager.backoffWindowMs(2)).toBe(2 * 60 * 60 * 1000)
+    expect(MemoryManager.backoffWindowMs(3)).toBe(4 * 60 * 60 * 1000)
+    expect(MemoryManager.backoffWindowMs(5)).toBe(16 * 60 * 60 * 1000)
+    expect(MemoryManager.backoffWindowMs(6)).toBe(24 * 60 * 60 * 1000)
+    expect(MemoryManager.backoffWindowMs(50)).toBe(24 * 60 * 60 * 1000)
+    // a long-failing conversation retries again after the cap — not retired forever
+    backoff.set('c2', { failedAt: Date.now() - 25 * 60 * 60 * 1000, attempts: 9 })
+    expect(mm.isInBackoff('c2')).toBe(false)
+    backoff.set('c2', { failedAt: Date.now() - 23 * 60 * 60 * 1000, attempts: 9 })
+    expect(mm.isInBackoff('c2')).toBe(true)
   })
 
   it('wiring: 定时清扫是唯一提取调用点，minDelta 走 SWEEP_MIN_DELTA（PLAN-memory-wiki M2c）', () => {

@@ -32,11 +32,44 @@ export async function execToolResultSearchTool(ex: ToolExecContext, t: ToolUseBl
   if (t.name !== 'tool_result_search') return false
   const raw = Array.isArray(t.input?.ids) ? t.input.ids : []
   const ids = [...new Set(raw.map((v) => String(v).trim()).filter(Boolean))]
+  const query = String(t.input?.query ?? '').trim()
+  const path = String(t.input?.path ?? '').trim()
+  const tool = String(t.input?.tool ?? '').trim()
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(t.input?.limit) || 10)))
   if (ids.length === 0) {
-    const msg = 'No ids given — pass the uuid(s) shown inside the ⟨archived: …⟩ placeholders of earlier tool results, copied verbatim.'
-    t.output = msg
-    ex.addToolResult(t.id, msg, true)
-    t.exitCode = 1
+    if (!query && !path && !tool) {
+      const msg = 'Nothing to look up — pass ids copied from the ⟨archived: …⟩ placeholders, or search with query / path / tool.'
+      t.output = msg
+      ex.addToolResult(t.id, msg, true)
+      t.exitCode = 1
+      return true
+    }
+    try {
+      const conversationId = ex.opts?.conversationId ?? ''
+      const rows = await getHost().searchToolResults(conversationId, { query, path, tool, limit })
+      const filters = [query && `query="${query}"`, path && `path="${path}"`, tool && `tool="${tool}"`].filter(Boolean).join(', ')
+      if (rows.length === 0) {
+        const msg = `No archived tool result in this conversation matches ${filters}. Search covers archived (compressed-away) tool results of the CURRENT session only.`
+        t.output = msg
+        ex.addToolResult(t.id, msg, false)
+        t.exitCode = 0
+        return true
+      }
+      const sections = rows.map((r) => {
+        const label = r.is_error ? '[archived error tool result' : '[archived tool result'
+        const toolNote = r.tool_name ? ` · ${r.tool_name}` : ''
+        return `${label}${toolNote} · ${r.ref_id}]\n${r.content.replace(/\s*\n\s*/g, ' ').trim()}`
+      })
+      const text = `Matched ${rows.length} archived tool result(s) for ${filters}. Pass the ids to tool_result_search for full content:\n\n` + sections.join('\n\n---\n\n')
+      t.output = text.slice(0, UI_PREVIEW_MAX)
+      ex.addToolResult(t.id, text, false)
+      t.exitCode = 0
+    } catch (err) {
+      const msg = `tool_result_search failed: ${err instanceof Error ? err.message : String(err)}`
+      t.output = msg
+      ex.addToolResult(t.id, msg, true)
+      t.exitCode = 1
+    }
     return true
   }
   try {
@@ -97,7 +130,7 @@ export async function execRecallTool(ex: ToolExecContext, t: ToolUseBlock): Prom
 
     const [memoryPages, conversations, rawMatches, wikiMatches] = await Promise.all([
       // 经验与 recall 彻底隔离（PLAN-capability-followups E6/E7）：列表召回排除 experience
-      getHost().searchMemoryPages({ query, limit: limit * 2 }).then((rs) => rs.filter((r) => r.type !== 'experience')).catch(swallowSource('memory')),
+      getHost().searchMemoryPages({ query, limit: limit * 2, touch: false }).then((rs) => rs.filter((r) => r.type !== 'experience')).catch(swallowSource('memory')),
       // 当前会话不召回（2026-11-28 裁定）：本会话的内容模型本来就有，conversation
       // 源只做跨会话找回——否则旧会话继续聊时 summary/keywords 命中会把自己召回
       // 回来。conversationId 缺席（测试桩）时全保留。
@@ -181,14 +214,42 @@ export async function execRecallTool(ex: ToolExecContext, t: ToolUseBlock): Prom
       const path = h.source === 'knowledge' ? `\n    path: ${h.meta.path}` : ''
       return `${head}${alias}${path}\n    ${h.body.replace(/\n/g, '\n    ')}`
     })
-    const out = sections.join('\n')
     // 部分失败也要说（零命中分支的同款记账）：有命中时源挂了不会自证，
     // 结果页看起来完整、实则缺源。
     const partialNote = sourceErrors.length > 0
       ? `\n\n(${sourceErrors.length} source(s) errored during this search — ${sourceErrors.join(', ')}; results may be incomplete.)`
       : ''
-    t.output = (out + partialNote).slice(0, MEMORY_PREVIEW_MAX)
+    // 总帽按「完整结果」装箱：被 2000 字帽截断/省略的命中既不能假装完整展示，
+    // 也不该记 use_count（retrieval 记账只算真正送达模型的结果）。先装满能装下
+    // 的完整 section，再按省略数预留提示行；超了就从尾部回退。
+    const previewBudget = Math.max(0, MEMORY_PREVIEW_MAX - partialNote.length)
+    const buildOutput = (includedCount: number): string => {
+      const parts = sections.slice(0, includedCount)
+      const omission = includedCount < sections.length
+        ? `\n\n(${sections.length - includedCount} more result(s) omitted by the ${MEMORY_PREVIEW_MAX}-char preview cap — narrow the query or lower the limit.)`
+        : ''
+      return parts.join('\n') + omission + partialNote
+    }
+    let includedCount = 0
+    let usedChars = 0
+    for (let i = 0; i < sections.length; i++) {
+      const sep = includedCount > 0 ? 1 : 0
+      if (usedChars + sep + sections[i].length > previewBudget) break
+      includedCount++
+      usedChars += sep + sections[i].length
+    }
+    while (includedCount > 0 && buildOutput(includedCount).length > MEMORY_PREVIEW_MAX) {
+      const removed = sections[includedCount - 1]
+      includedCount--
+      usedChars -= removed.length + (includedCount > 0 ? 1 : 0)
+    }
+    t.output = buildOutput(includedCount)
     ex.addToolResult(t.id, t.output, false)
+    // 只给完整展示出来的记忆页记 use_count（被帽截断/省略的不算被用过）。
+    const shownMemoryPageIds = top.slice(0, includedCount).filter((h) => h.source === 'memory' && h.meta.pageId).map((h) => h.meta.pageId)
+    if (shownMemoryPageIds.length > 0) {
+      await Promise.all(shownMemoryPageIds.map((id) => getHost().touchMemoryPage(id).catch(() => {})))
+    }
     t.exitCode = 0
     return true
 }
@@ -218,7 +279,8 @@ export async function execMemoryTool(ex: ToolExecContext, t: ToolUseBlock): Prom
         t.exitCode = 1; return true
       }
       // title 命中既有记忆页 → update（content 即完整修订稿）；未命中 → create。
-      const create = { action: 'create' as const, title, type: type as never, content, aliases, links: [] as string[], ...(summary ? { summary } : {}) }
+      const sourceConversationId = ex.opts?.conversationId
+      const create = { action: 'create' as const, title, type: type as never, content, aliases, links: [] as string[], ...(summary ? { summary } : {}), ...(sourceConversationId ? { sourceConversationId } : {}) }
       let results = await getHost().applyMemoryPageOps([create])
       if (!results[0].ok && /撞名/.test(results[0].error ?? '')) {
         // 撞名报错只带 holderTitle，holder 的类型要在 renderer 侧自查——经验页不是
@@ -239,11 +301,11 @@ export async function execMemoryTool(ex: ToolExecContext, t: ToolUseBlock): Prom
         if (holder) {
           // target 用 holder 的精确 title（title 可能只是 holder 的 alias——传原
           // title store 也解析得到，但精确 title 是权威坐标）。
-          results = await getHost().applyMemoryPageOps([{ action: 'update', target: holder.title, content, aliases, links: [] }])
+          results = await getHost().applyMemoryPageOps([{ action: 'update', target: holder.title, content, aliases, links: [], ...(sourceConversationId ? { sourceConversationId } : {}) }])
         } else {
           // 撞名源自新页自己的 alias（title 本身无主）——去 alias 重试 create，
           // 而不是把 TARGET_NOT_FOUND 透给模型。
-          results = await getHost().applyMemoryPageOps([{ action: 'create', title, type: type as never, content, aliases: [], links: [] }])
+          results = await getHost().applyMemoryPageOps([{ action: 'create', title, type: type as never, content, aliases: [], links: [], ...(sourceConversationId ? { sourceConversationId } : {}) }])
         }
       }
       const r = results[0]

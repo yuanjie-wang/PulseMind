@@ -13,6 +13,7 @@ import {
   appendConversationMessages,
   searchConversationsByKeyword,
   getToolResultsByIds,
+  searchToolResults,
   persistToolResults,
   saveConversationPlan,
   getConversationPlan,
@@ -309,6 +310,7 @@ export const mainHost: PulseHost = {
   },
   searchConversationsByKeyword: async (query, limit) => searchConversationsByKeyword(query, limit),
   getToolResult: async (ids) => getToolResultsByIds(ids),
+  searchToolResults: async (conversationId, filters) => searchToolResults(conversationId, filters),
   getConversation: async (id) => getConversation(id),
 
   // ── Persistence ──

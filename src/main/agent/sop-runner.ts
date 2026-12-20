@@ -31,6 +31,7 @@ import { settingsStore } from '../storage/settings-store'
 import type { AgentEventData } from '../../shared/agent-protocol'
 import type { AgentMessage } from '../../renderer/src/types/agent'
 import { isLivePage, type MemoryPageFile } from '../../shared/memory-pages'
+import { graduateSopExperiencePage } from './sop-skill'
 
 const SOP_RUN_TIMEOUT_MS = 20 * 60_000
 /** 证据文件的整体字符帽（超出截断并显式标注——红线：不许静默截断）。 */
@@ -203,7 +204,7 @@ async function runDistill(
       .then((text) => settleOutcome(pageId, pageTitle, workspaceDir, status, error, text))
       .then((note) => persistTranscript(convId, `[SOP] ${pageTitle}`).then(() => note))
       .then((note) => {
-        if (note.kind === 'promoted') notify(`SOP 固化完成：${pageTitle}`, `经验已升格为 SOP 页「${note.title}」（${note.scriptCount} 个验证过的脚本）`)
+        if (note.kind === 'promoted') notify(`SOP 固化完成：${pageTitle}`, `经验已升格为 SOP 页「${note.title}」（${note.scriptCount} 个验证过的脚本）${note.skillName ? `，已自动毕业为技能 ${note.skillName}` : ''}`)
         else if (note.kind === 'declined') notify(`SOP 固化结论：${pageTitle}`, `代理判断不可固化：${note.reason.slice(0, 100)}`)
         else notify(`SOP 固化未完成：${pageTitle}`, note.reason.slice(0, 120))
       })
@@ -261,7 +262,7 @@ async function runDistill(
 }
 
 type SettlementNote =
-  | { kind: 'promoted'; title: string; scriptCount: number }
+  | { kind: 'promoted'; title: string; scriptCount: number; skillName?: string }
   | { kind: 'declined'; reason: string }
   | { kind: 'failed'; reason: string }
 
@@ -345,5 +346,21 @@ async function settleOutcomeInner(
     return { kind: 'failed', reason: `落库失败：${results[0].error ?? ''}` }
   }
   void pageId // 升格完成后旧页自动被 superseded_by 指针归档；页 id 不再单独使用
-  return { kind: 'promoted', title: newTitle, scriptCount: deliverables.files.length }
+  // 自动 skill 毕业：SOP 页（脚本已跑过两次验证）落成 skills/<name>/SKILL.md
+  // 并登记进活体 SkillManager；失败只告警不撤销升格（SOP 页本身已可用）。
+  const promotedPage = (results[0].pageId ? getMemoryPageById(results[0].pageId) : null)
+    ?? listMemoryPages('experience').find((p) => p.title === newTitle && isLivePage(p))
+    ?? null
+  const graduation = await graduateSopExperiencePage(promotedPage)
+  if (!graduation.ok) {
+    console.warn(`[SopRunner] skill graduation failed for ${newTitle}: ${graduation.error ?? 'unknown error'}`)
+  } else if (graduation.status === 'graduated') {
+    console.log(`[SopRunner] graduated SOP page to skill ${graduation.skillName}`)
+  }
+  return {
+    kind: 'promoted',
+    title: newTitle,
+    scriptCount: deliverables.files.length,
+    ...(graduation.ok && graduation.skillName ? { skillName: graduation.skillName } : {}),
+  }
 }

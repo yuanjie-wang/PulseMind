@@ -39,12 +39,13 @@ import { toolPreferencesStore } from '../storage/tool-preferences-store'
 import { skillStore } from '../storage/skill-store'
 import { SKILLS_DIR, WORKSPACE_DIR } from '../storage'
 import { updateConversationOrigin, setConversationProject, getConversationProjectId, getConversationExpertId, getConversationApprovalMode, setConversationApprovalMode, getConversationProfileId, setConversationProfile, deriveConvType, listMemorySweepCandidates, getConversation, updateMessageStats, getLastCompaction, setLastCompaction, setConversationWorkspaceDir, getConversationWorkspaceDir, rebindConversationsFromWorkspaceDir as rebindConversationsInDb, addSessionWorktree, listSessionWorktrees, removeSessionWorktreePath } from '../storage/conversation.db'
-import { judgeSweepCandidate, nextSweepDelayMs, sweepIntervalMs, SWEEP_ACTIVE_WINDOW_MS, SWEEP_BATCH_LIMIT, SWEEP_MIN_DELTA } from '../../shared/memory-sweep'
+import { judgeSweepCandidate, nextSweepDelayMs, sweepIntervalMs, SWEEP_ACTIVE_WINDOW_MS, SWEEP_BATCH_LIMIT, SWEEP_MIN_MESSAGES, SWEEP_MIN_DELTA } from '../../shared/memory-sweep'
 import { setMemorySweepTrigger, setSopDistillTrigger } from '../ipc/memory.handler'
 import { distillSop as runSopDistill, isSopDistilling } from './sop-runner'
+import { graduateSopExperiencePage } from './sop-skill'
 import { judgeSopCandidate, sortBySopPriority, SOP_SWEEP_BATCH } from '../../shared/sop-sweep'
 import { isLivePage } from '../../shared/memory-pages'
-import { listMemoryPages } from '../storage/memory-pages-store'
+import { listMemoryPages, recordSopFailedAttempt } from '../storage/memory-pages-store'
 import { migrateExperiencesToPages, listFlatMemoriesForMigration, fallbackFlatMemoryOps, applyFlatMemoryMigration } from '../services/memory-migration'
 import { resolveConversationWorkspace, ensureHostedConversationWorkspace, classifyWorkspaceDirStatus } from '../storage/conversation-workspace'
 import { projectStore } from '../storage/project-store'
@@ -119,11 +120,34 @@ interface SessionEntry {
   expertState?: ExpertRuntimeContext | null
 }
 
-/** Global concurrency guard (M2.2): at most N agent loops run at once;
- *  extra asks queue FIFO and start in arrival order. */
-const MAX_CONCURRENT_LOOPS = 2
+/** Global concurrency guard (M2.2): at most N agent loops run at once.
+ *  N is user-configurable (`settings.maxConcurrentLoops`, default 2); extra
+ *  asks queue and are scheduled per-session-fairly (fewest active loops first,
+ *  oldest arrival breaking ties) so one long-running session cannot starve
+ *  every other session. */
+const DEFAULT_MAX_CONCURRENT_LOOPS = 2
+const MAX_CONCURRENT_LOOPS_CEILING = 16
+
+interface WaitingLoop {
+  sessionId: string
+  /** Per-entry stop flag: stopExecution marks parked asks so a woken ask
+   *  declines a turn that was already settled while it sat in the queue. */
+  parked: { stopped: boolean }
+  seq: number
+  resolve: (granted: boolean) => void
+}
 
 type SessionEventSink = (sessionId: string, data: AgentEventData) => void
+
+/** Map the engine's held tool_use blocks onto the wire's compact summaries. */
+function statusToolsOf(tools: Array<{ id: string; name: string; input?: unknown }>): StatusToolInfo[] {
+  return tools.map((t): StatusToolInfo => ({
+    toolUseId: t.id,
+    name: t.name,
+    detail: JSON.stringify(t.input ?? {}).slice(0, 200),
+    ...(t.name === 'ask_user' ? { args: t.input } : {}),
+  }))
+}
 
 /** Statuses at which emitMessages re-diffs tool runtime state from scratch
  *  (see the reconciliation comment in emitMessages). Deliberately excludes
@@ -147,6 +171,9 @@ function statusSnapshotOf(status: AgentStatus): StatusSnapshot {
           ...(status.contextWindow != null ? { contextWindow: status.contextWindow } : {}) }
       : {}),
     ...(status.status === 'awaiting_extension' ? { currentCount: status.currentCount, limit: status.limit } : {}),
+    ...((status.status === 'awaiting_approval' || status.status === 'awaiting_user_input')
+      ? { tools: statusToolsOf(status.tools) }
+      : {}),
   }
 }
 
@@ -210,11 +237,14 @@ export class AgentSessionManagerImpl {
   /** Per-session length of the last 'messages' snapshot for append diffing. */
   private lastSentLen = new Map<string, number>()
   private runningLoops = 0
-  /** FIFO queue of asks waiting for a loop slot. `parked` is the per-entry
-   *  stop flag: dispatchEngineCall('stopExecution') sets it on this session's
-   *  entries, and the woken ask consumes it to decline a turn that was already
-   *  settled while it sat in the queue (review_20260923 M1). */
-  private waitingLoops: Array<{ sessionId: string; parked: { stopped: boolean }; resolve: () => void }> = []
+  private maxConcurrentLoops = DEFAULT_MAX_CONCURRENT_LOOPS
+  /** Active loop count per session — the fairness score when scheduling queued asks. */
+  private activeLoopsBySession = new Map<string, number>()
+  /** Queue of asks waiting for a loop slot. `parked` is the per-entry stop flag:
+   *  dispatchEngineCall('stopExecution') marks/declines this session's entries so
+   *  a turn settled while queued never starts unobserved (review_20260923 M1). */
+  private waitingLoops: WaitingLoop[] = []
+  private waitingSeq = 0
   /** Per-session registry of tool_use runtime state (status|exitCode|outputLen) for in-place diffing. */
   private toolStatusRegistry = new Map<string, Map<string, string>>()
   /** Per-session registry of message-level stat signatures (the turn's wall
@@ -233,7 +263,7 @@ export class AgentSessionManagerImpl {
         if (entry.engine.backgroundNotices.length === 0) continue
         if (isActiveStatus(entry.engine.agentStatus)) continue
         if (this.deliveringBackground.has(sessionId)) continue
-        if (this.runningLoops >= MAX_CONCURRENT_LOOPS) continue
+        if (this.runningLoops >= this.maxConcurrentLoops) continue
         void this.deliverBackgroundNotice(sessionId).catch(() => { /* sweep retries in 30s */ })
       }
     }, 30_000)
@@ -628,7 +658,7 @@ export class AgentSessionManagerImpl {
       // 每轮批 ≤2，fire-and-forget 派发（运行在后台，本 sweep 不等它）。
       await this.runSopDistillSweep(experienceOn)
 
-      const candidates = listMemorySweepCandidates(new Date(Date.now() - SWEEP_ACTIVE_WINDOW_MS).toISOString(), SWEEP_BATCH_LIMIT * 2)
+      const candidates = listMemorySweepCandidates(new Date(Date.now() - SWEEP_ACTIVE_WINDOW_MS).toISOString(), SWEEP_BATCH_LIMIT * 2, SWEEP_MIN_MESSAGES)
       let extracted = 0
       for (const c of candidates) {
         if (extracted >= SWEEP_BATCH_LIMIT) break
@@ -643,7 +673,7 @@ export class AgentSessionManagerImpl {
         if (verdict !== 'extract') continue
         const result = await this.managers.memoryManager.extractAndSaveAll(
           messages, profile.apiKey, profile.baseURL, createLlmAdapter(profile.provider ?? 'anthropic'),
-          profile.model, c.id, settings.locale, { memory: memoryOn, experience: experienceOn }, { minDelta: SWEEP_MIN_DELTA },
+          profile.model, c.id, settings.locale, { memory: memoryOn, experience: experienceOn }, { minDelta: SWEEP_MIN_DELTA, previousSummary: conv.summary, previousKeywords: conv.keywords },
         )
         extracted++
         if (result.pages > 0) console.log(`[memory-sweep] ${c.id}: ${result.pages} page op(s)`)
@@ -665,6 +695,12 @@ export class AgentSessionManagerImpl {
    *  资格判定与排序的语义在 shared/sop-sweep.ts（vitest 直测）。 */
   private async runSopDistillSweep(experienceOn: boolean): Promise<number> {
     if (!experienceOn) return 0
+    // 自动 skill 毕业的补课臂：已是 SOP 态的经验页（升级前固化的、或上次写盘
+    // 失败的）在本轮对齐到 skills/；幂等——已毕业的直接被 core 跳过。
+    for (const sop of listMemoryPages('experience').filter((p) => isLivePage(p) && p.enabled !== false && p.maturity === 'sop')) {
+      const graduation = await graduateSopExperiencePage(sop)
+      if (!graduation.ok) console.warn(`[sop-sweep] graduation failed for ${sop.id}: ${graduation.error ?? 'unknown error'}`)
+    }
     const now = Date.now()
     // 停用的经验不进自动固化（用户拨下开关 = 别为它跑无人值守会话）；退役页同排除
     //（园丁判它过时，固化代理不该再为它跑）；手动按钮不受此门
@@ -675,8 +711,14 @@ export class AgentSessionManagerImpl {
     for (const c of candidates) {
       if (isSopDistilling(c.id)) continue
       const result = await runSopDistill(c.id)
-      if (result.error) console.warn(`[sop-sweep] ${c.id} (${c.title}): ${result.error}`)
-      else dispatched++
+      if (result.error) {
+        console.warn(`[sop-sweep] ${c.id} (${c.title}): ${result.error}`)
+        // Early-return failures (no pointer / empty body / no model …) count as
+        // failed attempts too — otherwise the same page is reselected every
+        // sweep and logs the same error forever. The in-flight mutex is not a
+        // failure (the running attempt settles itself).
+        if (result.error !== '该经验已在固化中') recordSopFailedAttempt(c.id)
+      } else dispatched++
     }
     if (dispatched > 0) console.log(`[sop-sweep] dispatched ${dispatched} distillation run(s)`)
     return dispatched
@@ -705,6 +747,78 @@ export class AgentSessionManagerImpl {
   private syncRunLimits(settings: AppSettings): void {
     setLoopIterationLimit(settings.maxLoopIterations)
     setSubAgentParallelLimit(settings.maxParallelSubAgents)
+    const raw = Number(settings.maxConcurrentLoops)
+    const next = Number.isFinite(raw) && raw >= 1
+      ? Math.min(MAX_CONCURRENT_LOOPS_CEILING, Math.floor(raw))
+      : DEFAULT_MAX_CONCURRENT_LOOPS
+    if (next === this.maxConcurrentLoops) return
+    this.maxConcurrentLoops = next
+    // Raising the cap releases queued asks immediately; lowering simply stops
+    // granting until running loops drain below the new ceiling.
+    this.grantQueuedLoops()
+  }
+
+  /** Increment/decrement a session's active-loop counter (deletes at zero). */
+  private changeActiveLoops(sessionId: string, delta: number): void {
+    const next = (this.activeLoopsBySession.get(sessionId) ?? 0) + delta
+    if (next <= 0) this.activeLoopsBySession.delete(sessionId)
+    else this.activeLoopsBySession.set(sessionId, next)
+  }
+
+  /** Queue metadata for the session's oldest live (non-stopped) waiter, or
+   *  null when the session is not queued. Position is 1-based arrival order;
+   *  length counts every live waiter (including this one). */
+  private queueInfoOf(sessionId: string): { position: number; length: number } | null {
+    const live = this.waitingLoops.filter((w) => !w.parked.stopped)
+    const index = live.findIndex((w) => w.sessionId === sessionId)
+    return index < 0 ? null : { position: index + 1, length: live.length }
+  }
+
+  /** Fair-scheduling pick: the live waiter whose session has the fewest active
+   *  loops; ties go to the oldest arrival (waitingLoops is append-ordered). */
+  private pickNextWaiterIndex(): number {
+    let best = -1
+    let bestActive = Number.POSITIVE_INFINITY
+    for (let i = 0; i < this.waitingLoops.length; i++) {
+      const waiter = this.waitingLoops[i]
+      if (waiter.parked.stopped) continue
+      const active = this.activeLoopsBySession.get(waiter.sessionId) ?? 0
+      if (active < bestActive) {
+        bestActive = active
+        best = i
+      }
+    }
+    return best
+  }
+
+  /** Hand every free slot to the next fair waiter. The slot is reserved here
+   *  (counters bumped synchronously before resolving) so back-to-back releases
+   *  in one tick can never oversubscribe; the woken ask skips its own bump. */
+  private grantQueuedLoops(): void {
+    while (this.runningLoops < this.maxConcurrentLoops && this.waitingLoops.length > 0) {
+      const index = this.pickNextWaiterIndex()
+      if (index < 0) {
+        // Only stopped waiters remain — decline them without consuming a slot.
+        const stopped = this.waitingLoops.splice(0)
+        for (const waiter of stopped) waiter.resolve(false)
+        return
+      }
+      const [waiter] = this.waitingLoops.splice(index, 1)
+      if (waiter.parked.stopped) {
+        waiter.resolve(false)
+        continue
+      }
+      this.runningLoops += 1
+      this.changeActiveLoops(waiter.sessionId, 1)
+      waiter.resolve(true)
+    }
+  }
+
+  /** A running loop settled: release its slot and wake the next fair waiter. */
+  private releaseLoopSlot(sessionId: string): void {
+    this.runningLoops = Math.max(0, this.runningLoops - 1)
+    this.changeActiveLoops(sessionId, -1)
+    this.grantQueuedLoops()
   }
 
   /** Re-apply the master switches and run limits after a settings save
@@ -1327,38 +1441,52 @@ export class AgentSessionManagerImpl {
     // client is connected for it (tool-collection.ts reads this flag). Checked
     // per ask because the binding can come and go with the connection.
     entry.engine.opts.hostedAvailable = agentClientRegistry.isHostedCapable(sessionId)
-    if (this.runningLoops >= MAX_CONCURRENT_LOOPS) {
-      this.emit(sessionId, { type: 'status', status: 'queued', attempt: this.waitingLoops.length + 1 })
+    const hasLiveWaiters = this.waitingLoops.some((w) => !w.parked.stopped)
+    if (this.runningLoops >= this.maxConcurrentLoops || hasLiveWaiters) {
+      const position = this.waitingLoops.filter((w) => !w.parked.stopped).length + 1
+      this.emit(sessionId, {
+        type: 'status',
+        status: 'queued',
+        attempt: position,
+        queuePosition: position,
+        queueLength: position,
+        queueLimit: this.maxConcurrentLoops,
+      })
       // Queued counts as working: the turn gets a slot imminently, and the
       // engine's own statuses only start once it runs (see system/keep-awake.ts).
       keepAwake.update(sessionId, 'queued')
       const parked: { stopped: boolean } = { stopped: false }
-      await new Promise<void>((resolve) => this.waitingLoops.push({ sessionId, parked, resolve }))
+      const granted = await new Promise<boolean>((resolve) => {
+        this.waitingLoops.push({ sessionId, parked, seq: ++this.waitingSeq, resolve })
+      })
       // A stop that landed while this ask sat parked already settled its turn:
-      // stopExecution parked the engine at idle (an unattended row finished
-      // 「用户停止」 and tore its gates down), and prepareTurn would reset
-      // isCancelled the moment we startTurn — the whole task would run with
-      // nobody watching (review_20260923 M1). Decline. This ask never took the
-      // slot, so it must not increment; the wake it was handed carries a free
-      // slot — pass it on to the next waiter.
-      if (parked.stopped) {
-        this.waitingLoops.shift()?.resolve()
-        return
-      }
+      // stopExecution parked the engine at idle and declined the waiter. This
+      // ask never took a slot, so it returns without starting a turn.
+      if (!granted) return
+      // `granted` means grantQueuedLoops already reserved the slot/counters.
+    } else {
+      this.runningLoops += 1
+      this.changeActiveLoops(sessionId, 1)
     }
-    this.runningLoops += 1
     const sandboxCtx = this.sandboxContexts.get(sessionId)
     const roster = normalizeSummonedExperts(summon)
     const startTurn = () => roster.length > 0
       ? entry.engine.startPlanningLoop(content, roster)
       : entry.engine.startLoop(content)
-    void (sandboxCtx ? sessionSandbox.run(sandboxCtx, startTurn) : startTurn())
+    let turn: Promise<unknown>
+    try {
+      turn = Promise.resolve(sandboxCtx ? sessionSandbox.run(sandboxCtx, startTurn) : startTurn())
+    } catch (err) {
+      this.releaseLoopSlot(sessionId)
+      this.emit(sessionId, { type: 'error', message: err instanceof Error ? err.message : String(err) })
+      return
+    }
+    void turn
       .catch((err) => {
         this.emit(sessionId, { type: 'error', message: err instanceof Error ? err.message : String(err) })
       })
       .finally(() => {
-        this.runningLoops -= 1
-        this.waitingLoops.shift()?.resolve()
+        this.releaseLoopSlot(sessionId)
       })
   }
 
@@ -1424,8 +1552,17 @@ export class AgentSessionManagerImpl {
     // show its own fallback. Keeping both paths on the same `status` shape is
     // what the mirror's `snapshot.status` seed reads (turnMs used to be spread
     // at the snapshot top level, where the seed never looked).
+    const queue = this.queueInfoOf(sessionId)
     const status: StatusSnapshot = {
-      ...statusSnapshotOf(entry.engine.agentStatus),
+      ...(queue
+        ? {
+            status: 'queued',
+            attempt: queue.position,
+            queuePosition: queue.position,
+            queueLength: queue.length,
+            queueLimit: this.maxConcurrentLoops,
+          }
+        : statusSnapshotOf(entry.engine.agentStatus)),
       // 重连进一个正在跑的回合，客户端的 live 时长立刻有锚点，不用等下一次
       // 状态翻转；时钟停了就缺席。
       ...turnMsOf(this.sessions, sessionId),
@@ -1484,8 +1621,12 @@ export class AgentSessionManagerImpl {
         // the queue hands it a slot it must decline to start (review_20260923
         // M1). stopExecution itself still parks the engine at idle, which is
         // what the caller settles on.
-        for (const wait of this.waitingLoops) {
-          if (wait.sessionId === sessionId) wait.parked.stopped = true
+        for (let i = this.waitingLoops.length - 1; i >= 0; i--) {
+          const wait = this.waitingLoops[i]
+          if (wait.sessionId !== sessionId) continue
+          wait.parked.stopped = true
+          this.waitingLoops.splice(i, 1)
+          wait.resolve(false)
         }
         return engine.stopExecution()
       case 'resumeExecution': return engine.resumeExecution()
@@ -1585,7 +1726,7 @@ export class AgentSessionManagerImpl {
     if (this.deliveringBackground.has(sessionId)) return 'busy'
     if (entry.engine.backgroundNotices.length === 0) return 'nothing'
     if (isActiveStatus(entry.engine.agentStatus)) return 'busy'
-    if (this.runningLoops >= MAX_CONCURRENT_LOOPS) return 'busy'
+    if (this.runningLoops >= this.maxConcurrentLoops) return 'busy'
     this.deliveringBackground.add(sessionId)
     try {
       const notices = [...entry.engine.backgroundNotices]
@@ -1771,18 +1912,6 @@ export class AgentSessionManagerImpl {
           ...statusSnapshotOf(status),
           ...turnMsOf(this.sessions, sessionId),
           ...epochTargetOf(this.sessions, sessionId),
-          // Held tools ride along on the two "the user must decide" statuses so
-          // a remote client (browser extension) can render confirmation cards
-          // without holding engine internals. args ships in full only for the
-          // small interactive payloads (ask_user prompt/choices).
-          ...((status.status === 'awaiting_approval' || status.status === 'awaiting_user_input') && 'tools' in status
-            ? { tools: status.tools.map((t): StatusToolInfo => ({
-                toolUseId: t.id,
-                name: t.name,
-                detail: JSON.stringify(t.input ?? {}).slice(0, 200),
-                ...(t.name === 'ask_user' ? { args: t.input } : {}),
-              })) }
-            : {}),
         })
       },
       onStreamingBlocksChanged: (blocks: ContentBlock[]) => this.emit(sessionId, { type: 'streaming_blocks', blocks: blocks as unknown[] }),

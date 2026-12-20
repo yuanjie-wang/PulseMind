@@ -16,7 +16,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCleanup: false,
   locale: 'zh',
   maxLoopIterations: 200,
-  maxParallelSubAgents: 5
+  maxParallelSubAgents: 5,
+  maxConcurrentLoops: 2
 }
 
 export interface UseAppSettingsReturn {

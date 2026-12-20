@@ -5,6 +5,8 @@ import {
   clampSidebarWidth,
   clampTreeWidth,
   clampWizardAssistWidth,
+  MESSAGE_COLUMN_MAX_WIDTH,
+  MESSAGE_PROSE_MAX_WIDTH,
   PREVIEW_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -82,7 +84,7 @@ describe('layout width wiring', () => {
     expect(src).toContain('useSidebarStore')
     // The Sider's collapse tween must not fight the drag (inline none only
     // while dragging — undefined otherwise, so antd's rule applies again).
-    expect(src).toMatch(/transition: sidebarDrag\.dragging \? 'none' : undefined/)
+    expect(src).toMatch(/transition: sidebarDragging \? 'none' : undefined/)
     // antd consumes `width` — the clamped value, never the raw stored one.
     expect(src).toMatch(/width=\{effSidebarWidth\}/)
     // The handle is the drag region opt-out: the full-height column crosses
@@ -135,6 +137,34 @@ describe('layout width wiring', () => {
     expect(src).toMatch(/e\.buttons === 0/)
     // Only the pointer that started the drag may end it.
     expect(src).toMatch(/e\.pointerId !== d\.pointerId/)
+  })
+
+  it('transcript prose width is single-source and only caps prose blocks (audit #2)', () => {
+    expect(MESSAGE_COLUMN_MAX_WIDTH).toBe(1000)
+    expect(MESSAGE_PROSE_MAX_WIDTH).toBe(820)
+    expect(MESSAGE_PROSE_MAX_WIDTH).toBeLessThan(MESSAGE_COLUMN_MAX_WIDTH)
+    // The six hosts that used to repeat the 1000 literal now import the constant.
+    for (const rel of [
+      'src/renderer/src/components/chat/ChatBody.tsx',
+      'src/renderer/src/components/chat/SegmentView.tsx',
+      'src/renderer/src/components/chat/TranscriptView.tsx',
+      'src/renderer/src/components/chat/TurnElapsedLine.tsx',
+      'src/renderer/src/components/chat/Composer.tsx',
+      'src/renderer/src/components/browser/BrowserTaskStarter.tsx',
+    ]) {
+      const src = read(rel)
+      expect(src, rel).toContain('MESSAGE_COLUMN_MAX_WIDTH')
+      expect(src, rel).not.toContain('maxWidth: 1000')
+    }
+    const group = read('src/renderer/src/components/chat/MessageGroup.tsx')
+    expect(group).toContain("className={`${mdClass} pm-chat-prose`}")
+    expect(group).toContain("'--pm-chat-prose-width': `${MESSAGE_PROSE_MAX_WIDTH}px`")
+    const css = read('src/renderer/src/theme/markdown-tables.css')
+    expect(css).toContain('.pm-chat-prose .x-markdown > p')
+    expect(css).toContain('max-width: var(--pm-chat-prose-width, 820px)')
+    // Code blocks and tables keep the full column width.
+    const proseRule = css.slice(css.indexOf('.pm-chat-prose .x-markdown > p'))
+    expect(proseRule).not.toMatch(/> (pre|table)\b/)
   })
 
   it('TaskWizardPage: the wizard divider clamps BOTH drag and render with one ruler', () => {

@@ -46,6 +46,7 @@ function makeHarness(over: { opts?: Record<string, unknown> } = {}) {
     mcpCallTool: vi.fn(async () => ({ success: true, result: 'pong' })),
     installSkill: vi.fn(async () => null),
     browserRunCode: vi.fn(async () => ({ result: 'clicked', console: [] as string[], images: [] as Array<{ base64: string }> })),
+    scriptRunCode: vi.fn(async () => ({ result: 'ok', truncated: false, console: [] as string[], images: [] as Array<{ mime: string; base64: string }>, writes: [] as Array<{ path: string; kind: 'created' | 'modified' }>, reads: [] as string[] })),
     apiFetch: vi.fn(async () => 'body text'),
   }
   setHost(host as unknown as PulseHost)
@@ -161,15 +162,18 @@ describe('execWorkspaceTool — write / edit', () => {
 describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
   it('扩展名选服务：docx/pptx/xlsx 各达各家；未知扩展名拒绝', async () => {
     let h = makeHarness()
+    prime(h.executor, '/a.docx')
     await h.executor.execWorkspaceTool(t('t1', 'office_edit', { file_path: '/a.docx', ops: [{ op: 'replace_text' }] }))
     expect(h.host.editDocx).toHaveBeenCalled()
     expect(h.results[0].isError).toBe(false)
 
     h = makeHarness()
+    prime(h.executor, '/a.pptx')
     await h.executor.execWorkspaceTool(t('t2', 'office_edit', { file_path: '/a.pptx', ops: [{ op: 'set_shape_text' }] }))
     expect(h.host.editPptx).toHaveBeenCalled()
 
     h = makeHarness()
+    prime(h.executor, '/a.xlsx')
     await h.executor.execWorkspaceTool(t('t3', 'office_edit', { file_path: '/a.xlsx', ops: [{ op: 'set_cell' }] }))
     expect(h.host.editXlsx).toHaveBeenCalled()
 
@@ -197,6 +201,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
 
   it('docx 成功信封富化：备份/变更摘要/表格/大纲/diff 预览', async () => {
     const { executor, host, results } = makeHarness()
+    prime(executor, '/a.docx')
     const long = Array.from({ length: 90 }, (_, i) => `l${i}`).join('\n')
     ;(host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       success: true,
@@ -219,6 +224,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
 
   it('office_edit 回执渲染 注意/交付检查，dry_run 不改写文件账本', async () => {
     let h = makeHarness()
+    prime(h.executor, '/a.docx')
     ;(h.host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       success: true,
       results: [{ index: 0, op: 'replace_text', ok: true, detail: '替换 1 处（段落 0）' }],
@@ -237,6 +243,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
     expect(c).toContain('⚠ 疑似占位符残留 1 处：{{待填}}')
 
     h = makeHarness()
+    prime(h.executor, '/a.docx')
     ;(h.host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       success: true,
       dryRun: true,
@@ -254,6 +261,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
 
   it('xlsx / pptx 大纲分支与失败信封', async () => {
     let h = makeHarness()
+    prime(h.executor, '/a.xlsx')
     ;(h.host.editXlsx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       success: true, results: [], outline: [{ sheet: 'S1', usedRange: 'A1:B2' }],
     })
@@ -261,6 +269,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
     expect(h.results[0].content).toContain('S1: A1:B2')
 
     h = makeHarness()
+    prime(h.executor, '/a.pptx')
     ;(h.host.editPptx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       success: true, results: [], outline: [{ slide: 2, shapes: [{ shapeId: 5, phType: 'title', text: 'hello' }] }],
     })
@@ -268,6 +277,7 @@ describe('execWorkspaceTool — office_edit 路由与算子校验', () => {
     expect(h.results[0].content).toContain('slide 2: [5](title) hello')
 
     h = makeHarness()
+    prime(h.executor, '/a.docx')
     ;(h.host.editDocx as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ success: false, error: 'corrupt' })
     await h.executor.execWorkspaceTool(t('t3', 'office_edit', { file_path: '/a.docx', ops: [{ op: 'replace_text' }] }))
     expect(h.results[0]).toMatchObject({ isError: true, content: 'Error: corrupt' })
@@ -442,6 +452,26 @@ describe('execReadOnlyTools — read 的三个通道', () => {
     })
     await h.executor.execReadOnlyTools([t('t2', 'read', { file_path: '/a.txt', pattern: 'hit', limit: 10 })])
     expect(h.results[1].content).toContain('scan stopped at the 10-line delivery cap')
+  })
+
+  it('execScript：成功的 reads[] 写进 readFilePaths（运行后 stat 签名），失败运行不记', async () => {
+    const h = makeHarness()
+    h.host.getFileStat.mockResolvedValue({ size: 42, mtime: '2026-12-19T00:00:00.000Z', isDirectory: false })
+    h.host.scriptRunCode.mockResolvedValueOnce({
+      result: 'ok', truncated: false, console: [], images: [], writes: [],
+      reads: ['/ws/a.ts', '/ws/a.ts', '/ws/b.ts'],
+    })
+    await h.executor.execOtherTool(t('s1', 'script', { code: 'return 1' }))
+    expect(h.executor.readFilePaths.get('/ws/a.ts')).toEqual({ mtime: '2026-12-19T00:00:00.000Z', size: 42 })
+    expect(h.executor.readFilePaths.get('/ws/b.ts')).toEqual({ mtime: '2026-12-19T00:00:00.000Z', size: 42 })
+    expect(h.host.getFileStat).toHaveBeenCalledTimes(2)
+
+    const h2 = makeHarness()
+    h2.host.scriptRunCode.mockResolvedValueOnce({
+      result: 'null', truncated: false, console: [], images: [], writes: [], reads: ['/ws/bad.ts'], error: 'boom',
+    })
+    await h2.executor.execOtherTool(t('s2', 'script', { code: 'return boom' }))
+    expect(h2.executor.readFilePaths.has('/ws/bad.ts')).toBe(false)
   })
 
   it('去 shell 单一来源：limit 仍被引擎侧上限收口后传给服务；binary 臂是唯一 shell 残留', async () => {

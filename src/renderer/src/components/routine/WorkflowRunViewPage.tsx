@@ -34,13 +34,27 @@ const POLL_MS = 3_000
 // 永远不会触发它们，给 no-op——与 SubAgentSessionView 的子会话预览同一份。
 const noop = (): void => {}
 /** 双栏间距与面板宽度（user 2026-11-16「间距只留5px，允许调整宽度」；
- *  2026-11-17「默认左4右6，左边最小宽度200」）：默认宽 = 行宽的 60%，拖拽
+ *  2026-11-17「左边最小宽度200」；2026-12-19 视觉审计「流程图只占约四成宽度，
+ *  节点文字缩到不可读」→ 默认改成左 6 右 4）：默认宽 = 行宽的 40%，拖拽
  *  夹紧 = [280, 行宽 − 200]（右栏的上限由左栏的最小宽度决定）。 */
 const RUN_VIEW_GAP = 5
 const PANEL_MIN_WIDTH = 280
 const LEFT_MIN_WIDTH = 200
-/** 首帧（行宽还没量到）的占位宽——挂载后立即被 60% 实测值覆盖。 */
-const PANEL_PLACEHOLDER_WIDTH = 400
+/** 首帧（行宽还没量到）的占位宽——挂载后立即被 40% 实测值覆盖。 */
+const PANEL_PLACEHOLDER_WIDTH = 320
+
+/** 右栏卡片内的分节（2026-12-19 视觉审计「面板卡片里每个子面板又各带一圈
+ *  圆角边框」）：外层只保留唯一一圈圆角描边，内部各节不再套 --pm-fill 圆角
+ *  底盒，间隔只用发丝线。首节贴近顶部导航（导航自己带 borderBottom）。 */
+const PANEL_SECTION: React.CSSProperties = {
+  flexShrink: 0,
+  padding: '10px 12px',
+  borderTop: '1px solid var(--pm-separator-faint)',
+}
+const PANEL_SECTION_LEAD: React.CSSProperties = {
+  flexShrink: 0,
+  padding: '10px 12px',
+}
 
 /** 右栏的选中目标：画布节点（按 nodeId，多次执行时再选第几次）/
  *  开始芯片（任务初始要求）/ 结束芯片（最终结果）。 */
@@ -103,8 +117,9 @@ function StageTranscript({ convId }: { convId: string }): React.ReactElement {
   }, [messages])
 
   return (
-    // 面板卡自带圆角描边，转写容器不再叠自己的（user 2026-11-17「不要双层圆角边框」）
-    <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+    // 面板卡自带圆角描边，转写容器不再叠自己的（user 2026-11-17「不要双层圆角边框」）；
+    // 与外层卡片内各节同一条发丝分隔线（2026-12-19）
+    <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', borderTop: '1px solid var(--pm-separator-faint)', padding: '10px 12px' }}>
       <TranscriptView
         messages={messages ?? []}
         agentStatus={{ status: 'idle' }}
@@ -186,7 +201,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
   /** 头部动作的在飞状态（停止 / 重跑 / 续跑，同一时刻只跑一件）。 */
   const [busy, setBusy] = useState<null | 'stop' | 'fresh' | 'resume'>(null)
   /** 面板宽度（分隔条拖拽，user 2026-11-16「允许调整宽度」）。会话内记忆，
-   *  不落盘（与向导助手栏的会话态同一档）。默认 = 行宽 60%（左4右6），
+   *  不落盘（与向导助手栏的会话态同一档）。默认 = 行宽 40%（左6右4），
    *  行宽首次量到后覆盖占位值。 */
   const [panelWidth, setPanelWidth] = useState(PANEL_PLACEHOLDER_WIDTH)
   const rowRef = useRef<HTMLDivElement | null>(null)
@@ -205,8 +220,8 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
     apply: setPanelWidth,
   })
 
-  // 默认比例 左4右6：行宽首次量到（面板分支已挂载）时把占位宽覆盖为实测的
-  // 60%——只设一次，之后归分隔条拖拽管。
+  // 默认比例 左6右4：行宽首次量到（面板分支已挂载）时把占位宽覆盖为实测的
+  // 40%——只设一次，之后归分隔条拖拽管。
   const didInitWidth = useRef(false)
   const rowVisible = !missing && run !== null && def !== null
   useEffect(() => {
@@ -214,7 +229,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
     const w = rowRef.current?.getBoundingClientRect().width
     if (!w || w <= PANEL_MIN_WIDTH + LEFT_MIN_WIDTH) return
     didInitWidth.current = true
-    setPanelWidth(Math.round(w * 0.6))
+    setPanelWidth(Math.round(w * 0.4))
   }, [rowVisible])
 
   // 数据自取 + 3s 轮询（运行中推进图与面板；终态后仍轮询但开销是一次 IPC——
@@ -551,7 +566,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
             style={{
               width: panelWidth, flexShrink: 0, boxSizing: 'border-box', background: 'var(--pm-bg)',
               border: '1px solid var(--pm-separator-faint)', borderRadius: IMMERSIVE_CARD_RADIUS,
-              overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, padding: 12,
+              overflowY: 'auto', display: 'flex', flexDirection: 'column',
             }}
           >
             {/* 执行链导航（user 2026-11-20「前进/后退顺着执行链路走」）：常驻
@@ -559,7 +574,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                 运行 + 画布定位（居中 + 聚焦描边）。两端禁用不回绕。置灰的
                 antd Button 不派发鼠标事件——Tooltip 挂外层 span（与头部动作簇
                 同一份纪律）。 */}
-            <div data-workflow-run-nav style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, background: 'var(--pm-fill)', borderRadius: 8, padding: '6px 10px' }}>
+            <div data-workflow-run-nav style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, padding: '8px 12px', borderBottom: '1px solid var(--pm-separator-faint)' }}>
               <Tooltip title={t('workflow.runPanelNavPrev')}>
                 <span>
                   <Button
@@ -595,16 +610,16 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
               )}
             </div>
             {sel === null ? (
-              <div style={{ fontSize: 12, color: 'var(--pm-text-quiet)', padding: '8px 2px' }}>
+              <div style={{ fontSize: 12, color: 'var(--pm-text-quiet)', padding: 12 }}>
                 {t('workflow.runPanelPickHint')}
               </div>
             ) : sel.kind === 'start' ? (
               <>
-                {/* 标题栏浅色底（user 2026-11-17），与下方内容卡同一份 --pm-fill 语言 */}
-                <div style={{ background: 'var(--pm-fill)', borderRadius: 8, padding: '8px 12px', fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)', flexShrink: 0 }}>
+                {/* 标题节：外层卡片内平铺，不再套第二层圆角底盒（2026-12-19） */}
+                <div style={{ ...PANEL_SECTION_LEAD, fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)' }}>
                   {t('workflow.runPanelStartTitle')}
                 </div>
-                <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', flexShrink: 0 }}>
+                <div style={PANEL_SECTION}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--pm-text-muted)', marginBottom: 4 }}>
                     {t('workflow.runViewObjectiveLabel')}
                   </div>
@@ -613,7 +628,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                   </div>
                 </div>
                 {run.inputs && Object.keys(run.inputs).length > 0 && (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', flexShrink: 0 }}>
+                  <div style={PANEL_SECTION}>
                     <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--pm-text-muted)', marginBottom: 4 }}>
                       {t('workflow.runInputsSection')}
                     </div>
@@ -625,24 +640,24 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                   </div>
                 )}
                 {def.description?.trim() && (
-                  <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>{def.description}</div>
+                  <div style={{ ...PANEL_SECTION, fontSize: 12, color: 'var(--pm-text-muted)', lineHeight: 1.5 }}>{def.description}</div>
                 )}
               </>
             ) : sel.kind === 'done' ? (
               <>
-                <div style={{ background: 'var(--pm-fill)', borderRadius: 8, padding: '8px 12px', fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)', flexShrink: 0 }}>
+                <div style={{ ...PANEL_SECTION_LEAD, fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)' }}>
                   {t('workflow.runViewFinalResult')}
                 </div>
                 {run.conclusion ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ ...PANEL_SECTION, fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5 }}>
                     {run.conclusion}
                   </div>
                 ) : run.status === 'failed' && run.error ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 13, color: 'var(--pm-error)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ ...PANEL_SECTION, fontSize: 13, color: 'var(--pm-error)', lineHeight: 1.5 }}>
                     {run.error}
                   </div>
                 ) : finalStage ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', flexShrink: 0 }}>
+                  <div style={PANEL_SECTION}>
                     <div style={{ fontSize: 13, color: 'var(--pm-text-strong)', lineHeight: 1.5 }}>
                       {t('workflow.runViewCompletedNoSummary')}
                     </div>
@@ -656,13 +671,13 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                     )}
                   </div>
                 ) : (
-                  <div style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }}>{t('workflow.runViewPendingResult')}</div>
+                  <div style={{ ...PANEL_SECTION, fontSize: 12, color: 'var(--pm-text-quiet)' }}>{t('workflow.runViewPendingResult')}</div>
                 )}
               </>
             ) : (
               <>
                 {/* 节点头：标题 + 该节点最新状态徽标（浅色底标题栏） */}
-                <div style={{ background: 'var(--pm-fill)', borderRadius: 8, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <div style={{ ...PANEL_SECTION_LEAD, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--pm-text-strong)' }}>
                     {titleOf.get(sel.nodeId) ?? sel.nodeId}
                   </span>
@@ -690,7 +705,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                 {/* 多次执行（RETRY/回边）：面板顶部选择条（user 2026-11-17
                     「浮窗让用户选择」——内嵌选择条比跟随画布坐标的浮窗稳）。 */}
                 {nodeStages.length > 1 && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 0 }}>
+                  <div style={{ ...PANEL_SECTION, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>
                       {t('workflow.runPanelExecPick', { count: nodeStages.length })}
                     </span>
@@ -718,7 +733,7 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                 )}
                 {/* 该次执行的交付物（2026-11-18）：契约声明的相对路径 → 可点开 */}
                 {activeStage?.artifacts && activeStage.artifacts.length > 0 && (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', flexShrink: 0 }}>
+                  <div style={PANEL_SECTION}>
                     <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--pm-text-muted)', marginBottom: 4 }}>
                       {t('workflow.runViewArtifacts')}
                     </div>
@@ -727,20 +742,20 @@ export function WorkflowRunViewPage({ runId }: WorkflowRunViewPageProps): React.
                 )}
                 {/* 内容：运行中提示 / 落库转写（失败的先亮错误块） */}
                 {activeStage && !activeStage.finishedAt ? (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: 'var(--pm-text-secondary)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ ...PANEL_SECTION, fontSize: 12, color: 'var(--pm-text-secondary)', lineHeight: 1.5 }}>
                     {t('workflow.runPanelRunningHint')}
                   </div>
                 ) : activeStage?.conversationId ? (
                   <>
                     {activeStage.error && (
-                      <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: 'var(--pm-error)', lineHeight: 1.5, flexShrink: 0 }}>
+                      <div style={{ ...PANEL_SECTION, fontSize: 12, color: 'var(--pm-error)', lineHeight: 1.5 }}>
                         {activeStage.error}
                       </div>
                     )}
                     <StageTranscript convId={activeStage.conversationId} />
                   </>
                 ) : (
-                  <div style={{ background: 'var(--pm-fill)', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: 'var(--pm-text-quiet)', lineHeight: 1.5, flexShrink: 0 }}>
+                  <div style={{ ...PANEL_SECTION, fontSize: 12, color: 'var(--pm-text-quiet)', lineHeight: 1.5 }}>
                     {activeStage?.error ?? t('workflow.runPanelNoRecord')}
                   </div>
                 )}

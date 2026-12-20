@@ -1,4 +1,5 @@
 export { OneShotAgent } from './OneShotAgent'
+export type { OneShotExecutionResult } from './OneShotAgent'
 export { GreetingAgent } from './GreetingAgent'
 export { TitleAgent } from './TitleAgent'
 export type { TitleInput } from './TitleAgent'

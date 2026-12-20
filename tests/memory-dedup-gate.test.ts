@@ -116,8 +116,9 @@ describe('经验成员的取代链分流（review 2026-11-12 P2 修复）：expe
     expect(store).toContain("if (ids.length === 0 && input.type !== 'experience') return []")
   })
 
-  it('检索记账跟真源：磁盘经验进 experience_uses，DB UPDATE 只写给非经验', () => {
-    expect(store).toContain("if (h.record.type === 'experience') continue\n      stmt.run(now, h.record.id)")
+  it('检索记账跟真源：磁盘经验进 experience_uses，DB UPDATE 只写给非经验（可 touch:false 跳过）', () => {
+    expect(store).toContain('if (input.touch !== false) {')
+    expect(store).toContain("if (h.record.type === 'experience') continue\n        stmt.run(now, h.record.id)")
     expect(store).toContain("for (const h of limited) if (h.record.type === 'experience') touchExperienceUse(h.record.id)")
   })
 })

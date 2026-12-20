@@ -923,6 +923,9 @@ const en: TranslationDict = {
     maxParallelSubAgents: 'Max parallel sub-agents',
     maxParallelSubAgentsHelp:
       'How many sub-agents (experts) may run at the same time within one conversation; the rest queue for a free slot. Applies to the next dispatch after saving.',
+    maxConcurrentLoops: 'Max concurrent tasks',
+    maxConcurrentLoopsHelp:
+      'How many agent loops may run at the same time across all sessions; queued sessions are scheduled fairly (fewest active loops first). Takes effect immediately after saving.',
     workspace: 'Default workspace',
     workspacePlaceholder: 'Default workspace',
     loading: 'Loading...',
@@ -1190,6 +1193,7 @@ const en: TranslationDict = {
     compilingTooltip: 'Compiling',
     waitingCompile: 'Waiting to compile',
     compileDoneTooltip: 'Compiled',
+    staleSourceTooltip: 'The source file changed after import — this knowledge may be stale (re-extract to refresh)',
     startCompile: 'Start compiling',
     moveTooltip: 'Move to knowledge base',
     previewTooltip: 'Preview',

@@ -86,6 +86,8 @@ export interface PageOp {
   note?: string
   /** retire 专用：退役理由（必填，进库审计；UI 已退役标签的 tooltip）。 */
   reason?: string
+  /** 产出/最近佐证这条页面的会话 id（经验页固化回溯证据的指针；缺席不覆盖既有值）。 */
+  sourceConversationId?: string | null
 }
 
 /** 活页判定（全消费面共用）：未被取代且未退役。supersededBy 是谱系演进

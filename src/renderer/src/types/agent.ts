@@ -16,7 +16,7 @@ export type AgentStatus =
    *  用户消息也还没进转录。它是「在跑」，不是「空闲」——welcome 门与侧栏灯
    *  都必须照活处理（2026-12-04 用户报「首条消息发出去了，界面还停在
    *  welcome」）。扩展面板的 STATUS_LABELS 早就带着 '排队中'，这里补上同一词。 */
-  | { status: 'queued' }
+  | { status: 'queued'; queuePosition?: number; queueLength?: number; queueLimit?: number }
   | { status: 'streaming' }
   | { status: 'retrying'; message: string; attempt: number; maxRetries: number; delay: number
       /** The session's effective context window when this retry armed an

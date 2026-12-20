@@ -3,9 +3,10 @@
  * History: the old page painted the same light-mode series (near-black #1d1d1f
  * output, #d4d4d4 input) in dark mode and inited echarts' built-in 'dark'
  * theme, whose own #100c2a background showed as three navy blocks on the
- * #141414 ground — "深色模式下的用量统计有点丑". The page now wears ZCode's
- * usage palette (sky/teal + violet for cached, brightened rungs in dark) with
- * explicit per-mode chrome.
+ * #141414 ground — "深色模式下的用量统计有点丑". The page now borrows the app's
+ * own semantic tokens (warn orange output; cached and uncached input share the
+ * link blue family in two shades, with their dark rungs; no private chart
+ * palette) plus explicit per-mode chrome.
  *
  * 2026-12-16 回检面板升级：页面改拉 `getUsageAnalytics`（volume + 缓存效率 +
  * script ROI + 工具榜），token 柱图从双序列（输出/输入）变三序列（输出/缓存
@@ -226,8 +227,8 @@ check(
   JSON.stringify(lightHourly.backgroundColor),
 )
 check(
-  '浅色：三序列 输出=sky-600 / 缓存=violet-600 / 未命中=teal-600',
-  lightHourly.series[0].itemStyle.color === '#0284c7' && lightHourly.series[1].itemStyle.color === '#7c3aed' && lightHourly.series[2].itemStyle.color === '#0d9488',
+  '浅色：三序列复用应用语义色 输出=warn 橙 / 缓存=link-soft 浅蓝 / 未命中=link 蓝',
+  lightHourly.series[0].itemStyle.color === '#d46b08' && lightHourly.series[1].itemStyle.color === '#69b1ff' && lightHourly.series[2].itemStyle.color === '#1677ff',
   JSON.stringify(lightHourly.series.map((s) => s.itemStyle.color)),
 )
 check(
@@ -242,7 +243,7 @@ check(
 check('浅色：图例三系列', lightHourly.legend[0].data.length === 3, JSON.stringify(lightHourly.legend[0].data))
 check(
   '浅色：坐标轴/网格线是浅色 chrome',
-  lightHourly.xAxis[0].axisLabel.color === '#999999' && lightHourly.yAxis[0].splitLine.lineStyle.color === '#f0f0f0',
+  lightHourly.xAxis[0].axisLabel.color === '#999999' && lightHourly.yAxis[0].splitLine.lineStyle.color === '#d9d9d9',
   JSON.stringify({ label: lightHourly.xAxis[0].axisLabel.color, split: lightHourly.yAxis[0].splitLine.lineStyle.color }),
 )
 check(
@@ -252,8 +253,8 @@ check(
 
 const lightHitRate = await readOption(page, 3)
 check(
-  '浅色：命中率折线 y 轴 0-100 带 % 后缀、紫色系列',
-  lightHitRate.yAxis[0].max === 100 && lightHitRate.yAxis[0].axisLabel.formatter === '{value}%' && lightHitRate.series[0].itemStyle.color === '#7c3aed',
+  '浅色：命中率折线 y 轴 0-100 带 % 后缀、缓存浅蓝系列',
+  lightHitRate.yAxis[0].max === 100 && lightHitRate.yAxis[0].axisLabel.formatter === '{value}%' && lightHitRate.series[0].itemStyle.color === '#69b1ff',
   JSON.stringify({ max: lightHitRate.yAxis[0].max, color: lightHitRate.series[0].itemStyle.color }),
 )
 
@@ -273,8 +274,8 @@ check(
   JSON.stringify({ expected: [compactZh(TOTAL_OUT), compactZh(TOTAL_IN), compactZh(TOTAL_OUT + TOTAL_IN)], got: lightHead.map((b) => b.text) }),
 )
 check(
-  '浅色：汇总圆点与系列同色（合计块无圆点，命中率=violet-600）',
-  lightHead[0].dot === 'rgb(2, 132, 199)' && lightHead[1].dot === 'rgb(13, 148, 136)' && lightHead[2].dot === null && lightHead[3].dot === 'rgb(124, 58, 237)',
+  '浅色：汇总圆点与系列同色（warn / link，合计块无圆点，命中率=link-soft）',
+  lightHead[0].dot === 'rgb(212, 107, 8)' && lightHead[1].dot === 'rgb(22, 119, 255)' && lightHead[2].dot === null && lightHead[3].dot === 'rgb(105, 177, 255)',
   JSON.stringify(lightHead.map((b) => b.dot)),
 )
 // 基线对齐钉：命中率块的样本数曾经垫在数值下方，把 80% 抬出基线（2026-12-16
@@ -325,8 +326,8 @@ check(
   JSON.stringify(darkHourly.backgroundColor),
 )
 check(
-  '深色：三序列提亮（sky-500 / violet-400 / teal-400）',
-  darkHourly.series[0].itemStyle.color === '#0ea5e9' && darkHourly.series[1].itemStyle.color === '#a78bfa' && darkHourly.series[2].itemStyle.color === '#2dd4bf',
+  '深色：三序列换深色语义色（warn 橙 / link-soft 亮蓝 / link 蓝）',
+  darkHourly.series[0].itemStyle.color === '#d89614' && darkHourly.series[1].itemStyle.color === '#91caff' && darkHourly.series[2].itemStyle.color === '#4096ff',
   JSON.stringify(darkHourly.series.map((s) => s.itemStyle.color)),
 )
 check(
@@ -339,10 +340,10 @@ check('深色：旧配色（#1d1d1f/#d4d4d4）不再出现在任何系列', !JSO
 
 const darkHead = await readHeader(page)
 check(
-  '深色：汇总圆点换深色亮档（sky-500 / teal-400 / violet-400），数值不变',
-  darkHead[0].dot === 'rgb(14, 165, 233)' &&
-    darkHead[1].dot === 'rgb(45, 212, 191)' &&
-    darkHead[3].dot === 'rgb(167, 139, 250)' &&
+  '深色：汇总圆点换深色语义亮档（warn / link / link-soft），数值不变',
+  darkHead[0].dot === 'rgb(216, 150, 20)' &&
+    darkHead[1].dot === 'rgb(64, 150, 255)' &&
+    darkHead[3].dot === 'rgb(145, 202, 255)' &&
     darkHead[0].text.includes(compactZh(TOTAL_OUT)) &&
     darkHead[2].text.includes(compactZh(TOTAL_OUT + TOTAL_IN)),
   JSON.stringify(darkHead.map((b) => ({ text: b.text, dot: b.dot }))),

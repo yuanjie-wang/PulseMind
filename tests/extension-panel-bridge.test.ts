@@ -549,10 +549,12 @@ describe('extension panel bridge', () => {
     // reaches the panel as a failed answer instead of a silent no-op.
     const approval = await bridge.handleRequest({ type: 'panel/approval-response', callId: 'toolu_1', approved: true }, TAB)
     expect(approval.ok).toBe(true)
-    expect(client.callsTo('approval.response')).toEqual([{ callId: 'toolu_1', approved: true }])
+    // The tab's sessionId rides along: the same toolUseId can exist in two
+    // sessions, and (sessionId, callId) is the identity the service settles on.
+    expect(client.callsTo('approval.response')).toEqual([{ callId: 'toolu_1', approved: true, sessionId: 'ws_1' }])
 
     await bridge.handleRequest({ type: 'panel/answer', callId: 'toolu_2', response: '北京' }, TAB)
-    expect(client.callsTo('ask_user.response')).toEqual([{ callId: 'toolu_2', response: '北京' }])
+    expect(client.callsTo('ask_user.response')).toEqual([{ callId: 'toolu_2', response: '北京', sessionId: 'ws_1' }])
 
     // And the failure path: the service's unknown-callId error propagates.
     client.handlers['approval.response'] = () => {

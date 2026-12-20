@@ -140,4 +140,4 @@ function CommandPalette({ items }: { items: CommandItem[] }): React.ReactElement
   )
 }
 
-export default CommandPalette
+export default React.memo(CommandPalette)

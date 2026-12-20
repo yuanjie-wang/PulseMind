@@ -15,7 +15,7 @@ export type GitAction =
   /** Always creates the branch (`-b`): the review lifecycle is a new branch per
    *  tree — attaching a branch that another tree already has checked out is
    *  something git refuses anyway. */
-  | { action: 'worktree_add'; cwd: string; path: string; branch: string; baseRef?: string }
+  | { action: 'worktree_add'; cwd: string; path?: string; branch: string; baseRef?: string }
   | { action: 'worktree_remove'; cwd: string; path: string; force?: boolean }
   /** Recovery face (worktree parity, 2026-12-16): checkout an EXISTING branch
    *  into a tree whose directory was deleted outside the app. The branch never

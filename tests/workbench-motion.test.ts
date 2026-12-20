@@ -1,11 +1,12 @@
 // ── 右侧停靠面板的弹出/关闭动画（2026-12-07，user「右侧边窗口弹出、关闭时增加
-// 动画」→「和左侧边栏看上去不一样」）──
+// 动画」→「和左侧边栏看上去不一样」；2026-12-20「不要做成宽度收缩，而是平移」）──
 // 左侧边栏的收放是 antd Sider 的宽度 tween（`.ant-layout-sider` 的
 // `transition: all ${motionDurationMid}`——theme 把 mid 钉在 MOTION.base=0.16s，
 // CSS 缺省 ease）：内容逐步露出、对话列同步挤压。右侧 dock 的面板自身不能用
-// 宽度（红线：拖拽手柄/对话列预留/原生 webview inset 三方消费），契约改成
-// 同一套「露出」语言的等价物：
-//   · 面板 = 从右缘向左 clip 揭示（内容不动、只揭边界），0.16s ease；
+// 宽度（红线：拖拽手柄/对话列预留/原生 webview inset 三方消费），也不做成
+// 裁切/宽度收缩的揭示观感——面板整块平移滑入/滑出：
+//   · 面板 = transform translateX（窗口右缘外 → 原位），0.16s ease；卡片形态
+//     右缘还有 WORKBENCH_CARD_MARGIN，偏移走 --pm-workbench-offset 变量；
 //   · 对话列预留 = ChatView 的 pm-reserve-tween 类，只在开合翻转的那一拍
 //     做同频 padding-right 过渡；拖拽/resize/切会话保持 1:1 瞬时。
 // 关面板时壳留场播完退场再卸载；reduced-motion 两侧都收掉。像素级效果看
@@ -31,10 +32,19 @@ describe('workbench dock motion', () => {
     expect(pane).toContain('const WORKBENCH_EXIT_MS = Number.parseFloat(MOTION.base) * 1000 + 60')
   })
 
-  it('reveals with a right-edge clip at the left sidebar tempo — no fade, never a width', () => {
-    // 与左侧 Sider 的 `all ${motionDurationMid}`（0.16s，缺省 ease）逐值对齐
-    expect(pane).toContain('@keyframes pm-workbench-in { from { clip-path: inset(0 0 0 100%); } }')
-    expect(pane).toContain('@keyframes pm-workbench-out { to { clip-path: inset(0 0 0 100%); } }')
+  it('slides the whole pane in/out at the left sidebar tempo — no fade, never a width or clip', () => {
+    // 与左侧 Sider 的 `all ${motionDurationMid}`（0.16s，缺省 ease）逐值对齐。
+    // 两端都显式写 transform（隐式端点易回落到 none，插值行为因浏览器而异）。
+    expect(pane).toContain(
+      '@keyframes pm-workbench-in { from { transform: translateX(var(--pm-workbench-offset, 100%)); } to { transform: translateX(0); } }',
+    )
+    expect(pane).toContain(
+      '@keyframes pm-workbench-out { from { transform: translateX(0); } to { transform: translateX(var(--pm-workbench-offset, 100%)); } }',
+    )
+    // 偏移变量按卡片形态补齐右缘留白（只移 100% 会剩一条 5px 边）
+    expect(pane).toContain("['--pm-workbench-offset' as string]: card ? `calc(100% + ${WORKBENCH_CARD_MARGIN}px)` : '100%'")
+    // 裁切揭示形态退役（2026-12-20 裁定「不要做成宽度收缩，而是平移」）
+    expect(pane).not.toContain('clip-path')
     // 模板字面量形态断言（文件里是 TS 模板，运行时才插值成 token 值）
     expect(pane).toContain('animation: pm-workbench-in ${MOTION.base} ease;')
     expect(pane).toContain('animation: pm-workbench-out ${MOTION.base} ease forwards;')

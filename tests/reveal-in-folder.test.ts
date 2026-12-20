@@ -65,7 +65,10 @@ describe('IPC 三层接线', () => {
     // 的文件必须给出可行动报错（openPath 的同一纪律：静默失败 = 点了没按到）。
     expect(block).toContain('await stat(safe)')
     expect(block).toContain('shell.showItemInFolder(safe)')
-    expect(block).toContain('文件不存在或已被移动')
+    // Missing-file toast goes through the shared main-error formatter (zh/en
+    // per settings locale) instead of a hardcoded Chinese sentence.
+    expect(block).toContain("mainErrorMessage('fileMissing'")
+    expect(block).not.toContain('文件不存在或已被移动')
     // reveal 绝不启动目标，安全语义与 openPath 分家。
     expect(block).not.toContain('safeOpenPath')
   })

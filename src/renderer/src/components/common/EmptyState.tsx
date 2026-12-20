@@ -40,9 +40,9 @@ export function EmptyState({ title, hint, action, icon, compact = false, style }
       imageStyle={compact || icon ? { height: compact ? 32 : 40, marginBottom: compact ? 8 : 12 } : undefined}
       style={{ marginBlock: compact ? 12 : 32, ...style }}
       description={
-        <span style={{ fontSize: 13, color: 'var(--pm-text-secondary)' }}>
+        <span style={{ fontSize: 13, color: 'var(--pm-text-secondary)', textWrap: 'pretty' }}>
           {title}
-          {hint && <span style={{ display: 'block', fontSize: 12, color: 'var(--pm-text-muted)', marginTop: 4 }}>{hint}</span>}
+          {hint && <span style={{ display: 'block', fontSize: 12, color: 'var(--pm-text-muted)', marginTop: 4, textWrap: 'pretty' }}>{hint}</span>}
         </span>
       }
     >

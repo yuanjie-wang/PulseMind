@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as path from 'node:path'
 import { patchContent, parseUnifiedDiff } from '../../shared/diff/patch-utils'
-import { editAmbiguousError, editMissError } from '../../shared/diff/edit-similarity'
+import { editAmbiguousError, editMissError, firstHunkNeedle, staleFileError } from '../../shared/diff/edit-similarity'
 import { imageMediaTypeForPath } from '../../shared/types/agent'
 import { DATA_DIR } from '../storage'
 import { getOrConvert } from '../storage/read-cache'
@@ -299,9 +299,19 @@ async function statSignature(resolved: string): Promise<string> {
   }
 }
 
-/** Returned when the file changed between the read and the write of one
- *  edit/patch — deliberately actionable: the model re-reads and retries. */
-const STALE_FILE_ERROR = 'file changed on disk since it was read — re-read and retry'
+/** The stale-write errors below use staleFileError (edit-similarity): base
+ *  sentence 'file changed on disk since it was read — re-read and retry'
+ *  plus the current disk line numbers + matching snippet. */
+
+/** Best-effort fresh disk read for a stale-error message: undefined never
+ *  reaches the error (null = file gone, string = current text). */
+async function readFreshForStale(safePath: string): Promise<string | null> {
+  try {
+    return await readFile(safePath, 'utf-8')
+  } catch {
+    return null
+  }
+}
 
 /** data: URLs are the only copy source with no filesystem side: an inline
  *  screenshot in the transcript is a base64 data URL, and the image viewer's
@@ -667,6 +677,9 @@ function officeBinaryReject(filePath: string): string | null {
 export async function svcEditFile(input: EditFileInput): Promise<EditFileResult> {
   const officeReject = officeBinaryReject(input.filePath)
   if (officeReject) return { success: false, error: officeReject } as never as never
+  // Empty old_str matched everywhere (split('') → chars, replace('', …) prepends);
+  // reject it before the uniqueness gate can produce a nonsense message.
+  if (!input.oldStr) return { success: false, replacements: 0, error: 'old_str must not be empty' }
   try {
     const guard = await guardFsTarget(input.filePath, 'write')
     if (!guard.ok) return { success: false, replacements: 0, error: guard.reason }
@@ -702,11 +715,16 @@ export async function svcEditFile(input: EditFileInput): Promise<EditFileResult>
         return { success: false, replacements: 0, error: editAmbiguousError(input.filePath, normalizedContent, oldStr) }
       }
 
-      const replaced = input.multi ? normalizedContent.replaceAll(oldStr, newStr) : normalizedContent.replace(oldStr, newStr)
+      // Literal substitution only: String.replace treats `$&`, `$1`, `$$` in the
+      // replacement string as patterns, silently corrupting new_str that carries
+      // them (shell snippets, regex examples). split/join replaces the exact text.
+      const replaced = normalizedContent.split(oldStr).join(newStr)
       const newContent = isCRLF ? replaced.replace(/\n/g, '\r\n') : replaced
 
       if ((await statSignature(safePath)) !== before) {
-        return { success: false, replacements: 0, error: STALE_FILE_ERROR }
+        const fresh = await readFreshForStale(safePath)
+        const freshNorm = fresh === null ? null : fresh.includes('\r\n') ? fresh.replace(/\r\n/g, '\n') : fresh
+        return { success: false, replacements: 0, error: staleFileError(input.filePath, freshNorm, oldStr) }
       }
       await writeFile(safePath, newContent, 'utf-8')
       // 落点回执从 LF 形态的 replaced 算：normalizedContent 与 replaced 在替换点
@@ -743,7 +761,8 @@ export async function svcPatchFile(input: PatchFileInput): Promise<PatchFileResu
         return { success: false, replacements: 0, error: result.error }
       }
       if ((await statSignature(safePath)) !== before) {
-        return { success: false, replacements: 0, error: STALE_FILE_ERROR }
+        const fresh = await readFreshForStale(safePath)
+        return { success: false, replacements: 0, error: staleFileError(input.filePath, fresh, firstHunkNeedle(input.diff)) }
       }
       await writeFile(safePath, result.content!, 'utf-8')
       return { success: true, replacements: result.replacements }
@@ -878,7 +897,8 @@ export async function svcPatchFiles(input: { entries: PatchFilesEntry[] }): Prom
       for (let i = 0; i < ordered.length; i++) {
         if (ordered[i].isNew) continue
         if ((await statSignature(ordered[i].safePath)) !== beforeStats[i]) {
-          return { success: false, replacements: 0, error: `${ordered[i].filePath}: ${STALE_FILE_ERROR}` }
+          const fresh = await readFreshForStale(ordered[i].safePath)
+          return { success: false, replacements: 0, error: `${ordered[i].filePath}: ${staleFileError(ordered[i].filePath, fresh, firstHunkNeedle(ordered[i].diff))}` }
         }
       }
       // ── Write all, rolling back on the first write failure ──
@@ -940,7 +960,7 @@ export async function svcWriteFile(input: WriteFileInput): Promise<WriteFileResu
           disk = null // file gone → first creation, nothing to clobber
         }
         if (disk !== null && disk !== expectContent) {
-          return { success: false, error: `${STALE_FILE_ERROR}（文件已被外部修改，请刷新后重试）` }
+          return { success: false, error: `${staleFileError(input.filePath, disk)}（文件已被外部修改，请刷新后重试）` }
         }
       }
       // A write materializes the conversation's lazily-minted workspace (and
@@ -1219,7 +1239,15 @@ export async function svcSearchWorkspace(input: WorkspaceSearchInput): Promise<W
   const query = String(input.query ?? '')
   if (!query.trim()) return { ok: true, lines: [], truncated: false }
   if (query.length > 500) return { ok: false, error: '搜索词过长（上限 500 字符）' }
-  const dir = normalizeUserPath(String(input.dir ?? ''))
+  // Empty dir rejected before the guard: normalizePathInput maps '' to cwd, so a
+  // missing dir would silently scan the whole process working directory.
+  const rawDir = String(input.dir ?? '').trim()
+  if (!rawDir) return { ok: false, error: '搜索目录不能为空（dir 必填）' }
+  // Same read jail as find/list: without it rg happily read ~/.ssh or
+  // ~/.pulsemind settings and returned their lines.
+  const guard = await checkFsTarget(rawDir, 'read')
+  if (!guard.ok) return { ok: false, error: guard.reason }
+  const dir = guard.resolved
   const st = await stat(dir).catch(() => null)
   if (!st) return { ok: false, error: `搜索路径不存在：${dir}` }
   // 单文件搜索（2026-12-16 回检实锤）：模型把文件路径传 search_dir 曾占 search
@@ -1374,11 +1402,20 @@ export async function svcFindFiles(input: FindFilesInput): Promise<FindFilesResu
     if (!guard.ok) return { ok: false, error: guard.reason }
     const root = guard.resolved
     const st = await stat(root).catch(() => null)
-    if (!st || !st.isDirectory()) return { ok: false, error: `搜索目录不存在或不是目录：${root}` }
-    const maxDepth = Math.min(Math.max(Math.floor(Number(input.maxDepth) || FIND_MAX_DEPTH), 1), FIND_MAX_DEPTH)
+    if (!st) return { ok: false, error: `搜索路径不存在：${root}` }
+    // 单文件（2026-12-19 会话复盘）：模型把文件路径传 search_dir 曾产生 13 次
+    // 「搜索目录不存在或不是目录」——与 svcSearchWorkspace 同款放行：只按
+    // basename 匹配该文件本身（不递归；type='d' 不命中），不再报错。
+    const singleFile = st.isFile()
+    if (!singleFile && !st.isDirectory()) return { ok: false, error: `搜索路径既不是文件也不是目录：${root}` }
     const type = input.type === 'f' || input.type === 'd' ? input.type : undefined
-    const maxResults = Math.min(Math.max(Math.floor(Number(input.maxResults) || 100), 1), 1000)
     const re = input.pattern ? globToRegExp(input.pattern) : null
+    if (singleFile) {
+      const matched = type !== 'd' && (!re || re.test(path.basename(root)))
+      return { ok: true, paths: matched ? [root] : [], truncated: false }
+    }
+    const maxDepth = Math.min(Math.max(Math.floor(Number(input.maxDepth) || FIND_MAX_DEPTH), 1), FIND_MAX_DEPTH)
+    const maxResults = Math.min(Math.max(Math.floor(Number(input.maxResults) || 100), 1), 1000)
     const paths: string[] = []
     let truncated = false
 

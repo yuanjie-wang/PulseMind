@@ -26,7 +26,7 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 - \`edit(path, oldStr, newStr, { multi? }?)\` → { path, replacements }（精确串替换）。
 - \`listDir(dir?)\` → [{ name, path, isDir }]（一层；缺省工作区根）。
 - \`stat(path)\` → { size, mtime, isDirectory, … } | null。
-- \`searchContent(query, { dir?, caseSensitive?, maxResults? })\` → { ok, lines: ['path:line:text', …], truncated? }（固定串 rg，帽 200）。
+- \`searchContent(query, { dir?, caseSensitive?, maxResults? })\` → { lines: ['path:line:text', …], truncated }（固定串 rg，帽 200；失败抛 Error）。
 
 **agent.shell**（同 exec 的持久 shell 与审计）
 - \`exec(command, { cwd?, timeoutMs? })\` → 输出串。**文件写入重定向（>/>>/heredoc/tee）会被拒**——写文件走 agent.workspace.write。

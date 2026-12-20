@@ -247,7 +247,7 @@ interface Handover {
   coverChat: boolean
 }
 
-export function ViewHost(props: ViewHostProps): React.ReactElement | null {
+function ViewHostImpl(props: ViewHostProps): React.ReactElement | null {
   const { onPendingChange } = props
   const view = useNavigationStore((s) => s.view)
 
@@ -355,3 +355,7 @@ export function ViewHost(props: ViewHostProps): React.ReactElement | null {
     </>
   )
 }
+
+/** Memoized host root: AppLayout's memo is broken by the children prop, so an
+ *  unrelated App render must not re-render the host (and its lazy subtree). */
+export const ViewHost = memo(ViewHostImpl)

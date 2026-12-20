@@ -8,7 +8,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildDroppedReadReminder,
+  buildForensicManifest,
+  collectCompactedReadPaths,
   ContextCompactor,
+  forensicManifestTextOf,
+  mergeForensicManifest,
 } from '../src/renderer/src/agent/engine/context-compactor'
 import type { AgentMessage, ContentBlock, ToolResultBlock, ToolUseBlock } from '../src/renderer/src/types/agent'
 
@@ -233,5 +237,104 @@ describe('injectHistorySummaryInto: the reminder rides the compensation region',
     // The reminder line carries the retrieval pointer contract.
     const reminder = final.find((m) => (m.contentBlocks[0] as { text?: string }).text?.includes('【已归档工具提醒】'))
     expect((reminder!.contentBlocks[0] as { text: string }).text).toContain('rid-0')
+  })
+})
+
+describe('forensic manifest: durable read inventory + failed calls', () => {
+  function makeCompactor(messages: AgentMessage[]) {
+    const runHistorySummary = vi.fn(async () => '摘要内容')
+    const compactor = new ContextCompactor({ runHistorySummary, getMessages: () => messages })
+    return { compactor, runHistorySummary }
+  }
+
+  it('builds reads and errors newest-first and keeps failure evidence despite is_error', () => {
+    const dropped = [
+      ...readCycle(0, { resultContent: 'first file' }),
+      ...readCycle(1, { resultContent: 'ENOENT: no such file', isError: true }),
+      ...readCycle(2, { resultContent: 'second file' }),
+    ]
+    const manifest = buildForensicManifest(dropped, [])
+    expect(manifest).not.toBeNull()
+    expect(manifest).toContain('【压缩取证清单】')
+    expect(manifest).toContain('- f-2.txt（tool_result_id: rid-2）')
+    expect(manifest).toContain('- f-0.txt（tool_result_id: rid-0）')
+    expect(manifest).not.toContain('- f-1.txt（tool_result_id: rid-1）')
+    expect(manifest).toContain('失败调用：')
+    expect(manifest).toContain('- f-1.txt → ENOENT: no such file（tool_result_id: rid-1）')
+    expect(manifest!.indexOf('f-2.txt')).toBeLessThan(manifest!.indexOf('f-0.txt'))
+  })
+
+  it('skips results still visible in the kept tail and collects only successful read paths', () => {
+    const kept = readCycle(0, { resultContent: 'keep' })
+    const dropped = [ ...kept, ...readCycle(1, { resultContent: 'dropped' }) ]
+    const manifest = buildForensicManifest(dropped, [kept[1]])
+    expect(manifest).not.toContain('f-0.txt')
+    expect(manifest).toContain('f-1.txt')
+    expect(collectCompactedReadPaths([...readCycle(2, { resultContent: 'bad', isError: true }), ...dropped], [])).toEqual(['f-0.txt', 'f-1.txt'])
+  })
+
+  it('merges carried and fresh manifests without duplicating entries', () => {
+    const fresh = buildForensicManifest(readCycle(2, { resultContent: 'fresh' }), [])
+    const carried = buildForensicManifest(readCycle(0, { resultContent: 'old' }), [])
+    const merged = mergeForensicManifest(carried, fresh)
+    expect(merged).toContain('f-0.txt')
+    expect(merged).toContain('f-2.txt')
+    const again = mergeForensicManifest(carried, merged)
+    expect(again!.match(/f-0\.txt/g)?.length).toBe(1)
+  })
+
+  it('carries the forensic inventory inside the summary message across a cut', async () => {
+    const dropped = [
+      ...readCycle(0, { resultContent: 'old content' }),
+      narration(1),
+    ]
+    const tail: AgentMessage[] = [{ id: 'tail-user', role: 'user', createdAt: AT, contentBlocks: [text('当前指令')] }]
+    const original = [...dropped, ...tail]
+    const { compactor } = makeCompactor(original)
+    const final = await compactor.injectHistorySummary(original, tail)
+    const summary = final.find((m) => m.id.startsWith('summary_'))
+    expect(summary).toBeTruthy()
+    const summaryText = (summary!.contentBlocks[0] as { text: string }).text
+    expect(summaryText).toContain('【压缩取证清单】')
+    expect(summaryText).toContain('f-0.txt')
+    expect(forensicManifestTextOf(final)).toContain('f-0.txt')
+  })
+
+  it('marks is_error results as 工具失败 in summarizer input', async () => {
+    const dropped = [
+      ...readCycle(0, { resultContent: 'failed hard', isError: true }),
+      narration(1),
+    ]
+    const tail: AgentMessage[] = [{ id: 'tail-user', role: 'user', createdAt: AT, contentBlocks: [text('当前指令')] }]
+    const original = [...dropped, ...tail]
+    const seen: string[] = []
+    const compactor = new ContextCompactor({
+      runHistorySummary: async (regionText) => { seen.push(regionText); return '摘要正文' },
+      getMessages: () => original,
+    })
+    await compactor.injectHistorySummary(original, tail)
+    expect(seen[0]).toContain('[工具失败] failed hard')
+  })
+
+  it('reconciles the read ledger after a real cut and wires the engine dep', async () => {
+    const dropped = [
+      ...readCycle(0, { resultContent: 'x'.repeat(60000) }),
+      ...readCycle(1, { resultContent: 'y'.repeat(200) }),
+      narration(2),
+    ]
+    const tail: AgentMessage[] = [{ id: 'tail-user', role: 'user', createdAt: AT, contentBlocks: [text('当前指令')] }]
+    const original = [...dropped, ...tail]
+    const reconciled: string[][] = []
+    const compactor = new ContextCompactor({
+      runHistorySummary: async () => '摘要',
+      getMessages: () => original,
+      reconcileReadLedger: (paths) => { reconciled.push(paths) },
+    })
+    const cut = await compactor.directCut(1000, { allowHard: true, source: 'manual', copy: original })
+    expect(cut.cut).toBe(true)
+    expect(reconciled.some((paths) => paths.includes('f-0.txt'))).toBe(true)
+    const engine = await import('node:fs').then((fs) =>
+      fs.readFileSync('src/renderer/src/agent/AgentEngine.ts', 'utf-8'))
+    expect(engine).toContain('reconcileReadLedger: (paths) => this.toolExecutor.noteCompactionReadPaths(paths)')
   })
 })

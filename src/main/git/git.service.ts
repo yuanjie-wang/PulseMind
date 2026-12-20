@@ -518,7 +518,7 @@ async function removeStaleWorktreeMeta(repoDir: string, treePath: string): Promi
  *  and the git gate admit it from the next judgment on; the grant is also
  *  persisted per session (notifySessionWorktreeGrant) so a restart re-hydrates
  *  access to the trees the conversation created. */
-export async function gitWorktreeAdd(cwd: string, path: string, branch: string, baseRef?: string): Promise<GitWorktreeMutation> {
+export async function gitWorktreeAdd(cwd: string, path: string | undefined, branch: string, baseRef?: string): Promise<GitWorktreeMutation> {
   assertRefName(branch)
   if (baseRef) assertRevRef(baseRef)
   const root = await repoRoot(cwd)
@@ -528,8 +528,9 @@ export async function gitWorktreeAdd(cwd: string, path: string, branch: string, 
   // An explicit path (UI flow) colliding is the caller's own intent — git
   // refuses a non-empty target and the error surfaces verbatim.
   const slug = worktreeSlug(branch)
-  let treePath = path ? resolve(path) : join(defaultWorktreeBase(root), slug)
-  if (!path) {
+  const explicitPath = typeof path === 'string' && path.trim().length > 0
+  let treePath = explicitPath ? resolve(path) : join(defaultWorktreeBase(root), slug)
+  if (!explicitPath) {
     for (let n = 2; n < 100; n++) {
       const taken = await access(treePath).then(
         () => true,

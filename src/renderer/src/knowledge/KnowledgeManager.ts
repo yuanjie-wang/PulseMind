@@ -1,4 +1,5 @@
-import { KnowledgeCompilerAgent, WikiPlanAgent } from '../agent/one-shot-agent/KnowledgeCompilerAgent'
+import { KnowledgeCompilerAgent, WikiPlanAgent, type WikiAction } from '../agent/one-shot-agent/KnowledgeCompilerAgent'
+import { splitForCompileWindows } from '../../../shared/knowledge/compile-window'
 import type { LlmAdapter } from '../llm/adapter'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from '../../../shared/types/knowledge'
 import { getHost } from '../agent/host'
@@ -148,10 +149,10 @@ export class KnowledgeManager {
 
   /** K8 pass 1: which wiki pages should this source create or update? Small
    *  output, so the expensive merge pass only fetches the pages that matter. */
-  private async planWikiPages(file: { id: string; filePath: string; title: string; content: string }, schema: string): Promise<Array<{ filePath: string }>> {
+  private async planWikiPages(file: { id: string; filePath: string; title: string; content: string; chunkNote?: string }, schema: string): Promise<Array<{ filePath: string }>> {
     const planAgent = new WikiPlanAgent()
     const result = await planAgent.execute(
-      { schema, rawFile: { filePath: file.filePath, title: file.title, content: file.content.slice(0, 20000) } },
+      { schema, rawFile: { filePath: file.filePath, title: file.title, content: file.content.slice(0, 20000), chunkNote: file.chunkNote } },
       {
         llmConfig: { apiKey: this.apiKey, baseURL: this.baseURL, model: this.model, adapter: this.adapter!, modelMaxTokens: this.modelMaxTokens },
         maxOutputTokens: 800,
@@ -193,58 +194,97 @@ export class KnowledgeManager {
       existingIndex = (await this.readWiki('index.md', baseId)).content || ''
     } catch { /* wiki may not exist */ }
 
-    // Read raw content
+    // Read raw content. Large documents are compiled in bounded windows: the
+    // old path sliced at 20K/30K and still marked the source compiled, so most
+    // of a long document never reached the wiki. Each window's pages are fed
+    // forward as merge targets; a single failing window aborts the whole
+    // compile and leaves the source raw (no partial attribution).
     const content = await this.readRawContent(file.filePath, baseId)
-    const fileContents = [{ id: file.id, filePath: file.filePath, title: file.title, content }]
+    const chunks = splitForCompileWindows(content)
+    const isMultiChunk = chunks.length > 1
+    const fileContents = chunks.map((chunk, index) => ({
+      id: file.id,
+      filePath: file.filePath,
+      title: file.title,
+      content: chunk,
+      ...(isMultiChunk ? {
+        chunkNote: `This is part ${index + 1} of ${chunks.length} of a large source file compiled sequentially. Prior parts' pages are provided in existingPages: MERGE into them and keep all still-true facts.`
+      } : {})
+    }))
 
-    // K8 pass 1: plan the pages; fetch existing bodies for update targets.
-    let existingPages: Array<{ filePath: string; content: string }> = []
-    try {
-      const planned = await this.planWikiPages(fileContents[0], schema)
-      const bodies = await Promise.all(planned.map(async (p) => ({
-        filePath: p.filePath,
-        content: (await this.readWiki(p.filePath, baseId).catch(() => ({ content: null }))).content,
-      })))
-      existingPages = bodies.filter((b): b is { filePath: string; content: string } => !!b.content)
-    } catch (err) {
-      console.warn('[KnowledgeManager] page planning failed, compiling without merge context:', err)
-    }
+    const mergedActions = new Map<string, WikiAction>()
+    const logParts: string[] = []
+    const rejectedReasons: string[] = []
 
-    // K8 pass 2: the merge-capable compilation call.
-    let truncated = false
-    const result = await this.compilerAgent.execute(
-      { schema, existingIndex, rawFiles: fileContents, existingPages },
-      {
-        llmConfig: {
-          apiKey: this.apiKey,
-          baseURL: this.baseURL,
-          model: this.model,
-          adapter: this.adapter,
-          modelMaxTokens: this.modelMaxTokens
-        },
-        maxOutputTokens: 4000,
-        // K1: a truncated completion is a FAILURE — the old code guessed and
-        //固化 half a JSON blob as a "source page".
-        onFinishReason: (reason) => {
-          if (reason === 'length' || reason === 'max_tokens') truncated = true
-        },
+    for (let index = 0; index < fileContents.length; index++) {
+      const chunkFile = fileContents[index]
+      const chunkPrefix = isMultiChunk ? `[${index + 1}/${fileContents.length}] ` : ''
+
+      // K8 pass 1: plan the pages; fetch existing bodies for update targets.
+      let existingPages: Array<{ filePath: string; content: string }> = []
+      try {
+        const planned = await this.planWikiPages(chunkFile, schema)
+        const bodies = await Promise.all(planned.map(async (p) => ({
+          filePath: p.filePath,
+          content: (await this.readWiki(p.filePath, baseId).catch(() => ({ content: null }))).content,
+        })))
+        existingPages = bodies.filter((b): b is { filePath: string; content: string } => !!b.content)
+      } catch (err) {
+        console.warn('[KnowledgeManager] page planning failed, compiling without merge context:', err)
       }
-    )
+      // Prior chunks' actions are the pending state of this same source — feed
+      // them like on-disk pages so the model merges instead of overwriting.
+      for (const action of mergedActions.values()) {
+        const at = existingPages.findIndex((p) => p.filePath === action.filePath)
+        if (at >= 0) existingPages[at] = { filePath: action.filePath, content: action.content }
+        else existingPages.push({ filePath: action.filePath, content: action.content })
+      }
 
-    if (truncated) {
-      return { ok: false, written: 0, log: '编译被截断（模型输出超长），源保持 raw，未写入任何页面' }
+      // K8 pass 2: the merge-capable compilation call.
+      let truncated = false
+      const result = await this.compilerAgent.execute(
+        { schema, existingIndex, rawFiles: [chunkFile], existingPages },
+        {
+          llmConfig: {
+            apiKey: this.apiKey,
+            baseURL: this.baseURL,
+            model: this.model,
+            adapter: this.adapter,
+            modelMaxTokens: this.modelMaxTokens
+          },
+          maxOutputTokens: 4000,
+          // K1: a truncated completion is a FAILURE — the old code guessed and
+          // 固化 half a JSON blob as a "source page".
+          onFinishReason: (reason) => {
+            if (reason === 'length' || reason === 'max_tokens') truncated = true
+          },
+        }
+      )
+
+      if (truncated) {
+        return { ok: false, written: 0, log: `${chunkPrefix}编译被截断（模型输出超长），源保持 raw，未写入任何页面` }
+      }
+      if (result.failed) {
+        return { ok: false, written: 0, log: `${chunkPrefix}${result.logEntry}` }
+      }
+      if (result.actions.length === 0) {
+        const reason = result.rejected?.length ? '全部 action 被拒绝: ' + result.rejected.join('; ') : 'No changes needed'
+        return { ok: false, written: 0, log: `${chunkPrefix}${reason}` }
+      }
+
+      for (const action of result.actions) mergedActions.set(action.filePath, action)
+      if (result.rejected?.length) rejectedReasons.push(...result.rejected)
+      logParts.push(`${chunkPrefix}${result.logEntry}`)
     }
-    if (result.failed) {
-      return { ok: false, written: 0, log: result.logEntry }
-    }
-    if (result.actions.length === 0) {
-      return { ok: false, written: 0, log: result.rejected?.length ? '全部 action 被拒绝: ' + result.rejected.join('; ') : 'No changes needed' }
-    }
+
+    const actions = [...mergedActions.values()]
+    const logBase = logParts.join('；')
+    const logEntry = rejectedReasons.length ? `${logBase}（拒绝: ${rejectedReasons.join('; ')}）` : logBase
 
     // Apply wiki changes (1:1 attribution — one source, its own page set)
     const applyResult = await getHost().knowledgeApplyWikiChanges({
-      actions: result.actions,
-      logEntry: result.rejected?.length ? `${result.logEntry}（拒绝: ${result.rejected.join('; ')}）` : result.logEntry,
+      actions,
+      logEntry,
       compiledIds: [file.id],
       baseId
     })
@@ -256,7 +296,7 @@ export class KnowledgeManager {
     return {
       ok: true,
       written: applyResult.written,
-      log: result.rejected?.length ? `${result.logEntry}（拒绝: ${result.rejected.join('; ')}）` : result.logEntry
+      log: logEntry
     }
   }
 

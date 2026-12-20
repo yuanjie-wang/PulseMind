@@ -131,10 +131,17 @@ const WIN_PS_UTF8_PREFIX = '[Console]::OutputEncoding=[System.Text.Encoding]::UT
 // mode makes it emit the bytes the pipe decoder expects.
 const WIN_UTF8_ENV = { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
 
-/** Cross-platform process kill. On Windows, signals aren't supported — use `.kill()` or `taskkill`. */
+/** Grace period between the polite SIGTERM and the forced SIGKILL. */
+const KILL_ESCALATION_MS = 3000
+
+/** Cross-platform process kill. On Windows, signals aren't supported — use `.kill()` or `taskkill`.
+ *  `child.killed` only means a signal was SENT, not that the process died —
+ *  gating force on it made the SIGKILL escalation a no-op after any SIGTERM.
+ *  Exit state is the guard that actually means "nothing left to kill". */
 function killProcess(entry: ProcessEntry, force = false): void {
   const { process: child } = entry
-  if (child.killed) return
+  if (child.exitCode != null || child.signalCode != null) return
+  if (child.killed && !force) return
 
   // Detached persistent-shell runs (PLAN-background-tasks A): the foreground
   // command is a CHILD of the shell inside the shell's own process group, so
@@ -158,6 +165,18 @@ function killProcess(entry: ProcessEntry, force = false): void {
   } else {
     child.kill(force ? 'SIGKILL' : 'SIGTERM')
   }
+}
+
+/** SIGTERM now, SIGKILL after the grace period if the process is still alive.
+ *  Idle/wall timeouts and explicit kills all go through this — a process that
+ *  ignores SIGTERM must not linger forever. */
+function terminateWithEscalation(entry: ProcessEntry, graceMs = KILL_ESCALATION_MS): void {
+  killProcess(entry)
+  const timer = setTimeout(() => {
+    const child = entry.process
+    if (child.exitCode == null && child.signalCode == null) killProcess(entry, true)
+  }, graceMs)
+  timer.unref?.()
 }
 
 /** Resolve a cross-platform home directory for the default cwd. */
@@ -711,7 +730,7 @@ export async function svcExecuteCommand(
     idleTimer = setTimeout(() => {
       entry.idleTimer = null
       if (!child.killed) {
-        killProcess(entry)
+        terminateWithEscalation(entry)
         const outTail = outDecoder.flush()
         if (outTail) {
           entry.stdout += outTail
@@ -777,7 +796,7 @@ export async function svcExecuteCommand(
         const tail = outDecoder.flush()
         if (tail) entry.stdout += tail
         entry.stdout = entry.stdout.slice(0, OUTPUT_LIMIT)
-        killProcess(entry)
+        terminateWithEscalation(entry)
         entrySink.current.output(processId, 'stderr', '\n[Output limit exceeded: 1MB — the process was stopped; output past the cap was discarded, the kept head is in this result]')
         return
       }
@@ -857,12 +876,8 @@ export function svcKillCommand(processId: string): void {
     return
   }
   const entry = processes.get(processId)
-  if (!entry || entry.process.killed) return
-
-  killProcess(entry)
-  setTimeout(() => {
-    killProcess(entry, true)
-  }, 3000)
+  if (!entry) return
+  terminateWithEscalation(entry)
 }
 
 /**
@@ -917,7 +932,7 @@ export async function svcExecSync(command: string, cwd?: string, timeoutMs?: num
     function resetIdleTimer(): void {
       if (idleTimer) clearTimeout(idleTimer)
       idleTimer = setTimeout(() => {
-        killProcess({ process: child } as ProcessEntry)
+        terminateWithEscalation({ process: child } as ProcessEntry)
         flushDecoders()
         output += idleTimeoutNotice(effectiveTimeout)
         resolve({ output, code: null })
@@ -1388,11 +1403,16 @@ export function svcExecLogsForRenderer(pid: number, tailBytes?: number): string 
  *  svcExecLogs. Returns false for a pid that is not ours or already exited. */
 export function svcExecKill(pid: number): boolean {
   const ctx = currentSessionSandbox()
-  if (!ctx || !ctx.backgroundPids.has(pid)) return false
+  if (!ctx) return false
+  // Same ownership test svcExecLogs uses: inline ALS membership OR the
+  // persisted ownership table (a conversation reattached after teardown can
+  // still kill its own background tasks). Never another session's pid.
+  const authorized = ctx.backgroundPids.has(pid)
+    || readPidOwners()[String(pid)]?.conversationId === ctx.sessionId
+  if (!authorized) return false
   const entry = backgroundByPid.get(pid)
   if (!entry) return false
-  killProcess(entry)
-  setTimeout(() => killProcess(entry, true), 3000)
+  terminateWithEscalation(entry)
   return true
 }
 
@@ -1403,8 +1423,7 @@ export function svcReapBackgroundPids(pids: Iterable<number>): void {
   for (const pid of pids) {
     const entry = backgroundByPid.get(pid)
     if (!entry) continue
-    killProcess(entry)
-    setTimeout(() => killProcess(entry, true), 3000)
+    terminateWithEscalation(entry)
     backgroundByPid.delete(pid)
   }
 }

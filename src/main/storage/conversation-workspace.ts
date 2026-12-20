@@ -22,6 +22,7 @@ import { projectStore } from './project-store'
 import { setConversationWorkspaceDir, deleteConversation } from './conversation.db'
 import { DEFAULT_PROJECT_ID } from '../../shared/types/project'
 import { conversationDirNameFor, formatConversationDirName, nextConversationDirName } from '../../shared/workspace-naming'
+import { mainErrorMessage } from '../i18n'
 
 /** Rows created before this process started are OLD conversations: the one-shot
  *  backfill below must never claim them even when it runs late (a stub row from
@@ -104,7 +105,7 @@ export async function resolveConversationWorkspace(convId: string, explicitProje
       try {
         await mkdir(project.workspaceDir, { recursive: true })
       } catch (err) {
-        throw new Error(`项目工作区目录不可用（${project.workspaceDir}）：${err instanceof Error ? err.message : String(err)}`)
+        throw new Error(await mainErrorMessage('workspaceDirUnavailable', { dir: project.workspaceDir, reason: err instanceof Error ? err.message : String(err) }))
       }
       dir = project.workspaceDir
     }
