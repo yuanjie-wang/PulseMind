@@ -144,13 +144,17 @@ const dragBy = async (dx) => {
   await page.waitForTimeout(80)
 }
 
-console.log('§1 初始形状 — 默认宽 280，通栏手柄带 col-resize')
+console.log('§1 初始形状 — 默认宽 280，接缝手柄带 col-resize')
 {
   const w = await siderWidth()
   check('the Sider opens at the default 280', Math.abs(w - 280) <= 1.5, `w=${w}`)
   const hb = await handle.boundingBox()
   const sb = await sider.boundingBox()
-  check('the handle rides the Sider’s right edge', Math.abs(hb.x + hb.width - (sb.x + sb.width)) <= 1.5, `handleRight=${hb.x + hb.width} siderRight=${sb.x + sb.width}`)
+  // The main card sits 5px right of the Sider (WORKBENCH_CARD_MARGIN); the
+  // handle must cover that whole visible gutter, so its center is at the
+  // gutter midpoint (siderRight + 2.5), not on the Sider's border box edge.
+  const gutterCenter = sb.x + sb.width + 2.5
+  check('the handle is centered in the Sider/main gutter', Math.abs(hb.x + hb.width / 2 - gutterCenter) <= 1.5, `handleCenter=${hb.x + hb.width / 2} gutterCenter=${gutterCenter}`)
   check('the handle spans the Sider’s full height', Math.abs(hb.height - sb.height) <= 1.5, `h=${hb.height} vs ${sb.height}`)
   const cursor = await handle.evaluate((el) => getComputedStyle(el).cursor)
   check('the handle advertises col-resize', cursor === 'col-resize', cursor)
@@ -216,6 +220,25 @@ console.log('§6 悬停守卫 — 拖拽结束后划过手柄不改变宽度')
   await page.mouse.move(h.x + 60, h.y + h.height / 2, { steps: 4 })
   await page.waitForTimeout(60)
   check('a plain hover across the handle changes nothing', Math.abs((await siderWidth()) - before) <= 0.5, `w=${await siderWidth()} before=${before}`)
+}
+
+console.log('§7 悬停蓝色辅助线 — 静止隐藏、悬停显形')
+{
+  const h = await handle.boundingBox()
+  await page.mouse.move(h.x - 40, h.y + h.height / 2)
+  await page.waitForTimeout(180)
+  const rest = await handle.evaluate((el) => {
+    const cs = getComputedStyle(el, '::after')
+    return { opacity: cs.opacity, width: cs.width, bg: cs.backgroundColor }
+  })
+  check('guide line is hidden at rest', rest.opacity === '0', `opacity=${rest.opacity}`)
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+  await page.waitForTimeout(180)
+  const hovered = await handle.evaluate((el) => {
+    const cs = getComputedStyle(el, '::after')
+    return { opacity: cs.opacity, width: cs.width, bg: cs.backgroundColor }
+  })
+  check('hovering the seam shows the 2px blue guide line', hovered.opacity === '1' && hovered.width === '2px' && /^rgb\(/.test(hovered.bg), JSON.stringify(hovered))
 }
 
 const failed = results.filter((r) => !r.pass)

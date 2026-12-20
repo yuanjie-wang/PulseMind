@@ -107,6 +107,21 @@ describe('z-index 语义 — webview 是普通 DOM 层，浮层天然盖住', ()
     expect(src).toContain('zIndex: 40')
     expect((src.match(/zIndex: 1000/g) ?? []).length).toBeGreaterThanOrEqual(2)
   })
+
+  it('WorkbenchPane 根不设 zIndex：独立层叠上下文会把 WebviewTabHost(5) 压在面板底色下面', () => {
+    // 侧栏浏览器空白事故（2026-12-20）：根上的 zIndex: 30 让整个面板成为
+    // 层叠上下文（30 > 根层 host 5），同时把 Chrome 自己的下拉(40)/菜单
+    // (1000) 封在 30 以内——panel 盖住 webview，下拉又反被 host 压住。
+    // 根必须保持 z-index auto，三层（面板底 / host 5 / chrome 浮层 40·1000）
+    // 才会同处根上下文里按数值排序。
+    const src = read('src/renderer/src/components/workbench/WorkbenchPane.tsx')
+    const rootStyle = src.slice(
+      src.indexOf('WORKBENCH_EXIT_CLASS : WORKBENCH_ENTER_CLASS'),
+      src.indexOf('data-pm-pane-drag-handle'),
+    )
+    expect(rootStyle.length).toBeGreaterThan(0)
+    expect(rootStyle).not.toMatch(/zIndex\s*:/)
+  })
 })
 
 describe('仓库纪律负扫 — dock / bounds / occlusion 不许长回来', () => {

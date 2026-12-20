@@ -19,6 +19,7 @@ import { IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useWorkbenchStore, useWorkbenchWidth, useConversationPrimary, activeTabOf, reconcileActiveTab, sideTabsFor, type WorkbenchTab } from '../../stores/workbenchStore'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { ICON_BTN_CLASS, PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX, columnDividerSeamOffset } from '../common/column-divider'
 import { useTranslation } from '../../i18n/useTranslation'
 import { MOTION } from '../../theme/tokens'
 import type { Plan } from '../../types/agent'
@@ -162,6 +163,7 @@ export function WorkbenchPane({
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab)
   const setOpen = useWorkbenchStore((s) => s.setOpen)
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number; lastSent: number } | null>(null)
+  const [paneDragging, setPaneDragging] = useState(false)
   // This conversation's pane state; a conversation with no entry is closed.
   const open = useWorkbenchStore((s) => s.openByConversation[key] ?? false)
   // Close animation hold: the shell stays mounted (pointer-transparent) for
@@ -196,6 +198,7 @@ export function WorkbenchPane({
     if (e.button !== 0) return
     drag.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: effWidth, lastSent: 0 }
     e.currentTarget.setPointerCapture(e.pointerId)
+    setPaneDragging(true)
   }
   const onDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = drag.current
@@ -205,6 +208,7 @@ export function WorkbenchPane({
     // the handle would keep resizing. No button held = the drag is over.
     if (e.buttons === 0) {
       drag.current = null
+      setPaneDragging(false)
       return
     }
     const next = clampPaneWidth(d.startWidth + (d.startX - e.clientX), chatAreaWidth)
@@ -220,6 +224,7 @@ export function WorkbenchPane({
     // ——只有发起拖拽的那根指针能（review_20261008 低7；move 臂已有同守卫）。
     if (drag.current && e.pointerId !== drag.current.pointerId) return
     drag.current = null
+    setPaneDragging(false)
   }
 
   // Tab set follows the view mode (= 全集减去主视图自己); badges attach per id
@@ -254,46 +259,71 @@ export function WorkbenchPane({
               boxSizing: 'border-box',
               border: '1px solid var(--pm-separator-faint)',
               borderRadius: IMMERSIVE_CARD_RADIUS,
-              overflow: 'hidden',
+              // 圆角裁切交给下面包裹内容的子层：根保持 overflow visible，
+              // 左侧拖拽手柄才能跨出卡缘落在与主交互区之间的缝上。
             }
           : { borderLeft: '1px solid var(--pm-pop-border)' }),
         display: 'flex',
         flexDirection: 'column',
-        zIndex: 30,
+        // 根绝不要加 zIndex（2026-12-20，侧栏浏览器空白实锤）：非 auto 的 z
+        // 会把面板封成独立层叠上下文，把内部的地址栏下拉(40)/菜单(1000) 全部
+        // 封在 30 以内，同时整块压住渲染根层的 WebviewTabHost(5)——webview
+        // guest 活着、截图正常，用户眼前却只有面板底色。不加 z 时面板根以
+        // auto 参与根上下文：host(5) 盖住面板底色的空白区，下拉(40)/菜单
+        // (1000) 又盖过 host，三层自然有序（钉子见 browser-occlusion.test）。
       }}
     >
-      {/* Drag handle (left edge) */}
+      {/* Drag handle on the seam between the chat area and this pane
+          (2026-12-20: centered in the gutter between the main card and the
+          pane instead of wholly inside the pane). z-index 20:
+          above the root-level WebviewTabHost (5) so the webview never blocks
+          the seam, below the pane's dropdown (40) / menus (1000). The shared
+          class paints a blue guide line on hover / while dragging. */}
       <div
         data-pm-pane-drag-handle
+        data-dragging={paneDragging ? 'true' : undefined}
+        className={COLUMN_DIVIDER_CLASS}
         onPointerDown={onDragStart}
         onPointerMove={onDragMove}
         onPointerUp={onDragEnd}
         onPointerCancel={onDragEnd}
         style={{
           position: 'absolute',
-          left: 0,
+          left: -columnDividerSeamOffset(PANE_DRAG_HANDLE_WIDTH, card ? WORKBENCH_CARD_MARGIN : 0),
           top: 0,
           bottom: 0,
           width: PANE_DRAG_HANDLE_WIDTH,
           cursor: 'col-resize',
-          zIndex: 2,
+          zIndex: COLUMN_DIVIDER_Z_INDEX,
           background: 'transparent',
         }}
       />
 
-      {/* Tool-tab strip (32px) */}
+      {/* Card content wrapper: owns the rounded-corner clip so the root can
+          stay overflow-visible for the seam-straddling drag handle above. */}
       <div
         style={{
-          height: TAB_STRIP_HEIGHT,
-          flexShrink: 0,
+          flex: 1,
+          minHeight: 0,
           display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-          padding: '0 6px 0 12px',
-          borderBottom: '1px solid var(--pm-separator-faint)',
-          background: 'var(--pm-bg)',
+          flexDirection: 'column',
+          borderRadius: card ? IMMERSIVE_CARD_RADIUS : undefined,
+          overflow: card ? 'hidden' : undefined,
         }}
       >
+        {/* Tool-tab strip (32px) */}
+        <div
+          style={{
+            height: TAB_STRIP_HEIGHT,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '0 6px 0 12px',
+            borderBottom: '1px solid var(--pm-separator-faint)',
+            background: 'var(--pm-bg)',
+          }}
+        >
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, overflow: 'hidden' }}>
           {tabs.map((tab) => {
             const active = tab.id === activeTab
@@ -386,6 +416,7 @@ export function WorkbenchPane({
         {/* 视图模式的对话 tab：内容 = ChatView 注入的 ChatBody 节点（浮动
             Composer 锚 WorkbenchPane 根的 absolute 盒，几何与主卡同构）。 */}
         {activeTab === 'chat' && chatSlot}
+        </div>
       </div>
     </div>
   )

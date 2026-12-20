@@ -32,6 +32,8 @@ import { useCommandPaletteStore } from '../../stores/commandPaletteStore'
 import { openPreviewSearchPanel, previewCmHasFocus } from '../preview/preview-cm-seam'
 import { clampSidebarWidth, COLUMN_DRAG_HANDLE_WIDTH } from '../../../../shared/ui/layout-widths'
 import { useColumnDrag } from '../../hooks/useColumnDrag'
+import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX, columnDividerSeamOffset } from '../common/column-divider'
+import { WORKBENCH_CARD_MARGIN } from '../../../../shared/browser/pane'
 import { buildCommandItems } from '../../navigation/command-palette-items'
 import { DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { conversationKeyOf } from '../../../../shared/conversation-key'
@@ -870,14 +872,20 @@ function AppLayout({
             />
           </Tooltip>
         </div>
-        {/* Drag handle on the Sider's right edge (width drag, 2026-10-26).
-            Absolute → out of the children wrapper's flex flow, resolved
-            against the Sider itself; hidden while collapsed, where there is
-            no edge to grab. `no-drag` beats the title row's app-drag region
-            the handle's full-height column crosses. */}
+        {/* Drag handle on the seam between the Sider and the main area
+            (2026-12-20: centered on the boundary — half over the sidebar,
+            half in the gutter — instead of wholly inside the Sider's right
+            edge). Absolute → out of the children wrapper's flex flow,
+            resolved against the Sider itself; centered on the gutter
+            between the Sider and the main card (hidden while collapsed,
+            where there is no edge to grab). The shared class paints a blue
+            guide line on hover / while dragging. `no-drag` beats the title
+            row's app-drag region the handle's full-height column crosses. */}
         {!collapsed && (
           <div
             data-pm-sidebar-drag-handle
+            data-dragging={sidebarDragging ? 'true' : undefined}
+            className={COLUMN_DIVIDER_CLASS}
             onPointerDown={sidebarOnPointerDown}
             onPointerMove={sidebarOnPointerMove}
             onPointerUp={sidebarOnPointerUp}
@@ -885,12 +893,12 @@ function AppLayout({
             style={
               {
                 position: 'absolute',
-                right: 0,
+                right: -columnDividerSeamOffset(COLUMN_DRAG_HANDLE_WIDTH, WORKBENCH_CARD_MARGIN),
                 top: 0,
                 bottom: 0,
                 width: COLUMN_DRAG_HANDLE_WIDTH,
                 cursor: 'col-resize',
-                zIndex: 2,
+                zIndex: COLUMN_DIVIDER_Z_INDEX,
                 background: 'transparent',
                 WebkitAppRegion: 'no-drag',
               } as React.CSSProperties
