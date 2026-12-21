@@ -59,6 +59,33 @@ describe('appendRecurrenceNote：## 重现记录 节', () => {
   })
 })
 
+describe('experience-uses 流水列（2026-12-21：重现说明移出正文 + 反馈计数）', () => {
+  const uses = readFileSync('src/main/storage/experience-uses.ts', 'utf-8')
+  const store = readFileSync('src/main/storage/memory-pages-store.ts', 'utf-8')
+  it('CREATE TABLE 与旧库 ALTER 迁移都带 recurrence_notes / feedback 四列', () => {
+    const db = readFileSync('src/main/storage/database.ts', 'utf-8')
+    expect(db).toMatch(/experience_uses \([\s\S]*recurrence_notes TEXT/)
+    expect(db).toMatch(/experience_uses \([\s\S]*useful_count INTEGER NOT NULL DEFAULT 0/)
+    expect(db).toContain('ALTER TABLE experience_uses ADD COLUMN recurrence_notes TEXT')
+    expect(db).toContain('ALTER TABLE experience_uses ADD COLUMN useful_count INTEGER NOT NULL DEFAULT 0')
+    expect(db).toContain('ALTER TABLE experience_uses ADD COLUMN useless_count INTEGER NOT NULL DEFAULT 0')
+    expect(db).toContain('ALTER TABLE experience_uses ADD COLUMN last_feedback_at TEXT')
+  })
+  it('reinforce 走流水表 bumpExperienceRecurrence，不再向正文追加「## 重现记录」', () => {
+    expect(store).toContain('bumpExperienceRecurrence(targetId, note, now.slice(0, 10))')
+    expect(store).not.toContain('appendRecurrenceNote')
+    expect(uses).toContain('appendRecurrenceLedgerNote')
+    expect(uses).toContain('RECURRENCE_NOTE_MAX')
+  })
+  it('反馈走 recordExperienceFeedback，记录最近反馈时间且不碰 updated_at', () => {
+    expect(uses).toContain('export function recordExperienceFeedback(id: string, useful: boolean)')
+    expect(uses).toContain('useful_count = useful_count + 1')
+    expect(uses).toContain('useless_count = useless_count + 1')
+    expect(store).toContain('recordExperienceFeedback(id, useful)')
+    expect(store).toContain('isExperienceId(id)')
+  })
+})
+
 describe('接线（DB 行为见 probe-memory-pages-sop.mjs）', () => {
   const read = (p: string) => readFileSync(p, 'utf-8')
   it('database.ts：CREATE TABLE 带三列 + ALTER 迁移在位', () => {

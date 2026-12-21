@@ -292,6 +292,10 @@ function createTables(): void {
       retired_reason         TEXT,
       source_conversation_id TEXT,
       enabled                INTEGER NOT NULL DEFAULT 1,
+      recurrence_notes       TEXT,
+      useful_count           INTEGER NOT NULL DEFAULT 0,
+      useless_count          INTEGER NOT NULL DEFAULT 0,
+      last_feedback_at       TEXT,
       created_at             TEXT NOT NULL,
       updated_at             TEXT NOT NULL
     );
@@ -375,6 +379,10 @@ function createTables(): void {
   try { database.exec('ALTER TABLE memory_pages ADD COLUMN sop_last_attempt_at TEXT') } catch {}
   // 2026-10-27 经验卡开关（经验也是技能）：停用 = 不进候选/提示/自动固化；旧行默认启用。
   try { database.exec('ALTER TABLE memory_pages ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1') } catch {}
+  try { database.exec('ALTER TABLE experience_uses ADD COLUMN recurrence_notes TEXT') } catch {}
+  try { database.exec('ALTER TABLE experience_uses ADD COLUMN useful_count INTEGER NOT NULL DEFAULT 0') } catch {}
+  try { database.exec('ALTER TABLE experience_uses ADD COLUMN useless_count INTEGER NOT NULL DEFAULT 0') } catch {}
+  try { database.exec('ALTER TABLE experience_uses ADD COLUMN last_feedback_at TEXT') } catch {}
   // 2026-10-27 退役软态 → 2026-11-12 用户裁定改硬删除：retire 现在删行删 FTS 影子，
   // 这两列保留定义只为旧库平稳 ALTER，活页上恒为 NULL，不再写入。
   try { database.exec('ALTER TABLE memory_pages ADD COLUMN retired_at TEXT') } catch {}

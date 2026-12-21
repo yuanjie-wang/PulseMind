@@ -20,7 +20,9 @@ import {
   LoadingOutlined,
   ReloadOutlined,
   BranchesOutlined,
-  BellOutlined
+  BellOutlined,
+  LikeOutlined,
+  DislikeOutlined
 } from '@ant-design/icons'
 import { Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
@@ -191,6 +193,12 @@ function CollapsibleToolBlock({
   // settled — the effect only fires on a status CHANGE after mount, so opening
   // an old conversation never replays the pop.
   const [settleFx, setSettleFx] = useState<'pop' | 'shake' | null>(null)
+  // 经验拉取卡片的有用/没用反馈（2026-12-21）：从 pick_skill 信封的 Location 行
+  // 提经验 id；只对带经验信封的结果显示按钮。
+  const [experienceFeedback, setExperienceFeedback] = useState<'useful' | 'useless' | null>(null)
+  const experienceId = (block.name === 'pick_skill' && typeof block.output === 'string' && block.output.includes('## Experience:'))
+    ? (block.output.match(/[/\\]experience[/\\]([^/\\`\s]+)[/\\]EXPERIENCE\.md/)?.[1] ?? '')
+    : ''
   const prevStatusRef = useRef(block.status)
   useEffect(() => {
     const prev = prevStatusRef.current
@@ -320,6 +328,39 @@ function CollapsibleToolBlock({
           >
             <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title={t('messageGroup.viewSubagent')} />
           </span>
+        )}
+        {/* Experience feedback (2026-12-21): useful / useless, one click per card. */}
+        {experienceId && (
+          <>
+            <span
+              className={PRESS_CLASS}
+              data-experience-feedback="useful"
+              title={t('messageGroup.experienceUseful')}
+              onClick={(e) => {
+                e.stopPropagation()
+                if (experienceFeedback) return
+                setExperienceFeedback('useful')
+                void Promise.resolve(window.electronAPI?.recordExperienceFeedback?.(experienceId, true)).catch(() => {})
+              }}
+              style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
+            >
+              <LikeOutlined style={{ color: experienceFeedback === 'useful' ? '#4ec9b0' : 'var(--pm-text-quiet)', fontSize: 13 }} />
+            </span>
+            <span
+              className={PRESS_CLASS}
+              data-experience-feedback="useless"
+              title={t('messageGroup.experienceUseless')}
+              onClick={(e) => {
+                e.stopPropagation()
+                if (experienceFeedback) return
+                setExperienceFeedback('useless')
+                void Promise.resolve(window.electronAPI?.recordExperienceFeedback?.(experienceId, false)).catch(() => {})
+              }}
+              style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
+            >
+              <DislikeOutlined style={{ color: experienceFeedback === 'useless' ? '#f44747' : 'var(--pm-text-quiet)', fontSize: 13 }} />
+            </span>
+          </>
         )}
         {/* Expand/collapse icon */}
         <span style={{ color: 'var(--pm-text-faint)', fontSize: 11, flexShrink: 0 }}>
@@ -1073,20 +1114,21 @@ export const MessageGroup = React.memo(function MessageGroup({
           {actions === 'full' && (
             <>
               {onForkFromMessage && (
-                <button
-                  className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
-                  data-testid="assistant-msg-fork"
-                  aria-label={t('chatView.forkFromHere')}
-                  style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
-                  // 悬停快分叉（2026-12-17，点赞钮让位）：与用户气泡悬停钮同语义
-                  // ——复制 [0..本条] 不带落树，落树走右键/⋯ 菜单的显式入口。
-                  onClick={() => onForkFromMessage(persistedMsgId)}
-                  title={t('chatView.forkFromHere')}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-                >
-                  <BranchesOutlined />
-                </button>
+                <Tooltip title={t('chatView.forkFromHere')}>
+                  <button
+                    className={`pm-msg-btn-collapse ${PRESS_CLASS}`}
+                    data-testid="assistant-msg-fork"
+                    aria-label={t('chatView.forkFromHere')}
+                    style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
+                    // 悬停快分叉（2026-12-17，点赞钮让位）：与用户气泡悬停钮同语义
+                    // ——复制 [0..本条] 不带落树，落树走右键/⋯ 菜单的显式入口。
+                    onClick={() => onForkFromMessage(persistedMsgId)}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+                  >
+                    <BranchesOutlined />
+                  </button>
+                </Tooltip>
               )}
               <button
                 className={`pm-msg-btn-fav ${PRESS_CLASS}`}

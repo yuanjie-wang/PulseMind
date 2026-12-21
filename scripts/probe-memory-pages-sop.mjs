@@ -11,15 +11,18 @@
  *
  * What only a real database can prove:
  *   - the ALTER migrations land on a pre-upgrade table AND a fresh CREATE;
- *   - reinforce bumps recurrence/last_reinforced_at and appends the 重现记录
- *     section (FIFO ≤10) on the live row;
+ *   - reinforce bumps recurrence/last_reinforced_at and records notes in the
+ *     experience_uses ledger (FIFO ≤10) WITHOUT growing the EXPERIENCE.md body
+ *     (2026-12-21: notes moved out of the body);
+ *   - feedback stamps useful_count/useless_count/last_feedback_at without
+ *     bumping updated_at;
  *   - reinforce refuses non-experience targets;
  *   - create/supersede derive maturity from files; the 脚本保全 guard rejects a
  *     supersede that would drop scripts, and a files-carrying supersede hands
  *     maturity over;
  *   - alias/update leave an SOP page's files untouched;
  *   - touchMemoryPage books use_count/last_used_at;
- *   - the FTS row tracks a reinforce-extended body;
+ *   - the FTS row tracks the reinforced body;
  *   - (2026-10-27) the `enabled` switch column: migration default, toggle
  *     persistence without an updated_at bump, inheritance across supersede;
  *   - (2026-10-27) skill_uses per-name upsert counting (技能卡「使用 N 次」);
@@ -79,7 +82,39 @@ async function phaseMain() {
     .run()
   check('fixture: the pre-upgrade table has no maturity/recurrence columns',
     !columns(seed, 'memory_pages').includes('maturity') && !columns(seed, 'memory_pages').includes('recurrence'))
+  // Pre-upgrade experience_uses ledger (before recurrence_notes / feedback columns)
+  seed.exec(`CREATE TABLE experience_uses (
+    id TEXT PRIMARY KEY, use_count INTEGER NOT NULL DEFAULT 0,
+    recurrence INTEGER NOT NULL DEFAULT 0, last_used_at TEXT, last_reinforced_at TEXT,
+    sop_attempts INTEGER NOT NULL DEFAULT 0, sop_last_attempt_at TEXT,
+    superseded_by TEXT, retired_at TEXT, retired_reason TEXT,
+    source_conversation_id TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`)
+  seed.prepare(`INSERT INTO experience_uses (id, created_at, updated_at) VALUES ('page_legacy', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`)
+    .run()
+  check('fixture: legacy experience_uses has no recurrence_notes / feedback columns',
+    !columns(seed, 'experience_uses').includes('recurrence_notes') && !columns(seed, 'experience_uses').includes('useful_count'))
   seed.close()
+  // 经验真源自 2026-11-12 在磁盘（~/.pulsemind/experience/<id>/EXPERIENCE.md）：
+  // reinforce 的 target 解析与 getMemoryPageById 都读磁盘，不只是 DB 行。
+  const legacyDir = join(DATA_DIR, 'experience', 'page_legacy')
+  mkdirSync(legacyDir, { recursive: true })
+  writeFileSync(join(legacyDir, 'EXPERIENCE.md'), [
+    '---',
+    'name: "page_legacy"',
+    'title: "手工部署八步"',
+    'description: "发布前手工部署的八步流程"',
+    'category: experience',
+    'maturity: "clue"',
+    'createdAt: "2026-10-01T00:00:00.000Z"',
+    'updatedAt: "2026-10-01T00:00:00.000Z"',
+    '---',
+    '',
+    '## 背景',
+    '每次发布都手动走八步。',
+    '',
+  ].join('\n'))
 
   ensureDataDir()
   const { initializeDatabase, getDb } = await import('../src/main/storage/database')
@@ -87,26 +122,48 @@ async function phaseMain() {
   const db = getDb()
   check('migration adds maturity with clue default on an existing table', columns(db, 'memory_pages').includes('maturity'))
   check('migration adds recurrence + last_reinforced_at', columns(db, 'memory_pages').includes('recurrence') && columns(db, 'memory_pages').includes('last_reinforced_at'))
+  check('migration adds experience_uses.recurrence_notes + feedback columns on the legacy ledger',
+    ['recurrence_notes', 'useful_count', 'useless_count', 'last_feedback_at'].every((c) => columns(db, 'experience_uses').includes(c)))
   check('legacy row survives with maturity=clue',
     db.prepare("SELECT maturity, recurrence FROM memory_pages WHERE id = 'page_legacy'").get()?.maturity === 'clue')
 
   const store = await import('../src/main/storage/memory-pages-store')
+  const usesStore = await import('../src/main/storage/experience-uses')
 
   // ── reinforce on a clue page ──
   const r1 = store.applyPageOps([{ action: 'reinforce', target: '手工部署八步', note: '这次发布又手动走了八步' }])
   check('reinforce on a clue page succeeds', r1[0].ok, r1[0].error)
   let legacy = store.getMemoryPageById('page_legacy')
   check('recurrence bumped to 1, last_reinforced_at set', legacy.recurrence === 1 && !!legacy.lastReinforcedAt)
-  check('body grew a 重现记录 section with the note', legacy.body.includes('## 重现记录') && legacy.body.includes('- ') && legacy.body.includes('又手动走了八步'))
+  const ledger1 = usesStore.getExperienceUses('page_legacy')
+  check('note recorded in experience_uses.recurrence_notes (newest first)',
+    ledger1?.recurrenceNotes?.length === 1 && ledger1.recurrenceNotes[0].includes('又手动走了八步'), JSON.stringify(ledger1?.recurrenceNotes))
+  check('EXPERIENCE.md body no longer grows a 重现记录 section',
+    !legacy.body.includes('## 重现记录') && legacy.body === '## 背景\n每次发布都手动走八步。', legacy.body)
   check('maturity stays clue (reinforce adds no scripts)', legacy.maturity === 'clue')
 
   for (let i = 2; i <= 13; i++) {
     store.applyPageOps([{ action: 'reinforce', target: '手工部署八步', note: `第 ${i} 次重现` }])
   }
   legacy = store.getMemoryPageById('page_legacy')
-  const noteLines = legacy.body.split('## 重现记录')[1].split('\n').filter((l) => l.trim().startsWith('- '))
-  check(`13 reinforces → recurrence 13, FIFO capped at 10 note lines`, legacy.recurrence === 13 && noteLines.length === 10, `${noteLines.length} lines`)
-  check('newest note on top', noteLines[0].includes('第 13 次重现'))
+  const ledger13 = usesStore.getExperienceUses('page_legacy')
+  check(`13 reinforces → recurrence 13, FIFO capped at 10 ledger notes`,
+    legacy.recurrence === 13 && ledger13?.recurrenceNotes?.length === 10, `${ledger13?.recurrenceNotes?.length} notes`)
+  check('newest note on top', (ledger13?.recurrenceNotes?.[0] ?? '').includes('第 13 次重现'))
+  check('body stayed untouched after 13 reinforces',
+    legacy.body === '## 背景\n每次发布都手动走八步。', legacy.body)
+
+  // ── feedback loop (2026-12-21): useful/useless counters, no updated_at bump ──
+  const preFeedbackUpdatedAt = legacy.updatedAt
+  store.recordMemoryPageFeedback('page_legacy', true)
+  store.recordMemoryPageFeedback('page_legacy', true)
+  store.recordMemoryPageFeedback('page_legacy', false)
+  const ledgerFb = usesStore.getExperienceUses('page_legacy')
+  check('feedback counts useful/useless and stamps last_feedback_at',
+    ledgerFb?.usefulCount === 2 && ledgerFb?.uselessCount === 1 && !!ledgerFb?.lastFeedbackAt,
+    JSON.stringify({ u: ledgerFb?.usefulCount, d: ledgerFb?.uselessCount }))
+  check('feedback does not bump the disk page updated_at',
+    store.getMemoryPageById('page_legacy').updatedAt === preFeedbackUpdatedAt)
 
   // ── reinforce discipline ──
   store.applyPageOps([{ action: 'create', title: '用户称呼', type: 'preference', content: '称呼老大' }])
@@ -122,7 +179,7 @@ async function phaseMain() {
     action: 'create', title: '验证过的部署SOP', type: 'experience',
     content: '## 背景\n部署流程。', files: [SCRIPT],
   }])
-  check('create with files derives maturity=sop', sop[0].ok && store.getMemoryPageById(sop[0].pageId).maturity === 'sop')
+  check('create with files derives maturity=sop', sop[0].ok && store.getMemoryPageById(sop[0].pageId).maturity === 'sop', sop[0].error ?? sop[0].pageId)
   const plain = store.applyPageOps([{ action: 'create', title: '普通经验', type: 'experience', content: '## 背景\nx' }])
   check('create without files stays clue', store.getMemoryPageById(plain[0].pageId).maturity === 'clue')
 
@@ -156,7 +213,7 @@ async function phaseMain() {
   // ── FTS 跟手：reinforce 扩写过的正文可被检索 ──
   const hits = store.searchMemoryPages({ query: '八步', type: 'experience' })
   check('FTS finds the reinforced body', hits.some((h) => h.record.id === 'page_legacy'), `${hits.length} hit(s)`)
-  const sopHits = store.searchMemoryPages({ query: '部署流程' })
+  const sopHits = store.searchMemoryPages({ query: '部署流程', type: 'experience' })
   check('search resolves a superseded hit to the live SOP page',
     sopHits.some((h) => h.record.title === '部署SOP v2') && sopHits.every((h) => h.record.title !== '验证过的部署SOP'),
     sopHits.map((h) => h.record.title).join(' | '))
@@ -191,35 +248,26 @@ async function phaseMain() {
     uses.deployer?.useCount === 2 && uses.other?.useCount === 1 && !!uses.deployer?.lastUsedAt,
     JSON.stringify(uses))
 
-  // ── 退役软态（2026-10-27，compile pass retire op）：行保留、理由留档、UI 可恢复；
-  //    全消费面（索引/计数/检索）排除，updated_at 不动（与开关同纪律）──
+  // ── 退役硬删（2026-11-12 用户裁定「不要软退役，硬删除」）：页从 DB 物理删除，
+  //    全消费面（索引/计数/检索）不再可见；reason 仍为必填审计门 ──
   check('migration adds retired_at + retire_reason on the legacy table',
     columns(db, 'memory_pages').includes('retired_at') && columns(db, 'memory_pages').includes('retire_reason'))
   const liveBeforeRetire = store.countMemoryPages()
   const retiredPage = store.applyPageOps([{ action: 'create', title: '过时事实页', type: 'fact', content: 'V1 时代的事实，已被取代。' }])
   check('fresh create is live (count +1)', store.countMemoryPages() === liveBeforeRetire + 1)
-  const preRetire = store.getMemoryPageById(retiredPage[0].pageId)
   const ret = store.applyPageOps([{ action: 'retire', target: '过时事实页', reason: '该事实已失效，源已下线' }])
   const retiredRow = store.getMemoryPageById(retiredPage[0].pageId)
   check('retire applies on a live clue page', ret[0].ok, ret[0].error)
-  check('retire stamps retired_at (soft state, row kept)', !!retiredRow.retiredAt, String(retiredRow.retiredAt))
-  check('retire records the audit reason', retiredRow.retireReason === '该事实已失效，源已下线')
-  check('retire does not bump updated_at (gardener exits never reorder the list)',
-    retiredRow.updatedAt === preRetire.updatedAt, `${preRetire.updatedAt} → ${retiredRow.updatedAt}`)
-  check('retired page leaves the live index (target resolution loses the name)',
-    !store.listPageIndex().some((p) => p.id === retiredRow.id) && store.listPageIndex().every((p) => p.title !== '过时事实页'))
-  check('countMemoryPages excludes retired', store.countMemoryPages() === liveBeforeRetire)
+  check('retire hard-deletes the row (no soft-retired remnant)', retiredRow === null, String(retiredRow))
+  check('deleted page leaves the live index (target resolution loses the name)',
+    !store.listPageIndex().some((p) => p.id === retiredPage[0].pageId) && store.listPageIndex().every((p) => p.title !== '过时事实页'))
+  check('countMemoryPages drops after hard delete', store.countMemoryPages() === liveBeforeRetire)
   const retHits = store.searchMemoryPages({ query: 'V1 时代的事实' })
-  check('searchMemoryPages drops a hit resolving to a retired page (no fallback to chain history)',
-    !retHits.some((h) => h.record.id === retiredRow.id), retHits.map((h) => h.record.title).join(' | '))
+  check('searchMemoryPages drops a hit for a hard-deleted page', !retHits.some((h) => h.record.id === retiredPage[0].pageId), retHits.map((h) => h.record.title).join(' | '))
   const noReason = store.applyPageOps([{ action: 'retire', target: '普通经验 v2', reason: '   ' }])
   check('retire without a reason is REJECTED (audit surface mandatory)', !noReason[0].ok, noReason[0].error)
   const sopRetire = store.applyPageOps([{ action: 'retire', target: '部署SOP v2', reason: 'x' }])
   check('retire on an SOP (files-carrying) page is REJECTED (脚本保全同款护栏)', !sopRetire[0].ok, sopRetire[0].error)
-  store.setMemoryPageRetired(retiredRow.id, false)
-  const restored = store.getMemoryPageById(retiredRow.id)
-  check('restore (setMemoryPageRetired false) clears the soft state back into the live pool',
-    restored.retiredAt === null && restored.retireReason === null && store.listPageIndex().some((p) => p.id === retiredRow.id))
 }
 
 // ── runner (same harness shape as probe-project-color-db.mjs, single phase) ──
@@ -243,7 +291,7 @@ async function launcher() {
     platform: 'node',
     format: 'cjs',
     outfile: bundle,
-    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi'],
+    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi', 'sharp'],
     plugins: [
       {
         name: 'electron-stub',

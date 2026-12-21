@@ -657,6 +657,8 @@ const zh = {
     generating: '指令生成中...',
     previewFile: '预览文件',
     viewSubagent: '查看子代理会话',
+    experienceUseful: '这个经验有用',
+    experienceUseless: '这个经验没用',
   },
   executionSegment: {
     readFiles: '已读取 {{count}} 个文件',

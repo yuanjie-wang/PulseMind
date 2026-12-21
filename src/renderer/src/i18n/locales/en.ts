@@ -666,6 +666,8 @@ const en: TranslationDict = {
     generating: 'Generating...',
     previewFile: 'Preview file',
     viewSubagent: 'View sub-agent session',
+    experienceUseful: 'This experience was useful',
+    experienceUseless: 'This experience was not useful',
   },
   executionSegment: {
     readFiles: 'Read {{count}} files',

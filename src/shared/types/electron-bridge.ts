@@ -790,6 +790,8 @@ export interface ElectronAPI {
   searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => Promise<(MemoryPageRecord & { viaFts: boolean })[]>
   applyMemoryPageOps: (ops: PageOp[]) => Promise<PageOpResult[]>
   touchMemoryPage: (pageId: string) => Promise<void>
+  /** 经验拉取卡片的有用/没用反馈：落 experience_uses 计数。 */
+  recordExperienceFeedback: (pageId: string, useful: boolean) => Promise<void>
   /** 经验卡开关（2026-10-27）：停用 = 不进候选表/提示/自动固化。 */
   setMemoryPageEnabled: (pageId: string, enabled: boolean) => Promise<void>
   distillSop: (pageId: string) => Promise<{ conversationId?: string; error?: string }>

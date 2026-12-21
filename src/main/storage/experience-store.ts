@@ -23,7 +23,7 @@
 
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { DATA_DIR } from './index'
 import { parseSkillMarkdown, type ParsedFrontmatter } from '../utils/skill-parser'
 
@@ -224,29 +224,27 @@ export class ExperienceStore {
   /** `scripts/` 下的脚本（取代第一代塞进 files_json 的内嵌 JSON）。 */
   async listScripts(id: string): Promise<ExperienceScriptFile[]> {
     const scriptsDir = join(this.dirOf(id), 'scripts')
-    let names: string[]
+    let entries: Array<{ name: string; isFile(): boolean }>
     try {
-      names = await readdir(scriptsDir)
+      entries = await readdir(scriptsDir, { withFileTypes: true })
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
     const out: ExperienceScriptFile[] = []
-    for (const name of names.sort()) {
-      const content = await readFile(join(scriptsDir, name), 'utf-8').catch(() => null)
-      if (content !== null) out.push({ relativePath: name, content })
+    for (const entry of entries.filter((e) => e.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
+      const content = await readFile(join(scriptsDir, entry.name), 'utf-8').catch(() => null)
+      // relativePath 与 前端草稿文件 / parseScriptFences 的契约一致：
+      // 总是带 `scripts/` 前缀（磁盘布局是 <exp>/scripts/<name>）。
+      if (content !== null) out.push({ relativePath: `scripts/${entry.name}`, content })
     }
     return out
   }
 
   async writeScript(id: string, relativePath: string, content: string): Promise<void> {
-    const safe = relativePath.replace(/\\/g, '/').replace(/^\/+/, '')
-    if (!safe || safe.split('/').includes('..')) {
-      throw new Error(`unsafe script path: ${JSON.stringify(relativePath)}`)
-    }
-    const scriptsDir = join(this.dirOf(id), 'scripts')
-    await mkdir(scriptsDir, { recursive: true })
-    await writeFile(join(scriptsDir, safe), content, 'utf-8')
+    const { scriptsDir, rel } = normalizeScriptPath(this.dirOf(id), relativePath)
+    await mkdir(dirname(join(scriptsDir, rel)), { recursive: true })
+    await writeFile(join(scriptsDir, rel), content, 'utf-8')
   }
 
   // ── 同步镜像（2026-11-12）─────────────────────────────────────────────
@@ -309,17 +307,17 @@ export class ExperienceStore {
 
   listScriptsSync(id: string): ExperienceScriptFile[] {
     const scriptsDir = join(this.dirOf(id), 'scripts')
-    let names: string[]
+    let entries: Array<{ name: string; isFile(): boolean }>
     try {
-      names = readdirSync(scriptsDir)
+      entries = readdirSync(scriptsDir, { withFileTypes: true })
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
     const out: ExperienceScriptFile[] = []
-    for (const name of names.sort()) {
+    for (const entry of entries.filter((e) => e.isFile()).sort((a, b) => a.name.localeCompare(b.name))) {
       try {
-        out.push({ relativePath: name, content: readFileSync(join(scriptsDir, name), 'utf-8') })
+        out.push({ relativePath: `scripts/${entry.name}`, content: readFileSync(join(scriptsDir, entry.name), 'utf-8') })
       } catch {
         // 单个脚本读不出来就跳过，与异步版同款
       }
@@ -328,14 +326,23 @@ export class ExperienceStore {
   }
 
   writeScriptSync(id: string, relativePath: string, content: string): void {
-    const safe = relativePath.replace(/\\/g, '/').replace(/^\/+/, '')
-    if (!safe || safe.split('/').includes('..')) {
-      throw new Error(`unsafe script path: ${JSON.stringify(relativePath)}`)
-    }
-    const scriptsDir = join(this.dirOf(id), 'scripts')
-    mkdirSync(scriptsDir, { recursive: true })
-    writeFileSync(join(scriptsDir, safe), content, 'utf-8')
+    const { scriptsDir, rel } = normalizeScriptPath(this.dirOf(id), relativePath)
+    mkdirSync(dirname(join(scriptsDir, rel)), { recursive: true })
+    writeFileSync(join(scriptsDir, rel), content, 'utf-8')
   }
+}
+
+/** 归一脚本路径：调用方给的是相对经验目录的 `scripts/<name>`（与前端的
+ *  前端草稿文件 契约一致），磁盘存放于 `<exp>/scripts/<name>`。
+ *  也容忍已经去掉前缀的 `<name>`（老调用方），并拒绝 `..`。 */
+function normalizeScriptPath(experienceDir: string, relativePath: string): { scriptsDir: string; rel: string } {
+  const safe = relativePath.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!safe || safe.split('/').includes('..')) {
+    throw new Error(`unsafe script path: ${JSON.stringify(relativePath)}`)
+  }
+  const rel = safe.startsWith('scripts/') ? safe.slice('scripts/'.length) : safe
+  if (!rel) throw new Error(`unsafe script path: ${JSON.stringify(relativePath)}`)
+  return { scriptsDir: join(experienceDir, 'scripts'), rel }
 }
 
 export const experienceStore = new ExperienceStore()

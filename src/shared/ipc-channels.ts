@@ -114,6 +114,7 @@ export const IPC_CHANNELS = {
   MEMORY_PAGE_SEARCH: 'memory-page:search',
   MEMORY_PAGE_APPLY_OPS: 'memory-page:apply-ops',
   MEMORY_PAGE_TOUCH: 'memory-page:touch',
+  MEMORY_PAGE_EXPERIENCE_FEEDBACK: 'memory-page:experience-feedback',
   MEMORY_PAGE_SET_ENABLED: 'memory-page:set-enabled',
   MEMORY_PAGE_DISTILL_SOP: 'memory-page:distill-sop',
   MEMORY_PAGE_DELETE: 'memory-page:delete',

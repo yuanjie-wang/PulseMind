@@ -9,6 +9,7 @@
  * 而不是「数据丢失」——所以所有读函数都必须容忍缺失，只有写函数才建行。
  */
 import { getDb } from './database'
+import { RECURRENCE_NOTE_MAX } from '../../shared/memory-pages'
 
 export interface ExperienceUsesRow {
   id: string
@@ -23,6 +24,13 @@ export interface ExperienceUsesRow {
   retireReason: string | null
   sourceConversationId: string | null
   enabled: boolean
+  /** 重现说明（一行一条，最新在前，FIFO ≤ RECURRENCE_NOTE_MAX）；旧版写进正文
+   *  「## 重现记录」节的叙述挪到这里，正文不再随重现次数增长。 */
+  recurrenceNotes: string[]
+  /** 经验拉取后的用户反馈（2026-12-21）：有用/没用计数，只增不减。 */
+  usefulCount: number
+  uselessCount: number
+  lastFeedbackAt: string | null
   createdAt: string
   updatedAt: string
 }
@@ -40,8 +48,29 @@ interface RawRow {
   retired_reason: string | null
   source_conversation_id: string | null
   enabled: number
+  recurrence_notes: string | null
+  useful_count: number
+  useless_count: number
+  last_feedback_at: string | null
   created_at: string
   updated_at: string
+}
+
+function parseRecurrenceNotes(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** 追加一行重现说明到流水侧 JSON 数组：最新在前，FIFO 截到上限。 */
+function appendRecurrenceLedgerNote(raw: string | null | undefined, note: string, dateStamp: string): string {
+  const line = `- ${dateStamp} ${note.trim()}`
+  const next = [line, ...parseRecurrenceNotes(raw)].slice(0, RECURRENCE_NOTE_MAX)
+  return JSON.stringify(next)
 }
 
 function toRow(r: RawRow): ExperienceUsesRow {
@@ -58,6 +87,10 @@ function toRow(r: RawRow): ExperienceUsesRow {
     retireReason: r.retired_reason ?? null,
     sourceConversationId: r.source_conversation_id ?? null,
     enabled: r.enabled !== 0,
+    recurrenceNotes: parseRecurrenceNotes(r.recurrence_notes),
+    usefulCount: r.useful_count ?? 0,
+    uselessCount: r.useless_count ?? 0,
+    lastFeedbackAt: r.last_feedback_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }
@@ -110,16 +143,50 @@ export function touchExperienceUse(id: string): void {
     .run(id, now, now, now)
 }
 
-/** 重现记账（对应 reinforce：recurrence +1、last_reinforced_at）。 */
-export function bumpExperienceRecurrence(id: string): void {
+/** 重现记账（对应 reinforce：recurrence +1、last_reinforced_at；note 落流水不进正文）。 */
+export function bumpExperienceRecurrence(id: string, note?: string, dateStamp?: string): void {
   const now = new Date().toISOString()
+  const cleaned = (note ?? '').trim()
+  let nextNotes: string | null = null
+  if (cleaned) {
+    const row = getDb().prepare('SELECT recurrence_notes FROM experience_uses WHERE id = ?').get(id) as
+      | { recurrence_notes?: string | null }
+      | undefined
+    nextNotes = appendRecurrenceLedgerNote(row?.recurrence_notes, cleaned, dateStamp ?? now.slice(0, 10))
+  }
   getDb()
     .prepare(
-      `INSERT INTO experience_uses (id, recurrence, last_reinforced_at, created_at, updated_at)
-       VALUES (?, 1, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET recurrence = recurrence + 1, last_reinforced_at = excluded.last_reinforced_at, updated_at = excluded.updated_at`,
+      `INSERT INTO experience_uses (id, recurrence, last_reinforced_at, recurrence_notes, created_at, updated_at)
+       VALUES (?, 1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         recurrence = recurrence + 1,
+         last_reinforced_at = excluded.last_reinforced_at,
+         recurrence_notes = COALESCE(excluded.recurrence_notes, experience_uses.recurrence_notes),
+         updated_at = excluded.updated_at`,
     )
-    .run(id, now, now, now)
+    .run(id, now, nextNotes, now, now)
+}
+
+/** 经验拉取后的用户反馈（有用/没用）：只记流水，不动 updated_at（反馈不是内容修订）。 */
+export function recordExperienceFeedback(id: string, useful: boolean): void {
+  const now = new Date().toISOString()
+  if (useful) {
+    getDb()
+      .prepare(
+        `INSERT INTO experience_uses (id, useful_count, last_feedback_at, created_at, updated_at)
+         VALUES (?, 1, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET useful_count = useful_count + 1, last_feedback_at = excluded.last_feedback_at`,
+      )
+      .run(id, now, now, now)
+  } else {
+    getDb()
+      .prepare(
+        `INSERT INTO experience_uses (id, useless_count, last_feedback_at, created_at, updated_at)
+         VALUES (?, 1, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET useless_count = useless_count + 1, last_feedback_at = excluded.last_feedback_at`,
+      )
+      .run(id, now, now, now)
+  }
 }
 
 /** 开关。不动 updated_at：开关是使用态不是内容修订，列表按 updated_at 排序，不该跳位。 */

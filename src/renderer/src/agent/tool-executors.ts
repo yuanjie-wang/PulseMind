@@ -31,6 +31,7 @@ import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpot
 import { buildUnifiedDiff } from '../../../shared/diff/unified'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
 import { staleFileError } from '../../../shared/diff/edit-similarity'
+import { experienceSummaryOf, stripRecurrenceSection } from '../../../shared/experience/summary'
 
 // ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
 // 汇总条的 +/- 必须与 edit 卡片同源：edit 的 old_str/new_str 走
@@ -256,7 +257,7 @@ async function enabledExperiencePages(): Promise<MemoryPageRecord[]> {
 }
 
 function experienceCandidateLine(p: MemoryPageRecord): string {
-  const head = p.summary ?? p.body.replace(/\s+/g, ' ').slice(0, 120)
+  const head = experienceSummaryOf(p, 120).slice(0, 120)
   return `- [experience] ${p.title}: ${head}`
 }
 
@@ -276,10 +277,13 @@ async function resolveExperiencePage(name: string): Promise<MemoryPageRecord | n
  *  正文 = 页 body 全文；脚本反向序列化回 `### File:` 围栏；尾行是数据指针。 */
 function formatSelectedExperience(p: MemoryPageRecord): string {
   const scripts = p.files && p.files.length > 0 ? `${serializeScriptFences(p.files)}\n\n` : ''
-  const summary = p.summary ? `**Summary:** ${p.summary}\n` : ''
+  const summaryText = experienceSummaryOf(p)
+  const summary = summaryText ? `**Summary:** ${summaryText}\n` : ''
   const location = p.filePath ? `**Location:** \`${p.filePath}\`\n` : ''
   const source = p.sourceConversationId ?? 'unknown'
-  return `## Experience: ${p.title}\n\n${location}${summary}${scripts}${p.body}\n\n(source: ${source}, extracted ${p.updatedAt.slice(0, 10)}, maturity: ${p.maturity})`
+  // 旧版 reinforce 追加在正文末尾的「## 重现记录」叙述不进模型信封（现记账在流水表）。
+  const body = stripRecurrenceSection(p.body)
+  return `## Experience: ${p.title}\n\n${location}${summary}${scripts}${body}\n\n(source: ${source}, extracted ${p.updatedAt.slice(0, 10)}, maturity: ${p.maturity})`
 }
 
 /** B5 使用侧记账：pick 是有意图的拉取，才是干净的 touch 点（hint 触达刻意

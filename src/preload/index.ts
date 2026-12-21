@@ -610,6 +610,7 @@ const electronAPI = {
   searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SEARCH, data),
   applyMemoryPageOps: (ops: PageOp[]) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_APPLY_OPS, ops),
   touchMemoryPage: (pageId: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_TOUCH, pageId),
+  recordExperienceFeedback: (pageId: string, useful: boolean) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_EXPERIENCE_FEEDBACK, pageId, useful),
   setMemoryPageEnabled: (pageId: string, enabled: boolean) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SET_ENABLED, pageId, enabled),
   distillSop: (pageId: string): Promise<{ conversationId?: string; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_DISTILL_SOP, pageId),
   deleteMemoryPage: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_DELETE, id),

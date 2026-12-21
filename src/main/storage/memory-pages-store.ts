@@ -2,7 +2,6 @@ import { getDb } from './database'
 import { memoryContentHash, normalizeMemoryContent } from '../../shared/memory/content-hash'
 import { escapeLikePattern } from '../../shared/memory/like-pattern'
 import {
-  appendRecurrenceNote,
   buildPageCatalog,
   buildSearchNeedles,
   deriveMaturity,
@@ -20,7 +19,8 @@ import {
   type PageOp,
   type PageOpResult,
 } from '../../shared/memory-pages'
-import { compareExperienceLRU, MAX_EXPERIENCE_PAGES } from '../../shared/experience/lru'
+import { compareExperienceEviction, MAX_EXPERIENCE_PAGES } from '../../shared/experience/lru'
+import { deriveExperienceSummary } from '../../shared/experience/summary'
 import { experienceStore, type ExperienceFile } from './experience-store'
 import {
   bumpExperienceRecurrence,
@@ -29,6 +29,7 @@ import {
   ensureExperienceUses,
   getExperienceUses,
   markExperienceSuperseded,
+  recordExperienceFeedback,
   setExperienceEnabled,
   touchExperienceUse,
 } from './experience-uses'
@@ -149,7 +150,7 @@ function experienceFileToRecord(file: ExperienceFile): MemoryPageRecord {
     id,
     title: file.meta.title,
     type: 'experience',
-    summary: file.meta.description || null,
+    summary: file.meta.description?.trim() || deriveExperienceSummary(file.body) || null,
     body: file.body,
     aliases: file.meta.aliases ?? [],
     links: [],
@@ -199,13 +200,14 @@ export function enforceExperienceCap(keepId?: string): string[] {
   const overflow = live.length - MAX_EXPERIENCE_PAGES
   if (overflow <= 0) return []
   const candidates = live.filter((r) => r.id !== keepId)
-  candidates.sort(compareExperienceLRU)
+  const nowMs = Date.now()
+  candidates.sort((a, b) => compareExperienceEviction(a, b, nowMs))
   const victims = candidates.slice(0, overflow)
   for (const v of victims) {
     // 硬删（2026-11-12 用户裁定）：目录 + 流水一起物理删除，不软退役。
     // 带脚本的页被淘汰意味着脚本永久消失，日志里必须留一笔。
     if (v.files && v.files.length > 0) {
-      console.warn(`[memory-pages] LRU 淘汰带脚本经验 #${v.id} "${v.title}"：${v.files.length} 个脚本将一并删除`)
+      console.warn(`[memory-pages] 保留分最低淘汰带脚本经验 #${v.id} "${v.title}"：${v.files.length} 个脚本将一并删除`)
     }
     experienceStore.removeSync(v.id)
     deleteExperienceUses(v.id)
@@ -331,10 +333,58 @@ function findLivePageByBodyHash(body: string, ignoreIds: readonly string[] = [])
  *  唯一例外是跨页正文撞重（2026-11-12 记忆防重）：新 id 写入一段与既有活页完全相同的
  *  正文，在检索里就是两条互相打脸的证据，园丁也永远分不清该并哪一条。传
  *  allowDuplicateBody: true 可显式放行（迁移重放/审计导入）。 */
+function upsertExperiencePage(input: UpsertPageInput, id: string, now: string): MemoryPageRecord {
+  const prevFile = experienceStore.readSync(id)
+  const title = normalizeTitle(input.title)
+  const aliases = input.aliases ?? []
+  const files = input.files && input.files.length > 0 ? input.files : null
+  const summary = input.summary?.trim() || deriveExperienceSummary(input.body) || null
+  const maturity = input.maturity ?? deriveMaturity(files)
+  if (!prevFile && !input.allowDuplicateBody) {
+    const dup = findLivePageByBodyHash(input.body, [id])
+    if (dup) {
+      console.log(`[memory-pages] duplicate body skipped (already stored as ${dup.id} "${dup.title}")`)
+      return getMemoryPageById(dup.id)!
+    }
+  }
+  if (prevFile) {
+    const prev = experienceFileToRecord(prevFile)
+    const prevFiles = (prev.files ?? []).map((f) => ({ path: f.path, content: f.content }))
+    const nextFiles = (files ?? []).map((f) => ({ path: f.path, content: f.content }))
+    if (
+      prev.title === title && prev.body === input.body &&
+      prev.aliases.join('\u0000') === aliases.join('\u0000') &&
+      (prev.summary ?? null) === summary && prev.maturity === maturity &&
+      JSON.stringify(prevFiles) === JSON.stringify(nextFiles)
+    ) {
+      return prev
+    }
+  }
+  const createdAt = input.createdAt ?? prevFile?.meta.createdAt ?? now
+  ensureExperienceUses(id, {
+    sourceConversationId: input.sourceConversationId ?? prevFile?.meta.sourceConversationId ?? null,
+    createdAt,
+    updatedAt: now,
+  })
+  mirrorExperienceToDisk({
+    id,
+    title,
+    summary,
+    body: input.body,
+    aliases,
+    files,
+    createdAt,
+    updatedAt: now,
+    sourceConversationId: input.sourceConversationId ?? prevFile?.meta.sourceConversationId ?? null,
+  })
+  return getMemoryPageById(id)!
+}
+
 export function upsertMemoryPage(input: UpsertPageInput): MemoryPageRecord {
   const database = getDb()
   const now = new Date().toISOString()
   const id = input.id ?? mintPageId()
+  if (input.type === 'experience') return upsertExperiencePage(input, id, now)
   const existing = database.prepare('SELECT created_at FROM memory_pages WHERE id = ?').get(id) as
     | { created_at: string }
     | undefined
@@ -495,11 +545,12 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
     // 经验（n9）：不写 memory_pages、不进 FTS —— 正文与静态元数据在磁盘 EXPERIENCE.md，
     // 流水在 experience_uses。撞名门与正文撞重门在分流之前已跑过（index 已合成经验）。
     if (op.type === 'experience') {
-      ensureExperienceUses(id, { createdAt: now, updatedAt: now })
+      const experienceSummary = op.summary?.trim() || deriveExperienceSummary(op.content ?? '') || null
+      ensureExperienceUses(id, { sourceConversationId: op.sourceConversationId ?? null, createdAt: now, updatedAt: now })
       mirrorExperienceToDisk({
         id,
         title,
-        summary: op.summary ?? null,
+        summary: experienceSummary,
         body: op.content ?? '',
         aliases: op.aliases ?? [],
         files: op.files ?? null,
@@ -544,10 +595,13 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
     }
     const mergedAliases = mergeUniqueNocase(target.aliases, op.aliases)
     const mergedLinks = mergeUniqueNocase(target.links, op.links)
-    const newSummary = op.summary !== undefined ? op.summary : target.summary
+    const experienceFallback = target.type === 'experience'
+      ? (target.summary?.trim() || deriveExperienceSummary(op.content!) || null)
+      : target.summary
+    const newSummary = op.summary !== undefined ? op.summary : experienceFallback
     // 经验（n9）：正文/aliases 只落磁盘，memory_pages 不再保留这一行。
     if (target.type === 'experience') {
-      ensureExperienceUses(targetId, { createdAt: target.createdAt, updatedAt: now })
+      ensureExperienceUses(targetId, { sourceConversationId: newSourceConversationId, createdAt: target.createdAt, updatedAt: now })
       mirrorExperienceToDisk({
         id: targetId,
         title: target.title,
@@ -582,7 +636,7 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
       mirrorExperienceToDisk({
         id: targetId,
         title: target.title,
-        summary: target.summary,
+        summary: target.summary?.trim() || deriveExperienceSummary(target.body) || null,
         body: target.body,
         aliases: merged,
         files: target.files,
@@ -599,22 +653,22 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
     return { op, ok: true, pageId: targetId }
   }
 
-  // reinforce（PLAN-experience-sop 刀一）：经验页重现记账。recurrence +1、
-  // last_reinforced_at、note 追加「## 重现记录」节（FIFO ≤10）。只对经验页成立——
-  // 它是二阶段固化资格的信号，语义上是经验的「这条线索又出现了」。
+  // reinforce（PLAN-experience-sop 刀一；2026-12-21 改流水记账）：经验页重现记账。
+  // recurrence +1、last_reinforced_at、note 落 experience_uses.recurrence_notes
+  // （FIFO ≤10）——正文不再追加「## 重现记录」节：那会把叙述混进手册正文，
+  // 既稀释指令密度又让 pick_skill 信封越来越长。只对经验页成立。
   if (op.action === 'reinforce') {
     if (target.type !== 'experience') throw new Error(`REINFORCE 只对经验页成立（${target.title} 是 ${target.type}）`)
     const note = (op.note ?? '').trim()
     if (!note) throw new Error('REINFORCE 需要 note（一行说明什么重现了）')
-    const newBody = appendRecurrenceNote(target.body, note, now.slice(0, 10))
-    // 经验（n9）：正文追加落磁盘，recurrence / last_reinforced_at 进 experience_uses。
+    // 经验（n9）：recurrence / last_reinforced_at / note 进 experience_uses，正文保持原样。
     ensureExperienceUses(targetId, { createdAt: target.createdAt, updatedAt: now })
-    bumpExperienceRecurrence(targetId)
+    bumpExperienceRecurrence(targetId, note, now.slice(0, 10))
     mirrorExperienceToDisk({
       id: targetId,
       title: target.title,
-      summary: target.summary,
-      body: newBody,
+      summary: target.summary?.trim() || deriveExperienceSummary(target.body) || null,
+      body: target.body,
       aliases: target.aliases,
       files: target.files,
       createdAt: target.createdAt,
@@ -687,7 +741,12 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
     const joinedFiles = mergePageFiles(groupPage.files, joinTarget.files, newFiles)
     // 经验（n9）：新页已在磁盘上，这里补并集后的 aliases/files 与旧页的取代链。
     if (groupPage.type === 'experience') {
-      ensureExperienceUses(existingGroupNewId, { createdAt: groupPage.createdAt, updatedAt: now })
+      const joinedSourceConversationId = groupPage.sourceConversationId ?? op.sourceConversationId ?? joinTarget.sourceConversationId ?? null
+      ensureExperienceUses(existingGroupNewId, {
+        sourceConversationId: joinedSourceConversationId,
+        createdAt: groupPage.createdAt,
+        updatedAt: now,
+      })
       // 取代链按成员真源分流：经验成员进 experience_uses；非经验成员仍在 memory_pages——
       // experience_uses 是 isExperienceId 的判定面，给 DB 页写流水行会让它的
       // touch/delete/开关永久误路由进经验分支（review 2026-11-12）。
@@ -706,13 +765,13 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
       mirrorExperienceToDisk({
         id: existingGroupNewId,
         title: groupPage.title,
-        summary: groupPage.summary,
+        summary: groupPage.summary?.trim() || deriveExperienceSummary(groupPage.body) || null,
         body: groupPage.body,
         aliases: joinedAliases,
         files: joinedFiles.length > 0 ? joinedFiles : null,
         createdAt: groupPage.createdAt,
         updatedAt: now,
-        sourceConversationId: groupPage.sourceConversationId ?? op.sourceConversationId ?? joinTarget.sourceConversationId ?? null,
+        sourceConversationId: joinedSourceConversationId,
       })
       return { op, ok: true, pageId: existingGroupNewId }
     }
@@ -746,17 +805,21 @@ function applyOnePageOp(op: PageOp, ctx: ApplyContext): PageOpResult {
   const links = mergeUniqueNocase(op.links ?? [], [target.title])
   // 经验（n9）：继任页落磁盘 + 新流水行；旧页取代链同样走 experience_uses。
   if (newType === 'experience') {
-    ensureExperienceUses(newId, { createdAt: now, updatedAt: now })
+    const successorSourceConversationId = op.sourceConversationId ?? target.sourceConversationId ?? null
+    const successorSummary = op.summary?.trim() || deriveExperienceSummary(newBody) || null
+    ensureExperienceUses(newId, { sourceConversationId: successorSourceConversationId, createdAt: now, updatedAt: now })
+    // 继任页继承开关态（不传 enabled 给 ensure：ON CONFLICT 缺省会覆写既有行）。
+    if (target.enabled === false) setExperienceEnabled(newId, false)
     mirrorExperienceToDisk({
       id: newId,
       title: newTitle,
-      summary: op.summary ?? null,
+      summary: successorSummary,
       body: newBody,
       aliases: newAliases,
       files: newFiles,
       createdAt: now,
       updatedAt: now,
-      sourceConversationId: op.sourceConversationId ?? target.sourceConversationId ?? null,
+      sourceConversationId: successorSourceConversationId,
     })
     if (target.type === 'experience') markExperienceSuperseded(targetId, newId)
     else database.prepare('UPDATE memory_pages SET superseded_by = ?, updated_at = ? WHERE id = ?').run(newId, now, targetId)
@@ -881,6 +944,12 @@ export function touchMemoryPage(id: string): void {
 
 /** 经验卡开关（2026-10-27）。不动 updated_at——开关是使用态不是内容修订，
  *  列表按 updated_at 排序，拨一下开关不该让卡片跳位。 */
+/** 经验拉取卡片的「有用/没用」反馈（2026-12-21）：只记经验流水，非经验忽略。 */
+export function recordMemoryPageFeedback(id: string, useful: boolean): void {
+  if (!isExperienceId(id)) return
+  recordExperienceFeedback(id, useful)
+}
+
 export function setMemoryPageEnabled(id: string, enabled: boolean): void {
   if (isExperienceId(id)) {
     setExperienceEnabled(id, enabled)
