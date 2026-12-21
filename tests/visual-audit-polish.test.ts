@@ -92,24 +92,54 @@ describe('routine form uses hairline separators instead of nested rounded boxes'
 })
 
 describe('short-value form controls are width-capped instead of column-stretched', () => {
-  it('settings panes cap inputs, selects and numbers', () => {
+  it('settings panes share exactly two control widths (short / long)', () => {
+    const controls = read('src/renderer/src/components/settings/form-controls.ts')
+    expect(controls).toContain('SETTINGS_CONTROL_SHORT_WIDTH = 200')
+    expect(controls).toContain('SETTINGS_CONTROL_LONG_WIDTH = 480')
+
+    const panes = [
+      'EnvironmentSettings',
+      'LlmSettings',
+      'DataRuntimeSettings',
+      'ExtensionSettings',
+      'VoiceSettings',
+      'MemorySettings',
+    ]
+    for (const name of panes) {
+      const src = read(`src/renderer/src/components/settings/${name}.tsx`)
+      expect(src, name).toContain("from './form-controls'")
+      // No pane authors its own pixel width for a form control.
+      expect(src, name).not.toMatch(/style=\{\{[^}]*\b(?:width|maxWidth):\s*\d+/)
+    }
+
     const env = read('src/renderer/src/components/settings/EnvironmentSettings.tsx')
-    expect(env).toContain('style={{ width: 220 }}')
-    expect(env).toContain('style={{ width: 260 }}')
-    expect(env).toContain("maxWidth: 560")
-    expect(env).not.toMatch(/<Select[\s\S]{0,160}style=\{\{ width: '100%' \}\}/)
+    expect(env.match(/style=\{SETTINGS_CONTROL_SHORT\}/g)?.length).toBe(8)
+    expect(env).toContain('style={SETTINGS_CONTROL_LONG}')
 
     const llm = read('src/renderer/src/components/settings/LlmSettings.tsx')
-    expect(llm).toContain("maxWidth: 520")
-    expect(llm).toContain('style={{ maxWidth: 480 }}')
-    expect(llm).toContain('style={{ width: 320 }}')
-    expect(llm).toContain('style={{ width: 200 }}')
-    expect(llm).not.toMatch(/<InputNumber[\s\S]{0,260}style=\{\{ width: '100%' \}\}/)
+    expect(llm.match(/style=\{SETTINGS_CONTROL_SHORT\}/g)?.length).toBe(3)
+    expect(llm.match(/style=\{SETTINGS_CONTROL_LONG\}/g)?.length).toBe(7)
+    expect(llm).toContain('...SETTINGS_CONTROL_LONG')
 
     const data = read('src/renderer/src/components/settings/DataRuntimeSettings.tsx')
-    expect(data.match(/maxWidth: 480/g)?.length).toBeGreaterThanOrEqual(3)
-    expect(data).toContain('maxWidth: 240')
-    expect(read('src/renderer/src/components/settings/AgentSettings.tsx')).toContain('maxWidth: 360')
+    expect(data.match(/SETTINGS_CONTROL_LONG/g)?.length).toBeGreaterThanOrEqual(4)
+    expect(data).toContain('style={SETTINGS_CONTROL_SHORT}')
+
+    // Persona and manual-memory editors are full-width surfaces, not capped fields.
+    const agent = read('src/renderer/src/components/settings/AgentSettings.tsx')
+    // Space wrapper + the two name inputs + the soul textarea.
+    expect(agent.match(/width: '100%'/g)?.length).toBe(4)
+    const memory = read('src/renderer/src/components/settings/MemorySettings.tsx')
+    expect(memory).toContain("width: '100%', fontFamily: 'monospace'")
+  })
+
+  it('settings inputs and adjacent row buttons use the default 32px control height', () => {
+    // Browser Extension used to render its read-only inputs at size="small"
+    // (24px) while every other settings pane used the default height.
+    for (const name of ['EnvironmentSettings', 'DataRuntimeSettings', 'ExtensionSettings', 'VoiceSettings', 'AgentSettings']) {
+      const src = read(`src/renderer/src/components/settings/${name}.tsx`)
+      expect(src, name).not.toContain('size="small"')
+    }
   })
 
   it('routine form and task wizard cap single-line fields, keep textareas full width', () => {

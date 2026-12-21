@@ -11,6 +11,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { notify, notifyFailure } from '../../utils/notify'
 import type { ServiceStatus } from '../../types/electron'
 import { SectionTitle } from './SectionTitle'
+import { SETTINGS_CONTROL_LONG } from './form-controls'
 
 const { Text } = Typography
 
@@ -119,10 +120,10 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
       <Text type="secondary" style={{ fontSize: 12 }}>
         {label}
       </Text>
-      <div style={{ display: 'flex', gap: 12, marginTop: 4, maxWidth: 560 }}>
-        <Input style={{ flex: 1, minWidth: 0 }} value={value} readOnly size="small" />
+      <div style={{ ...SETTINGS_CONTROL_LONG, display: 'flex', gap: 12, marginTop: 4 }}>
+        <Input style={{ flex: 1, minWidth: 0 }} value={value} readOnly />
         {copyKey && (
-          <Button size="small" onClick={() => copy(value, copyKey)}>
+          <Button onClick={() => copy(value, copyKey)}>
             {t('extensionSettings.copy')}
           </Button>
         )}
@@ -176,12 +177,12 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     {t('extensionSettings.token')}
                   </Text>
-                  <div style={{ display: 'flex', gap: 12, marginTop: 4, maxWidth: 560 }}>
-                    <Input.Password style={{ flex: 1, minWidth: 0 }} value={service?.token || ''} readOnly size="small" />
-                    <Button size="small" onClick={() => copy(service?.token || '', 'extensionSettings.tokenCopied')}>
+                  <div style={{ ...SETTINGS_CONTROL_LONG, display: 'flex', gap: 12, marginTop: 4 }}>
+                    <Input.Password style={{ flex: 1, minWidth: 0 }} value={service?.token || ''} readOnly />
+                    <Button onClick={() => copy(service?.token || '', 'extensionSettings.tokenCopied')}>
                       {t('extensionSettings.copy')}
                     </Button>
-                    <Button size="small" danger loading={serviceBusy} onClick={() => void handleResetToken()}>
+                    <Button danger loading={serviceBusy} onClick={() => void handleResetToken()}>
                       {t('extensionSettings.resetToken')}
                     </Button>
                   </div>
@@ -208,7 +209,7 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
             ) : (
               <Text type="secondary">{t('extensionSettings.clientsEmpty')}</Text>
             )}
-            <Button size="small" icon={<ReloadOutlined />} onClick={refreshService}>
+            <Button icon={<ReloadOutlined />} onClick={refreshService}>
               {t('extensionSettings.refresh')}
             </Button>
           </div>
@@ -244,7 +245,7 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
           </Space>
           {service?.extensionDir && (
             <div style={{ marginTop: 8 }}>
-              <Input style={{ maxWidth: 560 }} value={service.extensionDir} readOnly size="small" />
+              <Input style={SETTINGS_CONTROL_LONG} value={service.extensionDir} readOnly />
             </div>
           )}
         </div>

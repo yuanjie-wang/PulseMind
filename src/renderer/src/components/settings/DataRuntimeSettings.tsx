@@ -14,6 +14,7 @@ import { parseProxyUrl, PROXY_URL_EXAMPLE } from '../../../../shared/proxy'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
 import { SectionTitle } from './SectionTitle'
+import { SETTINGS_CONTROL_LONG, SETTINGS_CONTROL_SHORT } from './form-controls'
 
 const { Text } = Typography
 
@@ -215,8 +216,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
               {t('dataRuntime.routineWebhookHelp')}
             </Text>
             <Input
-              size="small"
-              style={{ maxWidth: 480 }}
+              style={SETTINGS_CONTROL_LONG}
               placeholder="https://…"
               value={webhookUrl}
               disabled={disabled}
@@ -226,8 +226,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
               }}
             />
             <Input.Password
-              size="small"
-              style={{ marginTop: 6, maxWidth: 480 }}
+              style={{ ...SETTINGS_CONTROL_LONG, marginTop: 6 }}
               placeholder={t('dataRuntime.routineWebhookSecret')}
               value={webhookSecret}
               disabled={disabled}
@@ -246,8 +245,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
             {t('dataRuntime.llmRetryCodesHelp')}
           </Text>
           <Input
-            size="small"
-            style={{ maxWidth: 240 }}
+            style={SETTINGS_CONTROL_SHORT}
             placeholder="408, 409"
             value={retryCodesText}
             disabled={disabled}
@@ -277,8 +275,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
             />
           </div>
           <Input
-            size="small"
-            style={{ maxWidth: 480 }}
+            style={SETTINGS_CONTROL_LONG}
             placeholder={PROXY_URL_EXAMPLE}
             value={proxyUrlText}
             disabled={disabled || settings.proxyEnabled === false}

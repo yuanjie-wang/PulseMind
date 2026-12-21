@@ -79,11 +79,11 @@ describe('settings section titles', () => {
     const src = settings('EnvironmentSettings')
     // 每个 InputNumber 块内不许再有 width:'100%'（「200」「5」「并行循环」此前被拉到 712px）。
     const blocks = Array.from(src.matchAll(/<InputNumber[\s\S]*?\/>/g)).map((m) => m[0])
-    expect(blocks.length).toBeGreaterThanOrEqual(3)
+    expect(blocks.length).toBeGreaterThanOrEqual(4)
     for (const block of blocks) expect(block, block.slice(0, 60)).not.toContain("width: '100%'")
-    expect(src.match(/style=\{\{ width: 160 \}\}/g)?.length).toBe(3)
-    // 文本输入（工作区路径）保持全宽——只收窄数值框。
-    expect(src).toContain("width: '100%'")
+    for (const block of blocks) expect(block, block.slice(0, 60)).toContain('style={SETTINGS_CONTROL_SHORT}')
+    // 文本输入（工作区路径）走共享长尺寸——只收窄数值框。
+    expect(src).toContain('SETTINGS_CONTROL_LONG')
   })
 })
 

@@ -69,7 +69,7 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
           {t('agentDrawer.myNameHelp')}
         </Text>
         <Input
-          style={{ maxWidth: 360 }}
+          style={{ width: '100%' }}
           placeholder={t('agentDrawer.myNamePlaceholder')}
           value={localSettings.myName}
           onChange={(e) => setLocalSettings(prev => ({ ...prev, myName: e.target.value }))}
@@ -85,7 +85,7 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
           {t('agentDrawer.yourNameHelp')}
         </Text>
         <Input
-          style={{ maxWidth: 360 }}
+          style={{ width: '100%' }}
           placeholder={t('agentDrawer.yourNamePlaceholder')}
           value={localSettings.yourName}
           onChange={(e) => setLocalSettings(prev => ({ ...prev, yourName: e.target.value }))}
@@ -101,6 +101,7 @@ function AgentSettings({ open, onClose, inline }: AgentSettingsProps): React.Rea
           {t('agentDrawer.soulHelp')}
         </Text>
         <TextArea
+          style={{ width: '100%' }}
           rows={6}
           placeholder={t('agentDrawer.soulPlaceholder')}
           value={localSettings.soul}

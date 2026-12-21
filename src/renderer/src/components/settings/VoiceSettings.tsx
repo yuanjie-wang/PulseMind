@@ -12,6 +12,7 @@ import { AudioOutlined, CheckOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { VoiceGuideCard } from './VoiceGuideCard'
+import { SETTINGS_CONTROL_SHORT } from './form-controls'
 
 const { Text } = Typography
 
@@ -161,8 +162,7 @@ function VoiceSettingsBody(): React.JSX.Element {
           <Select
             value={voiceLanguage}
             onChange={changeLanguage}
-            size="small"
-            style={{ width: 160 }}
+            style={SETTINGS_CONTROL_SHORT}
             options={LANG_OPTIONS.map((l) => ({ value: l, label: l === 'auto' ? t('voiceInput.languageAuto') : l }))}
           />
           <Text type="secondary" style={{ fontSize: 12 }}>

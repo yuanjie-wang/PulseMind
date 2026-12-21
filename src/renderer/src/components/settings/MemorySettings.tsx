@@ -16,6 +16,7 @@ import FeatureSwitch, { SettingCard } from './FeatureSwitch'
 import MemoryPagesBrowser from '../knowledge/MemoryPagesPanel'
 import { SectionTitle } from './SectionTitle'
 import { useSettingsDraft } from './useSettingsDraft'
+import { SETTINGS_CONTROL_SHORT } from './form-controls'
 
 const { Text } = Typography
 
@@ -160,7 +161,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
           value={mdContent}
           onChange={(e) => setMdContent(e.target.value)}
           rows={6}
-          style={{ fontFamily: 'monospace', fontSize: 12 }}
+          style={{ width: '100%', fontFamily: 'monospace', fontSize: 12 }}
         />
         <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 4, visibility: isDirty ? 'visible' : 'hidden' }}>
           {t('common.unsavedHint')}
@@ -182,10 +183,10 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
             step={1}
             value={intervalHours}
             onChange={(v) => saveLive({ memoryExtractIntervalHours: typeof v === 'number' ? v : 0 })}
-            style={{ width: 90 }}
+            style={SETTINGS_CONTROL_SHORT}
             addonAfter={t('memoryDrawer.hoursUnit')}
           />
-          <Button size="small" icon={<ThunderboltOutlined />} loading={sweeping} onClick={handleSweepNow}>
+          <Button icon={<ThunderboltOutlined />} loading={sweeping} onClick={handleSweepNow}>
             {t('memoryDrawer.sweepNow')}
           </Button>
         </Space>
