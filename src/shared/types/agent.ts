@@ -1,6 +1,12 @@
 export interface TextBlock {
   type: 'text'
   text: string
+  /** Display-only: the original slash-command invocation (`/review src/a.ts`)
+   *  when this text is a command template expanded into `text`. The model
+   *  always reads `text` (the expanded prompt); the transcript renders this
+   *  compact form instead. Adapters map text field-explicitly so it never
+   *  reaches the wire; persistence keeps it inside content_blocks JSON. */
+  commandInvocation?: string
 }
 
 export interface ToolUseBlock {

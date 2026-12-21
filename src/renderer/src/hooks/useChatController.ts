@@ -617,6 +617,14 @@ export function useChatController(options: UseChatControllerOptions) {
       // Prompt-command templates may exceed the 4K user-input cap; exempt only
       // this expanded turn (prepareTurn consumes the flag once).
       if (activeCommand?.kind === 'prompt') engineHandle.setTurnAllowsOverInputCap(true)
+      // The transcript shows the invocation the user typed, not the expanded
+      // template. One-turn staging: prepareTurn attaches it to the user text
+      // block's display-only `commandInvocation`; the model still reads the
+      // expanded `content`. Always stage (null clears any stale invocation).
+      const commandInvocation = activeCommand?.name === 'init' || (activeCommand?.kind === 'prompt' && activeCommand.template)
+        ? trimmedContent
+        : null
+      engineHandle.setTurnCommandInvocation(commandInvocation)
       if (mentioned.length > 0) engineHandle.startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)
       else engineHandle.startLoop(content, knowledgeBase, forcedSkills)
       // ok = the turn left. Every early `ok: false` above is a bail the caller

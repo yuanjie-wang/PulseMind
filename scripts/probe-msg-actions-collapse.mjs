@@ -2,7 +2,7 @@
  * Message action row collapse probe (real Chromium) — 窄列收纳的几何验收。
  *
  * 2026-10-31 用户裁定：对话工具条在窄列下不再换行——按钮渐进收进 ⋯
- * （≥440 全量 / 360–439 收 下载·点赞·存为任务 / <360 再收收藏）；
+ * （≥440 全量 / 360–439 收 下载·存为任务·分叉 / <360 再收收藏；点赞入口已移除）；
  * 2026-11-22 二刀「宽度不足时隐藏上下文信息」：token 统计组（前导竖线 +
  * 三段 token，pm-msg-stats-tokens）在按钮开始收起的同一档（<440）整体
  * 隐藏，完成时间戳保留。
@@ -88,8 +88,7 @@ window.__rowState = (wrapSel) => {
   return {
     copy: vis('.anticon-copy'),
     download: vis('.anticon-download'),
-    like: vis('.anticon-like'),
-    book: vis('.anticon-book'),
+    favorite: vis('.anticon-book'),
     routine: vis('.anticon-schedule'),
     more: vis('.pm-msg-overflow'),
     tokens: vis('.pm-msg-stats-tokens'),
@@ -179,26 +178,26 @@ async function openMenu(wrapSel) {
   await page.waitForTimeout(450) // antd hover 开启 + 弹层定位落定
 }
 
-// ── 宽档 600px：五个全在，⋯ 隐藏 ──
+// ── 宽档 600px：内联按钮全在，⋯ 隐藏 ──
 const wide = await rowState('#w-wide')
 console.log('  wide 600:', JSON.stringify(wide))
 check(
-  '宽档：五个按钮全可见',
-  wide.copy === 'visible' && wide.download === 'visible' && wide.like === 'visible' && wide.book === 'visible' && wide.routine === 'visible',
+  '宽档：复制/下载/收藏/存为任务全可见',
+  wide.copy === 'visible' && wide.download === 'visible' && wide.favorite === 'visible' && wide.routine === 'visible',
   JSON.stringify(wide),
 )
 check('宽档：⋯ 隐藏（老行原样）', wide.more === 'hidden', `more=${wide.more}`)
 check('宽档：token 统计组全量可见', wide.tokens === 'visible', `tokens=${wide.tokens}`)
 check('宽档 600px：整行单行', wide.rowH > 0 && wide.rowH < 40, `rowH=${wide.rowH}`)
 
-// ── 中档 400px：下载/点赞/存为任务 收起，复制+收藏 内联，菜单 3 项；
+// ── 中档 400px：下载/存为任务 收起，复制+收藏 内联，菜单可见 2 项；
 //    token 统计组随档隐藏（2026-11-22 二刀）──
 const t2 = await rowState('#w-t2')
 console.log('  tier2 400:', JSON.stringify(t2))
-check('中档：复制+收藏 内联保留', t2.copy === 'visible' && t2.book === 'visible', JSON.stringify(t2))
+check('中档：复制+收藏 内联保留', t2.copy === 'visible' && t2.favorite === 'visible', JSON.stringify(t2))
 check(
-  '中档：下载/点赞/存为任务 收进 ⋯',
-  t2.download === 'hidden' && t2.like === 'hidden' && t2.routine === 'hidden' && t2.more === 'visible',
+  '中档：下载/存为任务 收进 ⋯',
+  t2.download === 'hidden' && t2.routine === 'hidden' && t2.more === 'visible',
   JSON.stringify(t2),
 )
 check('中档：token 统计组隐藏（宽度不足，上下文信息让位）', t2.tokens === 'hidden', `tokens=${t2.tokens}`)
@@ -206,19 +205,19 @@ check('中档 400px：整行单行', t2.rowH > 0 && t2.rowH < 40, `rowH=${t2.row
 await openMenu('#w-t2')
 const menu2 = await menuState('#w-t2')
 console.log('  tier2 menu:', JSON.stringify(menu2))
-check('中档菜单：3 项可见（收藏项被 @container 藏住）', menu2.visible === 3 && menu2.total === 4, JSON.stringify(menu2))
+check('中档菜单：2 项可见（收藏项被 @container 藏住）', menu2.visible === 2 && menu2.total === 3, JSON.stringify(menu2))
 check('弹层挂进行内（@container 够得到菜单项）', menu2.parentIsRow === true, `parentIsRow=${menu2.parentIsRow}`)
 
-// ── 窄档 320px：只剩 复制+⋯，菜单 4 项，整行单行 ──
+// ── 窄档 320px：只剩 复制+⋯，菜单 3 项，整行单行 ──
 const t3 = await rowState('#w-t3')
 console.log('  tier3 320:', JSON.stringify(t3))
-check('窄档：只剩 复制+⋯ 内联', t3.copy === 'visible' && t3.book === 'hidden' && t3.more === 'visible', JSON.stringify(t3))
+check('窄档：只剩 复制+⋯ 内联', t3.copy === 'visible' && t3.favorite === 'hidden' && t3.more === 'visible', JSON.stringify(t3))
 check('窄档：token 统计组仍隐藏', t3.tokens === 'hidden', `tokens=${t3.tokens}`)
 check('窄档 320px：整行单行（不回退两行）', t3.rowH > 0 && t3.rowH < 40, `rowH=${t3.rowH}`)
 await openMenu('#w-t3')
 const menu3 = await menuState('#w-t3')
 console.log('  tier3 menu:', JSON.stringify(menu3))
-check('窄档菜单：4 项全可见（含收藏）', menu3.visible === 4 && menu3.texts.some((s) => s.includes('收藏')), JSON.stringify(menu3))
+check('窄档菜单：3 项全可见（含收藏）', menu3.visible === 3 && menu3.texts.some((s) => s.includes('收藏')), JSON.stringify(menu3))
 
 await browser.close()
 

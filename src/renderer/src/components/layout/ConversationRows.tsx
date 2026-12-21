@@ -23,9 +23,11 @@ import {
   EditOutlined,
   EllipsisOutlined,
   ExportOutlined,
+  FolderOpenOutlined,
   PushpinOutlined
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
+import { notify, notifyFailure } from '../../utils/notify'
 import { CLOCK_TICK_MS, bucketDayByDate, describeRelativeTimeText, type DayBucket } from '../../utils/relative-time'
 import { ConversationLightDot, ConversationLightDotStyle } from './ConversationLightDot'
 import { ConversationInfoPanel } from './sidebar-info-panel'
@@ -463,6 +465,27 @@ function ConversationRows({
     })
   }
 
+  // 打开该会话的工作区目录：工作区路径现查 DB（新建会话的列表条目可能还没
+  // 带上 workspaceDir），不盲目 mkdir——mint 出来但从未使用的目录、或已删除
+  // 的悬空 worktree 路径都可能在磁盘上不存在，缺失时给出明确提示。
+  const openWorkspace = async (conv: ConversationListItem): Promise<void> => {
+    try {
+      const dir = await window.electronAPI.getConversationWorkspaceDir(conv.key)
+      if (!dir) {
+        notify.info(t('conversationSidebar.openWorkspaceMissing'))
+        return
+      }
+      const stat = await window.electronAPI.getFileStat(dir)
+      if (!stat || !stat.isDirectory) {
+        notify.info(t('conversationSidebar.openWorkspaceMissing'))
+        return
+      }
+      await window.electronAPI.openFolder(dir)
+    } catch (err) {
+      notifyFailure('conversationSidebar.openWorkspace', err, t('conversationSidebar.openWorkspaceFailed'))
+    }
+  }
+
   const menuFor = (conv: ConversationListItem): MenuProps => ({
     items: [
       ...(onPopout ? [{
@@ -471,6 +494,12 @@ function ConversationRows({
         key: 'popout',
         onClick: () => { setOpenMenuKey(null); onPopout(conv.key, conv.label) }
       }] : []),
+      {
+        label: t('conversationSidebar.openWorkspace'),
+        icon: <FolderOpenOutlined />,
+        key: 'openWorkspace',
+        onClick: () => { setOpenMenuKey(null); void openWorkspace(conv) }
+      },
       {
         label: t(conv.pinned ? 'conversationSidebar.unpin' : 'conversationSidebar.pin'),
         icon: <PushpinOutlined />,

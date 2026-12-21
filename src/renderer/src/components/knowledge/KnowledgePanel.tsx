@@ -34,7 +34,7 @@ import type { KnowledgeManager } from '../../knowledge/KnowledgeManager'
 // the remounted component via registered callbacks.
 //
 // The compile queue itself lives in ./compile-queue: two of its producers are
-// not the panel (App's startup compile, a chat card's 编译), so importing them
+// not the panel (App's startup compile, a chat card's 收藏), so importing them
 // from here would drag this file's whole subtree into the first-paint chunk.
 
 // ── Import queue (supports both file paths and URLs) ──
@@ -164,7 +164,7 @@ function CompiledPreview({ content }: { content: string }): React.ReactElement {
   const [meta, body] = splitFrontmatter(content)
 
   return (
-    <div style={{ maxHeight: '70vh', overflow: 'auto' }}>
+    <div className="pm-selectable" style={{ maxHeight: '70vh', overflow: 'auto' }}>
       {Object.keys(meta).length > 0 && (
         <div style={{ marginBottom: 16, padding: '12px 16px', background: 'var(--pm-row-hover)', borderRadius: 8, fontSize: 13 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

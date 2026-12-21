@@ -4,9 +4,9 @@
 // mount/unmount, so a compile loop that is mid-flight when the user leaves the
 // knowledge center keeps running and notifies the panel when it remounts.
 //
-// It lives in its own module — NOT in KnowledgePanel — because two of its three
-// producers are not the panel: App's startup auto-compile and a chat message
-// card's 编译 button. Importing those functions from the panel put the panel's
+// It lives in its own module — NOT in KnowledgePanel — because two of its
+// producers are not the panel: App's startup auto-compile and the chat message
+// card's 收藏 button. Importing those functions from the panel put the panel's
 // whole subtree into the first-paint chunk for every user, including the ones
 // who never open the knowledge center. The compile LOOP stays in the panel
 // (it needs the KnowledgeManager, the i18n strings and React state); this

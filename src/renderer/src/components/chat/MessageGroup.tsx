@@ -20,6 +20,7 @@ import {
   LoadingOutlined,
   ReloadOutlined,
   BranchesOutlined,
+  ApartmentOutlined,
   BellOutlined,
   LikeOutlined,
   DislikeOutlined
@@ -32,10 +33,11 @@ import { notify, notifyFailure } from '../../utils/notify'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 import { isBackgroundNoticeText, backgroundNoticeBody } from '../../../../shared/background-notice'
+import { parseCommandInvocation } from '../../../../shared/chat-commands'
 import { describeSentAtText, describeSentAt, describeSentAtTitle, type SentAt } from '../../utils/relative-time'
 import { cacheHitRate, formatDurationHms, formatTokenCount } from '../../../../shared/ui/message-stats'
 import type { TurnMessageStats } from '../../../../shared/agent-session/message-stats'
-import type { AgentMessage, ToolUseBlock, ToolResultBlock, ThinkingBlock, ImageBlock } from '../../types/agent'
+import type { AgentMessage, TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock, ImageBlock } from '../../types/agent'
 import CommandCard, { AskUserBatchCard } from '../terminal/CommandCard'
 import { ApprovalArea } from './ApprovalArea'
 import { toolDetailSummary, toolDisplayName, subAgentSessionTitle } from './tool-summary'
@@ -51,6 +53,7 @@ import { enqueueCompileForFile } from '../knowledge/compile-queue'
 import { createKnowledgeSaveAction } from './knowledge-save'
 import { stripMessageIdSuffix } from './message-segments'
 import { useMarkdownThemeClass } from '../../theme/mode'
+import { CODE_FONT } from '../../theme/tokens'
 import { MESSAGE_PROSE_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 import { CollapseBody, POP_ANIM, SHAKE_ANIM } from './motion'
 import { hoverCardStyles } from '../common/hover-card'
@@ -130,6 +133,35 @@ function UserMarkdownText({ text }: { text: string }): React.ReactElement {
       config={USER_MD_BASE}
       textRenderer={(t) => <XMarkdown content={t} style={FLEX_COL} components={USER_MD_COMPONENTS} config={config} />}
     />
+  )
+}
+
+/** A custom slash-command turn shows the invocation the user typed
+ *  (`/review src/a.ts`), while the expanded prompt template stays in the
+ *  block's `text` for the model only. */
+function CommandInvocationText({ invocation }: { invocation: string }): React.ReactElement {
+  const { name, args } = parseCommandInvocation(invocation)
+  return (
+    <div
+      data-command-invocation=""
+      style={{
+        display: 'flex',
+        alignItems: 'baseline',
+        flexWrap: 'wrap',
+        gap: 8,
+        fontFamily: CODE_FONT,
+        fontSize: 13,
+        lineHeight: 1.5,
+        whiteSpace: 'normal',
+      }}
+    >
+      <span style={{ color: 'var(--pm-ink)', fontWeight: 600 }}>{name}</span>
+      {args && (
+        <span style={{ color: 'var(--pm-text-muted)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          {args}
+        </span>
+      )}
+    </div>
   )
 }
 
@@ -414,10 +446,9 @@ function CollapsibleToolBlock({
 // --- Component ---
 
 /** Which buttons the assistant action row offers. 'viewOnly' is for transcripts
- *  whose messages are not stored: liking and the knowledge entry write message
- *  metadata (and, for the entry, a `raw/favorite_<hash>.md` knowledge file)
- *  keyed by the conversation, so those two have nothing to write to. Copy,
- *  download and the token/time stats work on the message itself. */
+ *  whose messages are not stored: the knowledge entry and fork/routine entries
+ *  need a persisted conversation/message id, so they have nothing to write to.
+ *  Copy, download and the token/time stats work on the message itself. */
 export type MessageActions = 'full' | 'viewOnly' | 'none'
 
 export const MessageGroup = React.memo(function MessageGroup({
@@ -497,14 +528,12 @@ export const MessageGroup = React.memo(function MessageGroup({
   /** The engine is parked awaiting approval (see CollapsibleToolBlock). */
   awaitingApproval?: boolean
 }): React.ReactElement | null {
-  const [liked, setLiked] = useState(msg.liked ?? false)
   const [favorited, setFavorited] = useState(msg.favorited ?? false)
   const [copied, setCopied] = useState(false)
-  // Pop flag for the favorite glyph a user action turns "on" (点赞已无内联钮，
-  // 2026-12-17 让位给分叉钮——它的 pop 徽标随之退役；copy 的 pop 是无条件的).
-  // Hydration can mount the message already favorited — the flag, not
-  // the state, decides whether the glyph pops, so opening an old conversation
-  // doesn't replay a burst of pops; only a click does.
+  // Pop flag for the favorite glyph a user action turns "on". Hydration can
+  // mount the message already favorited — the flag, not the state, decides
+  // whether the glyph pops, so opening an old conversation doesn't replay a
+  // burst of pops; only a click does.
   const [favoritedPop, setFavoritedPop] = useState(false)
   // One-way knowledge entry (PLAN-settings-restructure P2): the save is not
   // reversible from here — delete only via the Knowledge Center. A visible
@@ -557,17 +586,17 @@ export const MessageGroup = React.memo(function MessageGroup({
   }
   // Segments rename their message copy (`__text`/`__exec`/`__ask`); the mirror —
   // and therefore the messages row — holds the bare id. Every backend write
-  // below (like metadata, knowledge capture) must address the bare id or the
+  // below (fork callbacks, knowledge capture) must address the bare id or the
   // row lookup misses.
   const persistedMsgId = stripMessageIdSuffix(msg.id)
 
   // The message's own text: a user bubble carries text blocks too, and the
   // hover toolbar's 复制 needs them. `assistantText` stays '' for a user message
-  // on purpose — 下载, the knowledge save and the metadata actions all key off
-  // it and must never act on a prompt.
+  // on purpose — 下载 and the knowledge save key off it and must never act on
+  // a prompt.
   const messageText = msg.contentBlocks
     .filter((b) => b.type === 'text')
-    .map((b) => (b as any).text)
+    .map((b) => (b as TextBlock).commandInvocation ?? (b as TextBlock).text)
     .join('\n')
   const assistantText = isUser ? '' : messageText
 
@@ -638,7 +667,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   // The stats group always stays fully visible; the action buttons yield. The
   // inline buttons and the ⋯ trigger below are both always mounted — the
   // global @container rules in src/renderer/index.html (class .pm-msg-actions)
-  // decide who is visible, so there is no JS measurement and the like/favorite
+  // decide who is visible, so there is no JS measurement and the favorite
   // state can never desync between the inline button and the menu item. The
   // overlay mounts INSIDE the row so the menu items obey the same queries —
   // the 收藏 item is visible only in the narrowest tier, where its inline
@@ -650,11 +679,13 @@ export const MessageGroup = React.memo(function MessageGroup({
   const forkMenuItems: MenuProps['items'] = onForkFromMessage
     ? [
         {
+          icon: <BranchesOutlined />,
           key: 'fork',
           label: t('chatView.forkFromHere'),
           onClick: () => onForkFromMessage(persistedMsgId)
         },
         {
+          icon: <ApartmentOutlined />,
           key: 'fork-worktree',
           label: t('chatView.forkFromHereNewWorktree'),
           onClick: () => onForkFromMessage(persistedMsgId, { newWorktree: true })
@@ -664,22 +695,13 @@ export const MessageGroup = React.memo(function MessageGroup({
 
   const overflowMenuItems: MenuProps['items'] = [
     {
+      icon: <DownloadOutlined />,
       key: 'download',
       label: t('chatView.download'),
       onClick: () => { void handleDownload() }
     },
     {
-      key: 'like',
-      label: liked ? t('chatView.liked') : t('chatView.like'),
-      // 点赞的唯一入口（2026-12-17：内联点赞钮让位给分叉钮）——本菜单与气泡
-      // 右键共用这一份切换。
-      onClick: () => {
-        const next = !liked
-        setLiked(next)
-        window.electronAPI.updateMessageMetadata(persistedMsgId, { liked: next })
-      }
-    },
-    {
+      icon: favorited ? <BookFilled /> : <BookOutlined />,
       key: 'favorite',
       className: 'pm-msg-menu-fav',
       label: favorited ? t('chatView.favorited') : t('chatView.favorite'),
@@ -697,6 +719,7 @@ export const MessageGroup = React.memo(function MessageGroup({
     },
     ...(onExtractRoutine
       ? [{
+          icon: extractingRoutine ? <LoadingOutlined /> : <ScheduleOutlined />,
           key: 'routine',
           label: extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine'),
           disabled: extractingRoutine,
@@ -754,16 +777,17 @@ export const MessageGroup = React.memo(function MessageGroup({
   // ── 气泡右键菜单（2026-12-16 P0 右键四刀）──
   // 悬停工具条/动作行都是 hover 才出现的次级入口，右键把同一批动作带到鼠标
   // 处。user = 复制/重发/从此分叉（props 缺席的宿主自动缺项）；assistant =
-  // 复制/下载 + full 档的点赞/收藏 + 存为任务/从此分叉——可见性口径与下方
+  // 复制/下载 + full 档的收藏 + 存为任务/从此分叉——可见性口径与下方
   // 动作行同一条条件（actions !== 'none' 且非 ask_user-only：这类消息没有可
-  // 复制的正文，右键不挂菜单），⋯ 溢出菜单的项集按原样平移。
+  // 复制的正文，右键不挂菜单），⋯ 溢出菜单的项集按原样平移。每一项配图标。
   const assistantMenuOpen = !isUser && actions !== 'none' && !msg.contentBlocks.every((b) => b.type === 'tool_use' && (b as ToolUseBlock).name === 'ask_user')
   const bubbleMenu: MenuProps = isUser
     ? {
         items: [
-          { key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
+          { icon: <CopyOutlined />, key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
           ...(onResendUserMessage
             ? [{
+                icon: <ReloadOutlined />,
                 key: 'resend',
                 label: t('chatView.resend'),
                 // 与悬停钮同参：消息已带的图片随重发一起走（见按钮处注释）。
@@ -775,21 +799,12 @@ export const MessageGroup = React.memo(function MessageGroup({
       }
     : {
         items: [
-          { key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
-          { key: 'download', label: t('chatView.download'), disabled: !assistantText, onClick: () => { void handleDownload() } },
+          { icon: <CopyOutlined />, key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } },
+          { icon: <DownloadOutlined />, key: 'download', label: t('chatView.download'), disabled: !assistantText, onClick: () => { void handleDownload() } },
           ...(actions === 'full'
             ? [
                 {
-                  key: 'like',
-                  label: liked ? t('chatView.liked') : t('chatView.like'),
-                  // 点赞的唯一入口（2026-12-17：内联点赞钮让位给分叉钮）。
-                  onClick: () => {
-                    const next = !liked
-                    setLiked(next)
-                    window.electronAPI.updateMessageMetadata(persistedMsgId, { liked: next })
-                  }
-                },
-                {
+                  icon: favorited ? <BookFilled /> : <BookOutlined />,
                   key: 'favorite',
                   label: favorited ? t('chatView.favorited') : t('chatView.favorite'),
                   disabled: favorited || savingFavorite,
@@ -808,6 +823,7 @@ export const MessageGroup = React.memo(function MessageGroup({
             : []),
           ...(onExtractRoutine
             ? [{
+                icon: extractingRoutine ? <LoadingOutlined /> : <ScheduleOutlined />,
                 key: 'routine',
                 label: extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine'),
                 disabled: extractingRoutine,
@@ -840,21 +856,28 @@ export const MessageGroup = React.memo(function MessageGroup({
         <UserMessageClamp enabled={isUser}>
         {msg.contentBlocks.map((block, i) => {
           if (isUser && block.type === 'text') {
+            const textBlock = block as TextBlock
             // display:flex on XMarkdown root hides whitespace-only text nodes
             // (including the trailing \n the Parser adds after </p>), eliminating
             // the ~22px gap without changing content or breaking markdown
-            const shownText = stripImageFileRefs(block.text, userImagePaths)
+            const shownText = stripImageFileRefs(textBlock.text, userImagePaths)
             // 纯图片消息：文本块只剩被剥掉的 [file:] 标记，连空 markdown 容器
             // 一起省掉（autoSummary 标签还要用它，不能跳）。
-            if (!shownText.trim() && !msg.autoSummary) return null
+            if (!textBlock.commandInvocation && !shownText.trim() && !msg.autoSummary) return null
             return (
-              <div key={i} className={mdClass} style={{ padding: 0, whiteSpace: 'normal' }}>
+              <div
+                key={i}
+                className={textBlock.commandInvocation ? undefined : mdClass}
+                style={{ padding: 0, whiteSpace: 'normal' }}
+              >
                 {msg.autoSummary && (
                   <div style={{ fontSize: 11, color: 'var(--pm-text-quiet)', marginBottom: 4, fontWeight: 500 }}>
                     {t('autoSummary.label') || 'Auto Summary'}
                   </div>
                 )}
-                <UserMarkdownText text={shownText} />
+                {textBlock.commandInvocation
+                  ? <CommandInvocationText invocation={textBlock.commandInvocation} />
+                  : <UserMarkdownText text={shownText} />}
               </div>
             )
           }
@@ -1120,7 +1143,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                     data-testid="assistant-msg-fork"
                     aria-label={t('chatView.forkFromHere')}
                     style={{ ...btnBase, color: 'var(--pm-text-faint)' }}
-                    // 悬停快分叉（2026-12-17，点赞钮让位）：与用户气泡悬停钮同语义
+                    // 悬停快分叉（2026-12-17）：与用户气泡悬停钮同语义
                     // ——复制 [0..本条] 不带落树，落树走右键/⋯ 菜单的显式入口。
                     onClick={() => onForkFromMessage(persistedMsgId)}
                     onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--pm-hover)' }}
@@ -1173,8 +1196,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                   collapse tiers (global .pm-msg-overflow rules). Its overlay
                   mounts into the action row itself so the @container queries
                   reach the menu items (the 收藏 item is tier-3 only). Hover
-                  opens it (2026-11-01 user ruling, the conversation-row
-                  menu's trigger); the horizontal ⋯ glyph, not the vertical ⋮. */}
+                  opens it (2026-11-01 user ruling, the conversation-row menu's
+                  trigger); the horizontal ⋯ glyph, not the vertical ⋮. */}
               <Dropdown
                 menu={{ items: overflowMenuItems }}
                 trigger={['hover']}
@@ -1311,7 +1334,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                       <span style={{ color: 'var(--pm-separator)' }}>|</span>
                       <time
                         dateTime={completedStamp}
-                        style={{ fontSize: 11, whiteSpace: 'nowrap', userSelect: 'none' }}
+                        style={{ fontSize: 12, whiteSpace: 'nowrap', userSelect: 'none' }}
                       >
                         {doneAt}
                       </time>

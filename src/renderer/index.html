@@ -46,6 +46,54 @@
         background-color: var(--pm-bg, #ffffff);
       }
 
+      /* Native desktop text-selection posture (2026-12-21, user「有很多地方的
+         文字能够被双击选中，给人一种是个网页的感觉」): chrome (sidebar, headers,
+         tabs, buttons, settings labels, menus) is NOT selectable by default;
+         real content (chat markdown & prose, code, tool output, previews,
+         knowledge/memory bodies, inputs) opts back in. Chromium resolves
+         `user-select: auto` on descendants to the parent's used value, so the
+         body-wide none covers the whole tree and the explicit `text` rules
+         below re-enable their subtrees. Every form control and editable region
+         stays selectable unconditionally. Components rendering plain text opt
+         in with the `pm-selectable` class. */
+      body {
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      input,
+      textarea,
+      select,
+      [contenteditable]:not([contenteditable='false']) {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      .x-markdown,
+      .pm-chat-prose,
+      .pm-selectable,
+      pre,
+      code,
+      .cm-editor,
+      .pm-docx-preview,
+      .pm-pptx-scroll,
+      .pm-xlsx-scroll {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      /* Controls nested inside content regions stay inert: selecting a message
+         must never pick up its action buttons, pills or menus. */
+      button,
+      [role='button'],
+      [role='menuitem'],
+      [role='tab'],
+      .ant-btn,
+      .ant-dropdown-menu,
+      .ant-select-item,
+      .pm-msg-actions,
+      .pm-user-tools {
+        -webkit-user-select: none;
+        user-select: none;
+      }
+
       /* Windows: disable expensive backdrop-filter blur effects.
          macOS has hardware-accelerated Core Animation blur — Windows does not.
          Compensate frosted-glass panels with more opaque backgrounds. */
@@ -178,8 +226,8 @@
       /* Message action row (MessageGroup) responsive collapse — 2026-10-31 user
          ruling: in narrow columns the action buttons yield instead of wrapping,
          collapsing progressively into a ⋯ overflow menu:
-           ≥440px   all five buttons inline, ⋯ hidden (the old row untouched)
-           360–439  下载/点赞/存为任务 → ⋯ (inline 复制+收藏)
+           ≥440px   all buttons inline, ⋯ hidden (the old row untouched)
+           360–439  下载/存为任务/分叉 → ⋯ (inline 复制+收藏)
            <360px   收藏 also → ⋯ (inline 复制+⋯; the chat column's floor is 320px)
          2026-11-22 user ruling (reverses the 10-31 "stats stay fully visible"
          arm): when the width is insufficient the context info yields too — the

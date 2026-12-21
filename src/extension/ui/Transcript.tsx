@@ -24,10 +24,11 @@
 
 import { useEffect, useMemo, useRef } from 'react'
 import { useTailFollow } from '../../shared/ui/useTailFollow'
-import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
+import type { ContentBlock, ImageBlock, TextBlock, ToolResultBlock, ToolUseBlock } from '../../shared/types/agent'
 import type { SessionState } from '../../shared/agent-session/mirror'
 import { collectTurnMessageStats, type TurnMessageStats } from '../../shared/agent-session/message-stats'
 import { stripImageFileRefs } from '../../shared/image-refs'
+import { parseCommandInvocation } from '../../shared/chat-commands'
 // 等用户拍板的状态集（审批/ask_user/续跑/暂停）与桌面同一张表——turn-clock
 // 是纯模块（仅类型 import），面板引运行时导出不再抄一份会漂移的集合。
 import { isWaitingOnUserStatus } from '../../renderer/src/agent/engine/turn-clock'
@@ -150,6 +151,19 @@ function AssistantBlock({ block, completed, streaming, handlers }: {
   }
 }
 
+/** A custom slash-command turn shows the invocation the user typed
+ *  (`/review src/a.ts`), while the expanded prompt template stays in the
+ *  block's `text` for the model only (desktop MessageGroup's chip, same form). */
+function CommandInvocation({ invocation }: { invocation: string }): React.JSX.Element {
+  const { name, args } = parseCommandInvocation(invocation)
+  return (
+    <div data-command-invocation="" className="pm-command-invocation">
+      <span className="pm-command-name">{name}</span>
+      {args ? <span className="pm-command-args">{args}</span> : null}
+    </div>
+  )
+}
+
 function Message({ message, handlers, showRow, streaming = false, turnStats }: {
   message: Message
   handlers: BlockHandlers
@@ -168,10 +182,9 @@ function Message({ message, handlers, showRow, streaming = false, turnStats }: {
 
   if (isUser) {
     const blocks = message.contentBlocks ?? []
-    const text = blocks
-      .filter((b) => b.type === 'text')
-      .map((b) => (b.type === 'text' ? b.text : ''))
-      .join('\n')
+    const textBlocks = blocks.filter((b): b is TextBlock => b.type === 'text')
+    const commandInvocation = textBlocks.find((b) => !!b.commandInvocation)?.commandInvocation
+    const text = textBlocks.map((b) => b.text).join('\n')
     // 截图与工具输出回传（桌面 MessageGroup 的用户 tool_result 分支，同形）：
     // 之前只 join text blocks，图片在这里静默消失。图片块不带文字也照渲染。
     // 文字结果（clips）只在这条消息本就可显示时才跟着出现——hasDisplayable 已
@@ -188,11 +201,13 @@ function Message({ message, handlers, showRow, streaming = false, turnStats }: {
     // 同一张图已经渲染成附件 chip：文本里同路径的 [file:] 标记是第二张脸，
     // 显示侧剥掉（存储与 wire 保留——非 vision 模型靠它回落 ocr）。
     const shownText = stripImageFileRefs(text, attachments.map((b) => b.path))
-    if (!text && images.length === 0 && attachments.length === 0 && clips.length === 0) return null
+    if (!commandInvocation && !text && images.length === 0 && attachments.length === 0 && clips.length === 0) return null
     return (
       <div className="pm-row-user">
         <div className="pm-bubble">
-          {shownText ? <MarkdownBlock text={shownText} className="" /> : null}
+          {commandInvocation
+            ? <CommandInvocation invocation={commandInvocation} />
+            : shownText ? <MarkdownBlock text={shownText} className="" /> : null}
           {attachments.map((img, i) => (
             <span key={`att-${i}`} className="pm-user-image-ref" title={img.path}>
               {`[图片] ${img.path.split(/[/\\]/).pop() || img.path}`}
@@ -318,7 +333,7 @@ export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClea
             <div className="pm-empty-mark">
               <Logo width={64} />
             </div>
-            <div className="pm-empty-title">在当前页面里直接对话</div>
+            <div className="pm-empty-title">有什么可以帮您？</div>
             <div className="pm-empty-hint">试试下面这些，或直接输入你的问题。</div>
             <div className="pm-empty-suggestions">
               {EMPTY_SUGGESTIONS.map((s) => (

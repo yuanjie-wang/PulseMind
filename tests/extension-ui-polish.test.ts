@@ -125,7 +125,7 @@ describe('Transcript: rich empty state wired to onAsk', () => {
         }),
       )
     })
-    expect(container.querySelector('.pm-empty')?.textContent).toContain('在当前页面里直接对话')
+    expect(container.querySelector('.pm-empty')?.textContent).toContain('有什么可以帮您？')
     expect(container.querySelector('.pm-empty-mark svg')).not.toBeNull()
     const buttons = [...container.querySelectorAll('.pm-empty-suggestion')]
     expect(buttons.map((b) => b.textContent)).toEqual(['总结这个页面', '把这个表单填了'])

@@ -1515,7 +1515,7 @@ const last = await page.evaluate(() => {
     sendPresent: !!root.querySelector('.pm-send'),
   }
 })
-check('error card and empty state render', /429/.test(last.error) && last.empty.includes('在当前页面里直接对话'))
+check('error card and empty state render', /429/.test(last.error) && last.empty.includes('有什么可以帮您？'))
 check('composer is disabled while disconnected', last.composerDisabled)
 check(
   '服务端没报模型时不画选择器，页脚其余部件照旧',

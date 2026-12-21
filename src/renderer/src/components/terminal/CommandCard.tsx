@@ -500,7 +500,7 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
     return (
       <div style={{ marginBottom: 8 }}>
         <div style={sectionLabelStyle}>Diff</div>
-        <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12, color: '#c8a04a' }}>
+        <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12, color: '#c8a04a' }}>
           {model.error}
         </div>
       </div>
@@ -514,7 +514,7 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
       <div style={sectionLabelStyle}>
         Diff{total > 0 && t('commandCard.diffStat', { added, removed })}
       </div>
-      <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
+      <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {visible.map((line, i) => (
           <EditDiffRow key={i} line={line} />
         ))}
@@ -584,7 +584,7 @@ function WritePreview({ content }: { content: string }): React.ReactElement {
   return (
     <div style={{ marginBottom: 8 }}>
       <div style={{ ...sectionLabelStyle, color: '#4ec9b0' }}>{t('commandCard.addedLines', { count: lines.length })}</div>
-      <div style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
+      <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {lines.slice(0, MAX_WRITE_PREVIEW_LINES).map((l, i) => (
           <div key={i} style={{ color: '#4ec9b0', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
             {`+ ${l}`}
@@ -772,7 +772,7 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
       {!isAskUser && (
         <>
           <div style={sectionLabelStyle}>{t('commandCard.input')}</div>
-          <div style={{ ...commandLineStyle, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+          <div className="pm-selectable" style={{ ...commandLineStyle, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ color: '#6a9955', userSelect: 'none' }}>$ </Text>
               <Text style={{ color: isTruncatedWrite ? '#f44747' : '#89d185' }}>
@@ -923,7 +923,7 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
               {t('commandCard.viewFullOutput')}
             </Button>
           ) : (
-            <div style={outputStyle} ref={outputRef}>
+            <div className="pm-selectable" style={outputStyle} ref={outputRef}>
               {block.output}
             </div>
           )}

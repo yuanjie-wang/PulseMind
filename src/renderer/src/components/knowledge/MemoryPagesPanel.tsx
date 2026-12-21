@@ -68,7 +68,7 @@ export function MemoryPageDetailModal({ page, allPages, onClose }: {
       width={640}
     >
       {page && (
-        <div>
+        <div className="pm-selectable">
           {page.aliases.length > 0 && (
             <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
               {t('memoryPages.aliases')}: {page.aliases.join(' · ')}

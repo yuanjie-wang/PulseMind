@@ -24,6 +24,7 @@ const containerStyle: React.CSSProperties = {
 function TerminalOutput({ output, isError }: TerminalOutputProps): React.ReactElement {
   return (
     <div
+      className="pm-selectable"
       style={{
         ...containerStyle,
         borderLeft: isError ? '3px solid #f44747' : '3px solid #4ec9b0'

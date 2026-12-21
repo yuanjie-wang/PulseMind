@@ -90,13 +90,40 @@ describe('消息气泡右键（MessageGroup）：动作全集右键化', () => {
 
   it('assistant 菜单可见性与动作行同一条条件（actions + ask_user-only 排除）', () => {
     expect(msg).toContain("const assistantMenuOpen = !isUser && actions !== 'none' && !msg.contentBlocks.every((b) => b.type === 'tool_use' && (b as ToolUseBlock).name === 'ask_user')")
-    // full 档独占的动作（点赞/收藏）按档位门控——viewOnly 宿主只有复制/下载
+    // full 档独占的动作（收藏）按档位门控——viewOnly 宿主只有复制/下载
     expect(msg).toContain("...(actions === 'full'\n            ? [")
+  })
+
+  it('气泡右键菜单每一项都配图标，点赞入口已移除', () => {
+    // 右键菜单与 ⋯ 溢出菜单共用同一批动作，每一项都带 icon
+    for (const icon of [
+      'icon: <CopyOutlined />',
+      'icon: <ReloadOutlined />',
+      'icon: <DownloadOutlined />',
+      'icon: favorited ? <BookFilled /> : <BookOutlined />',
+      'icon: extractingRoutine ? <LoadingOutlined /> : <ScheduleOutlined />',
+      'icon: <BranchesOutlined />',
+      'icon: <ApartmentOutlined />'
+    ]) {
+      expect(msg).toContain(icon)
+    }
+    // 收藏功能已恢复：菜单项、内联书钮与知识库写入调用都在
+    expect(msg).toContain("key: 'favorite'")
+    expect(msg).toContain('data-testid="knowledge-save"')
+    expect(msg).toContain('knowledgeWriteFavorite')
+    expect(msg).toContain('BookOutlined')
+    expect(msg).toContain('BookFilled')
+    // 点赞功能整体移除：无菜单项、无元数据写入、无点赞图标
+    expect(msg).not.toContain("key: 'like'")
+    expect(msg).not.toContain('chatView.like')
+    expect(msg).not.toContain('chatView.liked')
+    expect(msg).not.toContain('updateMessageMetadata')
+    expect(msg).not.toContain('LikeFilled')
   })
 
   it('user 菜单三项与悬停工具条同源同参', () => {
     // 复制空文本禁用；重发带图片（与按钮同一句参数）；分叉走 persistedMsgId
-    expect(msg).toContain("{ key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } }")
+    expect(msg).toContain("{ icon: <CopyOutlined />, key: 'copy', label: t('chatView.copy'), disabled: !messageText, onClick: () => { void handleCopy() } }")
     expect(msg).toContain('onClick: () => onResendUserMessage(messageText, userImagePaths.length > 0 ? userImagePaths : undefined)')
     // 落新树刀（worktree parity，2026-12-16）：分叉双项收敛进 forkMenuItems，
     // 三处菜单（⋯ 溢出 / user 右键 / assistant 右键）共用同一组

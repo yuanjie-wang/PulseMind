@@ -56,6 +56,8 @@ export const IPC_CHANNELS = {
   CONVERSATION_UPDATE_EXPERIENCE_EXTRACTED_COUNT: 'conversation:update-experience-extracted-count',
   CONVERSATION_LIST_FOR_MEMORY: 'conversation:list-for-memory',
   CONVERSATION_EXISTS: 'conversation:exists',
+  /** 会话当前解析的工作区目录（侧栏「打开工作区」点击时现查）。 */
+  CONVERSATION_GET_WORKSPACE_DIR: 'conversation:get-workspace-dir',
   CONVERSATION_TOKEN_STATS: 'conversation:token-stats',
   CONVERSATION_USAGE_ANALYTICS: 'conversation:usage-analytics',
   CONVERSATION_TOGGLE_PIN: 'conversation:toggle-pin',

@@ -60,13 +60,14 @@ describe('where the divergence is minted', () => {
 describe('MessageGroup addresses backend writes at the bare id (wiring scan)', () => {
   const src = readFileSync(join(ROOT, 'src/renderer/src/components/chat/MessageGroup.tsx'), 'utf8')
 
-  it('strips the segment suffix once and uses it for BOTH backend writes', () => {
+  it('strips the segment suffix once and uses it for backend writes', () => {
     expect(src).toMatch(/const persistedMsgId = stripMessageIdSuffix\(msg\.id\)/)
     // knowledge capture: the field the favorite handler looks up
     expect(src).toMatch(/messageId: persistedMsgId/)
-    // like metadata: an UPDATE keyed on the row id — a suffixed id hits 0 rows
-    // silently, so the like is lost on the next hydration
-    expect(src).toMatch(/updateMessageMetadata\(persistedMsgId, \{ liked: next \}\)/)
+    // fork callbacks also key off the bare row id
+    expect(src).toMatch(/onForkFromMessage\(persistedMsgId/)
+    // 点赞入口已移除：不再有 metadata UPDATE
+    expect(src).not.toContain('updateMessageMetadata')
   })
 
   it('never sends the segment copy id straight to a backend write', () => {

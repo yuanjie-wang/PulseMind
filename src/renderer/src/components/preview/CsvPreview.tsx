@@ -30,7 +30,7 @@ export const CsvPreview = React.memo(function CsvPreview({ text, path }: { text:
   if (!header) return <div style={{ padding: 24, textAlign: 'center', color: 'var(--pm-text-faint)', fontSize: 12 }}>—</div>
 
   return (
-    <div style={{ padding: 12 }}>
+    <div className="pm-selectable" style={{ padding: 12 }}>
       <table style={{ borderCollapse: 'collapse', tableLayout: 'auto' }}>
         <thead>
           <tr>

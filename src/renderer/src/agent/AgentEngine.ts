@@ -619,6 +619,15 @@ export class AgentEngine implements EngineCore {
   setTurnAllowsOverInputCap = (allow: boolean): void => {
     this.stagedTurnAllowsOverInputCap = allow === true
   }
+  /** 自定义 `/` 命令（含 /init）执行时的原始调用 `/review src/a.ts`：one-turn，
+   *  prepareTurn 消费进用户消息 text 块的 commandInvocation（仅展示/复制/重发），
+   *  模型仍读 text 里展开后的提示词。消费即清——失败/早退的发送不能把旧调用
+   *  带进下一条普通消息。 */
+  stagedTurnCommandInvocation: string | null = null
+  setTurnCommandInvocation = (invocation: string | null): void => {
+    const trimmed = typeof invocation === 'string' ? invocation.trim() : ''
+    this.stagedTurnCommandInvocation = trimmed || null
+  }
   /** 图片上线的唯一闸口（prepareTurn 与 steer 共用）：视觉门 + 张数帽只在这里
    *  判，两条入口（新回合发送 / 流中转向）不可能漂移。
    *
@@ -1144,6 +1153,8 @@ export class AgentEngine implements EngineCore {
     // 也放行到 4K 帽之外。
     const allowOverInputCap = this.stagedTurnAllowsOverInputCap
     this.stagedTurnAllowsOverInputCap = false
+    const commandInvocation = this.stagedTurnCommandInvocation
+    this.stagedTurnCommandInvocation = null
     if (!userMessage.trim()) return null
     const opts = this.opts
     if (!opts.apiKey) {
@@ -1267,7 +1278,9 @@ export class AgentEngine implements EngineCore {
     const stagedImages = this.stagedTurnImages
     this.stagedTurnImages = null
     const contentBlocks: ContentBlock[] = [
-      { type: 'text', text: userMessage },
+      commandInvocation
+        ? { type: 'text', text: userMessage, commandInvocation }
+        : { type: 'text', text: userMessage },
       ...this.gateTurnImages(stagedImages, 'turn')
     ]
     const userMsg: AgentMessage = {

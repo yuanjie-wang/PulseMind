@@ -99,6 +99,9 @@ export interface SessionEngineHandle {
   /** 自定义 `/` 命令展开的提示词模板可能超过 4K 输入帽；one-turn 豁免，
    *  prepareTurn 消费即清。 */
   setTurnAllowsOverInputCap(allow: boolean): void
+  /** 自定义 `/` 命令（含 /init）的原始调用；one-turn 展示标记，prepareTurn
+   *  消费进用户消息 text 块的 commandInvocation（模型仍读展开后的 text）。 */
+  setTurnCommandInvocation(invocation: string | null): void
   /** @-summon (召唤专家): the same ask carrying the turn's expert roster. One
    *  name delegates to that expert (whose conclusion comes back verbatim as the
    *  turn's own answer), several enter plan mode. Main decides which — the
@@ -342,6 +345,9 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     },
     setTurnAllowsOverInputCap(allow: boolean) {
       void window.electronAPI.agentSessionEngineCall(convId, 'setTurnAllowsOverInputCap', [allow])
+    },
+    setTurnCommandInvocation(invocation: string | null) {
+      void window.electronAPI.agentSessionEngineCall(convId, 'setTurnCommandInvocation', [invocation])
     },
     startSummonedLoop(userMessage: string, experts: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
       return ask(userMessage, experts, knowledgeBase, forcedSkills)

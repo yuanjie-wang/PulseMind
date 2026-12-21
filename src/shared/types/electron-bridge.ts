@@ -436,6 +436,9 @@ export interface ElectronAPI {
    *  priority in resolveConversationWorkspace). Issued right after the row is
    *  materialized and BEFORE startLoop, so the session's very first ask
    *  resolves its workspace to the tree. */
+  /** 会话当前解析的工作区目录（DB `workspace_dir`；尚未建会话/未解析 = null）。
+   *  侧栏「打开工作区」点击时现查——新建会话的列表条目可能还没带上字段。 */
+  getConversationWorkspaceDir: (id: string) => Promise<string | null>
   setConversationWorkspaceDir: (id: string, workspaceDir: string) => Promise<void>
   setConversationExpert: (id: string, expertId: string | null) => Promise<void>
   /** `source` marks a write that is NOT the user's choice — the tool studio's

@@ -29,13 +29,19 @@ interface SecondaryLayoutState {
   leftPanel: ImmersiveLeftPanel
   rightPanel: ImmersiveRightPanel
   treeCollapsed: boolean
+  /** 右卡（对话/浏览器/工作计划）折叠态：关闭后 explorer 区占满内容行，
+   *  对话列仅隐藏不卸载（ChatView 保活）；只在窗口内存里，不持久化。 */
+  rightCollapsed: boolean
   /** Runtime-only tick the immersive shortcut layer bumps to focus the
    *  full-text search input (leftPanel switches to 'search' in the same set). */
   searchFocusTick: number
   setExplorerWidth: (width: number) => void
   setLeftPanel: (panel: ImmersiveLeftPanel) => void
   setRightPanel: (panel: ImmersiveRightPanel) => void
+  setTreeCollapsed: (collapsed: boolean) => void
+  setRightCollapsed: (collapsed: boolean) => void
   toggleTree: () => void
+  toggleRightPanel: () => void
   focusSearch: () => void
 }
 
@@ -46,11 +52,15 @@ export const useSecondaryLayoutStore = create<SecondaryLayoutState>()(
       leftPanel: 'tree',
       rightPanel: 'chat',
       treeCollapsed: false,
+      rightCollapsed: false,
       searchFocusTick: 0,
       setExplorerWidth: (explorerWidth) => set({ explorerWidth }),
       setLeftPanel: (leftPanel) => set({ leftPanel }),
       setRightPanel: (rightPanel) => set({ rightPanel }),
+      setTreeCollapsed: (treeCollapsed) => set({ treeCollapsed }),
+      setRightCollapsed: (rightCollapsed) => set({ rightCollapsed }),
       toggleTree: () => set((s) => ({ treeCollapsed: !s.treeCollapsed })),
+      toggleRightPanel: () => set((s) => ({ rightCollapsed: !s.rightCollapsed })),
       focusSearch: () =>
         set((s) => ({
           leftPanel: 'search',

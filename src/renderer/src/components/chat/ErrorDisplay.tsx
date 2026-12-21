@@ -70,7 +70,7 @@ export function ErrorDisplay({
       <div style={{ color: 'var(--pm-error)', fontWeight: FONT_WEIGHT.semibold, marginBottom: 4 }}>
         {quota ? t('chatView.errorDisplay.quotaTitle') : t('chatView.errorDisplay.title')}
       </div>
-      <div style={{ color: 'var(--pm-text)', wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>
+      <div className="pm-selectable" style={{ color: 'var(--pm-text)', wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>
         {quota?.providerMessage ?? message}
       </div>
       {quota && (

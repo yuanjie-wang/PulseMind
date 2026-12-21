@@ -391,7 +391,7 @@ describe('三面板（2026-10-31 用户裁定：左 目录树|全文检索，右
     // 旧的 IS_PROJECT_WINDOW 早退改为沉浸分支——推送仍在，判定源换成
     // rightPanel；viewKind 恒 'chat'（页签 scope 永远挂当前会话）。
     expect(hook).toContain('if (IS_PROJECT_WINDOW) {')
-    expect(hook).toContain("browserActive: rightPanel === 'browser'")
+    expect(hook).toContain("browserActive: !rightCollapsed && rightPanel === 'browser'")
     expect(hook).toContain("viewKind: 'chat'")
     expect(hook).toContain('webviewSlot')
     // 波次 4：卡片 inset / paneWidth 直通的旧 dock 协议已拆。
@@ -422,6 +422,64 @@ describe('三面板（2026-10-31 用户裁定：左 目录树|全文检索，右
     expect(pop).toContain('<ImmersivePanels')
     expect(pop).toContain('onPlanJump={setPlanScrollToMsgId}')
     expect(pop).toContain('highlightPlanNodeId={highlightPlanNodeId}')
+  })
+
+  it('左右卡可关闭：卡头 ✕ + 标题栏左右开关（右卡隐藏时对话列保活、explorer 占满）', () => {
+    const store = read('renderer/src/stores/secondaryLayoutStore.ts')
+    expect(store).toContain('rightCollapsed: false')
+    expect(store).toContain('setTreeCollapsed: (treeCollapsed)')
+    expect(store).toContain('setRightCollapsed: (rightCollapsed)')
+    expect(store).toContain("toggleRightPanel: () => set((s) => ({ rightCollapsed: !s.rightCollapsed }))")
+    // 折叠态与面板选择一样是窗口内存态，不持久化。
+    expect(store).toContain('partialize: (s) => ({ explorerWidth: s.explorerWidth })')
+
+    const pane = read('renderer/src/components/workbench/WorkspacePane.tsx')
+    expect(pane).toContain('data-pm-left-panel-close')
+    expect(pane).toContain('onClick={toggleTree}')
+    expect(pane).toContain("t('projectWindow.closeLeftWindow')")
+
+    const panels = read('renderer/src/popout/ImmersivePanels.tsx')
+    expect(panels).toContain('data-pm-right-panel-close')
+    expect(panels).toContain('setRightCollapsed(true)')
+    expect(panels).toContain("t('projectWindow.closeRightWindow')")
+
+    const ex = read('renderer/src/popout/ProjectExplorer.tsx')
+    expect(ex).toContain('const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)')
+    expect(ex).toContain('...(rightCollapsed ? { flex: 1, minWidth: 0 } : { width: effExplorerWidth, flexShrink: 0 })')
+    expect(ex).toContain("display: rightCollapsed ? 'none' : 'flex'")
+    expect(ex).toContain('{!rightCollapsed && (')
+    expect(ex).toContain('data-pm-explorer-drag-handle')
+
+    const pop = read('renderer/src/popout/PopoutApp.tsx')
+    // 用户裁定：左卡开关不占标题栏左侧，和右卡开关一起放在右侧动作区。
+    expect(pop).not.toContain('data-pm-left-panel-toggle-wrap')
+    expect(pop).not.toContain('TITLE_BAR_ACTIONS_LEFT')
+    expect(pop).toContain('<div\n                  data-pm-header-actions')
+    const actionsAt = pop.indexOf('data-pm-header-actions')
+    expect(actionsAt).toBeGreaterThan(0)
+    expect(pop.indexOf('data-pm-left-panel-toggle')).toBeGreaterThan(actionsAt)
+    expect(pop.indexOf('data-pm-right-panel-toggle')).toBeGreaterThan(actionsAt)
+    expect(pop).toContain('data-pm-right-panel-toggle')
+    expect(pop).toContain('toggleTree()')
+    expect(pop).toContain('toggleRightPanel()')
+    expect(pop).toContain('setTreeCollapsed(false)')
+    expect(pop).toContain('setRightCollapsed(false)')
+    expect(pop).toContain("projectWindow.showLeftWindow")
+    expect(pop).toContain("projectWindow.showRightWindow")
+    expect(pop).toContain('function PanelLeftIcon')
+
+    const hook = read('renderer/src/hooks/useBrowserPane.ts')
+    expect(hook).toContain('const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)')
+    expect(hook).toContain("browserActive: !rightCollapsed && rightPanel === 'browser'")
+    expect(hook).toContain('[viewKind, conversationId, chatAreaWidth, browserActive, webviewSlot, rightPanel, rightCollapsed]')
+
+    for (const loc of ['zh', 'en']) {
+      const dict = read(`renderer/src/i18n/locales/${loc}.ts`)
+      expect(dict).toContain('closeLeftWindow')
+      expect(dict).toContain('showLeftWindow')
+      expect(dict).toContain('closeRightWindow')
+      expect(dict).toContain('showRightWindow')
+    }
   })
 
   it('左卡切换器 + SearchPanel 整卡形态（strip 变体随主窗入口退场，2026-11-01 用户裁定）', () => {

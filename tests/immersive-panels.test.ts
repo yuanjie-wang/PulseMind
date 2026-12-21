@@ -24,6 +24,7 @@ vi.mock('../src/renderer/src/components/workbench/PlanGraphView', () => ({
 import { ImmersivePanels } from '../src/renderer/src/popout/ImmersivePanels'
 import { useBrowserPaneStore } from '../src/renderer/src/stores/browserPaneStore'
 import { useSecondaryLayoutStore } from '../src/renderer/src/stores/secondaryLayoutStore'
+import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
 
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot> | null = null
@@ -34,6 +35,7 @@ beforeEach(() => {
   chromeProps.length = 0
   planProps.length = 0
   useSecondaryLayoutStore.getState().setRightPanel('chat')
+  useSecondaryLayoutStore.getState().setRightCollapsed(false)
   useBrowserPaneStore.getState().setUpdate({
     visible: true,
     width: 420,
@@ -80,15 +82,19 @@ describe('ImmersivePanels', () => {
     await act(async () => {
       root = createRoot(host)
       root.render(
-        React.createElement(ImmersivePanels, {
-          plan: { nodes: [{ id: 'n1', status: 'done' }, { id: 'n2', status: 'pending' }, { id: 'n3', status: 'done' }] } as never,
-          onPlanJump,
-          onOpenPlanNode,
-          canOpenNode,
-          onOpenNodeReport,
-          highlightPlanNodeId: 'n2',
-          children: React.createElement('div', { 'data-fake-chat': true }),
-        }),
+        React.createElement(
+          TranslationProvider,
+          { initialLocale: 'zh' },
+          React.createElement(ImmersivePanels, {
+            plan: { nodes: [{ id: 'n1', status: 'done' }, { id: 'n2', status: 'pending' }, { id: 'n3', status: 'done' }] } as never,
+            onPlanJump,
+            onOpenPlanNode,
+            canOpenNode,
+            onOpenNodeReport,
+            highlightPlanNodeId: 'n2',
+            children: React.createElement('div', { 'data-fake-chat': true }),
+          }),
+        ),
       )
     })
     expect(host.querySelector('[data-pm-panel-chat]')).not.toBeNull()
@@ -135,7 +141,13 @@ describe('ImmersivePanels', () => {
     })
     await act(async () => {
       root = createRoot(host)
-      root.render(React.createElement(ImmersivePanels, { children: React.createElement('span') }))
+      root.render(
+        React.createElement(
+          TranslationProvider,
+          { initialLocale: 'zh' },
+          React.createElement(ImmersivePanels, { children: React.createElement('span') }),
+        ),
+      )
     })
     expect(host.querySelectorAll('[data-panel-id] span:nth-child(2)').length).toBe(0)
     clickPanel('plan')
@@ -145,5 +157,27 @@ describe('ImmersivePanels', () => {
     // onJumpToStep with absent onPlanJump is optional-call safe.
     act(() => (pending.onJumpToStep as (id: string) => void)('missing'))
     expect(useSecondaryLayoutStore.getState().rightPanel).toBe('chat')
+  })
+
+  it('closes the right card via the switcher close button and keeps chat mounted', async () => {
+    await act(async () => {
+      root = createRoot(host)
+      root.render(
+        React.createElement(
+          TranslationProvider,
+          { initialLocale: 'zh' },
+          React.createElement(ImmersivePanels, { children: React.createElement('div', { 'data-fake-chat': true }) }),
+        ),
+      )
+    })
+    const close = host.querySelector('[data-pm-right-panel-close]') as HTMLElement | null
+    expect(close).not.toBeNull()
+    act(() => close!.click())
+    expect(useSecondaryLayoutStore.getState().rightCollapsed).toBe(true)
+    // Chat panel stays mounted (display:none handled by ProjectExplorer).
+    expect(host.querySelector('[data-pm-panel-chat]')).not.toBeNull()
+    // Reopen via the store action restores the flag.
+    act(() => useSecondaryLayoutStore.getState().setRightCollapsed(false))
+    expect(useSecondaryLayoutStore.getState().rightCollapsed).toBe(false)
   })
 })

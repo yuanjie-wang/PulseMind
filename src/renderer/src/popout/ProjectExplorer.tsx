@@ -17,6 +17,7 @@ import { clampExplorerWidth, COLUMN_DRAG_HANDLE_WIDTH, IMMERSIVE_CARD_GAP, IMMER
 import { useSecondaryLayoutStore } from '../stores/secondaryLayoutStore'
 import { useColumnDrag } from '../hooks/useColumnDrag'
 import { WorkspacePane } from '../components/workbench/WorkspacePane'
+import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../components/common/column-divider'
 
 /** clamp 的可用行宽扣减：getBoundingClientRect 含四周 padding（内容盒 = 矩形
  *  − 2×gap），explorer↔chat 之间还有一个 gap —— 共 3×IMMERSIVE_CARD_GAP。 */
@@ -42,6 +43,9 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
 
   const rawExplorerWidth = useSecondaryLayoutStore((s) => s.explorerWidth)
   const setExplorerWidth = useSecondaryLayoutStore((s) => s.setExplorerWidth)
+  // 右卡折叠（沉浸窗口）：explorer 区（含树/预览）占满整行；对话列保持挂载
+  // 仅 display:none（ChatView 流式/草稿/滚动保活），explorer↔chat 手柄退场。
+  const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)
   // 卡片化的行宽口径（2026-10-31）：两处调用同扣 3×gap——手柄拖拽与渲染 clamp
   // 必须同一把尺，否则拖拽起点和渲染终值会打架。
   const clampRow = (w: number): number =>
@@ -91,8 +95,7 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
       <div
         data-pm-explorer-column
         style={{
-          width: effExplorerWidth,
-          flexShrink: 0,
+          ...(rightCollapsed ? { flex: 1, minWidth: 0 } : { width: effExplorerWidth, flexShrink: 0 }),
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -110,7 +113,7 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
         style={{
           flex: 1,
           minWidth: 0,
-          display: 'flex',
+          display: rightCollapsed ? 'none' : 'flex',
           flexDirection: 'column',
           boxSizing: 'border-box',
           background: 'var(--pm-bg)',
@@ -124,27 +127,31 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
       {/* Drag handle, straddling the gap between the two cards — a sibling of
           both columns (the explorer column's overflow:hidden would clip it).
           卡片化后手柄对准列间 gap 的正中：padding(5) + explorer 宽 + gap/2。 */}
-      <div
-        data-pm-explorer-drag-handle
-        onPointerDown={drag.onPointerDown}
-        onPointerMove={drag.onPointerMove}
-        onPointerUp={drag.onPointerUp}
-        onPointerCancel={drag.onPointerUp}
-        style={{
-          position: 'absolute',
-          left:
-            IMMERSIVE_CARD_GAP +
-            effExplorerWidth +
-            IMMERSIVE_CARD_GAP / 2 -
-            COLUMN_DRAG_HANDLE_WIDTH / 2,
-          top: 0,
-          bottom: 0,
-          width: COLUMN_DRAG_HANDLE_WIDTH,
-          cursor: 'col-resize',
-          zIndex: 2,
-          background: 'transparent',
-        }}
-      />
+      {!rightCollapsed && (
+        <div
+          data-pm-explorer-drag-handle
+          data-dragging={drag.dragging ? 'true' : undefined}
+          className={COLUMN_DIVIDER_CLASS}
+          onPointerDown={drag.onPointerDown}
+          onPointerMove={drag.onPointerMove}
+          onPointerUp={drag.onPointerUp}
+          onPointerCancel={drag.onPointerUp}
+          style={{
+            position: 'absolute',
+            left:
+              IMMERSIVE_CARD_GAP +
+              effExplorerWidth +
+              IMMERSIVE_CARD_GAP / 2 -
+              COLUMN_DRAG_HANDLE_WIDTH / 2,
+            top: 0,
+            bottom: 0,
+            width: COLUMN_DRAG_HANDLE_WIDTH,
+            cursor: 'col-resize',
+            zIndex: COLUMN_DIVIDER_Z_INDEX,
+            background: 'transparent',
+          }}
+        />
+      )}
     </div>
   )
 }

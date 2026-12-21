@@ -35,8 +35,11 @@
 // onto a smaller one (the workbench pane's same lesson).
 
 import React, { useEffect, useRef, useState } from 'react'
+import { Button, Tooltip } from 'antd'
+import { CloseOutlined } from '@ant-design/icons'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useSecondaryLayoutStore } from '../../stores/secondaryLayoutStore'
+import { useTranslation } from '../../i18n/useTranslation'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
 import { clampTreeWidth, COLUMN_DRAG_HANDLE_WIDTH, IMMERSIVE_CARD_GAP, IMMERSIVE_CARD_RADIUS } from '../../../../shared/ui/layout-widths'
 import { useColumnDrag } from '../../hooks/useColumnDrag'
@@ -45,6 +48,7 @@ import { SearchPanel } from './SearchPanel'
 import { WorkspaceAddressBar } from './WorkspaceAddressBar'
 import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import { WorkspaceTree } from './WorkspaceTree'
+import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../common/column-divider'
 
 /** 沉浸卡的公共盒（圆角 = shared 的 IMMERSIVE_CARD_RADIUS）：border-box
  *  （width 含边框，clamp 数学不被 +2 打破）+ 圆角边框 + 裁切 + 实底（浮在
@@ -74,6 +78,8 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
   const leftPanel = useSecondaryLayoutStore((s) => s.leftPanel)
   const setLeftPanel = useSecondaryLayoutStore((s) => s.setLeftPanel)
   const treeCollapsed = useSecondaryLayoutStore((s) => s.treeCollapsed)
+  const toggleTree = useSecondaryLayoutStore((s) => s.toggleTree)
+  const { t } = useTranslation()
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
 
   // Immersive windows default code/text files to edit mode; the workbench
@@ -197,6 +203,19 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
                   </div>
                 )
               })}
+              {/* 关闭左卡（沉浸窗口）：整列折叠后由标题栏左侧开关（Mod+B 同臂）
+                  重新打开；工作台形态不渲染切换器，也不提供此按钮。 */}
+              <Tooltip title={t('projectWindow.closeLeftWindow')}>
+                <Button
+                  type="text"
+                  size="small"
+                  data-pm-left-panel-close
+                  aria-label={t('projectWindow.closeLeftWindow')}
+                  icon={<CloseOutlined style={{ fontSize: 11 }} />}
+                  onClick={toggleTree}
+                  style={{ marginLeft: 'auto', width: 24, minWidth: 24, height: 24, padding: 0, color: 'var(--pm-text-quiet)' }}
+                />
+              </Tooltip>
             </div>
           )}
           {/* 全文检索面板态：整卡填充，命中点击 → 中卡预览打开（同窗口
@@ -236,6 +255,8 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
             沉浸形态对准列间 gap 的正中（+gap/2），工作台形态对准树列右缘。 */}
         <div
           data-pm-tree-drag-handle
+          data-dragging={drag.dragging ? 'true' : undefined}
+          className={COLUMN_DIVIDER_CLASS}
           onPointerDown={drag.onPointerDown}
           onPointerMove={drag.onPointerMove}
           onPointerUp={drag.onPointerUp}
@@ -247,7 +268,7 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
             bottom: 0,
             width: COLUMN_DRAG_HANDLE_WIDTH,
             cursor: 'col-resize',
-            zIndex: 2,
+            zIndex: COLUMN_DIVIDER_Z_INDEX,
             background: 'transparent',
           }}
         />

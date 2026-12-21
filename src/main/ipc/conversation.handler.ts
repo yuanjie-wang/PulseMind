@@ -31,6 +31,7 @@ import {
   touchConversation,
   listConversationsForMemory,
   conversationExists,
+  getConversationWorkspaceDir,
   searchConversationsByKeyword,
   searchMessagesByKeyword,
   getConversationLastUserMessage,
@@ -99,6 +100,7 @@ export function registerConversationHandlers(): void {
   // rebindSessionWorkspace 而非裸列写——对活会话就地补丁 sandbox ctx，
   // 「退出绑树/恢复主检出」不再等重启。首消息绑定路径 ctx 未建，等价原行为。
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, (_event, id: string, workspaceDir: string) => agentSessionManager.rebindSessionWorkspace(id, workspaceDir))
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, passThrough(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, (id: string) => getConversationWorkspaceDir(id), null))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_EXPERT, (_event, id: string, expertId: string | null) => setConversationExpert(id, expertId))
   // 这两扇门都带可选的 source：缺省 = 用户的选择，顺手更新「上次使用」
   // （新建会话沿用上次选择的那个全局变量）；工具工作室的首建种子

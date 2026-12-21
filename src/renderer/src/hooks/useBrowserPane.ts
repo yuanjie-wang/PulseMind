@@ -58,6 +58,7 @@ export function useBrowserPaneBinding(
   // is per conversation, so the flag read is this conversation's own.
   // 沉浸窗口读右卡面板态（订阅对其它窗口无害——selector 结果只在项目分支用）。
   const rightPanel = useSecondaryLayoutStore((s) => s.rightPanel)
+  const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)
   const wbPaneKey = conversationId ?? DRAFT_CONVERSATION_KEY
   const workbenchOpen = useWorkbenchStore((s) => s.openByConversation[wbPaneKey] ?? false)
   const workbenchTab = useWorkbenchStore((s) => activeTabOf(s, wbPaneKey))
@@ -95,7 +96,7 @@ export function useBrowserPaneBinding(
         viewKind: 'chat',
         conversationId: conversationId ?? null,
         chatAreaWidth,
-        browserActive: rightPanel === 'browser',
+        browserActive: !rightCollapsed && rightPanel === 'browser',
         ...(webviewSlot ? { webviewSlot } : {}),
       })
       return
@@ -107,7 +108,7 @@ export function useBrowserPaneBinding(
       browserActive: viewKind === 'chat' ? browserActive : false,
       ...(webviewSlot ? { webviewSlot } : {}),
     })
-  }, [viewKind, conversationId, chatAreaWidth, browserActive, webviewSlot, rightPanel])
+  }, [viewKind, conversationId, chatAreaWidth, browserActive, webviewSlot, rightPanel, rightCollapsed])
 
   const { pushWidth, action } = useBrowserPaneActions()
 

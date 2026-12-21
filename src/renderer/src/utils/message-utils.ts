@@ -39,9 +39,16 @@ export function agentMessagesToConversation(
     id: convId,
     title,
     messages: msgs.map((m, i) => {
+      // `content` is the human-facing preview/search column (sidebar last
+      // message, welcome echo, keyword search). A slash-command turn stores
+      // the user's invocation there, not the expanded prompt template — the
+      // template itself still rides contentBlocks JSON for the model/history.
+      const textBlocks = m.contentBlocks.filter((b) => b.type === 'text')
       const textContent =
-        m.contentBlocks
-          .filter((b) => b.type === 'text')
+        textBlocks
+          .map((b) => (b as { type: 'text'; text: string; commandInvocation?: string }).commandInvocation)
+          .find((v) => !!v) ||
+        textBlocks
           .map((b) => (b as { type: 'text'; text: string }).text)
           .join('\n') || ''
 

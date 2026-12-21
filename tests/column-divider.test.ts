@@ -68,4 +68,23 @@ describe('column divider skin', () => {
     expect(src).toContain("overflow: card ? 'hidden' : undefined")
     expect(src).not.toMatch(/data-pm-pane-drag-handle[\s\S]{0,300}left: 0,/)
   })
+
+  it('immersive project window dividers share the same hover/drag blue guide line', () => {
+    const tree = read('src/renderer/src/components/workbench/WorkspacePane.tsx')
+    expect(tree).toContain("import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../common/column-divider'")
+    expect(tree).toContain('className={COLUMN_DIVIDER_CLASS}')
+    expect(tree).toContain("data-dragging={drag.dragging ? 'true' : undefined}")
+    expect(tree).toContain('zIndex: COLUMN_DIVIDER_Z_INDEX')
+    // The guide line rides the handle's center; the handle itself must stay
+    // centered on the card gutter seam.
+    expect(tree).toContain('effTreeWidth + (immersive ? IMMERSIVE_CARD_GAP / 2 : 0) - COLUMN_DRAG_HANDLE_WIDTH / 2')
+
+    const explorer = read('src/renderer/src/popout/ProjectExplorer.tsx')
+    expect(explorer).toContain("import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../components/common/column-divider'")
+    expect(explorer).toContain('className={COLUMN_DIVIDER_CLASS}')
+    expect(explorer).toContain("data-dragging={drag.dragging ? 'true' : undefined}")
+    expect(explorer).toContain('zIndex: COLUMN_DIVIDER_Z_INDEX')
+    expect(explorer).toContain('effExplorerWidth +')
+    expect(explorer).toContain('IMMERSIVE_CARD_GAP / 2 -')
+  })
 })

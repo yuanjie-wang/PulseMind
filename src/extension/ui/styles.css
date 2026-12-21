@@ -708,6 +708,28 @@ button:focus-visible,
   overflow-wrap: anywhere;
 }
 
+/* 自定义斜杠命令气泡（桌面 MessageGroup CommandInvocationText 的同形）：
+   显示用户输入的 `/name args`，展开后的提示词模板只给模型。 */
+.pm-command-invocation {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--pm-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.pm-command-name {
+  color: var(--pm-ink);
+  font-weight: 600;
+}
+.pm-command-args {
+  color: var(--pm-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* 助手气泡：radius 12 / width 100%。
    2026-10-25 桌面去掉垂直 padding（该包裹层有时装多个 tool_use、有时只装
    一个 thinking 行，自带 padding 叠上行距导致间距不均）——行距全归行自己。 */

@@ -30,6 +30,7 @@
     "src/shared/workflow/contract.ts",
     "src/shared/workflow/finish-tool.ts",
     "src/shared/types/agent.ts",
+    "src/shared/chat-commands.ts",
     "src/shared/types/plan.ts",
     "src/shared/types/expert.ts",
     "src/renderer/src/types/agent.ts",

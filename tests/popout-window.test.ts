@@ -376,7 +376,7 @@ describe('renderer: main entry + App wiring', () => {
     const pane = read('renderer/src/hooks/useBrowserPane.ts')
     expect(pane).not.toContain('if (IS_PROJECT_WINDOW) return')
     expect(pane).toContain('if (IS_PROJECT_WINDOW) {')
-    expect(pane).toContain("browserActive: rightPanel === 'browser'")
+    expect(pane).toContain("browserActive: !rightCollapsed && rightPanel === 'browser'")
     expect(pane).not.toContain('IS_POPOUT || IS_PROJECT_WINDOW')
   })
 

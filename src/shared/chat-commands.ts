@@ -97,6 +97,18 @@ export function matchChatCommand(text: string, commands: readonly ChatCommand[] 
   return best
 }
 
+/** Split a slash-command invocation into the literal token (`/git:commit`) and
+ *  its trimmed trailing arguments. Used by the transcript's compact command
+ *  chip so the expanded prompt template is never shown. */
+export function parseCommandInvocation(invocation: string): { name: string; args: string } {
+  const trimmed = invocation.trim()
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed)
+  return {
+    name: match?.[1] ?? trimmed,
+    args: match?.[2]?.trim() ?? '',
+  }
+}
+
 /** The `rest` after the command token, trimmed (`/init 重点测试` → '重点测试'). */
 export function commandArgument(text: string, name: string): string {
   return text

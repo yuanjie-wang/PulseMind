@@ -10,11 +10,14 @@
 // The switcher chips mirror the main-window workbench tab strip's look.
 
 import React from 'react'
+import { Button, Tooltip } from 'antd'
+import { CloseOutlined } from '@ant-design/icons'
 import { BrowserPaneChrome } from '../components/browser/BrowserPaneChrome'
 import { PlanGraphView } from '../components/workbench/PlanGraphView'
 import { useBrowserPaneActions } from '../hooks/useBrowserPane'
 import { useBrowserPaneStore } from '../stores/browserPaneStore'
 import { useSecondaryLayoutStore, type ImmersiveRightPanel } from '../stores/secondaryLayoutStore'
+import { useTranslation } from '../i18n/useTranslation'
 import type { Plan } from '../types/agent'
 
 /** 面板切换器行高——随卡片化与页签条/地址栏同族的 32px 行。 */
@@ -44,6 +47,8 @@ export function ImmersivePanels({
 }: Props): React.ReactElement {
   const rightPanel = useSecondaryLayoutStore((s) => s.rightPanel)
   const setRightPanel = useSecondaryLayoutStore((s) => s.setRightPanel)
+  const setRightCollapsed = useSecondaryLayoutStore((s) => s.setRightCollapsed)
+  const { t } = useTranslation()
   const pane = useBrowserPaneStore((s) => s.update)
   // The pane gestures are thin electronAPI wrappers — self-held here, the
   // same pair ChatView's binding returns (without its push effect).
@@ -114,6 +119,18 @@ export function ImmersivePanels({
             </div>
           )
         })}
+        {/* 关闭右卡（沉浸窗口）：整列隐藏但保活，由标题栏右侧开关重新打开。 */}
+        <Tooltip title={t('projectWindow.closeRightWindow')}>
+          <Button
+            type="text"
+            size="small"
+            data-pm-right-panel-close
+            aria-label={t('projectWindow.closeRightWindow')}
+            icon={<CloseOutlined style={{ fontSize: 11 }} />}
+            onClick={() => setRightCollapsed(true)}
+            style={{ marginLeft: 'auto', width: 24, minWidth: 24, height: 24, padding: 0, color: 'var(--pm-text-quiet)' }}
+          />
+        </Tooltip>
       </div>
       {/* 对话面板：保活（display 切换）——主窗的 ChatView-under-display:none
           同款，流式输出与 composer 草稿跨面板存活。 */}

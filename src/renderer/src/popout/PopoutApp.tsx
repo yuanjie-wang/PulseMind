@@ -114,6 +114,28 @@ function PanelRightIcon({ size = 16, filled = false }: { size?: number; filled?:
   )
 }
 
+/** Left-side counterpart of PanelRightIcon (same tight viewBox so the two
+ *  toggles read as a pair across the title bar). */
+function PanelLeftIcon({ size = 16, filled = false }: { size?: number; filled?: boolean }): React.ReactElement {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="2 3 20 18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      {filled && <rect x="4.5" y="6" width="3" height="12" rx="1" fill="currentColor" stroke="none" />}
+    </svg>
+  )
+}
+
 export function PopoutApp({ convId, projectId }: { convId?: string; projectId?: string }): React.ReactElement {
   // The secondary-window entry renders PopoutApp directly (main.tsx), so the
   // providers the full App() supplies around its own AppContent must be
@@ -250,6 +272,8 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     // 化），挂载即置默认顺带压掉旧持久化 JSON 里的残留字段。
     useSecondaryLayoutStore.getState().setLeftPanel('tree')
     useSecondaryLayoutStore.getState().setRightPanel('chat')
+    useSecondaryLayoutStore.getState().setTreeCollapsed(false)
+    useSecondaryLayoutStore.getState().setRightCollapsed(false)
   }, [isProjectWindow])
 
   const activeConvKey = conversationKeyOf(activeConversationKey) ?? convId ?? undefined
@@ -284,6 +308,8 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     useNewTaskStore.getState().setMode('project')
     useNewTaskStore.getState().setProjectId(projectId)
     setConvId(null)
+    // 草稿需要可见的对话区：右卡若被关掉先恢复（新建会话是显式进对话的意图）。
+    useSecondaryLayoutStore.getState().setRightCollapsed(false)
     createNewConversationRef.current?.(projectId)
   }, [projectId])
 
@@ -295,6 +321,7 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
     (next: string): void => {
       if (next === convId) return
       setBooted(false)
+      useSecondaryLayoutStore.getState().setRightCollapsed(false)
       setConvId(next)
     },
     [convId],
@@ -546,6 +573,8 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
   const openQuickOpen = useCallback(() => setQuickOpen(true), [])
   const closeQuickOpen = useCallback(() => setQuickOpen(false), [])
   useImmersiveShortcuts({ enabled: isProjectWindow, conversationId: activeConvKey, onQuickOpen: openQuickOpen })
+  const leftCollapsed = useSecondaryLayoutStore((s) => s.treeCollapsed)
+  const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)
   const workbenchOpen = useWorkbenchStore((s) => s.openByConversation[wbKey] ?? false)
   const workbenchWidth = useWorkbenchWidth(wbKey)
   // 卡片形态（2026-11-04 用户裁定「弹出独立弹窗应该和主窗统一，用圆角矩形包裹
@@ -973,11 +1002,11 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
                     </span>
                   </div>
                 )}
-                {/* Side-pane toggle at the TOP-RIGHT, clear of the OS caption
-                    buttons on Windows/Linux (same rule as the main window's
-                    header cluster — the OS draws those over the web content).
-                    Absent in the project window: its workbench is suppressed,
-                    so there is nothing to toggle. */}
+                {/* Actions at the TOP-RIGHT, clear of the OS caption buttons
+                    on Windows/Linux (same rule as the main window's header
+                    cluster — the OS draws those over the web content). The
+                    project window suppresses the workbench toggle but adds
+                    its own right-card toggle + new-conversation button. */}
                 <div
                   data-pm-header-actions
                   style={
@@ -1023,6 +1052,35 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
                           // （2026-11-12 按会话独立裁定），无记忆回落工作区。
                           workbenchOpen ? useWorkbenchStore.getState().setOpen(wbKey, false) : useWorkbenchStore.getState().setOpen(wbKey, true)
                         }
+                      />
+                    </Tooltip>
+                  )}
+                  {/* 项目窗口左卡开关：关闭左卡（目录树/搜索）后唯一的图形化
+                      恢复入口（与 Mod+B 同臂）；按用户裁定与右卡开关一起放在
+                      标题栏右侧动作区。 */}
+                  {isProjectWindow && (
+                    <Tooltip title={leftCollapsed ? t('projectWindow.showLeftWindow') : t('projectWindow.hideLeftWindow')}>
+                      <Button
+                        type="text"
+                        data-pm-left-panel-toggle
+                        className={`${CAPTION_STYLE_ACTIONS ? 'pm-caption-btn' : 'header-pane-btn'}${!leftCollapsed ? ' on' : ''}`}
+                        aria-label={leftCollapsed ? t('projectWindow.showLeftWindow') : t('projectWindow.hideLeftWindow')}
+                        icon={<PanelLeftIcon size={14} filled={!leftCollapsed} />}
+                        onClick={() => useSecondaryLayoutStore.getState().toggleTree()}
+                      />
+                    </Tooltip>
+                  )}
+                  {/* 项目窗口右卡开关：关闭右卡（对话/浏览器/工作计划）后
+                      保留此钮作为恢复入口；与浏览器等面板状态互不覆盖。 */}
+                  {isProjectWindow && (
+                    <Tooltip title={rightCollapsed ? t('projectWindow.showRightWindow') : t('projectWindow.hideRightWindow')}>
+                      <Button
+                        type="text"
+                        data-pm-right-panel-toggle
+                        className={`${CAPTION_STYLE_ACTIONS ? 'pm-caption-btn' : 'header-pane-btn'}${!rightCollapsed ? ' on' : ''}`}
+                        aria-label={rightCollapsed ? t('projectWindow.showRightWindow') : t('projectWindow.hideRightWindow')}
+                        icon={<PanelRightIcon size={14} filled={!rightCollapsed} />}
+                        onClick={() => useSecondaryLayoutStore.getState().toggleRightPanel()}
                       />
                     </Tooltip>
                   )}

@@ -75,6 +75,7 @@ describe('project row ⋯ menu', () => {
     const order = [
       "key: 'immersive'",
       "type: 'divider'",
+      "key: 'openWorkspace'",
       "key: 'edit'",
       "key: 'delete'",
     ].map((needle) => menu.indexOf(needle))
@@ -102,6 +103,19 @@ describe('project row ⋯ menu', () => {
     const src = list()
     expect(src).toContain('onEnterImmersive?: (project: Project) => void')
     expect(src).toContain('...(onEnterImmersive')
+  })
+
+  it('在系统中打开工作区：stat 门 + openFolder + 失败可见', () => {
+    const src = list()
+    expect(src).toContain("key: 'openWorkspace'")
+    expect(src).toContain("t('appLayout.openWorkspace')")
+    expect(src).toContain('FolderOpenOutlined')
+    expect(src).toContain('await window.electronAPI.getFileStat(project.workspaceDir)')
+    expect(src).toContain('if (!stat || !stat.isDirectory)')
+    expect(src).toContain("notify.info(t('appLayout.projectWorkspaceMissing'))")
+    expect(src).toContain('await window.electronAPI.openFolder(project.workspaceDir)')
+    expect(src).toContain("notifyFailure('project.openWorkspace', err, t('appLayout.projectWorkspaceFailed'))")
+    expect(src).toContain("else if (key === 'openWorkspace') void openProjectWorkspace(project)")
   })
 
   it('the wiring hands the callback down through AppLayout', () => {

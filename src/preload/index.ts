@@ -62,6 +62,8 @@ const electronAPI = {
   projectValidateDir: (workspaceDir: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_VALIDATE_DIR, workspaceDir),
   projectReorder: (orderedIds: string[]) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_REORDER, orderedIds),
   setConversationProject: (id: string, projectId: string) => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_PROJECT, id, projectId),
+  getConversationWorkspaceDir: (id: string): Promise<string | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, id),
   setConversationWorkspaceDir: (id: string, workspaceDir: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, id, workspaceDir),
   setConversationExpert: (id: string, expertId: string | null) => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_EXPERT, id, expertId),

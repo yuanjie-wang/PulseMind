@@ -84,6 +84,7 @@ function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean
     compactNow: vi.fn(async () => null),
     setTurnImages: vi.fn(),
     setTurnAllowsOverInputCap: vi.fn(),
+    setTurnCommandInvocation: vi.fn(),
     startSummonedLoop: vi.fn(),
     startLoop: vi.fn(),
   }
@@ -338,14 +339,17 @@ describe('useChatController — commands, mentions and materialization', () => {
       expect(await m.controller.handleRequest('/init focus tests')).toEqual({ ok: true })
       expect(m.handle.startLoop).toHaveBeenCalledWith(expect.stringContaining('focus tests'), null, [])
       expect(m.handle.setTurnAllowsOverInputCap).not.toHaveBeenCalled()
+      expect(m.handle.setTurnCommandInvocation).toHaveBeenLastCalledWith('/init focus tests')
 
       m.api.listChatCommands.mockResolvedValueOnce([
         { name: 'tpl', scope: 'user', kind: 'prompt', template: 'Do $ARGUMENTS now' },
       ])
       m.handle.startLoop.mockClear()
+      m.handle.setTurnCommandInvocation.mockClear()
       expect(await m.controller.handleRequest('/tpl alpha beta')).toEqual({ ok: true })
       expect(m.handle.startLoop).toHaveBeenCalledWith('Do alpha beta now', null, [])
       expect(m.handle.setTurnAllowsOverInputCap).toHaveBeenCalledWith(true)
+      expect(m.handle.setTurnCommandInvocation).toHaveBeenCalledWith('/tpl alpha beta')
     } finally { await m.close() }
   })
 

@@ -32,10 +32,10 @@ export interface TranscriptViewProps {
   /** Rendered while `restoring` with no messages yet (D10): the restore window
    *  used to be a three-way blank — no hint, no composer disable, nothing. */
   restoringHint?: React.ReactNode
-  /** Assistant action row (copy / download / like / favorite + token stats).
+  /** Assistant action row (copy / download / favorite + token stats).
    *  Pass 'viewOnly' for transcripts that are not a stored conversation: the row
-   *  stays, minus the two buttons that write message metadata, because their
-   *  message ids resolve to nothing. */
+   *  stays, minus the entries that write message metadata or fork, because its
+   *  message id resolves to nothing. */
   actions?: MessageActions
   /** Horizontal padding of the message column — 24 in the full-width chat (it
    *  pairs with the composer's cap); a narrow host passes 0 so the bubbles and

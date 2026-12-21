@@ -2,18 +2,18 @@
 //    stats arm reversed 2026-11-22「宽度不足时隐藏上下文信息」) ──
 // In narrow chat columns the action buttons yield instead of wrapping,
 // collapsing progressively into a ⋯ overflow menu:
-//   ≥440px   all five inline + full stats (the old row untouched)
-//   360–439  下载/点赞/存为任务 → ⋯ (inline 复制+收藏); the token
+//   ≥440px   all buttons inline + full stats (the old row untouched)
+//   360–439  下载/存为任务/分叉 → ⋯ (inline 复制+收藏); the token
 //            stats group (上下文信息) hides with them — the completion
 //            timestamp is what stays
 //   <360px   收藏 also → ⋯ (inline 复制+⋯; the chat column's floor is 320px)
 // The mechanism is pure CSS container queries (global index.html) over
-// always-mounted elements — no JS measurement, so like/favorite state can
-// never desync between the inline button and its menu item. The Dropdown
-// overlay mounts INSIDE the row so the same queries govern the menu items
-// (the 收藏 item exists only in the narrowest tier). viewOnly hosts (two
-// buttons, ~310px worst case) sit under the 320px column floor and never
-// collapse: their row renders exactly as before.
+// always-mounted elements — no JS measurement, so favorite state can never
+// desync between the inline button and its menu item. The Dropdown overlay
+// mounts INSIDE the row so the same queries govern the menu items (the 收藏
+// item exists only in the narrowest tier). viewOnly hosts (two buttons, ~310px
+// worst case) sit under the 320px column floor and never collapse: their row
+// renders exactly as before.
 
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -120,16 +120,18 @@ describe('collapse wiring (MessageGroup)', () => {
     expect(groupSrc).toContain('getPopupContainer={(trigger) => trigger.parentElement ?? document.body}')
   })
 
-  it('the menu mirrors the inline actions (like toggles, favorite is one-way, routine is conditional)', () => {
-    // 2026-12-17: the inline like button yielded its slot to the fork button,
-    // so the like toggle now lives on the two menu surfaces — ⋯ overflow and
-    // the bubble right-click menu (both with the same metadata write).
-    expect(groupSrc.match(/updateMessageMetadata\(persistedMsgId, \{ liked: next \}\)/g)?.length).toBe(2)
+  it('the menu mirrors the inline actions (favorite is one-way, routine is conditional, no like)', () => {
     // One-way knowledge entry: already saved → disabled, never a second write.
     expect(groupSrc).toContain("label: favorited ? t('chatView.favorited') : t('chatView.favorite')")
     expect(groupSrc).toContain('disabled: favorited || savingFavorite')
     // The menu item is the one that hides in the middle tier.
     expect(groupSrc).toContain("className: 'pm-msg-menu-fav'")
+    // 点赞功能整体移除：无菜单项、无状态、无元数据写入、无点赞图标。
+    expect(groupSrc).not.toContain("key: 'like'")
+    expect(groupSrc).not.toContain('chatView.like')
+    expect(groupSrc).not.toContain('chatView.liked')
+    expect(groupSrc).not.toContain('updateMessageMetadata')
+    expect(groupSrc).not.toContain('LikeFilled')
     // Conversation-scoped entry: no callback → no menu item.
     expect(groupSrc).toContain('...(onExtractRoutine')
     expect(groupSrc).toContain("label: extractingRoutine ? t('chatView.routineExtracting') : t('chatView.saveAsRoutine')")
@@ -187,10 +189,14 @@ describe('collapse wiring (MessageGroup)', () => {
 })
 
 describe('collapse i18n', () => {
-  it('menu-only labels exist in both locales', () => {
+  it('menu-only labels exist and retired like labels are gone in both locales', () => {
     expect(readFileSync(ZH, 'utf-8')).toContain("moreActions: '更多操作'")
-    expect(readFileSync(ZH, 'utf-8')).toContain("liked: '已点赞'")
+    expect(readFileSync(ZH, 'utf-8')).toContain("favorite: '收藏至知识库'")
+    expect(readFileSync(ZH, 'utf-8')).not.toContain("like: '点赞'")
+    expect(readFileSync(ZH, 'utf-8')).not.toContain("liked: '已点赞'")
     expect(readFileSync(EN, 'utf-8')).toContain("moreActions: 'More actions'")
-    expect(readFileSync(EN, 'utf-8')).toContain("liked: 'Liked'")
+    expect(readFileSync(EN, 'utf-8')).toContain("favorite: 'Save to knowledge'")
+    expect(readFileSync(EN, 'utf-8')).not.toContain("like: 'Like'")
+    expect(readFileSync(EN, 'utf-8')).not.toContain("liked: 'Liked'")
   })
 })

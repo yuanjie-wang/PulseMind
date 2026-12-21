@@ -1658,6 +1658,9 @@ export class AgentSessionManagerImpl {
       // 自定义 `/` 命令的展开模板可能长于 4K 输入帽（OpenSpec 约 4-6KB）：
       // 发送方 stage 一次豁免，prepareTurn 消费即清。
       case 'setTurnAllowsOverInputCap': engine.setTurnAllowsOverInputCap(args[0] === true); return undefined
+      // 自定义 `/` 命令的原始调用（展示用）：发送方 stage 一次，prepareTurn
+      // 消费进用户消息 text 块的 commandInvocation，模型仍读展开后的 text。
+      case 'setTurnCommandInvocation': engine.setTurnCommandInvocation(typeof args[0] === 'string' ? args[0] : null); return undefined
       // 运行中「转入后台」（PLAN-background-tasks A）：把一个在飞的前台 exec
       // 迁到 pid 键控后台通道。审批发生在工具派发之前，转后台不新增也不放松
       // 任何门（background:true 与转后台都买不到绕过 write 门——同一不变量）。

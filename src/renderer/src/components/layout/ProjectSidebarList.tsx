@@ -19,6 +19,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   EllipsisOutlined,
+  FolderOpenOutlined,
   FolderOutlined,
   FullscreenOutlined,
   PlusOutlined,
@@ -239,24 +240,41 @@ function ProjectSidebarList({
     })
   }
 
+  // 在系统文件管理器中打开项目工作区目录：同会话行同名菜单项，目录存在才
+  // 打开，缺失给提示、失败走 notifyFailure。
+  const openProjectWorkspace = async (project: Project): Promise<void> => {
+    try {
+      const stat = await window.electronAPI.getFileStat(project.workspaceDir)
+      if (!stat || !stat.isDirectory) {
+        notify.info(t('appLayout.projectWorkspaceMissing'))
+        return
+      }
+      await window.electronAPI.openFolder(project.workspaceDir)
+    } catch (err) {
+      notifyFailure('project.openWorkspace', err, t('appLayout.projectWorkspaceFailed'))
+    }
+  }
+
   // The row's ⋯ menu (2026-10-30): 沉浸模式 leads (it is the reason the row
-  // grew a menu), then a divider, then the two bookkeeping actions — delete
-  // last and marked danger, matching every other 更多 menu in the app. Each
-  // item closes the menu FIRST (setOpenMenuId(null)): with a controlled `open`
-  // antd does not auto-close on item click — the same contract as
-  // ConversationRows' menuFor.
+  // grew a menu), then a divider, then the bookkeeping actions — open
+  // workspace, edit, delete last and marked danger, matching every other
+  // 更多 menu in the app. Each item closes the menu FIRST
+  // (setOpenMenuId(null)): with a controlled `open` antd does not auto-close
+  // on item click — the same contract as ConversationRows' menuFor.
   const projectMenu = (project: Project, convs: ConversationListItem[]): MenuProps => ({
     items: [
       ...(onEnterImmersive
         ? [{ key: 'immersive', label: t('appLayout.enterImmersive'), icon: <FullscreenOutlined /> }]
         : []),
       { type: 'divider' as const },
+      { key: 'openWorkspace', label: t('appLayout.openWorkspace'), icon: <FolderOpenOutlined /> },
       { key: 'edit', label: t('appLayout.editProject'), icon: <EditOutlined /> },
       { key: 'delete', label: t('appLayout.deleteProject'), icon: <DeleteOutlined />, danger: true },
     ],
     onClick: ({ key }) => {
       setOpenMenuId(null)
       if (key === 'immersive') onEnterImmersive?.(project)
+      else if (key === 'openWorkspace') void openProjectWorkspace(project)
       else if (key === 'edit') onEditProject?.(project)
       else if (key === 'delete') removeProject(project, convs)
     },
