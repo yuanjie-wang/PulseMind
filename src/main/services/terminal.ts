@@ -12,6 +12,7 @@ import type { Readable } from 'node:stream'
 import { ensureLaunchHooks, getHookEnv } from '../hooks-runner'
 import { currentSessionSandbox, notifySessionBackgroundExit, type SessionSandboxContext } from '../sandbox/session-context'
 import { isSubpath } from '../../shared/sandbox/path-jail'
+import { formatBackgroundDuration, normalizeBackgroundTimeoutMs } from '../../shared/background-timeout'
 import { auditStore } from '../storage/audit-store'
 import { DATA_DIR } from '../storage/index'
 import { createStreamDecoder } from './stream-decoder'
@@ -44,6 +45,9 @@ interface ProcessEntry {
    *  that created them are unreachable from svcPromoteToBackground). */
   idleTimer?: NodeJS.Timeout | null
   wallTimer?: NodeJS.Timeout | null
+  /** Optional wall-clock cap for a background spawn (exec `timeout` / script
+   *  `timeoutMs`). Absent = the historical unlimited background lifetime. */
+  backgroundTimer?: NodeJS.Timeout | null
   /** Mutable output sink: promotion repoints the stdout/stderr emitters at a
    *  proc log without re-wiring the spawn closures. */
   sinkRef?: { current: TerminalEmitSink }
@@ -96,8 +100,9 @@ export function wallClockNotice(): string {
  * chatty process (`npm run dev`, `watch`) never trips it and can hold a turn
  * open forever — this timer is never reset, turning "hangs indefinitely" into
  * "bounded failure". It deliberately does NOT apply to `background: true`
- * processes (P0-3 #13): their whole point is to outlive the turn, and
- * svcExecuteBackground sets no timers at all.
+ * processes (P0-3 #13): their whole point is to outlive the turn. Background
+ * spawns are timer-free by default too; an explicit timeoutMs adds only the
+ * caller-requested wall-clock cap, never this foreground cap.
  *
  * Probe seam: PM_WALL_CLOCK_MAX_MS shortens the cap for
  * scripts/probe-terminal-limits.mjs (a real 900s wait per case is not a
@@ -1146,7 +1151,12 @@ export function svcListBackground(conversationId?: string): BackgroundTaskInfo[]
 }
 
 /** Spawn a command that outlives the turn. Resolves as soon as the process is
- *  UP — no timers, no idle/wall-clock kills (P0-3 #13): longevity is the point.
+ *  UP — no idle kills (P0-3 #13): longevity is the point. An optional
+ *  `timeoutMs` arms ONE wall-clock kill timer for callers that want a bound
+ *  (exec `{timeout: seconds}` / script `shell.background({timeoutMs})`); absent
+ *  means unlimited, the historical behaviour. The hit writes a distinct log
+ *  line before killing with escalation, and the normal exit path still sends
+ *  the completion notification.
  *  The pid registers in the session's backgroundPids (exec_logs/exec_kill only
  *  answer for those) and is deliberately NOT reported to the engine's
  *  executingProcessId, whose five kill-on-cleanup sites must never reap it.
@@ -1155,7 +1165,7 @@ export function svcListBackground(conversationId?: string): BackgroundTaskInfo[]
  *  (`shellKey` = the engine's conversationId): the model's earlier `cd` moved
  *  the foreground, and a dev server launched right after must not land back in
  *  the workspace root. Falls through to the workspace when no shell has run. */
-export async function svcExecuteBackground(command: string, cwd?: string, shellKey?: string, name?: string): Promise<{ pid: number; processId: string }> {
+export async function svcExecuteBackground(command: string, cwd?: string, shellKey?: string, name?: string, timeoutMs?: number): Promise<{ pid: number; processId: string }> {
   await ensureLaunchHooks()
   const isWin = process.platform === 'win32'
   // Shell selection (PLAN-tool-issues Z1-r, 2026-10-28): this path runs
@@ -1197,6 +1207,16 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
   const log = openProcLog(pid)
   log.write(`$ ${command}\n`)
 
+  const wallLimitMs = normalizeBackgroundTimeoutMs(timeoutMs)
+  if (wallLimitMs !== undefined) {
+    entry.backgroundTimer = setTimeout(() => {
+      entry.backgroundTimer = null
+      log.write(`\n[background wall-clock limit: killed after ${formatBackgroundDuration(wallLimitMs)} — re-run with a longer timeout (or omit it) if the job needs more time]\n`)
+      terminateWithEscalation(entry)
+    }, wallLimitMs)
+    entry.backgroundTimer.unref?.()
+  }
+
   const outDecoder = createStreamDecoder()
   const errDecoder = createStreamDecoder()
   // stderr 总字节（#4 洗白提示）：exit code 是「最后一条命令」的，尾部一条
@@ -1208,6 +1228,7 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
     log.write(errDecoder.push(chunk))
   })
   child.on('error', (err) => {
+    if (entry.backgroundTimer) { clearTimeout(entry.backgroundTimer); entry.backgroundTimer = null }
     log.write(`\n[spawn error: ${err.message}]`)
     log.writeExitLine(null)
     processes.delete(processId)
@@ -1215,6 +1236,7 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
     if (sandboxCtx) notifySessionBackgroundExit(sandboxCtx.sessionId, pid, null)
   })
   child.on('exit', (code) => {
+    if (entry.backgroundTimer) { clearTimeout(entry.backgroundTimer); entry.backgroundTimer = null }
     log.write(errDecoder.flush())
     if (stderrBytes > 0) log.write(`\n[stderr ${stderrBytes} bytes were written — the exit code is the LAST command's; a trailing echo/cleanup can whitewash a real failure. Verify against the output above.]`)
     log.writeExitLine(code)

@@ -56,8 +56,8 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     example: "const out = await agent.shell.exec('npm test', { cwd: '/ws' })",
   },
   'shell.background': {
-    sig: '(command, { cwd?, name? }) → { pid, processId }（立即返回；长任务用它，别用 exec 硬等）',
-    example: "const { pid } = await agent.shell.background('npm run build')",
+    sig: '(command, { cwd?, name?, timeoutMs? }) → { pid, processId }（立即返回；长任务用它，别用 exec 硬等；timeoutMs 为可选墙钟上限）',
+    example: "const { pid } = await agent.shell.background('npm run build', { timeoutMs: 600000 })",
   },
   'shell.logs': {
     sig: '(pid, tailBytes?) → 最近输出 | null（配 sleep 轮询：见 recipes.pollUntil）',

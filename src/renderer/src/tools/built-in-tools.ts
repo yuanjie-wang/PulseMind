@@ -310,11 +310,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         },
         timeout: {
           type: 'integer',
-          description: 'Idle timeout in seconds; killed if silent that long.',
+          description: 'Foreground: idle timeout in seconds (killed if silent that long). With background:true: wall-clock limit in seconds (killed when exceeded; omitted = no limit).',
         },
         background: {
           type: 'boolean',
-          description: 'Run in the background: returns a pid IMMEDIATELY — watch with exec_logs(pid), stop with exec_kill(pid). Use for dev servers and anything taking minutes.',
+          description: 'Run in the background: returns a pid IMMEDIATELY — watch with exec_logs(pid), stop with exec_kill(pid). Use for dev servers and anything taking minutes. Optional timeout caps its wall-clock lifetime.',
         },
         name: {
           type: 'string',

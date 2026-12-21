@@ -74,7 +74,7 @@ export interface ScriptServices {
     error?: string
   }>
   executeCommand: (command: string, cwd?: string, timeoutMs?: number) => Promise<string>
-  executeBackground: (command: string, cwd?: string, name?: string) => Promise<{ pid: number; processId: string }>
+  executeBackground: (command: string, cwd?: string, name?: string, timeoutMs?: number) => Promise<{ pid: number; processId: string }>
   execLogs: (pid: number, tailBytes?: number) => Promise<string | null>
   execKill: (pid: number) => Promise<boolean>
   execList: () => Promise<Array<{ pid: number; command?: string; startedAt?: number }>>
@@ -227,9 +227,9 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
       shellGuard(command)
       return s.executeCommand(command, opts?.cwd, opts?.timeoutMs)
     },
-    background: async (command: string, opts?: { cwd?: string; name?: string }): Promise<{ pid: number; processId: string }> => {
+    background: async (command: string, opts?: { cwd?: string; name?: string; timeoutMs?: number }): Promise<{ pid: number; processId: string }> => {
       shellGuard(command)
-      return s.executeBackground(command, opts?.cwd, opts?.name)
+      return s.executeBackground(command, opts?.cwd, opts?.name, opts?.timeoutMs)
     },
     logs: async (pid: number, tailBytes?: number) => s.execLogs(pid, tailBytes),
     kill: async (pid: number) => s.execKill(pid),

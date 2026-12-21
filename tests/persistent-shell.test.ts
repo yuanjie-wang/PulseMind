@@ -237,7 +237,7 @@ describe('wiring', () => {
     const host = src('src/main/agent/main-host.ts')
     expect(host).toMatch(/executeCommand: async \(command, cwd, timeoutMs, shellKey\) =>/)
     expect(host).toMatch(/\}, shellKey\),/)
-    expect(host).toContain('executeBackground: async (command, cwd, shellKey, name) => svcExecuteBackground(command, cwd, shellKey, name)')
+    expect(host).toContain('executeBackground: async (command, cwd, shellKey, name, timeoutMs) => svcExecuteBackground(command, cwd, shellKey, name, timeoutMs)')
   })
 
   it('BOTH dispatch sites pass the engine\'s conversationId — auto path and approval release — plus the background path', () => {
@@ -266,7 +266,7 @@ describe('wiring', () => {
   it('bridge type carries shellKey on executeCommand and executeBackground', () => {
     const bridge = src('src/shared/types/electron-bridge.ts')
     expect(bridge).toContain('executeCommand: (command: string, cwd?: string, timeoutMs?: number, shellKey?: string) => Promise<string>')
-    expect(bridge).toContain('executeBackground: (command: string, cwd?: string, shellKey?: string, name?: string) => Promise<{ pid: number }>')
+    expect(bridge).toContain('executeBackground: (command: string, cwd?: string, shellKey?: string, name?: string, timeoutMs?: number) => Promise<{ pid: number }>')
   })
 
   it('exec manual teaches persistence, the /dev/null stdin, the restart cost and the Windows exception', () => {

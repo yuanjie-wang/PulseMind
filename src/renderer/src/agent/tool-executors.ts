@@ -30,7 +30,8 @@ import { formatOcrResult } from './ocr-result-format'
 import { detectVerifyCommands, isSourceFilePath, isVerifyExecCommand, officeSpotCheckHint, summarizeTestOutput, verifyStreakHint, VERIFY_STREAK_THRESHOLD } from './verify-loop'
 import { buildUnifiedDiff } from '../../../shared/diff/unified'
 import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
-import { staleFileError } from '../../../shared/diff/edit-similarity'
+import { editAmbiguousError, editMissError, findOccurrenceSpans, staleFileError } from '../../../shared/diff/edit-similarity'
+import { adjustRangesAfterEdit, buildReadLedgerEntry, formatReadCoverage, rangeContainsSpan, type ReadLedgerEntry, type ReadRange } from '../../../shared/diff/read-coverage'
 import { experienceSummaryOf, stripRecurrenceSection } from '../../../shared/experience/summary'
 
 // ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
@@ -392,7 +393,7 @@ export class ToolExecutor implements ToolExecContext {
    *  @internal not `private` on purpose — tests seed it directly to exercise
    *  the gated branches without driving a real read first (the same
    *  reach-in shape spawn-manager uses for parentPlanMerge). */
-  readFilePaths = new Map<string, { mtime: string; size: number; partial?: boolean }>()
+  readFilePaths = new Map<string, ReadLedgerEntry>()
 
   /** Session read counts per resolved path (PLAN-lazy-tool-call §13-A): the
    *  partial-window footer reports "read #N of this file this session". */
@@ -487,10 +488,68 @@ export class ToolExecutor implements ToolExecContext {
    *  the window BETWEEN the model's read and its edit/write, while
    *  statSignature owns the read-modify-write window inside one svc op. */
   /** Partial reads satisfy "has seen some bytes" but not "may edit/replace":
-   *  a pattern hit or one page is a window into the file, not its contents. */
-  private assertNotPartialRead(fp: string, rec: { partial?: boolean }): void {
+   *  a pattern hit or one page is a window into the file, not its contents.
+   *  The error carries the accumulated line ranges so the model knows exactly
+   *  which pages remain (offset=1/no pattern/EOF used to be a blind loop). */
+  private assertNotPartialRead(fp: string, rec: ReadLedgerEntry): void {
     if (rec.partial) {
-      throw new Error(`${fp} was only partially read in this session — read the whole file before editing or replacing it (offset=1, no pattern, until EOF)`)
+      throw new Error(`${fp} was only partially read in this session — read the whole file before editing or replacing it (offset=1, no pattern, until EOF).${formatReadCoverage(rec)}`)
+    }
+  }
+
+  /** Range relaxation for edit: a partial read still licenses a UNIQUE
+   *  old_str whose whole line span sits inside what the model actually read
+   *  (and the file is still the mtime/size that was read). Overwrites,
+   *  multi-replacements and office edits keep the strict full-read rule. */
+  private async checkPartialEdit(
+    fp: string,
+    rec: ReadLedgerEntry,
+    oldStr: string,
+    newStr: string,
+    multi: boolean,
+  ): Promise<
+    | { allowed: true; startLine: number; endLine: number; oldStr: string; newStr: string }
+    | { allowed: false; normalized?: string; normalizedOld?: string; total?: number; spans?: Array<{ startLine: number; endLine: number }>; reason: 'no-ranges' | 'read-failed' | 'multi' | 'count' | 'outside' }
+  > {
+    if (multi) return { allowed: false, reason: 'multi' }
+    if (!rec.ranges || rec.ranges.length === 0) return { allowed: false, reason: 'no-ranges' }
+    let current: string | null | undefined
+    try {
+      const host = getHost() as unknown as { readFile?: (filePath: string) => Promise<string | null> }
+      if (typeof host.readFile === 'function') current = await host.readFile(fp)
+    } catch { current = undefined }
+    if (typeof current !== 'string') return { allowed: false, reason: 'read-failed' }
+    const normalized = current.replace(/\r\n/g, '\n')
+    const normalizedOld = oldStr.replace(/\r\n/g, '\n')
+    const normalizedNew = newStr.replace(/\r\n/g, '\n')
+    const { total, spans } = findOccurrenceSpans(normalized, normalizedOld)
+    if (total !== 1) {
+      return {
+        allowed: false,
+        reason: 'count',
+        normalized,
+        normalizedOld,
+        total,
+        spans: spans.map((s) => ({ startLine: s.startLine, endLine: s.endLine })),
+      }
+    }
+    const span = spans[0]
+    if (!rangeContainsSpan(rec.ranges, span.startLine, span.endLine)) {
+      return {
+        allowed: false,
+        reason: 'outside',
+        normalized,
+        normalizedOld,
+        total,
+        spans: [{ startLine: span.startLine, endLine: span.endLine }],
+      }
+    }
+    return {
+      allowed: true,
+      startLine: span.startLine,
+      endLine: span.endLine,
+      oldStr: normalizedOld,
+      newStr: normalizedNew,
     }
   }
 
@@ -515,11 +574,21 @@ export class ToolExecutor implements ToolExecContext {
 
   /** Post-success ledger refresh: the op's own mtime bump must not
    *  stale-reject the NEXT edit/write on the same file. Stat failure keeps
-   *  the old entry — the gate re-checks it on the next use anyway. */
-  private async refreshReadSignature(fp: string): Promise<void> {
+   *  the old entry — the gate re-checks it on the next use anyway.
+   *  `preserve` keeps a range-licensed edit from laundering a partial read
+   *  into a full one (which would suddenly license write/overwrite). */
+  private async refreshReadSignature(fp: string, preserve?: Pick<ReadLedgerEntry, 'partial' | 'ranges' | 'totalLines'>): Promise<void> {
     try {
       const s = await getHost().getFileStat(fp)
-      if (s) this.readFilePaths.set(fp, { mtime: s.mtime, size: s.size })
+      if (s) {
+        const entry: ReadLedgerEntry = { mtime: s.mtime, size: s.size }
+        if (preserve?.partial) {
+          entry.partial = true
+          if (preserve.ranges) entry.ranges = preserve.ranges
+          if (preserve.totalLines != null) entry.totalLines = preserve.totalLines
+        }
+        this.readFilePaths.set(fp, entry)
+      }
     } catch { /* the old entry stands */ }
   }
 
@@ -883,11 +952,14 @@ export class ToolExecutor implements ToolExecContext {
               // but WITHOUT an entry the gate would loop the model on "read it
               // first" ↔ read(convert) ↔ edit: with one, the call sails past
               // this gate to the service's accurate 「用 office_edit」 message.
-              const partialRead = offset > 1 || (totalLines > 0 && offset - 1 + pageLines.length < totalLines)
-              this.readFilePaths.set(filePath, {
+              const ranges: ReadRange[] = pageLines.length > 0
+                ? [{ start: offset, end: totalLines > 0 ? Math.min(offset + pageLines.length - 1, totalLines) : offset + pageLines.length - 1 }]
+                : []
+              this.readFilePaths.set(filePath, buildReadLedgerEntry({
+                previous: this.readFilePaths.get(filePath),
                 mtime: stat?.mtime ?? '', size: stat?.size ?? 0,
-                ...(partialRead ? { partial: true } : {}),
-              })
+                totalLines, ranges, offset,
+              }))
               const note = result.cachePath
                 ? `Content converted from original file to markdown. Full conversion saved at: ${result.cachePath}${result.hit ? ' (cached)' : ''}`
                 : 'Content converted from original file to markdown.'
@@ -953,18 +1025,38 @@ export class ToolExecutor implements ToolExecContext {
             this.addToolResult(t.id, msg, true, undefined, MAX_READ_RESULT_TOKENS)
             return
           }
-          // 台账（read-before-write 门的主入口）：部分 page 与 pattern 摘要
-          // 也记账但标 partial——它们证明「看过这段字节」，不足以授权改写
-          // 整文件（edit/write/office_edit 的门会要求完整读过）。size/mtime
+          // 台账（read-before-write 门的主入口）：按行区间累计覆盖。连续分页
+          // 读满整文件即解除 partial（>1000 行文件不再永远卡在「只读过一部分」）；
+          // pattern 摘要按匹配段记区间但保持 partial（不授权整文件覆盖），edit 则
+          // 可对落在已读区间内的唯一 old_str 放行（checkPartialEdit）。size/mtime
           // 取自本次页读自己的 stat（2026-12-01：不再多跑 getFileStat）。
-          const readPartial = Boolean(patternInput)
-            || offset > 1
-            || ((page.totalLines ?? 0) > 0 && offset - 1 + splitReadLines(page.content ?? '').length < (page.totalLines ?? 0))
           const readNo = this.noteFileRead(filePath)
-          this.readFilePaths.set(filePath, {
+          const totalLinesForLedger = page.totalLines ?? 0
+          let readRanges: ReadRange[] = []
+          if (patternInput) {
+            readRanges = (page.segments ?? [])
+              .filter((seg) => Array.isArray(seg.lines) && seg.lines.length > 0)
+              .map((seg) => ({
+                start: seg.start,
+                end: totalLinesForLedger > 0 ? Math.min(seg.start + seg.lines.length - 1, totalLinesForLedger) : seg.start + seg.lines.length - 1,
+              }))
+          } else if (page.content) {
+            const deliveredLines = splitReadLines(page.content).length
+            if (deliveredLines > 0) {
+              readRanges = [{
+                start: offset,
+                end: totalLinesForLedger > 0 ? Math.min(offset + deliveredLines - 1, totalLinesForLedger) : offset + deliveredLines - 1,
+              }]
+            }
+          }
+          this.readFilePaths.set(filePath, buildReadLedgerEntry({
+            previous: this.readFilePaths.get(filePath),
             mtime: page.mtime ?? '', size: page.size ?? 0,
-            ...(readPartial ? { partial: true } : {}),
-          })
+            totalLines: totalLinesForLedger,
+            ranges: readRanges,
+            forcePartial: Boolean(patternInput),
+            offset,
+          }))
           if (patternInput) {
             const segs = page.segments ?? []
             const body = segs.map((s) => numberReadLines(s.lines.join('\n'), s.start)).join('\n\n')
@@ -1498,6 +1590,7 @@ export class ToolExecutor implements ToolExecContext {
         // matches (and every write) keep the old refusal.
         let rec = this.readFilePaths.get(fp)
         let autoRead = false
+        let partialLicense: { startLine: number; endLine: number; oldStr: string; newStr: string } | null = null
         if (!rec) {
           let current: string | null | undefined
           try {
@@ -1517,17 +1610,38 @@ export class ToolExecutor implements ToolExecContext {
           autoRead = true
           rec = this.readFilePaths.get(fp)
         }
-        this.assertNotPartialRead(fp, rec!)
-        await this.assertUnchangedOnDisk(
-          fp,
-          await getHost().getFileStat(fp),
-          rec!,
-          oldStr,
-        )
+        const statBeforeEdit = await getHost().getFileStat(fp)
+        await this.assertUnchangedOnDisk(fp, statBeforeEdit, rec!, oldStr)
+        if (rec!.partial) {
+          const check = await this.checkPartialEdit(fp, rec!, oldStr, newStr, multi)
+          if (!check.allowed) {
+            if (check.reason === 'count' && check.total != null && check.total > 1 && check.normalized && check.normalizedOld) {
+              throw new Error(`${editAmbiguousError(fp, check.normalized, check.normalizedOld)}\n${fp} was only partially read in this session — multi replacements and edits outside the observed ranges require the whole file.${formatReadCoverage(rec!)}`)
+            }
+            const why = check.reason === 'multi'
+              ? ' multi:true requires the whole file to be read.'
+              : check.reason === 'outside'
+                ? ' This occurrence is outside the read ranges — read that range first.'
+                : check.reason === 'count'
+                  ? (check.total === 0 ? ' old_str does not currently match the file.' : ' old_str does not match uniquely.')
+                  : ''
+            const spanTxt = check.spans && check.spans.length > 0
+              ? ` old_str matches at ${check.spans.map((s) => s.startLine === s.endLine ? `line ${s.startLine}` : `lines ${s.startLine}-${s.endLine}`).join(', ')}${(check.total ?? 0) > check.spans.length ? ` (+${(check.total ?? 0) - check.spans.length} more)` : ''}.`
+              : ''
+            const miss = check.reason === 'count' && check.total === 0 && check.normalized && check.normalizedOld
+              ? `\n${editMissError(fp, check.normalized, check.normalizedOld)}`
+              : ''
+            throw new Error(`${fp} was only partially read in this session — read the whole file before editing or replacing it (offset=1, no pattern, until EOF).${formatReadCoverage(rec!)}${spanTxt}${why}${miss}`)
+          }
+          partialLicense = { startLine: check.startLine, endLine: check.endLine, oldStr: check.oldStr, newStr: check.newStr }
+        }
 
         const result = await getHost().editFile({ filePath: fp, oldStr, newStr, multi })
         if (result.success) {
-          await this.refreshReadSignature(fp)
+          const preserve = rec!.partial && partialLicense && rec!.ranges
+            ? { partial: true, ...adjustRangesAfterEdit(rec!.ranges, rec!.totalLines, { startLine: partialLicense.startLine, endLine: partialLicense.endLine }, partialLicense.oldStr, partialLicense.newStr) }
+            : rec!.partial ? { partial: true, ranges: rec!.ranges, totalLines: rec!.totalLines } : undefined
+          await this.refreshReadSignature(fp, preserve)
           // `multi` replaces every occurrence, so the delta scales with the
           // replacements the host actually applied (a missing count = the
           // one replacement a successful call must have made).

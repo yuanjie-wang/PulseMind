@@ -17,6 +17,7 @@ import { READ_TIER_TOOLS, WRITE_TIER_TOOLS, tierOfTool } from './tool-tiers'
 import { isPageTool } from '../../../../shared/agent-protocol/page-tools'
 import { STAGE_FINISH_TOOL } from '../../../../shared/workflow/finish-tool'
 import { backgroundStartNote } from '../../../../shared/background-notice'
+import { backgroundTimeoutMsFromSeconds } from '../../../../shared/background-timeout'
 import { requiresApproval } from '../../../../shared/sandbox/policy'
 import { isProjectInstructionsPath } from '../system-prompt-builder'
 import type { SandboxToolTier } from '../../../../shared/sandbox/policy'
@@ -256,17 +257,26 @@ export class ExecutionFlow {
     // buys no bypass of that scan either.
     if (targetBlock.input?.background === true) {
       try {
-        const { pid } = await getHost().executeBackground(
-          resolvedCommand,
-          resolvedCwd || undefined,
-          this.engine.opts.conversationId,
-          typeof targetBlock.input?.name === 'string' ? targetBlock.input.name : undefined,
-        )
+        const bgTimeoutMs = backgroundTimeoutMsFromSeconds(targetBlock.input.timeout)
+        const { pid } = bgTimeoutMs !== undefined
+          ? await getHost().executeBackground(
+              resolvedCommand,
+              resolvedCwd || undefined,
+              this.engine.opts.conversationId,
+              typeof targetBlock.input?.name === 'string' ? targetBlock.input.name : undefined,
+              bgTimeoutMs,
+            )
+          : await getHost().executeBackground(
+              resolvedCommand,
+              resolvedCwd || undefined,
+              this.engine.opts.conversationId,
+              typeof targetBlock.input?.name === 'string' ? targetBlock.input.name : undefined,
+            )
         this.engine.registerBackgroundCommand(pid, String(targetBlock.input?.name || resolvedCommand))
         targetBlock.exitCode = 0
         targetBlock.status = 'completed'
         targetBlock.backgroundPid = pid
-        const note = backgroundStartNote(pid, 'started')
+        const note = bgTimeoutMs !== undefined ? backgroundStartNote(pid, 'started', bgTimeoutMs) : backgroundStartNote(pid, 'started')
         targetBlock.output = note
         this.engine.addToolResult(toolUseId, note, false)
       } catch (err) {

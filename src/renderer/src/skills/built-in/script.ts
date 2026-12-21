@@ -23,7 +23,7 @@ export const SCRIPT_SKILL_PROMPT = `## script tool — orchestrate the agent's t
 \`agent.workspace\` / \`agent.shell\` / \`agent.git\` / \`agent.mcp\` / \`agent.browsers\` / \`agent.sleep\` 的核心方法、参数与拒绝条件以常驻 script 工具协议为单一权威；拿不准签名用 \`agent.help(...)\` 或空 \`code\` 自检。这里只补协议未展开的部分：
 
 - **agent.workspace 扩展**：\`write(path, content, { append? })\`；\`edit(path, oldStr, newStr, { multi? })\`；\`searchContent(query, { dir?, caseSensitive?, maxResults? })\`。
-- **agent.shell 后台**：\`background(command, { cwd?, name? })\` → \`{ pid, processId }\`（立即返回）；\`logs(pid)\` / \`kill(pid)\` / \`list()\`。
+- **agent.shell 后台**：\`background(command, { cwd?, name?, timeoutMs? })\` → \`{ pid, processId }\`（立即返回；\`timeoutMs\` 可选墙钟上限，缺省不限）；\`logs(pid)\` / \`kill(pid)\` / \`list()\`。
 - **agent.browsers**：浏览器域全部能力（开页/快照/定位器/截图/evaluate），分域手册在 \`await agent.browsers.documentation()\`。
 - **agent.mcp**（已连接的 MCP 服务器；直连主进程，不经渲染端）：\`listServers()\` → \`[{ id, name, status, requireApproval, tools: [{ name, description }] }]\`——只有 \`status === 'connected'\` 的可调；\`call(serverId, toolName, args?)\` → 服务器原样返回的结果（通常 \`{ content: [{ type: 'text', text }] }\`），未知服务器/未连接/工具报错/结果超 10MB 都会 throw。args 就是该工具 schema 描述的 JSON 对象。
 - **agent.sleep(ms)**：单次 ≤30s；没有 setTimeout/setInterval——轮询长任务用 background + sleep + logs 循环。

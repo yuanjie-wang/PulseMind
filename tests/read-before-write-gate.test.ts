@@ -28,6 +28,7 @@ let writeCalls = 0
 let officeEditCalls = 0
 let officeExportCalls = 0
 let readResult = { code: 0, output: 'line1\nline2' }
+let pageResponder: ((i: { filePath: string; offset?: number; limit?: number; pattern?: string }) => unknown) | null = null
 let officeReadResult: Record<string, unknown> = {
   success: true,
   format: 'docx',
@@ -50,7 +51,8 @@ setHost({
   // 2026-11-29 去 shell 化：read 文本臂走 readFilePage（output 为空 = 读失败，
   // 台账不记——旧 execCommandSync code/output 桩的同一语义）。2026-12-01 起
   // size/mtime 由页读自己带回（台账不再单独 getFileStat），这里从同一份 disk 取。
-  readFilePage: async (i: { filePath: string; pattern?: string }) => {
+  readFilePage: async (i: { filePath: string; pattern?: string; offset?: number; limit?: number }) => {
+    if (pageResponder) return pageResponder(i) as never
     if (!readResult.output) return { ok: false, error: 'read failed' }
     const s = disk.get(i.filePath)
     if (i.pattern) {
@@ -79,6 +81,7 @@ beforeEach(() => {
   editCalls = 0; writeCalls = 0
   officeEditCalls = 0; officeExportCalls = 0
   readResult = { code: 0, output: 'line1\nline2' }
+  pageResponder = null
   officeReadResult = {
     success: true,
     format: 'docx',
@@ -318,6 +321,91 @@ describe('read-before-write gate: partial reads do not license writes', () => {
     const allowed = await doEdit({ file_path: 'notes.md', old_str: 'a', new_str: 'b' })
     expect(allowed.exitCode).toBe(0)
     expect(editCalls).toBe(1)
+  })
+
+  it('consecutive pages of a >1000-line file accumulate coverage, clear partial, and unblock edit/write', async () => {
+    const lines = Array.from({ length: 1200 }, (_, i) => `line ${i + 1}`)
+    diskContent.set(NOTES, `${lines.join('\n')}\n`)
+    disk.set(NOTES, sig())
+    pageResponder = (i) => {
+      const offset = i.offset ?? 1
+      const limit = i.limit ?? 1000
+      const page = lines.slice(offset - 1, offset - 1 + limit)
+      const s = disk.get(i.filePath)
+      return { ok: true, content: page.join('\n'), totalLines: lines.length, size: s?.size, mtime: s?.mtime }
+    }
+    const first = block('read', { file_path: 'notes.md', offset: 1, limit: 1000 })
+    await ex.execReadOnlyTools([first])
+    expect(first.exitCode).toBe(0)
+    const outside = await doEdit({ file_path: 'notes.md', old_str: 'line 1100', new_str: 'LINE 1100' })
+    expect(outside.exitCode).toBe(-1)
+    expect(outside.output).toContain('Read so far: lines 1-1000 of 1200')
+    expect(outside.output).toContain('old_str matches at line 1100')
+    expect(outside.output).toContain('outside the read ranges')
+    expect(editCalls).toBe(0)
+
+    const second = block('read', { file_path: 'notes.md', offset: 1001, limit: 1000 })
+    await ex.execReadOnlyTools([second])
+    expect(second.exitCode).toBe(0)
+    const allowed = await doEdit({ file_path: 'notes.md', old_str: 'line 1100', new_str: 'LINE 1100' })
+    expect(allowed.exitCode).toBe(0)
+    expect(editCalls).toBe(1)
+    const overwrite = await doWrite({ file_path: 'notes.md', content: 'x' })
+    expect(overwrite.exitCode).toBe(0)
+    expect(writeCalls).toBe(1)
+  })
+
+  it('a partial read licenses a unique old_str inside the read range but never launders a partial into a full read', async () => {
+    const lines = ['alpha', 'beta', 'gamma', 'delta', 'epsilon']
+    diskContent.set(NOTES, `${lines.join('\n')}\n`)
+    disk.set(NOTES, sig())
+    pageResponder = (i) => {
+      const offset = i.offset ?? 1
+      const limit = i.limit ?? 1000
+      const page = lines.slice(offset - 1, offset - 1 + limit)
+      const s = disk.get(i.filePath)
+      return { ok: true, content: page.join('\n'), totalLines: lines.length, size: s?.size, mtime: s?.mtime }
+    }
+    const partial = block('read', { file_path: 'notes.md', offset: 2, limit: 2 })
+    await ex.execReadOnlyTools([partial])
+    expect(partial.exitCode).toBe(0)
+    const licensed = await doEdit({ file_path: 'notes.md', old_str: 'beta', new_str: 'BETA' })
+    expect(licensed.exitCode).toBe(0)
+    expect(editCalls).toBe(1)
+    const overwrite = await doWrite({ file_path: 'notes.md', content: 'x' })
+    expect(overwrite.exitCode).toBe(-1)
+    expect(overwrite.output).toContain('only partially read')
+    expect(overwrite.output).toContain('Read so far: lines 2-3 of 5')
+    expect(writeCalls).toBe(0)
+  })
+
+  it('partial edit refusals carry read ranges, candidate line spans, ambiguity detail and miss hints', async () => {
+    const lines = ['alpha', 'dup', 'dup', 'delta', 'epsilon']
+    diskContent.set(NOTES, `${lines.join('\n')}\n`)
+    disk.set(NOTES, sig())
+    pageResponder = (i) => {
+      const offset = i.offset ?? 1
+      const limit = i.limit ?? 1000
+      const page = lines.slice(offset - 1, offset - 1 + limit)
+      const s = disk.get(i.filePath)
+      return { ok: true, content: page.join('\n'), totalLines: lines.length, size: s?.size, mtime: s?.mtime }
+    }
+    const partial = block('read', { file_path: 'notes.md', offset: 2, limit: 2 })
+    await ex.execReadOnlyTools([partial])
+    expect(partial.exitCode).toBe(0)
+    const ambiguous = await doEdit({ file_path: 'notes.md', old_str: 'dup', new_str: 'x' })
+    expect(ambiguous.output).toContain('Read so far: lines 2-3 of 5')
+    expect(ambiguous.output).toContain('old_str matches 2 places')
+    expect(ambiguous.output).toContain('Occurrences start at lines: 2, 3')
+    const outside = await doEdit({ file_path: 'notes.md', old_str: 'epsilon', new_str: 'x' })
+    expect(outside.output).toContain('old_str matches at line 5')
+    expect(outside.output).toContain('outside the read ranges')
+    const missing = await doEdit({ file_path: 'notes.md', old_str: 'nowhere', new_str: 'x' })
+    expect(missing.output).toContain('old_str does not currently match the file')
+    expect(missing.output).toContain('old_str not found in')
+    const multi = await doEdit({ file_path: 'notes.md', old_str: 'alpha', new_str: 'x', multi: true })
+    expect(multi.output).toContain('multi:true requires the whole file to be read')
+    expect(editCalls).toBe(0)
   })
 
   it('a pattern read does not license an overwrite', async () => {

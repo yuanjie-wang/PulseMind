@@ -174,7 +174,7 @@ export const mainHost: PulseHost = {
   // the ALS session context wrapped around engine entry points, so they only
   // answer inside one — outside a session the allowlist reads empty and pid
   // channels refuse (no session → nothing is ours).
-  executeBackground: async (command, cwd, shellKey, name) => svcExecuteBackground(command, cwd, shellKey, name),
+  executeBackground: async (command, cwd, shellKey, name, timeoutMs) => svcExecuteBackground(command, cwd, shellKey, name, timeoutMs),
   execLogs: async (pid, tailBytes) => svcExecLogs(pid, tailBytes),
   execList: async () => svcListBackground(),
   execAlive: async (pid) => svcIsBackgroundPidAlive(pid),

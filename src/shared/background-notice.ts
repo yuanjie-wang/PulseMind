@@ -9,6 +9,8 @@
  * both ends.
  */
 
+import { formatBackgroundDuration } from './background-timeout'
+
 export const BACKGROUND_NOTICE_MARKER = '[[background-notice]]'
 
 /** True when a message's text IS a background notice. Only the message's FIRST
@@ -41,10 +43,14 @@ export function backgroundNoticeBody(text: string): string {
  *  a wait yields zero information and holds an execution slot. Stated
  *  positively, and the sleep workaround is banned by name: saying only "there
  *  is no sleep tool" advertises the `sleep` command as a way around it. */
-export function backgroundStartNote(pid: number, kind: 'started' | 'promoted'): string {
+export function backgroundStartNote(pid: number, kind: 'started' | 'promoted', timeoutMs?: number): string {
   const head = kind === 'promoted' ? `Moved to background by the user: pid=${pid}` : `Background process started: pid=${pid}`
+  const limitLine = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? `Wall-clock limit: killed automatically after ${formatBackgroundDuration(timeoutMs)} if still running — you still receive the exit notification.`
+    : null
   return [
     head,
+    ...(limitLine ? [limitLine] : []),
     '',
     "This result is immediate — the process keeps running beyond the turn. When it exits you will be NOTIFIED in a later turn's context (a Background Tasks section appears automatically).",
     'Between now and needing its output, spend the freed round trips on work that does not depend on it: batch the reads/searches you were going to do anyway, advance the next step, write the file this job does not touch.',

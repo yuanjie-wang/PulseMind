@@ -92,7 +92,7 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
             const suffix = (code !== null && code !== 0 ? `\n[exit code ${code}${signal ? ` (${signal})` : ''}]` : '') + (errMsg ? `\n[error] ${errMsg}` : '')
             return out + suffix
           },
-          executeBackground: (command, cwd, name) => svcExecuteBackground(command, cwd, shellKey, name),
+          executeBackground: (command, cwd, name, timeoutMs) => svcExecuteBackground(command, cwd, shellKey, name, timeoutMs),
           execLogs: async (pid, tailBytes) => svcExecLogs(pid, tailBytes),
           execKill: async (pid) => svcExecKill(pid),
           execList: async () => svcListBackground(scopeId),

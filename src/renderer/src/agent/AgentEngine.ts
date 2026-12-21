@@ -1702,12 +1702,35 @@ export class AgentEngine implements EngineCore {
     // Still-RUNNING background tasks (PLAN-background-tasks E #3): the ledger
     // name rides the same per-turn volatile channel as the finished notices —
     // the model's pid memory is lossy by design (compaction/restart), so the
-    // live set re-renders EVERY turn while anything runs.
-    const runningEntries = [...this.backgroundCommands.entries()]
-    const runningBackgroundTasks = runningEntries.length > 0
-      ? (await Promise.all(runningEntries.map(async ([pid, name]) => ({ pid, name, alive: await getHost().execAlive(pid) }))))
-          .filter((t) => t.alive)
-      : undefined
+    // live set re-renders EVERY turn while anything runs. Source the live set
+    // from main's ownership table (execList) as well: script-launched and
+    // pre-restart tasks never pass through the engine's backgroundCommands
+    // map, so the old engine-local view silently hid them.
+    const runningMap = new Map<number, { pid: number; name: string; startedAt?: number }>()
+    try {
+      const host = getHost() as unknown as { execList?: () => Promise<Array<{ pid: number; name: string; startedAt?: number; alive: boolean }>> }
+      if (typeof host.execList === 'function') {
+        const listed = await host.execList()
+        if (Array.isArray(listed)) {
+          for (const row of listed) {
+            if (!row.alive) continue
+            runningMap.set(row.pid, {
+              pid: row.pid,
+              name: this.backgroundCommands.get(row.pid) ?? row.name,
+              startedAt: row.startedAt,
+            })
+          }
+        }
+      }
+    } catch { /* old host without execList — fall back to the engine ledger below */ }
+    const engineOnlyEntries = [...this.backgroundCommands.entries()].filter(([pid]) => !runningMap.has(pid))
+    if (engineOnlyEntries.length > 0) {
+      const checked = await Promise.all(engineOnlyEntries.map(async ([pid, name]) => ({ pid, name, alive: await getHost().execAlive(pid) })))
+      for (const t of checked) {
+        if (t.alive) runningMap.set(t.pid, { pid: t.pid, name: t.name })
+      }
+    }
+    const runningBackgroundTasks = runningMap.size > 0 ? [...runningMap.values()] : undefined
     const spResult = await buildSystemPrompt({
       opts,
       spawnSystemPrompt: this.spawnSystemPrompt,

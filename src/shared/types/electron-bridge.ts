@@ -348,7 +348,8 @@ export interface ElectronAPI {
   // allowlist (P0-2 #5). The agent graph reaches these only through the
   // main-process host; the bridge implementations satisfy the PulseHost shape.
   // A cwd-less background command inherits the engine shell's current cwd.
-  executeBackground: (command: string, cwd?: string, shellKey?: string, name?: string) => Promise<{ pid: number }>
+  // timeoutMs (optional) is a wall-clock kill limit; omitted = no limit.
+  executeBackground: (command: string, cwd?: string, shellKey?: string, name?: string, timeoutMs?: number) => Promise<{ pid: number }>
   execLogs: (pid: number, tailBytes?: number) => Promise<string | null>
   /** Enumerate this conversation's background tasks (exec_list,
    *  PLAN-background-tasks E #3) — the ownership table's answer to

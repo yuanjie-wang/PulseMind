@@ -11,6 +11,7 @@ import { MEMORY_ENTRY_MAX_CHARS } from '../../../../shared/memory/limits'
 import { MEMORY_PAGE_INLINE_MAX, isLivePage, resolvePageByRef } from '../../../../shared/memory-pages'
 import { interleaveRecallHits, RECALL_DEFAULT_LIMIT, type RecallHit } from '../../../../shared/recall'
 import { backgroundStartNote } from '../../../../shared/background-notice'
+import { backgroundTimeoutMsFromSeconds } from '../../../../shared/background-timeout'
 import { registerForegroundExec, unregisterForegroundExec } from './foreground-exec'
 
 /** memory_search: tool block .output preview. */
@@ -404,14 +405,17 @@ export async function execSkillCommand(ex: ToolExecContext, t: ToolUseBlock): Pr
     // so the engine's foreground-process scalar never sees this process.
     if (t.input?.background === true) {
       try {
-        const { pid } = await getHost().executeBackground(command, cwd || undefined, ex.opts.conversationId, typeof t.input?.name === 'string' ? t.input.name : undefined)
+        const bgTimeoutMs = backgroundTimeoutMsFromSeconds(t.input.timeout)
+        const { pid } = bgTimeoutMs !== undefined
+          ? await getHost().executeBackground(command, cwd || undefined, ex.opts.conversationId, typeof t.input?.name === 'string' ? t.input.name : undefined, bgTimeoutMs)
+          : await getHost().executeBackground(command, cwd || undefined, ex.opts.conversationId, typeof t.input?.name === 'string' ? t.input.name : undefined)
         // 任务名入台账（PLAN-background-tasks D）：模型给的短名优先（exec 手册
         // 要求 background:true 必带），缺省回落命令本身。
         ex.registerBackgroundCommand?.(pid, String(t.input?.name || command))
         t.exitCode = 0
         t.status = 'completed'
         t.backgroundPid = pid
-        const note = backgroundStartNote(pid, 'started')
+        const note = bgTimeoutMs !== undefined ? backgroundStartNote(pid, 'started', bgTimeoutMs) : backgroundStartNote(pid, 'started')
         t.output = note
         ex.addToolResult(t.id, note, false)
       } catch (err) {

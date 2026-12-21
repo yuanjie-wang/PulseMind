@@ -271,6 +271,37 @@ export function editAmbiguousError(filePath: string, content: string, oldStr: st
 /** The single source line containing `at`, clipped to 200 chars. Used by the
  *  ambiguous/stale error surfaces so they echo the real text, not just line
  *  numbers. Linear in the line length — never rescans the file prefix. */
+/** Line spans of the first `cap` non-overlapping occurrences of `needle` in
+ *  `content` (1-based, end line inclusive), with the full occurrence count.
+ *  Linear in the text prefix up to the capped hits: a partial-read edit gate
+ *  uses this to decide whether a unique old_str lies inside the ranges the
+ *  model actually read, and to echo the candidate line numbers otherwise. */
+export function findOccurrenceSpans(
+  content: string,
+  needle: string,
+  cap = AMBIGUOUS_LIST_CAP,
+): { total: number; spans: Array<{ startLine: number; endLine: number; offset: number }> } {
+  const total = countOccurrences(content, needle)
+  if (!needle) return { total, spans: [] }
+  const spans: Array<{ startLine: number; endLine: number; offset: number }> = []
+  let scanned = 0
+  let line = 1
+  while (spans.length < cap) {
+    const at = content.indexOf(needle, scanned)
+    if (at < 0) break
+    for (; scanned < at; scanned++) if (content.charCodeAt(scanned) === 10) line++
+    const startLine = line
+    let newlines = 0
+    for (let i = at; i < at + needle.length; i++) {
+      if (content.charCodeAt(i) === 10) { line++; newlines++ }
+    }
+    const endLine = Math.max(startLine, startLine + newlines - (needle.endsWith('\n') ? 1 : 0))
+    spans.push({ startLine, endLine, offset: at })
+    scanned = at + needle.length
+  }
+  return { total, spans }
+}
+
 function lineTextAt(content: string, at: number): string {
   let start = content.lastIndexOf('\n', at - 1) + 1
   if (start < 0) start = 0

@@ -10,6 +10,7 @@ import { formatPlanForPrompt } from '../../../shared/plan/graph'
 import { formatForcedSkillsForPrompt, formatSummonForPrompt, type SummonState } from '../../../shared/expert-context'
 import { isLivePage } from '../../../shared/memory-pages'
 import { detectVerifyCommands } from './verify-loop'
+import { formatBackgroundDuration } from '../../../shared/background-timeout'
 
 export interface BuildSystemPromptParams {
   opts: AgentEngineOptions
@@ -41,9 +42,10 @@ export interface BuildSystemPromptParams {
    *  rendered), so the cache contract holds. Absent → no section. */
   backgroundNotices?: Array<{ pid: number; code: number | null; command?: string }>
   /** Still-running background tasks (PLAN-background-tasks E #3) — pid+name,
-   *  liveness-checked against backgroundByPid at build time. Per-turn volatile
-   *  like the notices: the model's pid memory is lossy (compaction/restart). */
-  runningBackgroundTasks?: Array<{ pid: number; name: string }>
+   *  liveness-checked against main's ownership table at build time; startedAt
+   *  renders elapsed time so a stuck job is visible. Per-turn volatile like the
+   *  notices: the model's pid memory is lossy (compaction/restart). */
+  runningBackgroundTasks?: Array<{ pid: number; name: string; startedAt?: number }>
   /** PLAN-extension-handoff M3：会话自浏览器扩展移交而来——state block 的
    *  `## Handoff` 告知行（提示不是工具下架，G20 禁 availability 门控）。 */
   handoffNotice?: boolean
@@ -359,9 +361,10 @@ async function buildStateBlock(params: {
   continuationNudge?: boolean | 'todoClose'
   backgroundNotices?: Array<{ pid: number; code: number | null; command?: string }>
   /** Still-running background tasks (PLAN-background-tasks E #3) — pid+name,
-   *  liveness-checked against backgroundByPid at build time. Per-turn volatile
-   *  like the notices: the model's pid memory is lossy (compaction/restart). */
-  runningBackgroundTasks?: Array<{ pid: number; name: string }>
+   *  liveness-checked against main's ownership table at build time; startedAt
+   *  renders elapsed time so a stuck job is visible. Per-turn volatile like the
+   *  notices: the model's pid memory is lossy (compaction/restart). */
+  runningBackgroundTasks?: Array<{ pid: number; name: string; startedAt?: number }>
   /** PLAN-extension-handoff M3：会话自浏览器扩展移交而来。提示不是工具下架
    *  （G20 缓存契约禁 availability 门控）——page_* 的 schema 照常在，模型调了
    *  会得到「没有连接的浏览器客户端」的裸错误；这行让它先知道。 */
@@ -892,12 +895,20 @@ export function buildBackgroundTasksSection(notices: Array<{ pid: number; code: 
 
 /** The still-running half (PLAN-background-tasks E #3): the model's pid memory
  *  is lossy by design (compaction, restart), so the live set re-renders EVERY
- *  turn while anything runs. Exported pure for the format pins. */
-export function buildRunningBackgroundTasksSection(tasks: Array<{ pid: number; name: string }>): string {
-  const lines = tasks.slice(0, 10).map((t) =>
-    `- pid=${t.pid} \`${t.name.slice(0, 80)}\` — still running; read progress with exec_logs(pid=${t.pid}), stop with exec_kill(pid=${t.pid}). The full list (incl. ended ones) is one exec_list call away.`,
-  )
-  return ['## Background Tasks (running)', 'These background processes are STILL RUNNING — the user may be waiting on them; do not assume their outcome:', ...lines].join('\n')
+ *  turn while anything runs. startedAt renders elapsed wall clock (a long
+ *  elapsed time is the signal to inspect logs or stop a stuck job). Exported
+ *  pure for the format pins; `now` is injectable for deterministic tests. */
+export function buildRunningBackgroundTasksSection(
+  tasks: Array<{ pid: number; name: string; startedAt?: number }>,
+  now = Date.now(),
+): string {
+  const lines = tasks.slice(0, 10).map((t) => {
+    const elapsed = typeof t.startedAt === 'number' && Number.isFinite(t.startedAt)
+      ? ` · running ${formatBackgroundDuration(Math.max(0, now - t.startedAt))}`
+      : ''
+    return `- pid=${t.pid} \`${t.name.slice(0, 80)}\`${elapsed} — still running; read progress with exec_logs(pid=${t.pid}), stop with exec_kill(pid=${t.pid}). The full list (incl. ended ones) is one exec_list call away.`
+  })
+  return ['## Background Tasks (running)', 'These background processes are STILL RUNNING — the user may be waiting on them; do not assume their outcome. If one has run much longer than expected, check its log or stop it rather than leaving a stuck job unattended:', ...lines].join('\n')
 }
 
 /** Which page this turn is about, two sources with a fixed precedence

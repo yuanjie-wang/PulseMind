@@ -44,7 +44,7 @@ Patterns: batch transform = listDir → read each → transform in JS → write 
 const SHELL_BODY = `## agent.shell (lookup)
 
 - exec(command, { cwd?, timeoutMs? }) → stdout+stderr string. Runs in the session's persistent shell. File-writing redirects are REFUSED — use agent.workspace.write.
-- background(command, { cwd?, name? }) → { pid, processId } — returns immediately; poll with logs(pid), stop with kill(pid), list with list().
+- background(command, { cwd?, name?, timeoutMs? }) → { pid, processId } — returns immediately; poll with logs(pid), stop with kill(pid), list with list(). Optional timeoutMs is a wall-clock kill limit (absent = unlimited).
 - logs(pid, tailBytes?) → recent output (null when unknown). kill(pid) → boolean. list() → this conversation's background tasks.
 
 Patterns: long builds/tests = background(...) → loop { await agent.sleep(2000); const t = logs(pid); if (/done|failed/.test(t)) break } — the loop lives in YOUR script, not in the conversation.`

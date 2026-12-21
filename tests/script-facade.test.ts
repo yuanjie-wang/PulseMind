@@ -525,6 +525,6 @@ describe('script shell/git continuity (WS5)', () => {
     const src = readFileSync(join(__dirname, '..', 'src/main/script/service.ts'), 'utf8')
     expect(src).toContain("const shellKey = scopeId === 'unscoped' ? undefined : scopeId")
     expect(src).toContain('}, shellKey)')
-    expect(src).toContain('svcExecuteBackground(command, cwd, shellKey, name)')
+    expect(src).toContain('svcExecuteBackground(command, cwd, shellKey, name, timeoutMs)')
   })
 })
