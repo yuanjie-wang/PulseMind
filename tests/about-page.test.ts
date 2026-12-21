@@ -43,4 +43,22 @@ describe('AboutPage feature counts (2026-12-01)', () => {
       expect(bodyOnly).toContain(needle)
     }
   })
+
+  it('0.5.4 features are introduced in both languages', () => {
+    for (const needle of ['按需加载', '斜杠命令', '结构化 Word 生成', '交付检查与预演', '视觉兜底', '沉浸式编辑', '从此分叉', '缓存会话亲和', '来源陈旧提醒']) {
+      expect(bodyOnly).toContain(needle)
+    }
+    for (const needle of [
+      'loaded on demand',
+      'Slash Commands',
+      'Structured Word generation',
+      'Delivery checks & dry run',
+      'Visual fallback',
+      'Immersive editing',
+      'cache session affinity',
+      'Stale-source marker',
+    ]) {
+      expect(bodyOnly).toContain(needle)
+    }
+  })
 })
