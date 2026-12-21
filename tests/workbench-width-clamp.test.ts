@@ -29,8 +29,9 @@ describe('persisted workbench width is clamped at consumption', () => {
     // Drag starts from what is on screen, not from the raw stored value —
     // otherwise the first drag move jumps back to the unclamped width.
     expect(workbench).toContain('startWidth: effWidth')
-    // The root box renders the clamped width.
-    expect(workbench).toMatch(/width: effWidth,\s*\n\s*background: 'var\(--pm-bg\)'/)
+    // The root box renders the clamped width (the slide-in offset var and its
+    // comment may sit between width and background since the 2026-12-20 motion).
+    expect(workbench).toMatch(/width: effWidth,[\s\S]{0,260}?background: 'var\(--pm-bg\)'/)
   })
 
   it('ChatView reserves the clamped width for the chat column', () => {

@@ -506,7 +506,9 @@ describe('投影深度线 == 引擎热态 epochTarget（落点 = floor，不是�
     const sm = src('src/main/agent/session-manager.ts')
     expect(sm.match(/epochTargetOf\(this\.sessions, sessionId\)/g)).toHaveLength(2)
     // 两处 spread 都必须落在 status 载体里：快照顶层那条路 mirror 不读。
-    expect(sm).toContain('...statusSnapshotOf(entry.engine.agentStatus)')
+    // Snapshot status carrier: statusSnapshotOf plus epochTargetOf both land in
+    // `status` (not at the snapshot's top level, which the mirror never reads).
+    expect(sm).toContain(': statusSnapshotOf(entry.engine.agentStatus)),')
     expect(sm).toContain('...epochTargetOf(this.sessions, sessionId),\n    }')
 
     const mirror = src('src/shared/agent-session/mirror.ts')

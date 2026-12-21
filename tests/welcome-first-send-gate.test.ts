@@ -127,7 +127,7 @@ describe('pendingAsks: the ask-sent / echo-pending window', () => {
 
 describe("the wire's 'queued' status is a first-class renderer status", () => {
   it('AgentStatus carries it and isActiveStatus counts it as a turn in motion', () => {
-    expect(read(AGENT_TYPES)).toContain("| { status: 'queued' }")
+    expect(read(AGENT_TYPES)).toContain("| { status: 'queued';")
     expect(isActiveStatus({ status: 'queued' })).toBe(true)
     // 终态与空闲仍是空闲。
     expect(isActiveStatus({ status: 'idle' })).toBe(false)

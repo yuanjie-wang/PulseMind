@@ -229,7 +229,9 @@ describe('wiring — spawn_agent worktree 软隔离全链', () => {
   it('spawn-manager：async 铸树 + 三步（建树/DB 绑定/父 ctx 注册）+ opts 覆写 + 提示词语境', () => {
     expect(manager).toMatch(/async spawnSubAgent\(config: SpawnSubAgentConfig\): Promise<SubAgentHandle>/)
     expect(manager).toContain('prepareSpawnWorktree')
-    expect(manager).toContain("action: 'worktree_add', cwd: repoDir, path: ''")
+    // No explicit `path`: gitWorktreeAdd treats an omitted/empty path as the
+    // default worktree base (the sandbox gate requires that landing spot).
+    expect(manager).toContain("action: 'worktree_add', cwd: repoDir, branch")
     expect(manager).toMatch(/branch = `sub\/\$\{slug\.slice\(0, 40\)\}-\$\{hhmmss\}-\$\{suffix\}`/)
     // 同秒同名并发专家靠随机后缀避免撞分支（2026-12-17）
     expect(manager).toContain("Math.random().toString(36).slice(2, 6)")

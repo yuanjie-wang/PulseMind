@@ -196,25 +196,35 @@ describe('app-view capture over raw CDP', () => {
 describe('app-view screenshot wiring', () => {
   const helperSrc = readFileSync(join(__dirname, '../src/main/browser/app-view-screenshot.ts'), 'utf-8')
   const serviceSrc = readFileSync(join(__dirname, '../src/main/browser/BrowserService.ts'), 'utf-8')
+  // screenshot() and ocrSnapshot() share captureTabPng (2026-12-19); the
+  // routing assertions read the helper, while the case assertions pin that
+  // the command fields still reach it unchanged.
+  const captureHelper = serviceSrc.slice(
+    serviceSrc.indexOf('private async captureTabPng('),
+    serviceSrc.indexOf('private async runTabCommand('),
+  )
   const shotCase = serviceSrc.slice(
     serviceSrc.indexOf("case 'screenshot':"),
-    serviceSrc.indexOf("case 'evaluate':"),
+    serviceSrc.indexOf("case 'ocrSnapshot':"),
   )
 
   it('BrowserService routes ONLY the app-view backend through the DIP capture', () => {
     expect(serviceSrc).toContain("import { captureAppViewScreenshot } from './app-view-screenshot'")
-    expect(shotCase).toContain("entry.backendId === 'app-view'")
-    expect(shotCase).toContain('captureAppViewScreenshot(page, {')
+    expect(captureHelper).toContain("entry.backendId === 'app-view'")
+    expect(captureHelper).toContain('captureAppViewScreenshot(page, {')
     // The zoom source is the VIEW's actual factor, not the dock width formula:
     // a folded tab may still sit at another host's persisted scale.
-    expect(shotCase).toContain('view.webContents.getZoomFactor()')
+    expect(captureHelper).toContain('view.webContents.getZoomFactor()')
+    expect(captureHelper).toContain('selector: opts.selector')
+    expect(captureHelper).toContain('fullPage: opts.fullPage')
+    expect(shotCase).toContain('this.captureTabPng(entry, page, {')
     expect(shotCase).toContain('selector: cmd.selector')
-    expect(shotCase).toContain('fullPage: cmd.fullPage')
+    expect(shotCase).toContain('fullPage: cmd.fullPage === true')
   })
 
   it('the managed backend keeps Playwright screenshots', () => {
-    expect(shotCase).toContain('page.locator(cmd.selector).screenshot()')
-    expect(shotCase).toContain('page.screenshot({ fullPage: cmd.fullPage })')
+    expect(captureHelper).toContain('page.locator(opts.selector).screenshot()')
+    expect(captureHelper).toContain('page.screenshot({ fullPage: opts.fullPage })')
   })
 
   it('the helper captures through CDP in document DIP, not page.screenshot', () => {

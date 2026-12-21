@@ -96,7 +96,7 @@ describe('wiring：knowledge_read 退役 + 豁免接线', () => {
   it('path-jail：inReadable 只解除 deny、不进写白名单（结构断言）', () => {
     const jail = read('src/shared/sandbox/path-jail.ts')
     expect(jail).toContain('extraReadableRoots')
-    expect(jail).toContain('!inReadable && hitsDenyRoots')
+    expect(jail).toContain('!inExtra && !inReadable && blockedByDenyRoot')
     expect(jail).toContain('const writableRoots: string[] = [input.workspaceDir]')
   })
 })

@@ -130,8 +130,9 @@ describe('扫描：不存在幽灵 token（引用而未定义的 --pm-*）', () 
   for (const m of readFileSync(join(SRC, 'extension/ui/styles.css'), 'utf8').matchAll(/(--pm-[a-z0-9-]+)\s*:/g)) {
     defined.add(m[1])
   }
-  // 动态前缀（代码拼接变量名）：verdict 调色板下标、工作区 tree 行 ink。
-  const dynamicPrefixes = ['--pm-verdict-', '--pm-ws-']
+  // 动态前缀（代码拼接变量名 / 组件经 inline style 注入的布局变量）：
+  // verdict 调色板下标、工作区 tree 行 ink、正文列宽（MessageGroup 写、theme CSS 读）。
+  const dynamicPrefixes = ['--pm-verdict-', '--pm-ws-', '--pm-chat-prose-']
   // 各自独立的 --pm-* 命名空间（pptx 设计路线的 tokens.css；与 UI 调色板无关）。
   const skip = (r: string): boolean =>
     r.startsWith('src/main/office-export/') ||
@@ -147,7 +148,9 @@ describe('扫描：不存在幽灵 token（引用而未定义的 --pm-*）', () 
       // 本文件内声明过的自定义属性（style prop / CSS 模板）算局部定义——
       // Composer 的 --pm-send-accent 是「组件私有、随 prop 注入」的合法形态。
       const local = new Set<string>()
-      for (const m of text.matchAll(/['"`]?(--pm-[a-z0-9-]+)['"`]?\s*:/g)) local.add(m[1])
+      // Also accept the typed computed-property spelling used in style objects:
+      // ['--pm-foo' as string]: value.
+      for (const m of text.matchAll(/['"`]?(--pm-[a-z0-9-]+)['"`]?(?:\s+as\s+string)?\s*[\]]?\s*:/g)) local.add(m[1])
       text.split('\n').forEach((line, i) => {
         for (const m of line.matchAll(/var\((--pm-[a-z0-9-]+)/g)) {
           const name = m[1]

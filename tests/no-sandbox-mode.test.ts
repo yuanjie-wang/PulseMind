@@ -46,7 +46,7 @@ describe('no-sandbox — the guard glue', () => {
 
   it('lifts AFTER the deny-root check (secrets stay unreachable)', () => {
     const jail = source('src/shared/sandbox/path-jail.ts')
-    const denyIndex = jail.indexOf('hitsDenyRoots({ denyRoots: input.denyRoots, resolved, ...extra })')
+    const denyIndex = jail.indexOf('if (!inExtra && !inReadable && blockedByDenyRoot)')
     const liftIndex = jail.indexOf('if (input.allowWritesOutsideWorkspace) return { ok: true, resolved }')
     expect(denyIndex).toBeGreaterThan(-1)
     expect(liftIndex).toBeGreaterThan(denyIndex)

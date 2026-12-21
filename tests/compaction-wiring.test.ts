@@ -88,7 +88,11 @@ describe('compaction P0 wiring: engine → protocol → mirror → UI', () => {
   })
 
   it('handleRequest intercepts /compact before materialization and reports back', () => {
-    expectLines(controller, /trimmedContent === '\/compact' \|\| trimmedContent\.startsWith\('\/compact '\)/, 'useChatController.ts')
+    // 2026-12-17 slash-command registry: /compact is resolved through the same
+    // matcher as built-ins and custom commands, then handled by name.
+    expectLines(controller, /const activeCommand = matchChatCommand\(content, chatCommands\)/, 'useChatController.ts')
+    expectLines(controller, /if \(activeCommand\?\.name === 'compact'\)/, 'useChatController.ts')
+    expectLines(controller, /commandArgument\(content, 'compact'\)/, 'useChatController.ts')
     expectLines(controller, /\.compactNow\(instruction\)/, 'useChatController.ts')
     expectLines(controller, /conversationKeyOf\(convId\)/, 'useChatController.ts')
     expectLines(controller, /lastCompaction: engine\.lastCompaction/, 'useChatController.ts')

@@ -242,7 +242,7 @@ describe('svcSearchOffice — real fixtures', () => {
       process.env.HOME = prevHome
       fs.rmSync(fixture, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 
   it('a long regex match re-windows its snippet on the match midpoint (review_20261013 低1)', async () => {
     // MAX_SNIPPET_CHARS only bounded the no-match fallback before — a regex

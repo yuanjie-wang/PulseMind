@@ -126,7 +126,10 @@ describe('接线：四个入口都过同一条规则（绕过去就又是两个�
     const ops = read('src/main/services/file-ops.ts')
     expect(ops).toContain("import { guardFsTarget, checkFsTarget, normalizeUserPath } from '../sandbox/guard'")
     expect(ops).toContain('const normalized = normalizeUserPath(input)')
-    expect(ops).toContain('normalizeUserPath(String(input.dir')
+    // Search/find dirs normalize through the same guard gate (normalizeUserPath)
+    // and use its resolved spelling as the root.
+    expect(ops.match(/const rawDir = String\(input\.dir \?\? ''\)\.trim\(\)/g)?.length).toBe(2)
+    expect(ops.match(/checkFsTarget\(rawDir, 'read'\)/g)?.length).toBeGreaterThanOrEqual(2)
     expect(ops).not.toContain('expandTilde')
   })
 

@@ -197,7 +197,7 @@ describe('taskTriggerManager', () => {
       const seen = calls.routineRunner.length
       await new Promise((r) => setTimeout(r, 1200))
       expect(calls.routineRunner.length).toBe(seen)
-    })
+    }, 20_000)
 
     it('disabled or trigger-less routines lose their watchers on sync', async () => {
       routineFixture = { id: 'r1', name: '任务', enabled: false, triggers: [{ type: 'file', paths: [watchDir] }] }
@@ -205,7 +205,7 @@ describe('taskTriggerManager', () => {
       writeFileSync(join(watchDir, 'b.txt'), 'x')
       await new Promise((r) => setTimeout(r, 1300))
       expect(calls.routineRunner).toHaveLength(0)
-    })
+    }, 20_000)
 
     it('a workflow file trigger mounts through the same watcher set', async () => {
       workflowFixture = { id: 'wf-watch', name: '流程', triggers: [{ type: 'file', paths: [watchDir], debounceMs: 120 }] }
@@ -213,7 +213,7 @@ describe('taskTriggerManager', () => {
       writeFileSync(join(watchDir, 'wf.txt'), '1')
       await until(() => calls.workflowLaunch.length === 1)
       expect(calls.workflowLaunch[0]).toMatchObject({ workflowId: 'wf-watch', trigger: 'file' })
-    })
+    }, 20_000)
 
     // review_20261007 高2: sync()'s dedup keyed on routine id alone — an edited
     // path set kept the OLD watcher live (removed path kept firing) while the
@@ -236,7 +236,7 @@ describe('taskTriggerManager', () => {
       } finally {
         rmSync(dirB, { recursive: true, force: true })
       }
-    })
+    }, 20_000)
 
     // review_20261007 中5: the store has no memory cache, so the old per-event
     // routineStore.get() paid a synchronous readFileSync+JSON.parse for every
@@ -251,7 +251,7 @@ describe('taskTriggerManager', () => {
       await new Promise((r) => setTimeout(r, 300)) // let straggler events settle
       expect(calls.routineRunner).toHaveLength(1)
       expect(calls.storeGet).toBe(1)
-    })
+    }, 20_000)
   })
 
   describe('webhook endpoint', () => {

@@ -180,10 +180,12 @@ describe('TranscriptView — handler identity is the memo contract', () => {
 })
 
 describe('SegmentBlock — the segment layer actually memoizes', () => {
+  // Real SegmentView pulls in the chat component tree; under a full parallel
+  // vitest run that import can exceed the 5s default on a loaded machine.
   it('is a React.memo component', async () => {
     const real = await vi.importActual<typeof import('../src/renderer/src/components/chat/SegmentView')>('../src/renderer/src/components/chat/SegmentView')
     expect((real.SegmentBlock as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for('react.memo'))
-  })
+  }, 15_000)
 
   it('skips the child render for an unchanged segment, and still renders a changed one', async () => {
     const real = await vi.importActual<typeof import('../src/renderer/src/components/chat/SegmentView')>('../src/renderer/src/components/chat/SegmentView')
@@ -217,5 +219,5 @@ describe('SegmentBlock — the segment layer actually memoizes', () => {
     // 段对象真的换了（正在增长的那一段）→ 子层必须重渲染
     act(() => setSeg(other))
     expect(groupRenders).toEqual(['m1', 'm2'])
-  })
+  }, 15_000)
 })
