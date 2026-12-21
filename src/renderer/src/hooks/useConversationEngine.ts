@@ -16,6 +16,7 @@ import { usePopoutWatchStore, isPoppedOut } from '../stores/popoutWatchStore'
 import { useConvLightsStore, statusToLight } from '../stores/convLightsStore'
 import type { CompactionEvent } from '../../../shared/agent-protocol'
 import type { SummonedExpert } from '../../../shared/expert-context'
+import { isBackgroundNoticeText } from '../../../shared/background-notice'
 import { SYNC_COALESCE_MS } from '../agent/engine/engine-constants'
 
 // ── Client-side session state ────────────────────────────────────────
@@ -156,6 +157,14 @@ export interface UseConversationEngineOptions {
    *  watched or not — the orchestrator decides (active + focused + idle →
    *  deliver; else notify). */
   onBackgroundTaskExit?: (convId: string, pid: number, code: number | null) => void
+  /** A session's turn reached a terminal status ('completed' / 'error') —
+   *  fires for EVERY session; the controller orchestrates the OS notification
+   *  (watching/focus/popout/background-notice-turn gates). */
+  onTurnComplete?: (
+    convId: string,
+    status: 'completed' | 'error',
+    detail: { error?: string; fromBackgroundNotice: boolean },
+  ) => void
   /** Called when a tool/skill state changes (e.g. install_skill). */
   onSkillStateChange?: () => void
 }
@@ -478,6 +487,10 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       }
       const st = statesRef.current.get(sessionId)
       if (!st) return
+      // Terminal-turn detection (OS notification): compare against the status
+      // the mirror held before this event so a repeated/replayed completed or
+      // error never fires twice.
+      const prevStatus = st.agentStatus.status
       // Recency for the mirror-eviction sweep (selectEvictionCandidates): the
       // last event a conversation mirrored is the last time it was alive.
       touchTimesRef.current.set(sessionId, Date.now())
@@ -558,6 +571,23 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
         }
       }
 
+      // 普通回合终局（completed / error）→ 系统通知编排。`error` 事件是独立
+      // 终局类型（startTurn 抛错走它，不经 status），两路都接；只在状态真的
+      // 发生变化时触发。后台通知自动投递产生的合成回合不重复提醒（进程退出
+      // 时那条通知已发过）。
+      if (data.type === 'status' || data.type === 'error') {
+        const nextStatus = st.agentStatus.status
+        if (nextStatus !== prevStatus && (nextStatus === 'completed' || nextStatus === 'error')) {
+          const lastUser = [...st.messages].reverse().find((m) => m.role === 'user')
+          const firstText = lastUser?.contentBlocks.find(
+            (b) => b.type === 'text' && typeof (b as { text?: string }).text === 'string',
+          )
+          const fromBackgroundNotice = isBackgroundNoticeText((firstText as { text?: string } | undefined)?.text)
+          const error = st.agentStatus.status === 'error' ? st.agentStatus.error : undefined
+          onTurnCompleteRef.current?.(sessionId, nextStatus, { error, fromBackgroundNotice })
+        }
+      }
+
       // Best-effort refresh of the cached history summary (fire-and-forget,
       // per-session 2s throttle).
       const now = Date.now()
@@ -589,6 +619,9 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   const onBackgroundTaskExitRef = useRef<UseConversationEngineOptions['onBackgroundTaskExit']>(undefined)
   // eslint-disable-next-line react-hooks/refs, react-hooks/immutability -- latest-callback mirror bridged into the mount-only subscription above
   onBackgroundTaskExitRef.current = options.onBackgroundTaskExit
+  const onTurnCompleteRef = useRef<UseConversationEngineOptions['onTurnComplete']>(undefined)
+  // eslint-disable-next-line react-hooks/refs, react-hooks/immutability -- latest-callback mirror bridged into the mount-only subscription above
+  onTurnCompleteRef.current = options.onTurnComplete
 
   /** The read receipt, callable from BOTH activation paths: this hook's
    *  activateEngine (the send path's activator) and persistence's

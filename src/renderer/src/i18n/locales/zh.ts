@@ -768,6 +768,16 @@ const zh = {
     notifyBody: '「{{title}}」的后台任务已结束（pid={{pid}}，退出码 {{code}}）。回到会话查看结果。',
   },
 
+  // ── 普通回合完成系统通知（不在看时弹）──
+  turnNotify: {
+    untitled: '未命名对话',
+    notifyTitle: '对话已完成：{{title}}',
+    notifyBody: '点击回到会话查看结果。',
+    notifyErrorTitle: '对话出错：{{title}}',
+    notifyErrorBody: '{{error}}。点击查看详情。',
+    unknownError: '未知错误',
+  },
+
   commandCard: {
     generating: '正在生成命令...',
     running: '运行中...',
@@ -1388,6 +1398,8 @@ const zh = {
     autoCompileHelp: '导入完成后自动把新源送入编译队列（消耗 LLM 调用）。默认关闭，手动编译为主。',
     backgroundComplete: '后台任务完成通知',
     backgroundCompleteHelp: '后台命令在你看不到的会话里结束时弹系统通知；正在看的会话不打扰，结果自动播报在转录里。默认开。',
+    turnComplete: '对话完成通知',
+    turnCompleteHelp: '普通对话在你没看时（窗口失焦/最小化，或切到别的会话）完成时弹系统通知；正在看的会话不打扰。默认开。',
     routineWebhook: '任务结算 Webhook',
     routineWebhookHelp:
       '任务（单次或批量）结算时向该地址 POST 一条 JSON 摘要（带 HMAC 签名头），只含任务与运行的 id 和结果状态，不含对话内容。发送失败只记日志，不影响任务本身。',

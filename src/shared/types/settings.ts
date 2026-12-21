@@ -257,5 +257,9 @@ export interface AppSettings {
     /** PLAN-background-tasks B: a background task of a conversation the user is
      *  NOT watching fires an OS notification. Default true. */
     backgroundComplete?: boolean
+    /** An ordinary chat turn that finishes while the user is NOT watching
+     *  (window blurred/minimized, or another conversation) fires an OS
+     *  notification. Default true. */
+    turnComplete?: boolean
   }
 }

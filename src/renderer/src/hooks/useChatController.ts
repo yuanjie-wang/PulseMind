@@ -16,6 +16,7 @@ import { BUILTIN_CHAT_COMMANDS, matchChatCommand, commandArgument, buildInitProm
 import { conversationKeyOf } from '../../../shared/conversation-key'
 import { peekStagedHead, takeStagedHead, restoreStaged, clearStagedMessages, clearAllStagedMessages } from '../stores/pendingMessageStore'
 import { shouldDrainOnStatusChange } from '../utils/staged-drain'
+import { shouldNotifyTurnComplete } from '../utils/turn-notify'
 import { isPoppedOut } from '../stores/popoutWatchStore'
 import type { ExpertProfile } from '../../../shared/types/expert'
 import type { LlmAdapter } from '../llm/adapter'
@@ -119,6 +120,11 @@ export function useChatController(options: UseChatControllerOptions) {
   /** Background-exit orchestration (PLAN-background-tasks C) — declared here,
    *  assigned below the engine hook (the callbacks it needs live lower). */
   const onBackgroundTaskExitRef = useRef<((convId: string, pid: number, code: number | null) => void) | null>(null)
+  /** Ordinary turn-completion notification orchestration — assigned below
+   *  (needs persistence.conversations for the label and the live focus fact). */
+  const onTurnCompleteRef = useRef<
+    ((convId: string, status: 'completed' | 'error', detail: { error?: string; fromBackgroundNotice: boolean }) => void) | null
+  >(null)
   const engineBridgeRef = useRef<{ getOrCreateEngine: (convId: string) => { messages: AgentMessage[] } } | null>(null)
   const onBackgroundComplete = useCallback((convId: string) => {
     if (pendingTitleGenRef.current !== convId) return
@@ -135,6 +141,7 @@ export function useChatController(options: UseChatControllerOptions) {
     platformInfo: managers.platformInfo ?? undefined,
     onBackgroundComplete: (convId: string) => onBackgroundCompleteRef.current(convId),
     onBackgroundTaskExit: (convId: string, pid: number, code: number | null) => onBackgroundTaskExitRef.current?.(convId, pid, code),
+    onTurnComplete: (convId, status, detail) => onTurnCompleteRef.current?.(convId, status, detail),
     onSkillStateChange: managers.refreshSkills,
   })
   /* eslint-disable react-hooks/refs -- latest-instance mirrors: engineBridge is read by child effects, onBackgroundComplete is invoked from engine callbacks */
@@ -828,6 +835,38 @@ export function useChatController(options: UseChatControllerOptions) {
     },
     [engine, handleRequest],
   )
+
+  // ── 7.56 普通回合完成的系统通知 ──
+  // 用户没在看结局时弹 OS 通知：当前会话但窗口失焦/最小化/隐藏、切到别的
+  // 会话、或该会话在独立窗口里（由那个窗口的控制器负责）。正在看且窗口有
+  // 焦点时不打扰；后台通知自动投递产生的合成回合不重复提醒。开关在主进程
+  // notifications.turnComplete（缺省开）。
+  // eslint-disable-next-line react-hooks/refs -- latest-instance mirror bridged into the mount-only engine subscription
+  onTurnCompleteRef.current = (convId, status, detail) => {
+    const watching = engine.activeEngineIdRef.current === convId
+    const windowAttentive = typeof document !== 'undefined' &&
+      document.hasFocus() && document.visibilityState === 'visible'
+    if (!shouldNotifyTurnComplete({
+      watching,
+      poppedOut: isPoppedOut(convId),
+      windowAttentive,
+      secondaryWindow: options.savesEnabled === false,
+      fromBackgroundNotice: detail.fromBackgroundNotice,
+    })) return
+    const label = persistence.conversations.find((c) => String(c.key) === convId)?.label
+    const title = label?.trim() || t('turnNotify.untitled')
+    if (status === 'completed') {
+      void window.electronAPI.agentSessionNotifyTurnComplete?.(
+        t('turnNotify.notifyTitle', { title }),
+        t('turnNotify.notifyBody'),
+      ).catch(() => { /* notifications are best-effort */ })
+    } else {
+      void window.electronAPI.agentSessionNotifyTurnComplete?.(
+        t('turnNotify.notifyErrorTitle', { title }),
+        t('turnNotify.notifyErrorBody', { error: (detail.error ?? '').slice(0, 160) || t('turnNotify.unknownError') }),
+      ).catch(() => { /* notifications are best-effort */ })
+    }
+  }
 
   /** 流中转向（PLAN-mid-stream-steer M1）：图片随行（2026-11-29）——路径先铸成
    *  ImageBlock，视觉门与张数帽仍在引擎的 gateTurnImages（与新回合发送同源）。

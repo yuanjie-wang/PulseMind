@@ -75,6 +75,19 @@ export function registerAgentSessionHandlers(): void {
     } catch { /* notifications are best-effort */ }
   })
 
+  // ── 普通回合完成的系统通知 ──
+  // 用户不在看这一回合的结局时（窗口失焦/最小化/隐藏，或切到了别的会话）
+  // 才发；判定与标题/正文由渲染端组好（i18n 与焦点都在那边），主进程只管
+  // Electron Notification 的生命周期与点击 focus。设置开关
+  // notifications.turnComplete 缺省开（只有显式 false 才关）。
+  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_NOTIFY_TURN_COMPLETE, async (_event, title: string, body: string) => {
+    try {
+      const settings = await settingsStore.get()
+      if (settings.notifications?.turnComplete === false) return
+      notify(String(title ?? '').slice(0, 120), String(body ?? '').slice(0, 300))
+    } catch { /* notifications are best-effort */ }
+  })
+
   // ── 后台任务完成的空闲投递（PLAN-background-tasks C）──
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_DELIVER_BACKGROUND, (_event, sessionId: string) => {
     return agentSessionManager.deliverBackgroundNotice(sessionId)

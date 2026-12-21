@@ -890,6 +890,10 @@ export interface ElectronAPI {
    *  Title/body are pre-composed in the renderer (its i18n); main gates on
    *  settings.notifications.backgroundComplete (default on). */
   agentSessionNotifyBackgroundComplete: (title: string, body: string) => Promise<void>
+  /** Fire the ordinary-turn-completion OS notification. Title/body are
+   *  pre-composed renderer-side (i18n/focus there); main gates on
+   *  settings.notifications.turnComplete (default on). */
+  agentSessionNotifyTurnComplete: (title: string, body: string) => Promise<void>
   /** PLAN-background-tasks C: idempotent delivery of the session's pending
    *  background-exit notices. 'delivered' = a synthetic turn was fired;
    *  'busy' = engine active / slots full / already delivering (retry later);

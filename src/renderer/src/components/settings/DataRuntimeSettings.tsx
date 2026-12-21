@@ -199,6 +199,10 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
         {toggle('backgroundComplete', settings.notifications?.backgroundComplete ?? true, (value) => {
           void save({ notifications: { ...settings.notifications, backgroundComplete: value } })
         })}
+        {/* 普通回合完成通知：用户没在看结局时（失焦/最小化/别的会话）弹。缺省开。 */}
+        {toggle('turnComplete', settings.notifications?.turnComplete ?? true, (value) => {
+          void save({ notifications: { ...settings.notifications, turnComplete: value } })
+        })}
         {/* The settlement webhook surface is gated off (feature-flags
             ROUTINE_WEBHOOK_UI): stored url/secret keep working, the fields
             just stop rendering. */}

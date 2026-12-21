@@ -777,6 +777,16 @@ const en: TranslationDict = {
     notifyBody: 'A background task in "{{title}}" has ended (pid={{pid}}, exit code {{code}}). Open the conversation to see the result.',
   },
 
+  // ── Ordinary turn-completion OS notification (fires when not watching) ──
+  turnNotify: {
+    untitled: 'Untitled conversation',
+    notifyTitle: 'Turn finished: {{title}}',
+    notifyBody: 'Click to return to the conversation and view the result.',
+    notifyErrorTitle: 'Turn failed: {{title}}',
+    notifyErrorBody: '{{error}}. Click to view details.',
+    unknownError: 'Unknown error',
+  },
+
   commandCard: {
     generating: 'Generating command...',
     running: 'Running...',
@@ -1416,6 +1426,9 @@ const en: TranslationDict = {
     backgroundComplete: 'Background task notifications',
     backgroundCompleteHelp:
       'Notify when a background command ends in a conversation you are not watching; watched conversations auto-report in the transcript instead. Default on.',
+    turnComplete: 'Turn completion notifications',
+    turnCompleteHelp:
+      'Notify when a chat turn finishes while you are not looking at it (window blurred or minimized, or another conversation is active); watched turns stay silent. Default on.',
     routineWebhook: 'Task settlement webhook',
     routineWebhookHelp:
       'When a task run settles, a JSON summary is POSTed to this URL (HMAC-signed header) — run ids and status only, never conversation content. Send failures are logged and never affect the run.',

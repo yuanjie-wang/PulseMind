@@ -718,6 +718,9 @@ const electronAPI = {
   // pre-composed renderer-side, i18n lives there) and the idle-delivery entry.
   agentSessionNotifyBackgroundComplete: (title: string, body: string): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_NOTIFY_BACKGROUND, title, body),
+  // Ordinary turn-completion OS notification (same renderer-composed shape).
+  agentSessionNotifyTurnComplete: (title: string, body: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_NOTIFY_TURN_COMPLETE, title, body),
   agentSessionDeliverBackground: (sessionId: string): Promise<'delivered' | 'busy' | 'nothing'> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_DELIVER_BACKGROUND, sessionId),
   serviceGetStatus: (): Promise<ServiceStatus> => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_GET_STATUS),

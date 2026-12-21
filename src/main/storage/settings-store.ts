@@ -540,6 +540,7 @@ function readNotificationsSettings(group: Record<string, unknown>): NonNullable<
     webhookSecret: typeof group.webhookSecret === 'string' ? group.webhookSecret : undefined,
     onSettled: group.onSettled !== false,
     backgroundComplete: group.backgroundComplete !== false,
+    turnComplete: group.turnComplete !== false,
   }
 }
 

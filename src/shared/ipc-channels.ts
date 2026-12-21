@@ -285,6 +285,10 @@ export const IPC_CHANNELS = {
   // PLAN-background-tasks B: a background task finished in a conversation this
   // window is NOT watching — fire the OS notification (settings-gated).
   AGENT_SESSION_NOTIFY_BACKGROUND: 'agent-session:notify-background',
+  // An ordinary chat turn finished while the user is NOT watching it (window
+  // blurred/minimized or another conversation) — fire the OS notification
+  // (settings.notifications.turnComplete, default on).
+  AGENT_SESSION_NOTIFY_TURN_COMPLETE: 'agent-session:notify-turn-complete',
   // PLAN-background-tasks C: the delivery loop's idempotent entry — main
   // decides (gates) whether a pending notice becomes a synthetic turn now.
   AGENT_SESSION_DELIVER_BACKGROUND: 'agent-session:deliver-background',
