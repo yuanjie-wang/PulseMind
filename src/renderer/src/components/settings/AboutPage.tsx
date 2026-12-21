@@ -1,63 +1,23 @@
 // ── About page ──
-// Formerly AboutSettings (a drawer), a standard view since PLAN-0.4.0. Renders
-// the product intro markdown; the window header carries the page title, so the
-// drawer chrome is gone. Content re-featured per release rather than drifting
-// back to an era-stale feature list — the 0.5.3 pass carries image input
-// (native multimodal blocks; archived images fall back to OCR text), the
-// script tool (multi-step tool loops packed into one sandboxed script), the
-// browser pane's viewport/zoom toolbar (device presets, custom size, zoom),
-// and the compaction fit line (the ring's scale IS the trigger line) — plus
-// the December waves: window-level ⌥V (no composer focus needed), the final
-// three-level approval ladder (全部确认 / 自主模式 / 完全访问), the browser
-// facade's network insight / request interception / sign-in import / trace,
-// the sidebar hover info cards and row gestures, and the 12-07 craft passes
-// (composer ground, view hand-over cross-fade, the code card's copy pill,
-// motion tokens, the toast policy, and the ten rough-edge fixes; the extended
-// docx/xlsx editing surface is in the Office section below). The
-// 0.5.4 pass adds the lazy-tool call surface (22 resident tools + pick_tool
-// help / call execution; office/git/browser/webfetch/ocr/install/memory_save
-// and MCP gated), structured Word blocks/design, delivery checks + layout
-// warnings + dry_run, custom slash commands, worktree management (create at
-// project setup, review/merge/delete, dangling recovery, fork/subagent into a
-// new worktree), browser OCR fallback + cheapest-channel routing + long-task
-// notes, the immersive editor P0 (quick open, shortcuts, status bar, close
-// guard), HTML card JPEG export, soft-delete undo, message-level fork, cache
-// session affinity, spellcheck toggle, and knowledge stale-source markers.
-// The 0.5.2 pass carries the voice-input
-// batch (offline mic dictation, model-pack import, ⌥V), the workflow run view
-// (execution-chain navigation, visit-count badges, grey-card rule: no per-card
-// status colors, results read in the side panel; the verdict palette lives on
-// the outlet edges), the compaction epoch (single decision point, copy
-// frozen per epoch), the composer branch picker, and the turn-aggregated
-// stats row (completion timestamp + per-turn tokens; the streaming caret and
-// the per-message duration are retired). Earlier passes still in force: the
-// layout-modes batch (per-conversation chat / workspace / browser views behind
-// a header cycle button, the card-ed main window, the welcome page's three
-// task modes including the browser task with a URL entry and recent visits,
-// the New Task split-button submenu), the CodeMirror preview batch (view/edit
-// flip on one instance, completion, ⌘F find-and-replace, the read-only
-// agent-change diff with Show/Hide changes), the multi-window batch
-// (conversation popout, the project immersive window's three panels), the
-// workbench batch (full-text search card, only-this-session-changes filter,
-// per-file diff, file operations, review linkage), the 0.5.1 task-center
-// batch (one wizard for both task kinds, background terminal tasks with the
-// composer task strip, extension session handoff), and the extension batch
-// (history scoped per Chrome tab, kept across browser restarts, turn-end
-// hosted persistence).
+// Renders the product intro markdown; the window header carries the page title.
 // The two intro paragraphs are a deliberately version-free overview (user
 // 2026-11-22: no feature-by-version rollups at the top; features live in the
 // sections below) — the footer's __APP_VERSION__ already follows package.json
-// on its own. Deliberately NOT
-// mentioned: the routine webhook trigger and the
-// settlement webhook — ROUTINE_WEBHOOK_UI keeps both surfaces hidden (backend
-// keeps working), so the fact sheet hides them with it. The tool count is
-// BUILT_IN_TOOLS.length (37): page tools are extension-only and
-// create_sub_plan is expert-scoped, neither is counted. Settings-page list
-// mirrors the MENU in SettingsPage.tsx (常规/模型设置/浏览器插件/快捷键/
-// 助手设置/记忆/高级/语音输入/关于 — 经验 is no longer its own section; it lives in
-// the skill center's third section, memory browsing moved under 记忆).
+// on its own. Section order follows a user journey: quick start → core
+// capabilities → interface & navigation → conversation input → workspaces &
+// previews → tools & agent collaboration → routines → memory / experiences /
+// knowledge → browser / office → data security. Deliberately NOT mentioned:
+// the routine webhook trigger and the settlement webhook — ROUTINE_WEBHOOK_UI
+// keeps both surfaces hidden (backend keeps working), so the fact sheet hides
+// them with it. The tool count is BUILT_IN_TOOLS.length: page tools are
+// extension-only and create_sub_plan is expert-scoped, neither is counted.
+// Settings-page list mirrors the MENU in SettingsPage.tsx (常规/模型设置/
+// 浏览器插件/快捷键/助手设置/记忆/高级/语音输入/关于 — 经验 is no longer its own
+// section; it lives in the skill center's third section, memory browsing moved
+// under 记忆). Feature notes belong in the relevant section below, not in a
+// chronological release log.
 // NOTE: the markdown lives in JS template literals — never emit a backtick or
-// an interpolation (a `${`) into the strings below.
+// an interpolation (a dollar-brace) into the strings below.
 
 import React from 'react'
 import { Typography } from 'antd'
@@ -94,16 +54,15 @@ PulseMind 是一款本地优先的桌面端 AI 助手，搭载自主 Agent 引�
 - **助手名称** — 助手自己的名字
 - **助手灵魂** — 它的个性、价值观与行为准则
 
-## 斜杠命令
+## 核心能力
 
-在输入框键入 / 唤出命令面板，内置命令与自定义命令同列：
+- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里（累计执行次数与释放量随会话记忆）；系统提示词跨工作区保持前缀稳定，换项目也能复用同一段前缀缓存
+- **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；每个模型可单独开关图片输入与 LLM 请求钩子；供应商连接可开 Anthropic 提示词缓存断点（默认开）与缓存会话亲和（开启后同会话请求带上 x-session-id，支持粘性路由的网关会把它们送到同一推理实例）
+- **会话与统计** — 本地 SQLite 存储，自动标题（第三条消息后还会重写得更准）、超出数量上限自动清理旧会话；每个回合带完成时间戳与回合合计的 Token 数（运行中有一枚走秒的秒表徽标），Token 用量按小时 / 日 / 月统计，缓存命中单独记账
+- **长跑更稳** — 闲置会话自动逐出内存、终端输出封顶、网络断流自动续跑、调度槽位不再卡死——12 小时无人值守也不失控
+- **双语** — 中文 / English 即时切换，当前语言自动注入提示词
 
-- **内置** — /init（为项目生成指令文件）、/compact（压缩当前会话）、/new（按当前形态新开会话，后面的文字直接作为首条消息）
-- **自定义命令** — 在 ~/.pulsemind/commands/ 或项目下的 .pulsemind/commands/ 放一个 Markdown 文件即可注册；frontmatter 声明 description 与 argument-hint，子目录变成冒号命名空间（git/commit.md → /git:commit）
-- **参数模板** — 正文里的 $ARGUMENTS、$ARGUMENTS[N]、$N 会替换成命令后的文字；没有占位符时整段参数追加在末尾
-- **只做模板展开** — 命令不能执行 shell、不能提权或改变授权档；项目命令覆盖同名用户命令，内置命令名保留
-
-## 全新的信息架构
+## 界面与导航
 
 - **欢迎页** — 对话 / 项目 / 浏览器三档开局：对话形态是「继续对话 / 开始任务 / 知识沉淀」三类卡片加「试试」提示词；项目形态先挑一个工作目录，选好即压缩成一条横条、随时「更换」；浏览器形态只需输入网址
 - **主窗三视图** — 会话头右上角的循环钮在对话 / 工作区 / 浏览器之间轮转，视图跟着任务走、按会话记住；新建任务也能从侧栏子菜单直接落进对应形态
@@ -113,7 +72,18 @@ PulseMind 是一款本地优先的桌面端 AI 助手，搭载自主 Agent 引�
 - **全局搜索** — 会话、消息、记忆、知识，一处直达
 - **会话列表** — 置顶 / 今天 / 昨天 / 更早 自动分组；悬停会话行或项目头浮出信息卡（所属项目 / 状态 / 消息数 / 首末活动），右键即菜单、双击即重命名，删除先确认；删除后留 30 天撤销宽限（弹窗可立即恢复）；消息菜单可「从此分叉」出新会话，也能顺手落到新 worktree
 
-## 语音输入
+## 对话输入
+
+### 斜杠命令
+
+在输入框键入 / 唤出命令面板，内置命令与自定义命令同列：
+
+- **内置** — /init（为项目生成指令文件）、/compact（压缩当前会话）、/new（按当前形态新开会话，后面的文字直接作为首条消息）
+- **自定义命令** — 在 ~/.pulsemind/commands/ 或项目下的 .pulsemind/commands/ 放一个 Markdown 文件即可注册；frontmatter 声明 description 与 argument-hint，子目录变成冒号命名空间（git/commit.md → /git:commit）
+- **参数模板** — 正文里的 $ARGUMENTS、$ARGUMENTS[N]、$N 会替换成命令后的文字；没有占位符时整段参数追加在末尾
+- **只做模板展开** — 命令不能执行 shell、不能提权或改变授权档；项目命令覆盖同名用户命令，内置命令名保留
+
+### 语音输入
 
 输入框旁的麦克风一键听写：模型在本机推理，录音与转写全程不经过任何服务器。
 
@@ -153,6 +123,45 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **沉浸式编辑** — 项目窗口里 ⌘P 快速打开文件（模糊匹配路径）、⌘S 保存 / ⌘⇧S 全部保存、⌘W 关标签不关窗、⌘⇧T 重开刚关的标签、⌘B 开合目录树、⌘⇧F 工作区搜索、Ctrl+Tab 或 ⌘⌥←→ 切换标签；底部状态栏显示行列、选区、语言、换行符与保存状态，编辑区右键菜单齐备；未保存的文件在关标签或关窗时先询问保存还是放弃
 - **审阅联动** — 对话里点一个改动行，预览自动跳到那一段并高亮
 
+## 预览与产物
+
+- **开箱即看** — Markdown / 文本 / 代码 / CSV / HTML（沙箱隔离）/ 图片 / Word 分页 / PPT 幻灯片 / Excel 网格 / PDF
+- **预览即编辑** — 文本与代码文件的查看态本身就是代码编辑器，翻到编辑也只是同一个实例换态：滚动位置与未保存草稿都不丢，切回去接着看；语法高亮、自动补全、⌘F 查找一应俱全，要替换就翻到编辑态在同一面板里改（区分大小写、正则、跳转行）
+- **AI 改了什么** — AI 写过或改过的文件，查看态直接高亮出它的改动，只读审阅；不设接受 / 拒绝按钮，菜单里可随时显示或隐藏。你自己的输入不参与这份 diff
+- **HTML 元素编辑** — 元素面板按类型编辑，双击就地改文字，逐步撤销，或一句话让 AI 改
+- **产物卡片** — 每个回合结束，产物卡片列出本回合写出的所有文件，点击直达预览——交付不靠翻聊天记录；HTML 产物卡片还能一键导出为 JPEG 图片（离屏渲染，成功与否都有通知）
+
+## 工具系统
+
+37 个内置工具，默认全部启用：
+
+- **按需加载** — 22 个常用工具常驻（文件读写与编辑、终端、搜索、计划、子代理、worktree 等）；其余（Office、Git 常规命令、浏览器、网页访问、OCR、技能安装、记忆保存与全部 MCP）只在需要时按名取用：先用 pick_tool 查用法，再用 call 执行，不占常驻上下文
+- **文件操作** — 读写 / 编辑 / 搜索 / 修补与目录浏览；读取自带行号坐标，改哪一行说得清
+- **终端** — 命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
+- **Git 与 worktree** — 状态 / 差异 / 日志 / 提交 / 恢复 / worktree；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话；大改动可让 AI 在独立 worktree 中隔离进行，也可以在创建项目时直接把 worktree 作为工作区；干完在 Worktree 管理面板里审查差异、合并到主工作树或删除（有未提交改动会拦住合并），会话可随时回到主检出；worktree 目录被外部删除时，横幅提供「回到主检出 / 重建 worktree」两条出路
+- **网页访问与内置浏览器** — 网页抓取与浏览器面板（详见「浏览器」）
+- **图片输入** — 粘贴、拖拽或引用图片后模型直接看图；长对话里旧图自动降级为 OCR 文本，仍可追溯
+- **脚本编排（script）** — 把多步工具调用打包成一段脚本一次执行，中间数据留在脚本内，只回精简结果
+- **recall 统一检索** — 记忆页、历史会话、知识库一次查完
+- **计划与子代理编排** — create_plan / advance_plan 推进计划，spawn_agent 召集子代理（见「计划系统」与「@召唤专家」）
+
+**授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。聊天里的代码块悬停即显语言标签与一键复制，流式中的半截代码不给复制。
+
+## 计划系统
+
+- **结构化推进** — 复杂任务拆成计划（create_plan / advance_plan），逐步执行
+- **状态分明** — 节点的执行与验收分开记录，「执行中」「已交付，待验收」一目了然
+- **计划画布** — DAG 全景 100% 呈现，平移浏览，节点下钻
+
+## @召唤专家
+
+- **@一位专家** — 结论原文直接进入对话，不再被主代理转述稀释
+- **@多位专家** — 自动进入计划模式：主代理为每位专家分配任务节点，并行执行（同一会话默认最多 5 位同时运行，可在「设置 → 常规」调整），节点逐一验收
+- **会话下钻** — 点开专家卡片，子代理的完整会话尽收眼底
+- **续聊追问** — 对已经跑完的专家继续追问，它的完整上下文原样保留，不必重新交代背景
+- **隔离运行** — 需要改代码时可让专家在各自的 git worktree 里干活，改动落在独立分支互不打架，干完再审查合并
+- **同源能力** — 专家与全局共用工具、连接器与技能，差异只体现在身份与知识上
+
 ## 任务中心
 
 任务中心装下两类任务：**对话式任务**是一条提示词的定时 / 批量执行，**工作流任务**是按流程推进的多环节任务。两类卡片同一列表混排，用同一个四步向导编辑（基本信息 / 任务内容 / 运行设置 / 触发与批量），「变量」声明两模式同一套。
@@ -170,7 +179,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 记忆
 
-从 0.4.3 起，记忆与经验统一为「记忆页」：一处提取、一处检索、一处整理。
+记忆与经验统一为「记忆页」：一处提取、一处检索、一处整理。
 
 - **四类页面** — 偏好 / 决策 / 事实 / 经验，语义分明，全库 trigram 全文索引
 - **定时提取** — 按设置的间隔自动从会话中提取新页（默认 6 小时，可关），也可随时手动触发
@@ -189,36 +198,32 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **即技能** — 经验卡与技能卡同壳同开关：可停用、可查看、可删除，就住在技能中心的「经验」分区
 - **按需拉取** — AI 干活前按名或按意图拉取技能与经验全文，用得上才进上下文
 
-## @召唤专家
+## 知识与能力
 
-- **@一位专家** — 结论原文直接进入对话，不再被主代理转述稀释
-- **@多位专家** — 自动进入计划模式：主代理为每位专家分配任务节点，并行执行（同一会话默认最多 5 位同时运行，可在「设置 → 常规」调整），节点逐一验收
-- **会话下钻** — 点开专家卡片，子代理的完整会话尽收眼底
-- **续聊追问** — 对已经跑完的专家继续追问，它的完整上下文原样保留，不必重新交代背景
-- **隔离运行** — 需要改代码时可让专家在各自的 git worktree 里干活，改动落在独立分支互不打架，干完再审查合并
-- **同源能力** — 专家与全局共用工具、连接器与技能，差异只体现在身份与知识上
+### 知识中心
 
-## 计划系统
+- **多知识库** — 按主题分组，导入、编译、检索按库进行
+- **收藏入库** — 聊天里点一下收藏，消息自动成为知识条目；单向收录，管理在知识中心
+- **LLM Wiki 编译** — 原始材料自动编译为结构化知识：来源摘要 / 实体 / 概念 / 综合文章，自带索引；长文档分窗口顺序编译、前后衔接，不截断
+- **来源陈旧提醒** — 原始文件在导入后被修改，条目会挂出「来源已更新」标记，提示可重新提取
+- **原文直达** — 检索命中返回文档路径，AI 直接读取原文作答，不吃转述
 
-- **结构化推进** — 复杂任务拆成计划（create_plan / advance_plan），逐步执行
-- **状态分明** — 节点的执行与验收分开记录，「执行中」「已交付，待验收」一目了然
-- **计划画布** — DAG 全景 100% 呈现，平移浏览，节点下钻
+### 能力中心
 
-## 工具系统
+专家 / 连接器 / 技能 / 内置工具，四个分区一个页面：
 
-37 个内置工具，默认全部启用：
+- **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
+- **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
+- **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
+- **内置工具** — 37 个默认全开，用不上的可以按需关掉
 
-- **按需加载** — 22 个常用工具常驻（文件读写与编辑、终端、搜索、计划、子代理、worktree 等）；其余（Office、Git 常规命令、浏览器、网页访问、OCR、技能安装、记忆保存与全部 MCP）只在需要时按名取用：先用 pick_tool 查用法，再用 call 执行，不占常驻上下文
-- 文件读写 / 编辑 / 搜索 / 修补，目录浏览；读取自带行号坐标，改哪一行说得清
-- 终端命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
-- Git 状态 / 差异 / 日志 / 提交 / 恢复 / worktree；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话；大改动可让 AI 在独立 worktree 中隔离进行，也可以在创建项目时直接把 worktree 作为工作区；干完在 Worktree 管理面板里审查差异、合并到主工作树或删除（有未提交改动会拦住合并），会话可随时回到主检出；worktree 目录被外部删除时，横幅提供「回到主检出 / 重建 worktree」两条出路
-- 网页访问与内置浏览器
-- **图片输入** — 粘贴、拖拽或引用图片后模型直接看图；长对话里旧图自动降级为 OCR 文本，仍可追溯
-- **脚本编排（script）** — 把多步工具调用打包成一段脚本一次执行，中间数据留在脚本内，只回精简结果
-- **recall 统一检索** — 记忆页、历史会话、知识库一次查完
-- 计划与子代理编排
+### 创作中心
 
-**授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。聊天里的代码块悬停即显语言标签与一键复制，流式中的半截代码不给复制。
+自己做工具，三件套起步：
+
+- **清单 + 页面 + 存储** — 一个清单文件声明工具，一张页面就是界面，数据存在各自的 KV 里
+- **工作室** — 实时预览，对话式迭代
+- **模板** — 内置一组工具模板，改改就能用
 
 ## 浏览器
 
@@ -254,52 +259,6 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **AI 执行护栏** — 编辑文件前必须先读；终端重定向写文件、已完成任务的重复派发、项目指令文件改动都有硬门拦截；HTML 产物卡片走 CSP 白名单；网络出口带 SSRF 防护与路径消毒
 - **备份与残留治理** — 数据库备份默认保留 30 天，调试请求转储 7 天过期；压缩或删除会话后的残留数据行自动对账清除，过期会话的工作区目录一并回收
 - **数据不出机** — 对话、记忆、知识、经验全部存本地 SQLite，不依赖任何云端
-
-## 富预览与预览即编辑
-
-- **开箱即看** — Markdown / 文本 / 代码 / CSV / HTML（沙箱隔离）/ 图片 / Word 分页 / PPT 幻灯片 / Excel 网格 / PDF
-- **预览即编辑** — 文本与代码文件的查看态本身就是代码编辑器，翻到编辑也只是同一个实例换态：滚动位置与未保存草稿都不丢，切回去接着看；语法高亮、自动补全、⌘F 查找一应齐全，要替换就翻到编辑态在同一面板里改（区分大小写、正则、跳转行）
-- **AI 改了什么** — AI 写过或改过的文件，查看态直接高亮出它的改动，只读审阅；不设接受 / 拒绝按钮，菜单里可随时显示或隐藏。你自己的输入不参与这份 diff
-- **HTML 元素编辑** — 元素面板按类型编辑，双击就地改文字，逐步撤销，或一句话让 AI 改
-
-## 产物
-
-每个回合结束，产物卡片列出本回合写出的所有文件，点击直达预览——交付不靠翻聊天记录。HTML 产物卡片还能一键导出为 JPEG 图片（离屏渲染，成功与否都有通知）。
-
-## 知识中心
-
-- **多知识库** — 按主题分组，导入、编译、检索按库进行
-- **收藏入库** — 聊天里点一下收藏，消息自动成为知识条目；单向收录，管理在知识中心
-- **LLM Wiki 编译** — 原始材料自动编译为结构化知识：来源摘要 / 实体 / 概念 / 综合文章，自带索引；长文档分窗口顺序编译、前后衔接，不截断
-- **来源陈旧提醒** — 原始文件在导入后被修改，条目会挂出「来源已更新」标记，提示可重新提取
-- **原文直达** — 检索命中返回文档路径，AI 直接读取原文作答，不吃转述
-
-## 能力中心
-
-专家 / 连接器 / 技能 / 内置工具，四个分区一个页面：
-
-- **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
-- **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
-- **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
-- **内置工具** — 37 个默认全开，用不上的可以按需关掉
-
-## 创作中心
-
-自己做工具，三件套起步：
-
-- **清单 + 页面 + 存储** — 一个清单文件声明工具，一张页面就是界面，数据存在各自的 KV 里
-- **工作室** — 实时预览，对话式迭代
-- **模板** — 内置一组工具模板，改改就能用
-
-## 一直都在的核心能力
-
-- **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里（累计执行次数与释放量随会话记忆）；系统提示词跨工作区保持前缀稳定，换项目也能复用同一段前缀缓存
-- **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；每个模型可单独开关图片输入与 LLM 请求钩子；供应商连接可开 Anthropic 提示词缓存断点（默认开）与缓存会话亲和（开启后同会话请求带上 x-session-id，支持粘性路由的网关会把它们送到同一推理实例）
-- **记忆** — 手写 MEMORY.md 永远注入，其余自动提取、整理为记忆页（见「记忆」）
-- **经验** — 会话后自动萃取，可固化为 SOP（见「经验」）
-- **会话与统计** — 本地 SQLite 存储，自动标题（第三条消息后还会重写得更准）、自动清理；每个回合带完成时间戳与回合合计的 Token 数（运行中有一枚走秒的秒表徽标），Token 用量按小时 / 日 / 月统计，缓存命中单独记账
-- **长跑更稳** — 闲置会话自动逐出内存、终端输出封顶、网络断流自动续跑、调度槽位不再卡死——12 小时无人值守也不失控
-- **双语** — 中文 / English 即时切换，当前语言自动注入提示词
 `
 
 const productIntroMdEn = `
@@ -328,16 +287,15 @@ Create as many configurations as you need and switch per task — to verify one,
 - **Assistant Name** — the assistant's own name
 - **Assistant Soul** — its personality, values, and behavioral guidelines
 
-## Slash Commands
+## Core Capabilities
 
-Type / in the composer to open the command palette, where built-in and custom commands share one list:
+- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover (cumulative compaction count and freed tokens, remembered per session); the system prompt stays prefix-stable across workspaces, so switching projects still reuses the same prefix cache
+- **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; each model can toggle image input and the LLM request hook on its own; provider connections can enable Anthropic prompt-cache breakpoints (on by default) and cache session affinity (same-conversation requests carry x-session-id so sticky-routing gateways land them on the same inference instance)
+- **Sessions & usage** — local SQLite storage, auto titles (rewritten once more accurately after the third message), automatic cleanup beyond the conversation limit; every turn carries its completion timestamp and turn-total tokens (a live stopwatch badge while it runs), token usage charted by hour / day / month, with cache hits accounted separately
+- **Long runs hold** — idle conversations evicted from memory, terminal output capped, interrupted streams auto-resume, scheduler slots never wedge — 12 hours unattended without losing control
+- **Bilingual** — Chinese and English switch instantly; the active language rides the prompt
 
-- **Built-in** — /init (write project instructions), /compact (compact the current conversation), /new (open a fresh conversation of the current kind, with any trailing text as its first message)
-- **Custom commands** — drop a Markdown file under ~/.pulsemind/commands/ or a project's .pulsemind/commands/ to register one; frontmatter carries its description and argument hint, and subdirectories become colon namespaces (git/commit.md → /git:commit)
-- **Argument templates** — $ARGUMENTS, $ARGUMENTS[N], and $N in the body expand to the text after the command; with no placeholder the raw arguments are appended
-- **Template expansion only** — a command never runs a shell and cannot elevate permissions or change the approval level; project commands shadow user commands of the same name, and built-in names stay reserved
-
-## A New Information Architecture
+## Interface & Navigation
 
 - **Welcome page** — three ways to begin: chat shows continue-the-conversation / start-a-routine / knowledge cards plus Try-these prompts; project asks for a working folder first, then collapses into a single strip with a change affordance; browser just wants a URL
 - **Three main views** — a cycle button in the conversation header rotates chat / workspace / browser, the view follows the task and is remembered per conversation; New Task's submenu drops you straight into the mode you want
@@ -347,7 +305,18 @@ Type / in the composer to open the command palette, where built-in and custom co
 - **Global search** — conversations, messages, memories, knowledge: one place
 - **Conversation list** — auto-grouped into Pinned / Today / Yesterday / Earlier; hovering a row or a project header floats an info card (project, status, message count, first and last activity), right-click opens the menu, double-click renames, and delete confirms first; deleted conversations stay recoverable for 30 days (undo right in the toast), and a message menu can fork a new conversation, optionally into a fresh worktree
 
-## Voice Input
+## Conversation Input
+
+### Slash Commands
+
+Type / in the composer to open the command palette, where built-in and custom commands share one list:
+
+- **Built-in** — /init (write project instructions), /compact (compact the current conversation), /new (open a fresh conversation of the current kind, with any trailing text as its first message)
+- **Custom commands** — drop a Markdown file under ~/.pulsemind/commands/ or a project's .pulsemind/commands/ to register one; frontmatter carries its description and argument hint, and subdirectories become colon namespaces (git/commit.md → /git:commit)
+- **Argument templates** — $ARGUMENTS, $ARGUMENTS[N], and $N in the body expand to the text after the command; with no placeholder the raw arguments are appended
+- **Template expansion only** — a command never runs a shell and cannot elevate permissions or change the approval level; project commands shadow user commands of the same name, and built-in names stay reserved
+
+### Voice Input
 
 A mic beside the composer turns speech into text; the model runs on your machine, and neither the audio nor the transcript ever touches a server.
 
@@ -387,6 +356,45 @@ Every file the AI writes lives here: the address bar lays the workspace path out
 - **Immersive editing** — in the project window: ⌘P quick-opens files with fuzzy path matching, ⌘S saves / ⌘⇧S saves all, ⌘W closes the tab rather than the window, ⌘⇧T reopens the last closed tab, ⌘B toggles the tree, ⌘⇧F searches the workspace, and Ctrl+Tab or ⌘⌥←→ switch tabs; the status bar shows line / column, selection, language, EOL, and save state, the editor has a full context menu, and closing a tab or window with unsaved files asks whether to save or discard first
 - **Review linkage** — click a changed line in the conversation and the preview jumps to that passage and highlights it
 
+## Previews & Deliverables
+
+- **Opens everything** — Markdown / text / code / CSV / HTML (sandboxed) / images / Word pages / PPT slides / Excel grid / PDF
+- **Preview becomes editing** — text and code files open in a code editor even to view, and flipping to edit is the same instance changing mode: scroll position and unsaved drafts both survive, so flipping back never loses your place; syntax highlighting, completion, and ⌘F search are all there, and replacing means flipping to edit mode and using the same panel (match case, regex, go to line)
+- **What the AI changed** — files the AI wrote or edited show its changes highlighted right in the view state, read-only: no accept or deny buttons, and the menu shows or hides them at will. Your own typing never enters that diff
+- **HTML element editing** — a type-aware element panel, double-click to edit text in place, step-by-step undo, or one sentence for the AI to do it
+- **Deliverables card** — at the end of every turn, a deliverables card lists every file written in that turn — click through to preview, so hand-offs no longer mean scrolling through the transcript. HTML artifact cards can also export as a JPEG image in one click (rendered offscreen, with a notification either way)
+
+## Tool System
+
+37 built-in tools, all enabled by default:
+
+- **loaded on demand** — 22 everyday tools stay resident (file read/write/edit, terminal, search, planning, sub-agents, worktrees, and so on); the rest (Office, Git commands, browser, web access, OCR, skill install, memory save, and all MCP) are fetched by name only when needed: pick_tool returns a tool's manual, then call executes it, paying no resident context cost
+- **File operations** — read / write / edit / search / patch and directory listing; reads carry line-number coordinates, so edits name the exact line
+- **Terminal** — commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
+- **Git & worktrees** — status / diff / log / commit / restore / worktrees; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat; big changes can run in an isolated worktree, or a project can be created with a worktree as its workspace; review the diff, merge into the main tree, or delete it in the Worktree manager (uncommitted changes block merging), and a conversation can return to the main checkout at any time; if the worktree folder disappears outside the app, a banner offers Return to main checkout or Recreate worktree
+- **Web access & built-in browser** — web fetching and the browser pane (see Browser)
+- **image input** — paste, drop, or attach a picture and the model sees it directly; older images in a long conversation fall back to OCR text, so they stay traceable
+- **script orchestration (script)** — pack a multi-step tool loop into one script that runs in a single call, with intermediate data kept inside and only the distilled result returned
+- **one-call recall** — memory pages, past conversations, and the knowledge base in a single query
+- **Planning & sub-agents** — create_plan / advance_plan drive plans, spawn_agent summons sub-agents (see Plan System and @-Summon Experts)
+
+**Three approval levels** — Always confirm / Autonomous / Full access — remembered per conversation, switchable from the composer; tool runs are narrated with verb labels, result badges, diff highlights, and an activity story, so every step reads clearly. Code blocks in chat reveal a language tag and a copy button on hover, and half-streamed code never offers one.
+
+## Plan System
+
+- **Structured progress** — complex tasks become plans (create_plan / advance_plan), worked step by step
+- **Distinct states** — execution and acceptance are recorded separately; In progress and Delivered, pending acceptance are never conflated
+- **Plan canvas** — the DAG always at 100%, pan to browse, drill into nodes
+
+## @-Summon Experts
+
+- **Summon one expert** — the conclusion lands in the conversation verbatim, never diluted by a second-hand summary
+- **Summon several** — plan mode kicks in automatically: the main agent assigns plan nodes to each expert and they run in parallel (up to 5 per session by default, adjustable in Settings → General), each node accepted in turn
+- **Session drill-in** — open an expert's card to read its sub-agent session in full
+- **Follow-up questions** — keep asking a finished expert; its full context is kept verbatim, no need to re-explain the background
+- **Isolated runs** — when code needs to change, an expert can work in its own git worktree; edits land on a separate branch, never colliding with siblings, and wait for review and merge
+- **Shared capability** — experts use the global tools, connectors, and skills; identity and knowledge are the only difference
+
 ## Routines
 
 The task center holds two kinds of work: **conversational tasks** run one prompt on a schedule or over a batch, and **workflow tasks** push through a multi-stage process. Both kinds share one list, one four-step wizard (basics / content / run settings / triggers & batch), and one notion of variables.
@@ -404,7 +412,7 @@ The task center holds two kinds of work: **conversational tasks** run one prompt
 
 ## Memory
 
-From 0.4.3, memories and experiences are unified as memory pages: one place to extract, one place to search, one place to curate.
+Memories and experiences are unified as memory pages: one place to extract, one place to search, one place to curate.
 
 - **Four page types** — preferences / decisions / facts / experiences, each with its own meaning under one search, full-library trigram indexing
 - **Scheduled extraction** — new pages are pulled out of conversations on an interval you set (6 hours by default, can be turned off), or extracted on demand
@@ -423,36 +431,32 @@ Experiences are working methods grown out of your conversations, distilled to th
 - **Experiences are skills** — same card shell, same on/off switch: disable, inspect, delete; they live in the Experiences section of the skill center
 - **Pulled on demand** — before working, the AI fetches skill and experience full texts by name or intent; only what applies enters the context
 
-## @-Summon Experts
+## Knowledge & Capability
 
-- **Summon one expert** — the conclusion lands in the conversation verbatim, never diluted by a second-hand summary
-- **Summon several** — plan mode kicks in automatically: the main agent assigns plan nodes to each expert and they run in parallel (up to 5 per session by default, adjustable in Settings → General), each node accepted in turn
-- **Session drill-in** — open an expert's card to read its sub-agent session in full
-- **Follow-up questions** — keep asking a finished expert; its full context is kept verbatim, no need to re-explain the background
-- **Isolated runs** — when code needs to change, an expert can work in its own git worktree; edits land on a separate branch, never colliding with siblings, and wait for review and merge
-- **Shared capability** — experts use the global tools, connectors, and skills; identity and knowledge are the only difference
+### Knowledge Center
 
-## Plan System
+- **Multiple bases** — grouped by topic; import, compile, and search per base
+- **Favorites become knowledge** — one click on a message files it into the knowledge base; one-way by design, managed in the center
+- **LLM Wiki compilation** — raw material is compiled into structured knowledge across source summaries / entities / concepts / syntheses, with its own index; long documents compile in sequential, overlapping windows rather than being truncated
+- **Stale-source marker** — when the original file changes after import, the entry shows a Source updated badge suggesting a re-extract
+- **Straight to the source** — hits return document paths and the AI reads the original text, not a retelling
 
-- **Structured progress** — complex tasks become plans (create_plan / advance_plan), worked step by step
-- **Distinct states** — execution and acceptance are recorded separately; In progress and Delivered, pending acceptance are never conflated
-- **Plan canvas** — the DAG always at 100%, pan to browse, drill into nodes
+### Capability Center
 
-## Tool System
+Experts / connectors / skills / built-in tools — four sections, one page:
 
-37 built-in tools, all enabled by default:
+- **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
+- **Connectors** — register any MCP server to extend what the AI can reach
+- **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
+- **Built-in tools** — all 37 on by default; switch off the ones you do not need
 
-- **loaded on demand** — 22 everyday tools stay resident (file read/write/edit, terminal, search, planning, sub-agents, worktrees, and so on); the rest (Office, Git commands, browser, web access, OCR, skill install, memory save, and all MCP) are fetched by name only when needed: pick_tool returns a tool's manual, then call executes it, paying no resident context cost
-- file read/write/edit/search/patch and directory listing; reads carry line-number coordinates, so edits name the exact line
-- terminal commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
-- Git status / diff / log / commit / restore / worktrees; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat; big changes can run in an isolated worktree, or a project can be created with a worktree as its workspace; review the diff, merge into the main tree, or delete it in the Worktree manager (uncommitted changes block merging), and a conversation can return to the main checkout at any time; if the worktree folder disappears outside the app, a banner offers Return to main checkout or Recreate worktree
-- web access and the built-in browser
-- **image input** — paste, drop, or attach a picture and the model sees it directly; older images in a long conversation fall back to OCR text, so they stay traceable
-- **script orchestration (script)** — pack a multi-step tool loop into one script that runs in a single call, with intermediate data kept inside and only the distilled result returned
-- **one-call recall** — memory pages, past conversations, and the knowledge base in a single query
-- plan and sub-agent orchestration
+### Studio
 
-**Three approval levels** — Always confirm / Autonomous / Full access — remembered per conversation, switchable from the composer; tool runs are narrated with verb labels, result badges, diff highlights, and an activity story, so every step reads clearly. Code blocks in chat reveal a language tag and a copy button on hover, and half-streamed code never offers one.
+Build your own tools from three pieces:
+
+- **Manifest + page + storage** — a manifest declares the tool, a page is the interface, data lives in a per-tool KV store
+- **Studio** — live preview, conversational iteration
+- **Templates** — built-in tool templates to start from
 
 ## Browser
 
@@ -488,52 +492,6 @@ Experiences are working methods grown out of your conversations, distilled to th
 - **AI execution guardrails** — files must be read before they are edited; terminal redirects that write files, re-dispatches of finished tasks, and project-instruction file edits all hit hard gates; HTML artifact cards run under a CSP allowlist; network egress carries SSRF protection and path sanitization
 - **Backup & residue governance** — database backups default to 30 days and debug request dumps expire after 7; rows left behind by compaction or deletion are reconciled away, and expired conversations' workspace folders are reclaimed with them
 - **Data stays local** — conversations, memories, knowledge, and experiences live in local SQLite, with no cloud dependency
-
-## Rich Previews & In-Place Editing
-
-- **Opens everything** — Markdown / text / code / CSV / HTML (sandboxed) / images / Word pages / PPT slides / Excel grid / PDF
-- **Preview becomes editing** — text and code files open in a code editor even to view, and flipping to edit is the same instance changing mode: scroll position and unsaved drafts both survive, so flipping back never loses your place; syntax highlighting, completion, and ⌘F search are all there, and replacing means flipping to edit mode and using the same panel (match case, regex, go to line)
-- **What the AI changed** — files the AI wrote or edited show its changes highlighted right in the view state, read-only: no accept or deny buttons, and the menu shows or hides them at will. Your own typing never enters that diff
-- **HTML element editing** — a type-aware element panel, double-click to edit text in place, step-by-step undo, or one sentence for the AI to do it
-
-## Deliverables
-
-At the end of every turn, a deliverables card lists every file written in that turn — click through to preview. Hand-offs no longer mean scrolling through the transcript. HTML artifact cards can also export as a JPEG image in one click (rendered offscreen, with a notification either way).
-
-## Knowledge Center
-
-- **Multiple bases** — grouped by topic; import, compile, and search per base
-- **Favorites become knowledge** — one click on a message files it into the knowledge base; one-way by design, managed in the center
-- **LLM Wiki compilation** — raw material is compiled into structured knowledge across source summaries / entities / concepts / syntheses, with its own index; long documents compile in sequential, overlapping windows rather than being truncated
-- **Stale-source marker** — when the original file changes after import, the entry shows a Source updated badge suggesting a re-extract
-- **Straight to the source** — hits return document paths and the AI reads the original text, not a retelling
-
-## Capability Center
-
-Experts / connectors / skills / built-in tools — four sections, one page:
-
-- **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
-- **Connectors** — register any MCP server to extend what the AI can reach
-- **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
-- **Built-in tools** — all 37 on by default; switch off the ones you do not need
-
-## Studio
-
-Build your own tools from three pieces:
-
-- **Manifest + page + storage** — a manifest declares the tool, a page is the interface, data lives in a per-tool KV store
-- **Studio** — live preview, conversational iteration
-- **Templates** — built-in tool templates to start from
-
-## The Core That Was Always Here
-
-- **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover (cumulative compaction count and freed tokens, remembered per session); the system prompt stays prefix-stable across workspaces, so switching projects still reuses the same prefix cache
-- **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; each model can toggle image input and the LLM request hook on its own; provider connections can enable Anthropic prompt-cache breakpoints (on by default) and cache session affinity (same-conversation requests carry x-session-id so sticky-routing gateways land them on the same inference instance)
-- **Memory** — hand-written MEMORY.md always injected; everything else extracted and curated into memory pages (see Memory)
-- **Experiences** — distilled after sessions, distillable into SOPs (see Experiences)
-- **Sessions & usage** — local SQLite storage, auto titles (rewritten once more accurately after the third message), auto cleanup; every turn carries its completion timestamp and turn-total tokens (a live stopwatch badge while it runs), token usage charted by hour / day / month, with cache hits accounted separately
-- **Long runs hold** — idle conversations evicted from memory, terminal output capped, interrupted streams auto-resume, scheduler slots never wedge — 12 hours unattended without losing control
-- **Bilingual** — Chinese and English switch instantly; the active language rides the prompt
 `
 
 function AboutPage(): React.ReactElement {
