@@ -165,6 +165,12 @@ export function getConversationTitle(id: string): string | null {
   return row?.title ?? null
 }
 
+/** 会话是否仍存在且未被软删（记忆整理器的「来源会话已删」信号；2026-12-21）。
+ *  轻量存在性查询——不走 getConversation（那会把整段消息读出来）。 */
+export function conversationExists(id: string): boolean {
+  return !!getDb().prepare('SELECT 1 AS ok FROM conversations WHERE id = ? AND deleted_at IS NULL').get(id)
+}
+
 /** Recent conversations for one client origin — the browser extension's
  *  session list (PLAN-browser-extension M0.4, `session.list`). Carries the
  *  stored 授权 level so a remote client's approval control can show it.

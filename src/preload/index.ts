@@ -226,6 +226,7 @@ const electronAPI = {
     limit?: number
   }): Promise<Array<{ id: string; title: string; summary: string | null; keywords: string | null; updatedAt: string }>> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_LIST_FOR_MEMORY, opts),
+  conversationExists: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_EXISTS, id),
   searchConversationsByKeyword: (
     query: string,
     limit?: number,

@@ -30,6 +30,7 @@ import {
   updateConversationPinned,
   touchConversation,
   listConversationsForMemory,
+  conversationExists,
   searchConversationsByKeyword,
   searchMessagesByKeyword,
   getConversationLastUserMessage,
@@ -201,6 +202,7 @@ export function registerConversationHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET_EXPERIENCE_EXTRACTED_COUNT, passThrough(IPC_CHANNELS.CONVERSATION_GET_EXPERIENCE_EXTRACTED_COUNT, getConversationExperienceExtractedCount, 0))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_UPDATE_EXPERIENCE_EXTRACTED_COUNT, voidHandler(IPC_CHANNELS.CONVERSATION_UPDATE_EXPERIENCE_EXTRACTED_COUNT, updateConversationExperienceExtractedCount))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_LIST_FOR_MEMORY, passThrough(IPC_CHANNELS.CONVERSATION_LIST_FOR_MEMORY, listConversationsForMemory, []))
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_EXISTS, passThrough(IPC_CHANNELS.CONVERSATION_EXISTS, conversationExists, true))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SEARCH_KEYWORD, passThrough(IPC_CHANNELS.CONVERSATION_SEARCH_KEYWORD, (query: string, limit?: number, dateFilter?: Record<string, string>) => searchConversationsByKeyword(query, limit, dateFilter), []))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SEARCH_MESSAGES, passThrough(IPC_CHANNELS.CONVERSATION_SEARCH_MESSAGES, (query: string, limit?: number) => searchMessagesByKeyword(query, limit), []))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_LAST_USER_MESSAGE, passThrough(IPC_CHANNELS.CONVERSATION_LAST_USER_MESSAGE, (id: string) => getConversationLastUserMessage(id), null))

@@ -71,6 +71,15 @@ describe('软删除：DB 层', () => {
   it('listConversationsForMemory 过滤软删行（撤销窗内不被后台 sweep 捞走）', () => {
     expect(dbSource).toMatch(/listConversationsForMemory[\s\S]{0,800}conditions\.push\('deleted_at IS NULL'\)/)
   })
+  it('conversationExists 过滤软删行（记忆整理器「来源会话已删」信号，2026-12-21）', () => {
+    expect(dbSource).toMatch(/export function conversationExists[\s\S]{0,200}deleted_at IS NULL/)
+    expect(channelsSource).toContain("CONVERSATION_EXISTS: 'conversation:exists'")
+    expect(handlerSource).toContain('CONVERSATION_EXISTS')
+    expect(preloadSource).toContain('conversationExists: (id: string)')
+    expect(bridgeSource).toContain('conversationExists: (id: string)')
+    expect(read('src/renderer/src/agent/host/types.ts')).toContain("'conversationExists'")
+    expect(read('src/main/agent/main-host.ts')).toContain('conversationExists: async (id) => conversationExists(id)')
+  })
   it('searchConversationsByKeyword 过滤软删行', () => {
     expect(dbSource).toMatch(
       /searchConversationsByKeyword[\s\S]{0,1200}\[`type = 'normal' AND \(\$\{terms\.join\(' OR '\)\}\)`, 'deleted_at IS NULL',/,

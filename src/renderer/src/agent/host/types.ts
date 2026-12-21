@@ -147,6 +147,7 @@ export const HOST_METHOD_KEYS = [
   'searchMemories',
   'updateMemory',
   'listConversationsForMemory',
+  'conversationExists',
   'getConversationExperienceExtractedCount',
   'getConversationExtractedMsgCount',
   'updateConversationExperienceExtractedCount',

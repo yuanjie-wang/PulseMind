@@ -36,7 +36,7 @@ const bigPage = (i: number): MemoryPageRecord => ({
 })
 const big = (n: number) => Array.from({ length: n }, (_, i) => bigPage(i))
 
-function makeHost(pages: MemoryPageRecord[]) {
+function makeHost(pages: MemoryPageRecord[], opts: { conversationExists?: (id: string) => Promise<boolean> } = {}) {
   const calls = { llm: 0, appliedOps: [] as unknown[] }
   const host = {
     listMemoryPages: async () => pages,
@@ -44,6 +44,7 @@ function makeHost(pages: MemoryPageRecord[]) {
       calls.appliedOps.push(...ops)
       return ops.map((op, i) => ({ op, ok: true, pageId: `page_new_${i}` }))
     },
+    ...(opts.conversationExists ? { conversationExists: opts.conversationExists } : {}),
   }
   setHost(host as unknown as PulseHost)
   return { calls }
@@ -285,6 +286,62 @@ describe('维护钟（超预算池子的无增长整理）', () => {
       vi.setSystemTime(Date.now() + MAINTENANCE_MS + 1000)
       await mm.ensurePagesCompiled()
       expect(execute).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('遗忘机制 P0：冷热信号进整理视图（2026-12-21）', () => {
+  it('页面行带 创建N天 / 从未使用或上次使用N天前 / 来源会话已删', async () => {
+    const now = Date.now()
+    const DAY = 24 * 60 * 60 * 1000
+    const ago = (days: number) => new Date(now - days * DAY).toISOString()
+    const cold: MemoryPageRecord = {
+      ...page('cold', '冷页'),
+      createdAt: ago(40),
+      updatedAt: ago(40),
+      sourceConversationId: 'conv-gone',
+    }
+    const warm: MemoryPageRecord = {
+      ...page('warm', '温页'),
+      createdAt: ago(10),
+      updatedAt: ago(2),
+      useCount: 3,
+      lastUsedAt: ago(5),
+      sourceConversationId: 'conv-live',
+    }
+    makeHost([cold, warm, ...many(MIN_NEW - 2)], {
+      conversationExists: async (id) => id !== 'conv-gone',
+    })
+    const { mm, execute } = makeManager()
+    await mm.ensurePagesCompiled()
+    const input = execute.mock.calls[0][0] as { pagesText: string }
+    const coldLine = input.pagesText.split('\n').find((l) => l.includes('冷页')) ?? ''
+    const warmLine = input.pagesText.split('\n').find((l) => l.includes('温页')) ?? ''
+    expect(coldLine).toContain('创建40天')
+    expect(coldLine).toContain('从未使用')
+    expect(coldLine).toContain('来源会话已删')
+    expect(warmLine).toContain('创建10天')
+    expect(warmLine).toContain('使用3次·上次使用5天前')
+    expect(warmLine).not.toContain('来源会话已删')
+  })
+
+  it('活页数达到 COMPILE_MAINTENANCE_PAGES：预算内也会在 7 天后触发无增长维护轮', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now())
+    try {
+      const PAGES = (MemoryManager as unknown as { COMPILE_MAINTENANCE_PAGES: number }).COMPILE_MAINTENANCE_PAGES
+      makeHost(many(PAGES)) // 短页池：总字符远低于 30K 预算，仅页数越线
+      const { mm, execute } = makeManager()
+      await mm.ensurePagesCompiled() // bootstrap 增长触发
+      expect(execute).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + MIN_INTERVAL_MS + 1000) // 24h 后仍 < 7d
+      await mm.ensurePagesCompiled()
+      expect(execute).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + MAINTENANCE_MS + 2000) // > 7d
+      await mm.ensurePagesCompiled()
+      expect(execute).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
     }

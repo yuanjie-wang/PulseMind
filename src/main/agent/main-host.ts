@@ -18,6 +18,7 @@ import {
   saveConversationPlan,
   getConversationPlan,
   listConversationsForMemory,
+  conversationExists,
   updateConversationSummary,
   updateConversationKeywords,
   updateConversationExtractedMsgCount,
@@ -425,6 +426,7 @@ export const mainHost: PulseHost = {
     updateMemory(id, data)
   },
   listConversationsForMemory: async (opts) => listConversationsForMemory(opts),
+  conversationExists: async (id) => conversationExists(id),
   getConversationExperienceExtractedCount: (id) => Promise.resolve(getConversationExperienceExtractedCount(id)),
   getConversationExtractedMsgCount: (id) => Promise.resolve(getConversationExtractedMsgCount(id)),
   updateConversationExperienceExtractedCount: async (id, count) => {

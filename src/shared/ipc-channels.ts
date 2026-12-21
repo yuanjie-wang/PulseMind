@@ -55,6 +55,7 @@ export const IPC_CHANNELS = {
   CONVERSATION_GET_EXPERIENCE_EXTRACTED_COUNT: 'conversation:get-experience-extracted-count',
   CONVERSATION_UPDATE_EXPERIENCE_EXTRACTED_COUNT: 'conversation:update-experience-extracted-count',
   CONVERSATION_LIST_FOR_MEMORY: 'conversation:list-for-memory',
+  CONVERSATION_EXISTS: 'conversation:exists',
   CONVERSATION_TOKEN_STATS: 'conversation:token-stats',
   CONVERSATION_USAGE_ANALYTICS: 'conversation:usage-analytics',
   CONVERSATION_TOGGLE_PIN: 'conversation:toggle-pin',

@@ -46,6 +46,14 @@ describe('整理纪律抵达 LIVE prompt', () => {
     expect(prompt).toContain('"reason"')
     expect(prompt).toContain('rotating slices') // 分区语义进 prompt（只见切片，别假设全量）
   })
+  it('冷热信号进 prompt：年龄/使用/来源会话已删是证据不是判决，冷页优先合并（2026-12-21 P0）', () => {
+    expect(prompt).toContain('COLD/HOT EVIDENCE')
+    expect(prompt).toContain('创建N天')
+    expect(prompt).toContain('使用N次·上次使用N天前')
+    expect(prompt).toContain('来源会话已删')
+    expect(prompt).toContain('COLD PAGES need MORE checking')
+    expect(prompt).toContain('never as a verdict')
+  })
 })
 
 describe('parseResponse 校验矩阵', () => {
@@ -164,6 +172,9 @@ describe('接线（sweep 宿主 + 分区选页）', () => {
   it('MemoryManager 编译输入带 30K 预算、游标分区与维护钟；超 600 字单页标「正文被截断」', () => {
     const src = read('src/renderer/src/memory/MemoryManager.ts')
     expect(src).toContain('COMPILE_BODY_BUDGET')
+    expect(src).toContain('COMPILE_MAINTENANCE_PAGES')
+    expect(src).toContain('来源会话已删')
+    expect(src).toContain('conversationExists')
     expect(src).toContain('「正文被截断」')
     // 分区整理（2026-10-27）：游标轮转 + 7 天维护钟取代「超预算全体降级禁 merge」
     expect(src).toContain('COMPILE_MAINTENANCE_MS')

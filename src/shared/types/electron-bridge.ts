@@ -257,6 +257,8 @@ export interface ElectronAPI {
     beforeTime?: string
     limit?: number
   }) => Promise<Array<{ id: string; title: string; summary: string | null; keywords: string | null; updatedAt: string }>>
+  /** 会话未软删且存在（记忆整理器的冷热信号，2026-12-21）。 */
+  conversationExists: (id: string) => Promise<boolean>
   searchConversationsByKeyword: (
     query: string,
     limit?: number,

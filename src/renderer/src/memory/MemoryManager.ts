@@ -220,9 +220,23 @@ export class MemoryManager {
    *  ——取代旧的「超预算全体降级 titles-only 且禁 merge」：分桶让合并（唯一减员
    *  手段）恰好在大池子时停摆，越需要整理的池子越整理不动。 */
   static readonly COMPILE_BODY_BUDGET = 30_000
-  /** 维护钟：池子装不进单轮预算（分区真正生效）时，无增长也每 7 天整理一轮——
-   *  静止的大池子否则永远等不到园丁，retire 出口随之失灵。 */
+  /** 维护钟：池子装不进单轮预算（分区真正生效）或活页数达到容量预警线时，
+   *  无增长也每 7 天整理一轮——静止的大池子否则永远等不到园丁，retire 出口随之
+   *  失灵。页数阈值（2026-12-21 遗忘机制 P0）补上「平均但缓慢增长」的池子：
+   *  短页（preference/fact ≤100 字）很久才把 30K 字符预算撑满，光看字节会让
+   *  园丁对 200 个冷页的池子视而不见。 */
   static readonly COMPILE_MAINTENANCE_MS = 7 * 24 * 60 * 60 * 1000
+  static readonly COMPILE_MAINTENANCE_PAGES = 200
+
+  private static readonly DAY_MS = 24 * 60 * 60 * 1000
+
+  /** ISO 时间 → 距今整天数（负值/非法 -> null；时钟略偏时钳 0）。 */
+  private static daysSince(iso: string | null | undefined, now: number): number | null {
+    if (!iso) return null
+    const ts = Date.parse(iso)
+    if (!Number.isFinite(ts)) return null
+    return Math.max(0, Math.floor((now - ts) / MemoryManager.DAY_MS))
+  }
   /** 整理视图里单页正文的截断点：超长页标「正文被截断」→ agent 不可 update
    * （截断防丢由 apply 层执法）；截断同时把单页输入成本钉住。 */
   private static readonly COMPILE_PAGE_BODY = 600
@@ -255,7 +269,8 @@ export class MemoryManager {
     const growthDue =
       live.length - wm.lastCount >= MemoryManager.COMPILE_MIN_NEW || (wm.lastCount === 0 && live.length >= MemoryManager.COMPILE_MIN_NEW)
     const maintenanceDue =
-      poolSize > MemoryManager.COMPILE_BODY_BUDGET && wm.lastRunAt > 0 && now - wm.lastRunAt >= MemoryManager.COMPILE_MAINTENANCE_MS
+      (poolSize > MemoryManager.COMPILE_BODY_BUDGET || live.length >= MemoryManager.COMPILE_MAINTENANCE_PAGES) &&
+      wm.lastRunAt > 0 && now - wm.lastRunAt >= MemoryManager.COMPILE_MAINTENANCE_MS
     if (!growthDue && !maintenanceDue) return false
 
     // 分区选页：createdAt 升序（并列按 id 定序）从游标起装预算，末页永远入批
@@ -286,16 +301,37 @@ export class MemoryManager {
         const key = p.title.toLowerCase()
         titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
       }
+      // 冷热信号（2026-12-21 遗忘机制 P0）：让园丁看得见页面年龄、最近使用与
+      // 来源会话是否已删。它们是判断证据不是删除判决——retire 仍须内容被证实
+      // 过时或被完全吸收（规则见 MemoryPageCompileAgent）。
+      const sourceDeleted = new Map<string, boolean>()
+      const sourceIds = [...new Set(batch.map((p) => p.sourceConversationId).filter((v): v is string => !!v))]
+      if (sourceIds.length > 0) {
+        const host = getHost() as { conversationExists?: (id: string) => Promise<boolean> }
+        if (typeof host.conversationExists === 'function') {
+          const checks = await Promise.all(sourceIds.map(async (id) => {
+            try { return [id, await host.conversationExists!(id)] as const }
+            catch { return [id, true] as const } // 查不到按「还在」处理：宁可漏标，不可误标已删
+          }))
+          for (const [id, exists] of checks) sourceDeleted.set(id, !exists)
+        }
+      }
       const lines = batch.map((p) => {
         const idTag = (titleCounts.get(p.title.toLowerCase()) ?? 0) > 1 ? ` [#${p.id}]` : ''
         const alias = p.aliases.length > 0 ? ` 别名: ${p.aliases.join(', ')}` : ''
-        const usage = p.useCount > 0 ? ` 使用${p.useCount}次` : ''
+        const ageDays = MemoryManager.daysSince(p.createdAt, now)
+        const age = ageDays !== null ? ` 创建${ageDays}天` : ''
+        const lastUsedDays = MemoryManager.daysSince(p.lastUsedAt, now)
+        const usage = p.useCount > 0
+          ? ` 使用${p.useCount}次${lastUsedDays !== null ? `·上次使用${lastUsedDays}天前` : ''}`
+          : ' 从未使用'
+        const sourceNote = p.sourceConversationId && sourceDeleted.get(p.sourceConversationId) ? ' 来源会话已删' : ''
         const recurrence = p.recurrence > 0 ? ` 重现${p.recurrence}次` : ''
         const body = p.body.length <= MemoryManager.COMPILE_PAGE_BODY
           ? p.body
           : `${p.body.slice(0, MemoryManager.COMPILE_PAGE_BODY)} 「正文被截断」`
         const missingSummary = p.summary ? '' : ' 〔summary 缺失——update 时补一句结论〕'
-        return `- ${p.title} (${p.type})${idTag}${alias}${usage}${recurrence}${missingSummary}\n  正文: ${body.replace(/\n/g, ' ')}`
+        return `- ${p.title} (${p.type})${idTag}${alias}${age}${usage}${sourceNote}${recurrence}${missingSummary}\n  正文: ${body.replace(/\n/g, ' ')}`
       })
       const detailed = await this.compileAgent.executeDetailed(
         { pagesText: lines.join('\n'), mode: 'full', pageIndex: batch.map((p) => ({ id: p.id, title: p.title, type: p.type, aliases: p.aliases })), locale: undefined },
