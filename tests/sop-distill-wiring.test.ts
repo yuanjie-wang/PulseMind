@@ -93,6 +93,10 @@ describe('经验指针与清扫失败记账接线（2026-12-20 第一批）', ()
     expect(store).toContain('target.sourceConversationId ?? op.sourceConversationId ?? null')
     expect(store).toContain('op.sourceConversationId ?? target.sourceConversationId ?? null')
   })
+  it('SOP 清扫候选先排除无源会话指针的页（2026-12-21：避免每轮烧 sop_attempts）', () => {
+    const sm = read('src/main/agent/session-manager.ts')
+    expect(sm).toContain("listMemoryPages('experience').filter((p) => isLivePage(p) && p.enabled !== false && !!p.sourceConversationId)")
+  })
   it('SOP 清扫早退失败也记 attempt（瞬时互斥除外）', () => {
     const sm = read('src/main/agent/session-manager.ts')
     expect(sm).toContain("result.error !== '该经验已在固化中'")

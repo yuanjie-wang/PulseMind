@@ -31,12 +31,14 @@ const input = (idx: Array<ReturnType<typeof page>>, revisable: string[], mode: '
 })
 
 describe('资格门与协议抵达 LIVE prompt（v1 原文继承）', () => {
-  it('四种情形原文在场且锚定统计行', () => {
-    expect(prompt).toContain('5+ tool calls')
+  it('四种情形原文在场且锚定统计行（2026-12-21：去掉「5+ 工具调用」这一条）', () => {
+    expect(prompt).not.toContain('5+ tool calls')
+    expect(prompt).toContain('NOT how many tool calls it took')
     expect(prompt).toContain('hit a wall and eventually found a viable path')
     expect(prompt).toContain('corrected the agent')
     expect(prompt).toContain('non-trivial reusable workflow')
     expect(prompt).toContain('NO experience page this round')
+    expect(prompt).toContain('Most conversations correctly yield ZERO experience pages')
   })
   it('脚本协议离场（v3 裁定：一阶段不产脚本；钉子随刀反转）', () => {
     expect(prompt).not.toContain('### File: scripts/<name>.mjs')
@@ -135,5 +137,37 @@ describe('parseResponse 校验/降级矩阵', () => {
     const out = parse('{"pages":[{"action":"create","title":"新页","type":"fact","content":"事实一句"},{"action":"update","target":"任何","content":"x"}]}', input([], []))
     expect(out.pages).toHaveLength(1)
     expect(out.pages[0]).toMatchObject({ action: 'create' })
+  })
+
+  it('经验页摘要必达：显式 summary 原样保留，漏写时从正文派生（剥标题）', () => {
+    const explicit = parse(
+      '{"pages":[{"action":"create","title":"显式摘要","type":"experience","summary":"一句话摘要","content":"## 适用场景\\n正文"}]}',
+      input(idx, rev)
+    )
+    expect(explicit.pages[0].summary).toBe('一句话摘要')
+    const derived = parse(
+      '{"pages":[{"action":"create","title":"派生摘要","type":"experience","content":"## 适用场景\\n发布前先备份数据库。\\n## 步骤\\n1. 执行脚本"}]}',
+      input(idx, rev)
+    )
+    expect(derived.pages[0].summary).toContain('发布前先备份数据库。')
+    expect(derived.pages[0].summary).not.toContain('## 适用场景')
+    // 非经验页不派生摘要（preference/fact 的 content 本就一句话）
+    const fact = parse('{"pages":[{"action":"create","title":"纯事实","type":"fact","content":"事实一句"}]}', input(idx, rev))
+    expect(fact.pages[0].summary).toBeUndefined()
+  })
+
+  it('supersede 与幻觉 target 降级 create 都带上 summary', () => {
+    const out = parse(
+      '{"pages":[{"action":"supersede","target":"天气播报经验","title":"新流程","type":"experience","content":"## 步骤\\n新的做法"}]}',
+      input(idx, rev)
+    )
+    expect(out.pages[0]).toMatchObject({ action: 'supersede', target: '天气播报经验' })
+    expect(out.pages[0].summary).toContain('新的做法')
+    const degraded = parse(
+      '{"pages":[{"action":"supersede","target":"不存在的页","title":"降级经验","type":"experience","content":"## 步骤\\n降级正文"}]}',
+      input(idx, rev)
+    )
+    expect(degraded.pages[0]).toMatchObject({ action: 'create', title: '降级经验' })
+    expect(degraded.pages[0].summary).toContain('降级正文')
   })
 })

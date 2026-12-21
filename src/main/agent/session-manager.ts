@@ -703,8 +703,10 @@ export class AgentSessionManagerImpl {
     }
     const now = Date.now()
     // 停用的经验不进自动固化（用户拨下开关 = 别为它跑无人值守会话）；退役页同排除
-    //（园丁判它过时，固化代理不该再为它跑）；手动按钮不受此门
-    const candidates = sortBySopPriority(listMemoryPages('experience').filter((p) => isLivePage(p) && p.enabled !== false))
+    //（园丁判它过时，固化代理不该再为它跑）；无源会话指针的页也排除——distillSop
+    // 第一步就会拒绝（无法回溯证据），旧代码让它们每轮被选中、报错、再烧一次
+    // sop_attempts（12-20 实测 7 页各烧 1 次）。手动按钮不受此门。
+    const candidates = sortBySopPriority(listMemoryPages('experience').filter((p) => isLivePage(p) && p.enabled !== false && !!p.sourceConversationId))
       .filter((p) => judgeSopCandidate({ maturity: p.maturity, recurrence: p.recurrence, attempts: p.sopAttempts, lastAttemptAt: p.sopLastAttemptAt ? Date.parse(p.sopLastAttemptAt) : null }, now) === 'distill')
       .slice(0, SOP_SWEEP_BATCH)
     let dispatched = 0

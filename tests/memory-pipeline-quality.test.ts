@@ -297,7 +297,47 @@ describe('经验 hint：多字段匹配 + 只给指针不内联正文', () => {
   it('中文无别名也能经 title/summary/标题词命中（不再只认 alias）', () => {
     const matched = matchExperienceHints('帮我部署一下到 uat', pages)
     expect(matched.map((p) => p.id)).toContain('p1')
-    expect(matchExperienceHints('database migrate check', pages)).toHaveLength(1)
+    expect(matchExperienceHints('database migrate sqlite check', pages)).toHaveLength(1)
+  })
+
+  it('精度门（2026-12-21）：单个拉丁词权重 2 不够门槛，不因碰瓷词提示', () => {
+    expect(matchExperienceHints('database migrate check', pages)).toEqual([])
+  })
+
+  it('精度门：模板结构标题（背景/步骤…）不进匹配面，也不会拉出无关页', () => {
+    const templateOnly = [
+      { id: 't1', title: '甲经验', summary: null, body: '## 背景\n## 步骤\n## 注意事项\n内容甲', aliases: [], maturity: 'clue' },
+      { id: 't2', title: '乙经验', summary: null, body: '## 背景\n## 步骤\n## 注意事项\n内容乙', aliases: [], maturity: 'clue' },
+    ]
+    // 三个模板标题合计权重 3 足以过门槛；若未排除模板标题，这里会误命中
+    expect(matchExperienceHints('背景 步骤 注意事项', templateOnly)).toEqual([])
+  })
+
+  it('精度门：池内高频泛词（≥ 20% 页且 ≥3 页）不参与重叠计分', () => {
+    const common = { body: '## 部署脚本\n内容', aliases: [], maturity: 'clue', summary: null }
+    const pool = [
+      { id: 'g1', title: '经验一', ...common },
+      { id: 'g2', title: '经验二', ...common },
+      { id: 'g3', title: '经验三', ...common },
+    ]
+    // 部署/脚本/部署脚本 各 1 分共 3 分本可过门槛；但 df=3 >= max(3, ceil(0.6)) 被泛词淘汰
+    expect(matchExperienceHints('部署 脚本 部署脚本', pool)).toEqual([])
+  })
+
+  it('formatExperienceHints 摘要缺失时从正文派生：跳过标题行、剥掉重现记录节', () => {
+    const derivedText = formatExperienceHints([
+      {
+        title: '无摘要经验',
+        summary: null,
+        body: '# 标题\n```js\nconst hidden = 1\n```\n做某事的要点。\n## 重现记录\n- 2026-12-20 旧笔记',
+        aliases: [],
+        maturity: 'clue',
+      },
+    ])
+    expect(derivedText).toContain('做某事的要点。')
+    expect(derivedText).not.toContain('# 标题')
+    expect(derivedText).not.toContain('const hidden')
+    expect(derivedText).not.toContain('旧笔记')
   })
 
   it('alias 命中仍最强；无匹配返回空；max 生效', () => {

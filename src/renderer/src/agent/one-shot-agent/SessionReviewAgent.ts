@@ -12,6 +12,7 @@
 import { OneShotAgent } from './OneShotAgent'
 import { extractJson } from './json-utils'
 import { parseScriptFences } from '../../../../shared/experience/script-fence'
+import { deriveExperienceSummary } from '../../../../shared/experience/summary'
 import { MEMORY_PAGE_TYPES, type MemoryPageFile, type MemoryPageType, type PageIndexEntry, type PageOp } from '../../../../shared/memory-pages'
 
 export interface SessionReviewInput {
@@ -70,11 +71,11 @@ NOT pages — never extract:
 
 ## B. Experience pages (QUALIFICATION GATE first)
 The summary begins with "(Conversation statistics: N tool call(s), M tool error(s))". Write an experience page ONLY if at least ONE holds:
-1. Complex task completed successfully (5+ tool calls)
+1. A proven, non-trivial reusable procedure was completed end-to-end — the value is the method a future session could repeat, NOT how many tool calls it took (a routine task that merely took many calls is NOT an experience)
 2. The agent hit a wall and eventually found a viable path — the struggle is the lesson
 3. The user corrected the agent's behavior/approach
 4. A non-trivial reusable workflow was discovered
-Otherwise NO experience page this round.
+Otherwise NO experience page this round. Most conversations correctly yield ZERO experience pages; a long successful task with no wall, no correction and no reusable method is NOT an experience.
 
 An experience page is a DRAFT SKILL — its graduation path is promotion to an installed skill — so its body follows the SKILL.md standard: a manual written for a FUTURE session, never a report of what happened this time. Body template (keep the headings verbatim):
 \`\`\`markdown
@@ -198,12 +199,16 @@ function normalizeOp(
   // 经验页脚本围栏：拆出 files，content 留正文
   const { content: body, files } = parseScriptFences(content)
 
+  // 经验页必须带一句话摘要：模型漏写时从正文派生（不再让 description 落空，
+  // 否则候选表/hint 只能拿原始正文兜底）。
+  const effectiveSummary = summary ?? (type === 'experience' ? deriveExperienceSummary(body) || undefined : undefined)
+
   /** 幻觉 target 的降级出口：create（宁可多一页，compile pass 会并）。 */
   const mkCreate = (): (PageOp & { files?: MemoryPageFile[] }) | null => {
     if (!title || !body) return null
     if ((type === 'preference' || type === 'fact') && body.length > 100) return null
     const op: PageOp & { files?: MemoryPageFile[] } = { action: 'create', title, type, content: body, aliases, links }
-    if (summary) op.summary = summary
+    if (effectiveSummary) op.summary = effectiveSummary
     if (type === 'experience' && files.length > 0) op.files = files
     return op
   }
@@ -227,6 +232,7 @@ function normalizeOp(
       action === 'supersede'
         ? { action: 'supersede', target, title, type, content: body, aliases, links }
         : { action: 'create', title, type, content: body, aliases, links }
+    if (effectiveSummary) op.summary = effectiveSummary
     if (type === 'experience' && files.length > 0) op.files = files
     return op
   }
@@ -241,6 +247,7 @@ function normalizeOp(
       console.warn(`[SessionReviewAgent] update target "${target}" body not fully shown — degrading to create`)
       if ((type === 'preference' || type === 'fact') && body.length > 100) return null
       const degraded: PageOp & { files?: MemoryPageFile[] } = { action: 'create', title: resolved, type, content: body, aliases, links }
+      if (effectiveSummary) degraded.summary = effectiveSummary
       if (type === 'experience' && files.length > 0) degraded.files = files
       return degraded
     }

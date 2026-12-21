@@ -84,7 +84,7 @@ describe('经验开关接线', () => {
     expect(exec).toContain('.filter((p) => p.enabled !== false)')
     // 活页判定可能被重构（!p.supersededBy / isLivePage(p)），只钉开关判定本身
     expect(read('src/renderer/src/agent/system-prompt-builder.ts')).toMatch(/all\.filter\(\(p\) => [^\n]*p\.enabled !== false\)/)
-    expect(read('src/main/agent/session-manager.ts')).toMatch(/listMemoryPages\('experience'\)\.filter\(\(p\) => [^\n]*p\.enabled !== false\)/)
+    expect(read('src/main/agent/session-manager.ts')).toMatch(/listMemoryPages\('experience'\)\.filter\(\(p\) => [^\n]*p\.enabled !== false/)
   })
   it('UI：经验卡头部 CapabilitySwitch（开关在前）+ 浏览器左列表停用标', () => {
     const panel = read('src/renderer/src/components/knowledge/MemoryPagesPanel.tsx')
