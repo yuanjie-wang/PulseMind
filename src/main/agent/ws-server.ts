@@ -392,9 +392,12 @@ export async function startAgentService(
               let sessionId = requestedId
               let resumed = false
               // §3.4.1 的机制化（page-tools.ts 的会话白名单）：扩展驱动的会话
-              // 「发生在网页里」——钉 page_* + 只读桌面工具 + ask_user（2026-12-17
-              // 放开只读面：read/search/office_read/git_*/recall/webfetch 等），
-              // 写盘/shell/Playwright browser 仍不随行。门与下面 bind 的
+              // 「发生在网页里」——钉 page_* + 只读/写盘/exec/工作流桌面工具 +
+              // ask_user（2026-12-17 放开只读面；2026-12-21 放开 write/edit/
+              // office_edit/office_export、exec/exec_logs/exec_kill/exec_list
+              // 与 pick_skill/todo_write，仍走普通审批梯），install/memory_save/
+              // Playwright browser 仍不随行。
+              // 门与下面 bind 的
               // isHostedClientId 同源：bare（非扩展）客户端没有反向通道执行
               // page 工具，钉了只会把它的工具集清空。resume 与新建两条路同一把门。
               const pageToolWhitelist = isHostedClientId(conn.clientId) ? [...PAGE_SESSION_ALLOWED_TOOLS] : undefined
@@ -521,10 +524,19 @@ export async function startAgentService(
             // anyway, so the picker's inventory costs no extra round trip. A
             // failure to read settings must not cost the caller the list it
             // actually asked for.
-            void sessions
-              .modelState()
-              .catch(() => undefined)
-              .then((model) => send(makeResult(msg.id ?? null, { sessions: listed, model })))
+            void Promise.all([
+              sessions.modelState().catch(() => undefined),
+              sessions.lastUsedDefaults?.().catch(() => undefined),
+            ]).then(([model, lastUsed]) =>
+              send(
+                makeResult(msg.id ?? null, {
+                  sessions: listed,
+                  model,
+                  lastUsedApprovalMode: lastUsed?.approvalMode,
+                  lastUsedProfileId: lastUsed?.profileId,
+                }),
+              ),
+            )
             break
           }
           case Methods.modelList: {
@@ -753,7 +765,7 @@ export async function startAgentService(
               conn.sessions.delete(sessionId)
               agentClientRegistry.unbindSession(sessionId)
               // ④' 白名单随移交释放：会话创建时钉的 hosted 工具白名单（page_* +
-              //     只读桌面工具 + ask_user）是 hosted 姿态的一部分，桌面续聊
+              //     桌面白名单 + ask_user）是 hosted 姿态的一部分，桌面续聊
               //     必须拿回完整工具集（pin + 引擎派生集一起清，session-manager
               //     的实现是唯一真源）。
               sessions.releaseToolWhitelist?.(sessionId)

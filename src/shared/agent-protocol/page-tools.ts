@@ -51,7 +51,7 @@ export function isPageTool(name: string): name is PageToolName {
  *
  *  Every name here is on the read tier (`tierOfTool` → 'read') or in the
  *  trusted read-only system group (`webfetch`), so none is ever held for
- *  approval and the panel's approval flow is unchanged.
+ *  approval.
  *
  *  The lazy entries (`office_*`, `git_*`) are reached through the lazy door
  *  (PLAN-lazy-tool-call §5.5): a session whose whitelist keeps lazy tools gets
@@ -61,12 +61,7 @@ export function isPageTool(name: string): name is PageToolName {
  *  what made it safe to reverse the old exclusion of `pick_tool` (it used to
  *  reopen gated built-ins and MCP: the whitelist did not filter MCP names).
  *  MCP stays out by `sessionDiscoversMcp`: a tool whitelist without a server
- *  whitelist discovers nothing.
- *
- *  Deliberately out: `write`/`edit`/`office_edit`/`office_export`/`install`,
- *  shell (`exec`), `memory_save`, planning/delegation (`spawn_agent`,
- *  `create_plan`, …), `pick_skill` (injects a skill prompt), and the desktop
- *  `browser` (separate Playwright browser). */
+ *  whitelist discovers nothing. */
 export const PAGE_SESSION_READ_TOOLS: readonly string[] = [
   // Workspace / file reads
   'read',
@@ -89,9 +84,58 @@ export const PAGE_SESSION_READ_TOOLS: readonly string[] = [
   'webfetch',
 ]
 
-/** What an extension-driven session may call: its own `page_*` family plus the
- *  read-only desktop tools above. The rest of the desktop toolset (shell, file
- *  writes, Playwright) stays out: the model must not reach past the tab it was
- *  asked about except to look (§3.4.1). `ask_user` is in so the panel can
- *  present choices. */
-export const PAGE_SESSION_ALLOWED_TOOLS: readonly string[] = [...PAGE_TOOL_NAMES, ...PAGE_SESSION_READ_TOOLS, 'ask_user']
+/** Write-tier desktop tools an extension-driven session may call (2026-12-21).
+ *  The conversation still happens inside a web page (and the workspace jail
+ *  still applies), but the user may ask the assistant to write/edit workspace
+ *  files or produce Office deliverables from there too.
+ *
+ *  `write`/`edit` are always-on and enter the tools array directly;
+ *  `office_edit`/`office_export` are gated and ride the lazy door
+ *  (`pick_tool` + `call`) with the same whitelist intersection as the lazy
+ *  reads. All four stay on the ordinary approval ladder — at the default
+ *  `always-ask` level the engine holds them and the hosted prompt router sends
+ *  the approval request to the panel's approval card. */
+export const PAGE_SESSION_WRITE_TOOLS: readonly string[] = [
+  'write',
+  'edit',
+  'office_edit',
+  'office_export',
+]
+
+/** Shell-tier desktop tools an extension-driven session may call (2026-12-21).
+ *  `exec` runs in the conversation workspace jail and rides the ordinary
+ *  approval ladder (held at `always-ask`, routed to the panel's approval card
+ *  as `kind: 'shell'`); `exec_logs` / `exec_list` are read-tier background
+ *  task channels and `exec_kill` answers on the exec rung. All four are
+ *  always-on built-ins, so they enter the extension tools array directly. */
+export const PAGE_SESSION_EXEC_TOOLS: readonly string[] = [
+  'exec',
+  'exec_logs',
+  'exec_kill',
+  'exec_list',
+]
+
+/** Agent-side workflow tools an extension-driven session may call (2026-12-21):
+ *  `pick_skill` activates an installed skill/experience, and `todo_write`
+ *  maintains the self-execution progress checklist. Both are always-on system
+ *  tools (never approval-held), dispatched on the main-process side; the panel
+ *  renders their tool cards like any other call. Delegation
+ *  (`spawn_agent`/`create_plan`) still stays out. */
+export const PAGE_SESSION_WORKFLOW_TOOLS: readonly string[] = [
+  'pick_skill',
+  'todo_write',
+]
+
+/** What an extension-driven session may call: its own `page_*` family, the
+ *  read-only, write-tier, shell-tier and workflow desktop tools above, plus
+ *  `ask_user` so the panel can present choices. The rest of the desktop toolset
+ *  stays out: `install`, `memory_save`, planning/delegation (`spawn_agent`,
+ *  `create_plan`, …), and the desktop `browser` (separate Playwright browser). */
+export const PAGE_SESSION_ALLOWED_TOOLS: readonly string[] = [
+  ...PAGE_TOOL_NAMES,
+  ...PAGE_SESSION_READ_TOOLS,
+  ...PAGE_SESSION_WRITE_TOOLS,
+  ...PAGE_SESSION_EXEC_TOOLS,
+  ...PAGE_SESSION_WORKFLOW_TOOLS,
+  'ask_user',
+]

@@ -151,6 +151,28 @@ describe('seedLastUsedDefaults — new conversations start at last-used', () => 
     expect(dbMocks.setConversationProfile).not.toHaveBeenCalled()
   })
 
+  it('a hosted extension session seeds last-used despite its whitelist pin (protocol posture, not a user pin)', () => {
+    const settings = asSettings({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
+    lastUsed.seedLastUsedDefaults(
+      'conv_probe_hosted',
+      opts({ clientId: 'pulsemind-extension:instance-a', allowedTools: ['read', 'write', 'edit'] }),
+      settings,
+    )
+    expect(dbMocks.setConversationApprovalMode).toHaveBeenCalledWith('conv_probe_hosted', 'auto')
+    expect(dbMocks.setConversationProfile).toHaveBeenCalledWith('conv_probe_hosted', 'p2')
+  })
+
+  it('a hosted extension session still respects an explicit create-time approval pin', () => {
+    const settings = asSettings({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
+    lastUsed.seedLastUsedDefaults(
+      'conv_probe_hosted_pin',
+      opts({ clientId: 'pulsemind-extension', allowedTools: ['read'], approvalMode: 'always-ask' }),
+      settings,
+    )
+    expect(dbMocks.setConversationApprovalMode).not.toHaveBeenCalled()
+    expect(dbMocks.setConversationProfile).not.toHaveBeenCalled()
+  })
+
   it('a conversation that already carries its own choice is never touched (old conversations keep their config)', () => {
     vi.mocked(dbMocks.getConversationApprovalMode).mockReturnValue('auto')
     vi.mocked(dbMocks.getConversationProfileId).mockReturnValue('p1')

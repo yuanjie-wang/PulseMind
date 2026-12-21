@@ -18,9 +18,12 @@ export interface AgentServiceSessions {
       tabKey?: string
       /** Create-time tool whitelist (the hosted posture): ws-server pins every
        *  extension-driven session to `PAGE_SESSION_ALLOWED_TOOLS` — page
-       *  tools, the read-only desktop tools and ask_user. Writes, shell and
-       *  the Playwright browser never ride along into a conversation that
-       *  happens inside a web page (page-tools.ts §3.4.1). */
+       *  tools, the whitelisted desktop reads/writes/exec/workflow tools and
+       *  ask_user. Office
+       *  writing, workspace write/edit and shell exec ride the ordinary approval
+       *  ladder; install, memory_save and the Playwright browser still never
+       *  ride along into a conversation that happens inside a web page
+       *  (page-tools.ts §3.4.1). */
       allowedTools?: string[]
     },
   ): Promise<{ sessionId: string; agentId: string }>
@@ -56,4 +59,8 @@ export interface AgentServiceSessions {
   /** session.handoff 的随件（可选，fake 免实现）：解除该会话的 create-time
    *  工具白名单——移交桌面后续聊必须拿回完整桌面工具集。 */
   releaseToolWhitelist?(sessionId: string): void
+  /** 全局「上次使用」的授权档位与模型（session.list 随件，可选）：尚无会话
+   *  的面板据此预演新建会话将继承的档位，与桌面欢迎页回落同源。缺省/抛错
+   *  → 面板保持原回落。 */
+  lastUsedDefaults?(): Promise<{ approvalMode?: SandboxApprovalMode; profileId?: string }>
 }

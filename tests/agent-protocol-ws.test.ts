@@ -159,6 +159,9 @@ function makeFakeSessions(): FakeSessions {
     /** snapshot() 的状态面（handoff 守卫测试拨它）：真实 manager 的 snapshot
      *  恒带 status，fake 缺省 idle。 */
     snapshotStatus: 'idle' as string,
+    /** session.list 随件：全局 last-used 种子（缺省 undefined = 旧服务形态）。 */
+    lastUsedApprovalMode: undefined as SandboxApprovalMode | undefined,
+    lastUsedProfileId: undefined as string | undefined,
   }
   const live = new Set<string>()
   return {
@@ -204,6 +207,10 @@ function makeFakeSessions(): FakeSessions {
     },
     // The real manager validates against settings.profiles; the fake refuses an
     // unknown id the same way, so the error path is exercised end to end.
+    lastUsedDefaults: async () => ({
+      approvalMode: state.lastUsedApprovalMode,
+      profileId: state.lastUsedProfileId,
+    }),
     modelState: async (sessionId?: string) => {
       state.modelStateCalls.push(sessionId)
       const activeId = sessionId
@@ -537,9 +544,10 @@ describe('M0.4 session surface', () => {
   })
 
   // §3.4.1 的机制化（page-tools.ts 的会话白名单从声明变生产线）：扩展驱动的
-  // 会话创建即钉 page_* + 只读桌面工具 + ask_user（2026-12-17 放开只读面），
-  // 写盘/shell/Playwright 仍不随行；resume 与新建两条路同一把门。bare（非扩展）
-  // 客户端没有反向通道执行 page 工具，钉了只会清空它的工具集——不钉。
+  // 会话创建即钉 page_* + 桌面白名单（含 write/edit/office_edit/office_export、
+  // exec/exec_logs/exec_kill/exec_list 与 pick_skill/todo_write）+ ask_user；
+  // install/Playwright 仍不随行；resume 与新建两条路同一把门。
+  // bare（非扩展）客户端没有反向通道执行 page 工具，钉了只会清空它的工具集——不钉。
   it('session.create pins the page whitelist for hosted clients only', async () => {
     const { handle, sessions, store } = await start()
     try {
@@ -555,6 +563,9 @@ describe('M0.4 session surface', () => {
       expect(extCreates.length).toBe(2)
       const expected = [...PAGE_SESSION_ALLOWED_TOOLS]
       for (const c of extCreates) expect(c.opts.allowedTools).toEqual(expected)
+      for (const name of ['write', 'edit', 'office_edit', 'office_export', 'exec', 'exec_logs', 'exec_kill', 'exec_list', 'pick_skill', 'todo_write']) {
+        expect(expected).toContain(name)
+      }
 
       const bare = new TestClient(`ws://127.0.0.1:${handle.port}/?token=${handle.token}`)
       await bare.open()
@@ -1386,6 +1397,25 @@ describe('M4.5 模型切换', () => {
     }
   })
 
+  it('session.list carries last-used defaults so a fresh panel previews the new-session seed', async () => {
+    const sessions = makeFakeSessions()
+    sessions.state.lastUsedApprovalMode = 'auto'
+    sessions.state.lastUsedProfileId = 'p2'
+    const { handle } = await start('test-token', sessions)
+    try {
+      const client = new TestClient(`ws://127.0.0.1:${handle.port}/?token=${handle.token}`)
+      await client.open()
+      await client.hello('pulsemind-extension')
+
+      const list = await client.request('session.list', {})
+      expect(list.result).toMatchObject({ lastUsedApprovalMode: 'auto', lastUsedProfileId: 'p2' })
+
+      client.close()
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('session.list carries the stored 授权 level to the client', async () => {
     const { handle, store } = await start()
     try {
@@ -1406,9 +1436,12 @@ describe('M4.5 模型切换', () => {
     }
   })
 
-  it('session.list still answers when the model read fails', async () => {
+  it('session.list still answers when the model or last-used read fails', async () => {
     const sessions = makeFakeSessions()
     sessions.modelState = async () => {
+      throw new Error('settings unavailable')
+    }
+    sessions.lastUsedDefaults = async () => {
       throw new Error('settings unavailable')
     }
     const { handle } = await start('test-token', sessions)

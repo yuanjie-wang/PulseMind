@@ -61,6 +61,16 @@ describe('styles: tokens, focus and motion', () => {
     expect(STYLES).toContain('--pm-link: #1677ff;')
   })
 
+  it('paints the welcome ambient on the whole empty panel so it reaches behind the composer', () => {
+    // user 2026-12-21：光晕此前只挂在 .pm-empty 的 transcript 盒上，输入框
+    // （.pm-composer 是其兄弟）周围因此是一圈白底。空态时改由面板本体铺
+    // 环境光，头部盖回白底；有消息时面板保持纯白。
+    expect(STYLES).toMatch(/\.pm-panel:has\(\.pm-empty\)\s*\{[^}]*background-image: var\(--pm-welcome-ambient\)/)
+    expect(STYLES).toMatch(/\.pm-panel:has\(\.pm-empty\) > \.pm-header\s*\{[^}]*background: #fff/)
+    const emptyBlock = STYLES.match(/\.pm-empty\s*\{[^}]*flex: 1;[^}]*\}/)?.[0] ?? ''
+    expect(emptyBlock).not.toContain('background: var(--pm-welcome-ambient)')
+  })
+
   it('converges motion under prefers-reduced-motion', () => {
     const block = STYLES.slice(STYLES.indexOf('@media (prefers-reduced-motion: reduce)'))
     expect(block).toContain('.pm-fab:hover')
@@ -162,6 +172,15 @@ describe('keyboard and aria wiring', () => {
     expect(COMPOSER).toContain('aria-expanded={approvalMenu.open}')
     expect(COMPOSER).toContain('aria-expanded={modelMenu.open}')
     expect(COMPOSER).toContain('role="menuitemradio"')
+    // Selected model carries the check at the row's right edge (desktop parity).
+    expect(COMPOSER).toContain('pm-model-item-check')
+    expect(COMPOSER).toContain('<Icon name="check" />')
+    expect(STYLES).toContain('.pm-model-item-check')
+    expect(STYLES).toContain('justify-content: space-between')
+    // Provider group headers are section labels, not look-alike menu rows.
+    expect(STYLES).toMatch(/\.pm-model-group-title\s*\{[^}]*font-size: 11px;[^}]*font-weight: 600;/)
+    expect(STYLES).toContain('.pm-model-group-title:not(:first-child)')
+    expect(STYLES).toContain('border-top: 1px solid var(--pm-border-subtle)')
     expect(COMPOSER).toContain('aria-label="发送"')
     expect(COMPOSER).toContain('aria-label="停止"')
   })

@@ -531,6 +531,29 @@ describe('extension panel bridge', () => {
     expect(client.callsTo('session.setApprovalMode').at(-1)).toMatchObject({ sessionId: 'ws_2', mode: 'always-ask' })
   })
 
+  it('无会话快照预演服务端 last-used 种子，预会话 carry 仍优先（2026-12-21）', async () => {
+    const bridge = makeBridge(client)
+    // 新建的插件会话会继承桌面端 last-used 档位/模型（session-manager 种子）。
+    // 首条消息尚未落库、面板还没有 session：快照必须显示服务端随 session.list
+    // 带回的同一份种子，而不是默认值，否则面板显示与实际运行档位不一致。
+    client.handlers['session.list'] = () => ({
+      sessions: [],
+      model: modelStore,
+      lastUsedApprovalMode: 'auto',
+      lastUsedProfileId: 'p2',
+    })
+    const fresh = await bridge.handleRequest({ type: 'panel/attach' }, TAB)
+    expect(fresh.snapshot?.approvalMode).toBe('auto')
+    expect(fresh.snapshot?.model?.activeId).toBe('p2')
+
+    // Pre-session choices still win over the server seed.
+    await bridge.handleRequest({ type: 'panel/set-approval', mode: 'always-ask' }, TAB)
+    await bridge.handleRequest({ type: 'panel/set-model', profileId: 'p1' }, TAB)
+    const picked = await bridge.handleRequest({ type: 'panel/attach' }, TAB)
+    expect(picked.snapshot?.approvalMode).toBe('always-ask')
+    expect(picked.snapshot?.model?.activeId).toBe('p1')
+  })
+
   it('a list row (the freshest read of the column) still outranks the cached 授权', async () => {
     const bridge = makeBridge(client)
     await bridge.handleRequest({ type: 'panel/ask', content: 'hi' }, TAB)

@@ -24,6 +24,8 @@ import { join } from 'node:path'
 import { ErrorCard, TurnElapsedLine } from '../src/extension/ui/MessageBlocks'
 import { freshSessionState, applySessionEvent } from '../src/shared/agent-session/mirror'
 import type { CompactionEvent } from '../src/shared/agent-protocol'
+import { toolDisplayName, toolObjectSummary } from '../src/extension/ui/format'
+import zh from '../src/renderer/src/i18n/locales/zh'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -206,5 +208,32 @@ describe('the snapshot carries the turn clock (the cold-attach anchor)', () => {
   it('the new imports are registered in tsconfig.extension.json (the explicit allowlist)', () => {
     expect(TSCONFIG_EXT).toContain('src/shared/quota-errors.ts')
     expect(TSCONFIG_EXT).toContain('src/renderer/src/agent/engine/turn-clock.ts')
+  })
+})
+
+describe('the panel tool-label table follows the desktop toolLabel section', () => {
+  it('every zh toolLabel key resolves to the same wording in the panel (the drift pin)', () => {
+    // format.ts is a hand-copied table (the content script cannot import the
+    // i18n locale); a key added/renamed in zh.ts must be carried over here.
+    // Non-vacuous: the pre-2026-12-20 table failed on call / pick_tool wording
+    // and the whole newer family (todo_write, office_edit, git_worktree_add,
+    // script, knowledge/memory/conversation search, retired edit names).
+    for (const [name, label] of Object.entries(zh.toolLabel as Record<string, string>)) {
+      expect(toolDisplayName(name), `panel label for ${name}`).toBe(label)
+    }
+    // office_inspect is panel-only (zh falls to the schema description).
+    expect(toolDisplayName('office_inspect')).toBe('查看 Office 文档结构')
+  })
+
+  it('object summaries cover the newer tool families (office edit/export, worktree add, todo)', () => {
+    const block = (name: string, input: Record<string, unknown>) =>
+      ({ type: 'tool_use', id: 't', name, input }) as never
+    expect(toolObjectSummary(block('office_edit', { file_path: 'a.docx' }))).toBe('a.docx')
+    expect(toolObjectSummary(block('docx_edit', { file_path: 'old.docx' }))).toBe('old.docx')
+    expect(toolObjectSummary(block('office_export', { format: 'pdf', file_path: 'out/doc.pdf' }))).toBe('pdf · out/doc.pdf')
+    expect(toolObjectSummary(block('export_document', { format: 'docx', file_path: 'out/doc.docx' }))).toBe('docx · out/doc.docx')
+    expect(toolObjectSummary(block('git_worktree_add', { branch: 'feature/x' }))).toBe('feature/x')
+    expect(toolObjectSummary(block('todo_write', { objective: '整理步骤' }))).toBe('整理步骤')
+    expect(toolObjectSummary(block('todo_write', { items: [{}, {}] }))).toBe('2 项')
   })
 })

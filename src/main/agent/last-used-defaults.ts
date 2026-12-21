@@ -17,6 +17,7 @@ import {
 import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { AppSettings } from '../../shared/types/settings'
 import type { AgentSessionCreateOptions } from '../../shared/agent-protocol'
+import { isHostedClientId } from './client-registry'
 
 /** 记下一次授权修改。所有调用方都已被调用方语义保证是「用户的选择」——
  *  工具工作室的首建种子走 IPC 时必须带 source:'derived'（见 conversation.handler）。
@@ -42,7 +43,11 @@ export function rememberLastUsedProfileId(profileId: string): Promise<void> {
  *  创建就直接用播种值。settings 由调用方传入（doCreateSession 反正要读）。 */
 export function seedLastUsedDefaults(sessionId: string, opts: AgentSessionCreateOptions, settings: AppSettings): void {
   if (deriveConvType(sessionId) !== 'normal') return
-  if (opts.approvalMode || opts.profileId || opts.systemPromptOverride || opts.expertProfile || opts.allowedTools) return
+  // 创建期 pin 表示创建方已经表达过配置。hosted 扩展会话的 allowedTools 是
+  // 例外：那是协议安全姿态（page_* + 桌面白名单），不是用户的工具选择——扩展
+  // 正常会话仍应像桌面端一样沿用上次的授权/模型（2026-12-21）。
+  const toolPin = !!opts.allowedTools && !isHostedClientId(opts.clientId ?? '')
+  if (opts.approvalMode || opts.profileId || opts.systemPromptOverride || opts.expertProfile || toolPin) return
 
   if (getConversationApprovalMode(sessionId) === undefined && settings.lastUsedApprovalMode) {
     setConversationApprovalMode(sessionId, settings.lastUsedApprovalMode)

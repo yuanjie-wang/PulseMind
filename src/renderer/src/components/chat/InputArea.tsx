@@ -1073,9 +1073,30 @@ function InputAreaImpl({
       return [...flat.map(toMenuItem), ...manageItem]
     }
     return [
-      ...providerNames.map((name) => ({
+      ...providerNames.map((name, index) => ({
         key: `provider_group_${name}`,
-        label: name,
+        // Section-label treatment so the provider reads as a heading, not a
+        // row: 11px semibold muted with letter spacing, and a hairline above
+        // each group after the first. Model rows keep antd's 14px dark text —
+        // the size/weight/colour gap is what tells the two apart at a glance.
+        label: (
+          <span
+            className="pm-model-provider-group"
+            style={{
+              display: 'block',
+              fontSize: 11,
+              fontWeight: 600,
+              lineHeight: 1.4,
+              letterSpacing: '0.04em',
+              color: 'var(--pm-text-muted)',
+              ...(index > 0
+                ? { marginTop: 4, paddingTop: 6, borderTop: '1px solid var(--pm-border-soft)' }
+                : {}),
+            }}
+          >
+            {name}
+          </span>
+        ),
         type: 'group' as const,
         children: flat.filter((item) => item.provider === name).map(toMenuItem),
       })),

@@ -479,7 +479,15 @@ export class PanelBridge {
    *  a mounting panel needs come back in one round trip. Scoped to the tab
    *  (2026-11-03): 历史会话 belongs to this tab — refresh/navigation keeps it,
    *  a sibling tab's conversations never appear here. */
-  private async inventory(client: WsClient, tabId: number): Promise<{ sessions: SessionSummary[]; model?: ModelState }> {
+  private async inventory(
+    client: WsClient,
+    tabId: number,
+  ): Promise<{
+    sessions: SessionSummary[]
+    model?: ModelState
+    lastUsedApprovalMode?: SandboxApprovalMode
+    lastUsedProfileId?: string
+  }> {
     const res = (await client.request(Methods.sessionList, {
       limit: 50,
       tabKey: await getTabScope(tabId),
@@ -488,7 +496,12 @@ export class PanelBridge {
       // stamps so the adoption below reclaims the history for this tab.
       liveScopes: await getLiveTabScopes(),
     })) as SessionListResult
-    return { sessions: res.sessions ?? [], model: res.model }
+    return {
+      sessions: res.sessions ?? [],
+      model: res.model,
+      lastUsedApprovalMode: res.lastUsedApprovalMode,
+      lastUsedProfileId: res.lastUsedProfileId,
+    }
   }
 
   private async listSessions(client: WsClient, tabId: number): Promise<SessionSummary[]> {
@@ -502,14 +515,21 @@ export class PanelBridge {
     const panelOpen = await isPanelOpen(tabId)
     const client = this.deps.getClient()!
     const inventory = connection.connected
-      ? await this.inventory(client, tabId).catch(() => ({ sessions: [] as SessionSummary[], model: undefined }))
-      : { sessions: [] as SessionSummary[], model: undefined }
+      ? await this.inventory(client, tabId).catch(() => ({
+          sessions: [] as SessionSummary[],
+          model: undefined,
+          lastUsedApprovalMode: undefined,
+          lastUsedProfileId: undefined,
+        }))
+      : { sessions: [] as SessionSummary[], model: undefined, lastUsedApprovalMode: undefined, lastUsedProfileId: undefined }
     const sessions = inventory.sessions
     if (!sessionId) {
-      // No session yet: the picker shows the global default, overridden by a
-      // pre-session 模型 choice still waiting to be carried onto the
-      // conversation the first message creates (same shape as the 授权 line).
+      // No session yet: preview what the first message's session will inherit
+      // — the service's last-used 授权/模型 (same seed the desktop welcome
+      // composer uses) — still overridden by a pre-session choice waiting on
+      // this tab. Older services omit the last-used fields → old fallback.
       const pendingModelId = await getTabModelId(tabId)
+      const modelId = pendingModelId ?? inventory.lastUsedProfileId
       return {
         sessionId: null,
         connection,
@@ -520,8 +540,8 @@ export class PanelBridge {
         sessions,
         // 「已转出」空态（PLAN-extension-handoff）：解绑后的面板由这条快照送达横幅。
         handedOff: await getTabHandedOff(tabId),
-        model: pendingModelId && inventory.model ? { ...inventory.model, activeId: pendingModelId } : inventory.model,
-        approvalMode: (await getTabApprovalMode(tabId)) ?? undefined,
+        model: modelId && inventory.model ? { ...inventory.model, activeId: modelId } : inventory.model,
+        approvalMode: (await getTabApprovalMode(tabId)) ?? inventory.lastUsedApprovalMode,
       }
     }
     let state = this.mirrors.get(sessionId)

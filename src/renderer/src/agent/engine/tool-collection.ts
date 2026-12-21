@@ -214,7 +214,7 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
   // name, so `call` cannot leave it — which is what made the extension
   // session exclude pick_tool in the first place (page-tools.ts). A pinned
   // toolset that whitelists lazy tools (explore: office_read/office_inspect;
-  // extension: eight read-only lazy tools) therefore gets the pair back, with the
+  // extension: whitelisted lazy reads plus office_edit/office_export) therefore gets the pair back, with the
   // candidates already cut to the intersection. pick_tool is added only when
   // the user left it enabled: disabling it is how a user switches lazy tools
   // off, and a whitelist must not override that.

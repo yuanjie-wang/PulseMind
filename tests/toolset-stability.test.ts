@@ -4,6 +4,7 @@ import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import { setHost } from '../src/renderer/src/agent/host'
 import { ToolManager } from '../src/renderer/src/tools/ToolManager'
 import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
+import { PAGE_SESSION_ALLOWED_TOOLS } from '../src/shared/agent-protocol/page-tools'
 import type { ToolManager as ToolManagerType } from '../src/renderer/src/tools/ToolManager'
 import { collectLazyCandidates, type LazyCandidateSet, type LazyMcpServer } from '../src/renderer/src/agent/engine/lazy-candidates'
 import { collectEnabledTools, buildToolProtocols, lazyIndexRows } from '../src/renderer/src/agent/engine/tool-collection'
@@ -208,9 +209,9 @@ describe('restricted sessions get the door exactly when their whitelist keeps a 
     expect(pick.description).not.toContain('[builtin:git]')
   })
 
-  it('extension session (whitelist alone): the lazy read-only tools are the candidates, and MCP is not discovered', async () => {
+  it('extension session (whitelist alone): whitelisted lazy reads and office_edit/office_export are the candidates, and MCP is not discovered', async () => {
     setHost(hostWithServers([{ id: 'srv_a', name: 'Alpha', status: 'connected', tools: [{ name: 'a_one' }] }]))
-    const whitelist = new Set(['read', 'office_read', 'office_inspect', 'office_search', 'ocr', 'git_status', 'git_diff', 'git_log', 'git_worktree_list', 'webfetch', 'recall'])
+    const whitelist = new Set(PAGE_SESSION_ALLOWED_TOOLS)
     const d = deps({ allowedToolsSet: whitelist }) // no spawn prompt, no server whitelist
     const tools = await collectEnabledTools(d, fullToolManager())
     expect(namesOf(tools).slice(-2)).toEqual(['pick_tool', 'call'])
@@ -219,6 +220,8 @@ describe('restricted sessions get the door exactly when their whitelist keeps a 
     const expected = BUILT_IN_TOOLS.filter((t) => whitelist.has(t.name) && t.availability === 'gated').map((t) => t.name).sort()
     expect(set.builtin.map((c) => c.name).sort()).toEqual(expected)
     expect(expected).toContain('git_status')
+    expect(expected).toEqual(expect.arrayContaining(['office_edit', 'office_export']))
+    expect(set.builtin.some((c) => c.name === 'write' || c.name === 'edit')).toBe(false)
     expect(set.mcp).toEqual([])
     expect(d.mcpToolOwner.size).toBe(0)
   })

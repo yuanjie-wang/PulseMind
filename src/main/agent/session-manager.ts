@@ -874,6 +874,22 @@ export class AgentSessionManagerImpl {
     }
   }
 
+  /** 全局「上次使用」的授权档位与模型：新建普通会话的种子（与桌面端欢迎页
+   *  回落同源）。session.list 随件给尚无会话的面板预演；读盘失败返回空对象，
+   *  不拖垮列表/快照。模型 id 已删则省略，避免面板显示悬空项。 */
+  async lastUsedDefaults(): Promise<{ approvalMode?: SandboxApprovalMode; profileId?: string }> {
+    try {
+      const settings = await settingsStore.get()
+      const profileId =
+        settings.lastUsedProfileId && settings.profiles.some((p) => p.id === settings.lastUsedProfileId)
+          ? settings.lastUsedProfileId
+          : undefined
+      return { approvalMode: settings.lastUsedApprovalMode, profileId }
+    } catch {
+      return {}
+    }
+  }
+
   /** Switch the DEFAULT model (`settings.activeProfileId`) — what the settings
    *  panel's picker sets. Sessions that carry a model of their own (create-time
    *  pin or the conversation's `profile_id` column) are deliberately NOT
@@ -1323,7 +1339,8 @@ export class AgentSessionManagerImpl {
 
   /** Drop the create-time tool whitelist (extension→desktop handoff): a
    *  hosted session is born pinned to `PAGE_SESSION_ALLOWED_TOOLS` (page
-   *  tools + read-only desktop tools + ask_user; ws-server sessionCreate), and
+   *  tools + whitelisted desktop read/write/exec/workflow tools + ask_user;
+   *  ws-server sessionCreate), and
    *  handoff moves the conversation to the desktop, whose continuation must
    *  carry the full desktop toolset again. Both halves must go:
    *  `pinned.allowedTools` is what refreshOptions re-attaches, and the

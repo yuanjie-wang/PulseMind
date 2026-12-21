@@ -133,6 +133,16 @@ export interface SessionListResult {
    *  round trip, and it cannot show a session list from one moment next to a
    *  model list from another. */
   model?: ModelState
+  /** Global last-used 授权 level — the same seed a fresh normal conversation
+   *  receives on the desktop. A panel with no session yet previews this instead
+   *  of the shared default, so what it shows before the first message matches
+   *  the level the newly created session will actually run with. Older services
+   *  omit it; the panel keeps its old fallback. */
+  lastUsedApprovalMode?: SandboxApprovalMode
+  /** Last-used profile id (validated against the current profiles) for the
+   *  same pre-session preview, mirroring the desktop welcome composer's
+   *  `lastUsedProfileId` fallback. Omitted by older services. */
+  lastUsedProfileId?: string
 }
 
 /** session.setApprovalMode — the remote 授权 button. Writes the conversation's

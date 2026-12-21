@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { collectLazyCandidates, lazyMcpOwnerMap, sessionDiscoversMcp, type LazyMcpServer } from '../src/renderer/src/agent/engine/lazy-candidates'
 import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
+import { PAGE_SESSION_ALLOWED_TOOLS } from '../src/shared/agent-protocol/page-tools'
 import type { ToolDefinition } from '../src/renderer/src/tools/types'
 
 /**
@@ -131,18 +132,25 @@ describe('collectLazyCandidates — the surfaces combine', () => {
     expect(set.mcp).toEqual([])
   })
 
-  it('extension session: the eight read-only lazy tools pass, writes do not, MCP passes by server whitelist', () => {
+  it('extension session: whitelisted lazy reads and office_edit/office_export pass, MCP passes by server whitelist', () => {
     const enabledTools = BUILT_IN_TOOLS.map(definition => ({ definition }))
     const set = collectLazyCandidates({
       enabledTools,
       mcpServers: [server('ok', ['t_ok']), server('nope', ['t_nope'])],
-      allowedToolsSet: new Set(['read', 'office_read', 'office_inspect', 'office_search', 'ocr', 'git_status', 'git_diff', 'git_log', 'git_worktree_list', 'webfetch', 'recall']),
+      allowedToolsSet: new Set(PAGE_SESSION_ALLOWED_TOOLS),
       allowedMcpServersSet: new Set(['ok']),
     })
     const names = set.builtin.map(c => c.name).sort()
-    expect(names).toEqual(['git_diff', 'git_log', 'git_status', 'ocr', 'office_inspect', 'office_read', 'office_search', 'webfetch'])
+    expect(names).toEqual([
+      'git_diff', 'git_log', 'git_status', 'ocr',
+      'office_edit', 'office_export', 'office_inspect', 'office_read', 'office_search', 'webfetch',
+    ])
     expect(set.mcp.map(c => c.name)).toEqual(['t_ok'])
-    // recall and git_worktree_list stay always-on (2026-12-20): not candidates; write-tier git tools stay out.
+    // recall and git_worktree_list stay always-on (2026-12-20): not candidates;
+    // write/edit are also always-on and never candidates, while excluded write
+    // tools stay out.
+    expect(set.byName.has('write')).toBe(false)
+    expect(set.byName.has('edit')).toBe(false)
     expect(set.byName.has('recall')).toBe(false)
     expect(set.byName.has('git_worktree_list')).toBe(false)
     expect(set.byName.has('git_commit')).toBe(false)

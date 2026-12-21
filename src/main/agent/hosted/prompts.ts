@@ -36,6 +36,8 @@ interface PendingPrompt {
 const KIND_BY_TOOL: Partial<Record<string, ApprovalKind>> = {
   write: 'write',
   edit: 'write',
+  office_edit: 'write',
+  office_export: 'write',
   exec: 'shell',
 }
 

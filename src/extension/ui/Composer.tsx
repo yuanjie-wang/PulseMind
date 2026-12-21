@@ -127,22 +127,33 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
   const activeModelFullLabel = activeProfile ? fullModelLabel(activeProfile) : activeModelLabel
 
   /** Desktop-identical item row: the bare modelLabel (the group header already
-   *  names the provider when grouped; the tooltip keeps the full label). */
-  const renderModelItem = (profile: ModelOption): React.JSX.Element => (
-    <button
-      key={profile.id}
-      className={`pm-model-item${profile.id === model?.activeId ? ' pm-model-item-active' : ''}`}
-      role="menuitemradio"
-      aria-checked={profile.id === model?.activeId}
-      title={fullModelLabel(profile)}
-      onClick={() => {
-        modelMenu.close()
-        onSelectModel(profile.id)
-      }}
-    >
-      {modelLabel(profile)}
-    </button>
-  )
+   *  names the provider when grouped; the tooltip keeps the full label), with
+   *  the selected model's check pinned at the right edge — same as the chat's
+   *  model menu (InputArea `modelItems`): the selected background only tints
+   *  the row, the check is what reads as "this one is in force". */
+  const renderModelItem = (profile: ModelOption): React.JSX.Element => {
+    const selected = profile.id === model?.activeId
+    return (
+      <button
+        key={profile.id}
+        className={`pm-model-item${selected ? ' pm-model-item-active' : ''}`}
+        role="menuitemradio"
+        aria-checked={selected}
+        title={fullModelLabel(profile)}
+        onClick={() => {
+          modelMenu.close()
+          onSelectModel(profile.id)
+        }}
+      >
+        <span className="pm-model-item-label">{modelLabel(profile)}</span>
+        {selected && (
+          <span className="pm-model-item-check" aria-hidden="true">
+            <Icon name="check" />
+          </span>
+        )}
+      </button>
+    )
+  }
   const modelGroups = modelMenuGroups(profiles)
 
   // 自主模式 = 工具调用不再经过批准，是唯一「无人拦截」的一档，所以它的图标和
@@ -242,10 +253,11 @@ export function Composer({ busy, disabled, approvalMode, model, onSend, onStop, 
               {modelMenu.open && (
                 <div className="pm-model-menu" role="menu" aria-label="选择模型">
                   {/* 桌面 InputArea 同款分组（2026-10-08，用户：列表视觉与桌面
-                      一致）：条目用裸 modelLabel（分组头已经报过供应商），
-                      超过一家供应商时按 providerName 插 antd type:'group' 头，
-                      只有一家时保持平铺——孤零零一个头是噪音。分组判定与桌面
-                      逐字对齐（首现顺序、providerName 缺省按 '' 归组）。 */}
+                      一致；2026-12-21 用户：供应商与模型名区分度不够大 → 分组头
+                      改章节标题样式）：条目用裸 modelLabel（分组头已经报过
+                      供应商），超过一家供应商时按 providerName 插 antd
+                      type:'group' 头，只有一家时保持平铺——孤零零一个头是噪音。
+                      分组判定与桌面逐字对齐（首现顺序、providerName 缺省按 '' 归组）。 */}
                   {modelGroups.length > 0
                     ? modelGroups.map((group) => (
                         <Fragment key={`provider_group_${group.provider}`}>

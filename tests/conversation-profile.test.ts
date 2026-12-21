@@ -99,6 +99,12 @@ describe('desktop 模型 wiring (per conversation)', () => {
     expect(inputSrc).toContain("key: '__manage_divider__', type: 'divider' as const")
     // The desktop host wires the callback to the settings LLM section.
     expect(appSrc).toContain("navigate({ kind: 'settings', settingsTab: 'settings' })")
+    // Provider group headers read as section labels (11px semibold muted,
+    // hairline between groups), not as same-size menu rows.
+    expect(inputSrc).toContain('className="pm-model-provider-group"')
+    expect(inputSrc).toContain('fontSize: 11')
+    expect(inputSrc).toContain('letterSpacing: \'0.04em\'')
+    expect(inputSrc).toContain("type: 'group' as const")
   })
 
   it('writes the column before the loop starts (the first ask resolves it)', () => {

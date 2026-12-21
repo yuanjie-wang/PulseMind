@@ -25,25 +25,38 @@ const TOOL_LABELS: Record<string, string> = {
   install: '安装依赖',
   webfetch: '访问网页',
   recall: '本地检索',
+  memory_search: '检索记忆',
   memory_save: '保存记忆',
+  conversation_search: '搜索历史会话',
   tool_result_search: '搜索工具结果',
   pick_skill: '查找技能',
-  pick_tool: '启动工具',
+  pick_tool: '加载工具',
+  call: '调用工具',
+  knowledge_search: '检索知识库',
+  knowledge_read: '阅读知识',
   experience_read: '读取经验',
   experience_save: '保存经验',
   spawn_agent: '召唤专家',
   create_plan: '制定计划',
   advance_plan: '更新计划',
+  todo_write: '更新任务清单',
   git_status: '查看改动',
   git_diff: '查看差异',
   git_log: '查看提交历史',
   git_worktree_list: '查看 worktree',
+  git_worktree_add: '创建 worktree',
   git_commit: '创建提交',
   git_restore: '还原改动',
-  ocr: '识别图片文字',
+  docx_edit: '编辑 Word 文档',
+  xlsx_edit: '编辑 Excel 表格',
+  pptx_edit: '编辑 PPT 幻灯片',
+  office_edit: '编辑 Office 文档',
   office_read: '读取 Office 文档',
   office_inspect: '查看 Office 文档结构',
   office_search: '搜索 Office 文档',
+  office_export: '导出文档',
+  export_document: '导出文档',
+  script: '运行脚本',
   page_list_tabs: '查看标签页',
   page_get_content: '阅读页面',
   page_scroll: '滚动页面',
@@ -76,8 +89,12 @@ export function toolObjectSummary(block: ToolUseBlock): string {
     case 'exec': return ((input.command as string) || '').slice(0, 80)
     case 'read':
     case 'edit':
+    case 'office_edit':
     case 'office_read':
     case 'office_search':
+    case 'docx_edit':
+    case 'xlsx_edit':
+    case 'pptx_edit':
       return (input.file_path as string) || ''
     case 'write':
       return `${input.file_path || ''} (${
@@ -85,6 +102,12 @@ export function toolObjectSummary(block: ToolUseBlock): string {
           ? `${(((input.content as string) || '').length / 1024).toFixed(1)} KB`
           : '0 KB'
       })`
+    case 'office_export':
+    case 'export_document': {
+      const target = (input.file_path as string) || ''
+      const fmt = `${input.format || ''}`
+      return target ? `${fmt} · ${target}` : fmt
+    }
     case 'list_dir': return (input.dir_path as string) || ''
     case 'search':
     case 'find':
@@ -95,7 +118,12 @@ export function toolObjectSummary(block: ToolUseBlock): string {
       try { return new URL(input.url as string).host } catch { return (input.url as string) || '' }
     }
     case 'git_commit': return firstLine(input.message, 60)
+    case 'git_worktree_add': return firstLine(input.branch, 60)
     case 'create_plan': return firstLine(input.objective, 60)
+    case 'todo_write': {
+      const items = Array.isArray(input.items) ? input.items : []
+      return firstLine(input.objective, 40) || `${items.length} 项`
+    }
     case 'ask_user': return ((input.prompt as string) || '').slice(0, 80)
     default: return ''
   }

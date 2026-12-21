@@ -6,8 +6,9 @@
  *   2. The page family needs its own branch in `approveTool`, whose fallback is
  *      "run it as a shell command".
  *   3. The page tools are offered only while a client is bound, and an
- *      extension session's whitelist is page tools + read-only desktop tools +
- *      ask_user and nothing else.
+ *      extension session's whitelist is page tools + whitelisted desktop
+ *      read/write tools + ask_user, plus the lazy door (`pick_tool` + `call`)
+ *      that reaches the whitelisted gated tools and nothing else.
  *
  * (1) and (2) are structural — the routing is private engine state that would
  * take a full engine + host + LLM stub to exercise — so they are asserted
@@ -23,7 +24,15 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PAGE_SESSION_ALLOWED_TOOLS, PAGE_SESSION_READ_TOOLS, PAGE_TOOL_NAMES, isPageTool } from '../src/shared/agent-protocol/page-tools'
+import {
+  PAGE_SESSION_ALLOWED_TOOLS,
+  PAGE_SESSION_EXEC_TOOLS,
+  PAGE_SESSION_READ_TOOLS,
+  PAGE_SESSION_WORKFLOW_TOOLS,
+  PAGE_SESSION_WRITE_TOOLS,
+  PAGE_TOOL_NAMES,
+  isPageTool,
+} from '../src/shared/agent-protocol/page-tools'
 import { BUILT_IN_TOOLS, PAGE_BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
 import { ToolManager } from '../src/renderer/src/tools/ToolManager'
 import { READ_TIER_TOOLS, WRITE_TIER_TOOLS, pageToolTier, tierOfTool } from '../src/renderer/src/agent/engine/tool-tiers'
@@ -126,26 +135,35 @@ describe('page tool registry membership', () => {
 // ── Online gate + session whitelist (§3.4.4 / M2.5) ──────────────────
 
 function fakeToolManager(names: string[]): ToolManager {
+  // Pull the real definitions so `availability: 'gated'` is modeled — a fake
+  // that marks everything always-on hides the lazy-door injection entirely
+  // (PLAN-lazy-tool-call 2026-12-20: extension sessions now get pick_tool +
+  // call for their whitelisted lazy reads).
+  const byName = new Map(BUILT_IN_TOOLS.map((t) => [t.name, t]))
   return {
     getEnabledTools: () =>
-      names.map((name) => ({
-        enabled: true,
-        definition: {
-          name,
-          category: 'system',
-          description: '',
-          instructions: '',
-          input_schema: { type: 'object', properties: {}, required: [] },
-        },
-      })),
+      names.map((name) => {
+        const real = byName.get(name)
+        return {
+          enabled: true,
+          definition: {
+            name,
+            category: real?.category ?? 'system',
+            description: real?.description ?? '',
+            instructions: '',
+            input_schema: real?.input_schema ?? { type: 'object', properties: {}, required: [] },
+            ...(real?.availability ? { availability: real.availability } : {}),
+          },
+        }
+      }),
   } as unknown as ToolManager
 }
 
 // The fake registry models the DESKTOP world: no page tools in it. The merge
 // under test injects the real PAGE_BUILT_IN_TOOLS when a client is bound.
 const TOOLSET = [
-  'exec', 'read', 'write', 'edit', 'browser', 'ask_user', 'install', 'memory_save',
-  'pick_skill', 'pick_tool', 'office_edit',
+  'exec', 'exec_logs', 'exec_kill', 'exec_list', 'read', 'write', 'edit', 'browser', 'ask_user', 'install', 'memory_save',
+  'pick_skill', 'pick_tool', 'todo_write', 'office_edit', 'office_export',
   'list_dir', 'search', 'find', 'ocr',
   'office_read', 'office_inspect', 'office_search',
   'git_status', 'git_diff', 'git_log', 'git_worktree_list',
@@ -183,9 +201,14 @@ describe('page tool availability', () => {
     const names = await collect({ hostedAvailable: false })
     for (const page of PAGE_TOOL_NAMES) expect(names).not.toContain(page)
     // Everything else is untouched — the gate is specific to the page family.
+    // (Gated tools like `browser` stay out of the tools array by design; the
+    // lazy door is what reaches them.)
     expect(names).toContain('exec')
-    expect(names).toContain('browser')
+    expect(names).toContain('read')
     expect(names).toContain('ask_user')
+    expect(names).toContain('pick_tool')
+    expect(names).toContain('call')
+    expect(names).not.toContain('browser')
   })
 
   it('hides them when the flag is simply absent (the default for a desktop session)', async () => {
@@ -198,25 +221,50 @@ describe('page tool availability', () => {
     for (const page of PAGE_TOOL_NAMES) expect(names).toContain(page)
   })
 
-  it('scopes an extension session to page tools + read-only desktop tools + ask_user', async () => {
+  it('scopes an extension session to page tools + whitelisted desktop read/write/exec tools + ask_user + the lazy door', async () => {
+    // The write-tier and shell-tier tools the extension was explicitly granted
+    // (2026-12-21), pinned by name so a refactor cannot quietly drop one.
+    expect(PAGE_SESSION_WRITE_TOOLS).toEqual(['write', 'edit', 'office_edit', 'office_export'])
+    expect(PAGE_SESSION_EXEC_TOOLS).toEqual(['exec', 'exec_logs', 'exec_kill', 'exec_list'])
+    expect(PAGE_SESSION_WORKFLOW_TOOLS).toEqual(['pick_skill', 'todo_write'])
+
     const names = await collect(
       { hostedAvailable: true },
       { allowedToolsSet: new Set(PAGE_SESSION_ALLOWED_TOOLS) },
     )
 
-    expect(names.sort()).toEqual([...PAGE_TOOL_NAMES, ...PAGE_SESSION_READ_TOOLS, 'ask_user'].sort())
-    // The read-only desktop tools are actually present (not just declared).
-    for (const read of PAGE_SESSION_READ_TOOLS) expect(names).toContain(read)
+    // Gated tools never enter the tools array: they are reached through the
+    // lazy door (pick_tool + call), which is injected for the whitelist
+    // intersection. Always-on tools stay direct.
+    const gated = (name: string): boolean =>
+      BUILT_IN_TOOLS.find((t) => t.name === name)?.availability === 'gated'
+    const granted = [
+      ...PAGE_SESSION_READ_TOOLS,
+      ...PAGE_SESSION_WRITE_TOOLS,
+      ...PAGE_SESSION_EXEC_TOOLS,
+      ...PAGE_SESSION_WORKFLOW_TOOLS,
+    ]
+    const direct = granted.filter((name) => !gated(name))
+    const lazy = granted.filter((name) => gated(name))
+    expect(lazy.length).toBeGreaterThan(0)
+    expect(names.sort()).toEqual(
+      [...PAGE_TOOL_NAMES, ...direct, 'ask_user', 'pick_tool', 'call'].sort(),
+    )
+    // write/edit and the exec family are always-on, so they are actually
+    // present in the tools array.
+    expect(names).toContain('write')
+    expect(names).toContain('edit')
+    for (const name of direct) expect(names).toContain(name)
+    for (const name of PAGE_SESSION_EXEC_TOOLS) expect(names).toContain(name)
+    for (const name of PAGE_SESSION_WORKFLOW_TOOLS) expect(names).toContain(name)
+    // office_edit/office_export and the gated reads ride pick_tool/call, not
+    // the tools array.
+    for (const name of lazy) expect(names).not.toContain(name)
     // The desktop families the model must not reach for from inside a page.
-    expect(names).not.toContain('exec')
-    expect(names).not.toContain('write')
-    expect(names).not.toContain('edit')
     expect(names).not.toContain('browser')
-    expect(names).not.toContain('pick_tool')
-    expect(names).not.toContain('pick_skill')
     expect(names).not.toContain('memory_save')
-    expect(names).not.toContain('office_edit')
     expect(names).not.toContain('install')
+    expect(names).not.toContain('git_commit')
   })
 })
 
