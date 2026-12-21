@@ -75,7 +75,7 @@ const TABLE = {
   // SettingsProvider (added when ProjectCards grew its own ProjectModal) loads
   // this and useAppSettings setSettings(es) it verbatim — undefined here would
   // blank the whole settings object and throw on settings.profiles.
-  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' },
+  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' },
 }
 // main.tsx's boot, in order: the variable sheet, then the attribute. The chat's
 // migrated surfaces read var(--pm-*), and an unset variable resolves to nothing

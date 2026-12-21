@@ -76,7 +76,6 @@ if (which === 'applayout') {
               conversations={[{ key: '${CONV_ID}', label: '${CONV_TITLE}', pinned: false, updatedAt: '2026-10-30T12:00:01.000Z' }]}
               activeConversationKey="${CONV_ID}"
               totalSessions={1}
-              autoCleanup={true}
               onCreateNew={() => {}}
               onDeleteConversation={() => {}}
               onRenameConversation={() => {}}
@@ -288,7 +287,7 @@ const PAGE_HTML = `<!doctype html><html><head><style>
         activeProfileId: 'p1',
         profiles: [{ id: 'p1', name: '探针模型', provider: 'anthropic', model: 'probe-model', maxTokens: 8192, baseURL: '', apiKey: 'sk-probe' }],
         theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '/pm-probe-ws',
-        autoCleanup: true, locale: 'zh',
+        maxConversations: 500, locale: 'zh',
       }),
       getWindowControls: () => (window.__CONTROLS__ || { side: 'left', inset: 70 }),
       getPlatformInfo: () => Promise.resolve({ platform: 'darwin' }),

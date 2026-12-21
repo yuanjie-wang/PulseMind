@@ -67,7 +67,6 @@ window.__mount = () => {
             conversations={[CONV]}
             activeConversationKey={'${CONV_KEY}'}
             totalSessions={1}
-            autoCleanup={true}
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -131,7 +130,7 @@ await page.addScriptTag({ content: `window.electronAPI = new Proxy({}, { get: (_
   : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'win32' })
   : key === 'getSettings' ? () => Promise.resolve({
       activeProfileId: 'model_a', theme: 'light', myName: '', soul: '', yourName: '',
-      workspaceDir: '', autoCleanup: true, locale: 'zh',
+      workspaceDir: '', maxConversations: 500, locale: 'zh',
       providers: [{ id: 'prov_1', name: 'DeepSeek', apiFormat: 'openai', baseURL: 'https://api.deepseek.com', models: [
         { id: 'model_a', model: 'deepseek-chat', name: 'Chat', maxTokens: 8192, contextLength: 184320 },
         { id: 'model_b', model: 'deepseek-reasoner', name: 'Reasoner', maxTokens: 8192, contextLength: 131072 },

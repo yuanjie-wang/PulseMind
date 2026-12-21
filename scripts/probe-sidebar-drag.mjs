@@ -53,7 +53,6 @@ window.__mount = () => {
             conversations={[]}
             activeConversationKey={undefined}
             totalSessions={0}
-            autoCleanup
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -102,7 +101,7 @@ await page.bringToFront()
 // object (AppLayout reads settings.shortcuts per render).
 await page.addScriptTag({
   content: `window.electronAPI = new Proxy({
-    getSettings: () => Promise.resolve({ theme: 'light', locale: 'zh', providers: [], profiles: [], activeProfileId: '', autoCleanup: false, myName: '', soul: '', yourName: '', workspaceDir: '', shortcuts: {} }),
+    getSettings: () => Promise.resolve({ theme: 'light', locale: 'zh', providers: [], profiles: [], activeProfileId: '', maxConversations: 500, myName: '', soul: '', yourName: '', workspaceDir: '', shortcuts: {} }),
     setSettings: (s) => Promise.resolve(s),
     getWindowControls: () => ({ side: 'right', inset: 0 }),
   }, { get: (t, key) => (key in t ? t[key] : /^on[A-Z]/.test(key) ? () => () => {} : () => Promise.resolve(undefined)) })`,

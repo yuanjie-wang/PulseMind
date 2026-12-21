@@ -128,7 +128,7 @@ window.electronAPI = new Proxy({}, {
     if (EMPTY_LISTS.includes(String(key))) return Promise.resolve([])
     if (key === 'getSettings') {
       return Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '',
-        yourName: '', workspaceDir: '', autoCleanup: false, locale: window.__locale ?? 'zh' })
+        yourName: '', workspaceDir: '', maxConversations: 500, locale: window.__locale ?? 'zh' })
     }
     if (key === 'agentSessionSnapshot') return Promise.resolve(null)
     if (key === 'agentSessionCreate') return Promise.resolve({ sessionId: '', agentId: '' })

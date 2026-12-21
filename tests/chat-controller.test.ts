@@ -72,7 +72,7 @@ function Host(): React.ReactElement {
   return React.createElement('div')
 }
 
-function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean; autoCleanup?: boolean; lastUsedApprovalMode?: string; lastUsedProfileId?: string } = {}): {
+function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean; maxConversations?: number; lastUsedApprovalMode?: string; lastUsedProfileId?: string } = {}): {
   engine: any
   handle: any
   persistence: any
@@ -177,7 +177,7 @@ function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean
     soul: '',
     yourName: 'assistant',
     savesEnabled: overrides.savesEnabled,
-    autoCleanup: overrides.autoCleanup,
+    maxConversations: overrides.maxConversations,
     lastUsedApprovalMode: overrides.lastUsedApprovalMode,
     lastUsedProfileId: overrides.lastUsedProfileId,
   }
@@ -277,7 +277,7 @@ describe('useChatController — /compact', () => {
 })
 
 describe('useChatController — /new', () => {
-  it('refuses /new in secondary windows and at the non-cleanup cap', async () => {
+  it('refuses /new in secondary windows but never blocks it at the cleanup limit (eviction always runs)', async () => {
     const secondary = await mount({ savesEnabled: false })
     try {
       const res = await secondary.controller.handleRequest('/new')
@@ -286,14 +286,14 @@ describe('useChatController — /new', () => {
       expect(secondary.persistence.createNewConversation).not.toHaveBeenCalled()
     } finally { await secondary.close() }
 
+    H.message.warning.mockClear()
     const m = await mount()
     try {
-      m.persistence.conversations = Array.from({ length: 100 }, (_, i) => ({ key: `c${i}`, label: `C${i}` }))
+      m.persistence.conversations = Array.from({ length: 500 }, (_, i) => ({ key: `c${i}`, label: `C${i}` }))
       const res = await m.controller.handleRequest('/new')
       expect(res).toEqual({ ok: true })
-      expect(H.message.warning).toHaveBeenCalledWith('chatView.command.newLimit')
-      expect(m.persistence.createNewConversation).not.toHaveBeenCalled()
-      expect(m.handle.startLoop).not.toHaveBeenCalled()
+      expect(H.message.warning).not.toHaveBeenCalled()
+      expect(m.persistence.createNewConversation).toHaveBeenCalled()
     } finally { await m.close() }
   })
 
@@ -514,7 +514,7 @@ describe('useChatController — containers, adoption, staging and fork', () => {
       const convId = m.controller.createBrowserTask('https://example.com')
       expect(convId).toMatch(/^conv_\d{14}$/)
       expect(m.persistence.addConversation).toHaveBeenCalledWith(
-        expect.objectContaining({ key: convId, label: 'https://example.com' }), 'prepend',
+        expect.objectContaining({ key: convId, label: 'example.com' }), 'prepend',
       )
       const wb = useWorkbenchStore.getState()
       expect(wb.primaryByConversation[convId]).toBe('browser')

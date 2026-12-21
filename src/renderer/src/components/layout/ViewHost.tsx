@@ -76,6 +76,8 @@ export interface ViewHostProps {
   /** M4 (review 2026-09-18): forwarded to the settings page so 常规's 数据清理
    *  save (a tightened retention window) refreshes the sidebar's conversation list. */
   onReloadConversations?: () => void
+  conversationCount?: number
+  onEnforceConversationLimit?: (limit: number) => Promise<string[]>
   /** True from the moment this host mounts until the FIRST branch it reveals
    *  has finished fading in. The chat column is what that first view fades in
    *  over, and only AppLayout can keep it on screen — so for that whole span
@@ -99,6 +101,8 @@ function contentOf(
     importError,
     onSelectConversation,
     onReloadConversations,
+    conversationCount,
+    onEnforceConversationLimit,
   }: ViewHostProps,
 ): React.ReactElement | null {
   switch (view.kind) {
@@ -110,7 +114,14 @@ function contentOf(
     // Settings now, so the kind renders Settings like `settings` does.
     case 'settings':
     case 'about':
-      return <LazySettingsPage memoryManager={memoryManager} onReloadConversations={onReloadConversations} />
+      return (
+        <LazySettingsPage
+          memoryManager={memoryManager}
+          onReloadConversations={onReloadConversations}
+          conversationCount={conversationCount}
+          onEnforceConversationLimit={onEnforceConversationLimit}
+        />
+      )
     case 'usage':
       return <LazyStatisticsPage />
     case 'routines':

@@ -51,9 +51,11 @@ interface SettingsPageProps {
   /** 常规's 数据清理 save prunes expired conversations main-side; the caller
    *  refreshes the list so ghosts never linger. */
   onReloadConversations?: () => void
+  conversationCount?: number
+  onEnforceConversationLimit?: (limit: number) => Promise<string[]>
 }
 
-function SettingsPage({ memoryManager, onReloadConversations }: SettingsPageProps): React.ReactElement {
+function SettingsPage({ memoryManager, onReloadConversations, conversationCount, onEnforceConversationLimit }: SettingsPageProps): React.ReactElement {
   const { t } = useTranslation()
   const view = useNavigationStore((s) => s.view)
   const navigate = useNavigationStore((s) => s.navigate)
@@ -90,7 +92,16 @@ function SettingsPage({ memoryManager, onReloadConversations }: SettingsPageProp
       case 'shortcuts':
         return <ShortcutsSettings inline open onClose={() => {}} />
       case 'environment':
-        return <EnvironmentSettings inline open onClose={() => {}} onReloadConversations={onReloadConversations} />
+        return (
+          <EnvironmentSettings
+            inline
+            open
+            onClose={() => {}}
+            onReloadConversations={onReloadConversations}
+            conversationCount={conversationCount}
+            onEnforceConversationLimit={onEnforceConversationLimit}
+          />
+        )
       case 'voice':
         return <VoiceSettings inline open onClose={() => {}} />
       case 'about':

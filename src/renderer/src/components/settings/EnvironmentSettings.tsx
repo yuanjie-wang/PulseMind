@@ -13,8 +13,10 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { notify } from '../../utils/notify'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
+import { DEFAULT_MAX_CONVERSATIONS, MAX_MAX_CONVERSATIONS, MIN_MAX_CONVERSATIONS, normalizeMaxConversations } from '../../../../shared/conversation-limits'
 import { retentionOptions } from './retention-options'
 import { SectionTitle } from './SectionTitle'
+import { SETTINGS_CONTROL_LONG, SETTINGS_CONTROL_SHORT } from './form-controls'
 import { useSettingsDraft } from './useSettingsDraft'
 
 const { Text } = Typography
@@ -28,21 +30,32 @@ interface EnvironmentSettingsProps {
    *  the conversation list so pruned sessions never linger as clickable
    *  ghosts that a later open resurrects (saveConversation is an UPSERT). */
   onReloadConversations?: () => void
+  /** Current number of conversations; shown beside the limit, and lowering the
+   *  limit below it warns that saving will immediately evict old ones. */
+  conversationCount?: number
+  /** Run the forced eviction immediately after a limit save that overflows. */
+  onEnforceConversationLimit?: (limit: number) => Promise<string[]>
 }
 
-function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: EnvironmentSettingsProps): React.ReactElement {
+function EnvironmentSettings({ open, onClose, inline, onReloadConversations, conversationCount, onEnforceConversationLimit }: EnvironmentSettingsProps): React.ReactElement {
   const { settings, loading, saving, saveSettings } = useSettings()
   const { locale, setLocale, t } = useTranslation()
   const [modal, modalHolder] = Modal.useModal()
   const [dataPaths, setDataPaths] = useState<DataPaths | null>(null)
   const [localWorkspaceDir, setLocalWorkspaceDir] = useState(settings.workspaceDir || '')
+  const [localMaxConversations, setLocalMaxConversations] = useState(settings.maxConversations ?? DEFAULT_MAX_CONVERSATIONS)
   const [localLoopLimit, setLocalLoopLimit] = useState(settings.maxLoopIterations ?? 200)
   const [localParallelLimit, setLocalParallelLimit] = useState(settings.maxParallelSubAgents ?? 5)
   const [localConcurrentLoops, setLocalConcurrentLoops] = useState(settings.maxConcurrentLoops ?? 2)
   const [busy, setBusy] = useState(false)
   const disabled = loading || saving || busy
+  const currentConversationCount = typeof conversationCount === 'number' ? conversationCount : null
+  const normalizedDraftMaxConversations = normalizeMaxConversations(localMaxConversations)
+  const overflowConversationCount = currentConversationCount !== null
+    ? Math.max(0, currentConversationCount - normalizedDraftMaxConversations)
+    : 0
 
-  // 草稿族的脏保护（2026-12-12 Nielsen 审查 批次③）：三个文本/数值字段走
+  // 草稿族的脏保护（2026-12-12 Nielsen 审查 批次③）：文本/数值字段走
   // 「草稿 + 保存钮」——脏时给提示、切分区/关抽屉先问；开关类仍是即时保存，
   // 两族各守各的规矩。
   const confirmDiscard = (): Promise<boolean> => new Promise((resolve) => {
@@ -57,8 +70,8 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
     })
   })
   const { isDirty, confirmLeave } = useSettingsDraft(
-    { workspaceDir: localWorkspaceDir, maxLoopIterations: localLoopLimit, maxParallelSubAgents: localParallelLimit, maxConcurrentLoops: localConcurrentLoops },
-    { workspaceDir: settings.workspaceDir || '', maxLoopIterations: settings.maxLoopIterations ?? 200, maxParallelSubAgents: settings.maxParallelSubAgents ?? 5, maxConcurrentLoops: settings.maxConcurrentLoops ?? 2 },
+    { workspaceDir: localWorkspaceDir, maxConversations: localMaxConversations, maxLoopIterations: localLoopLimit, maxParallelSubAgents: localParallelLimit, maxConcurrentLoops: localConcurrentLoops },
+    { workspaceDir: settings.workspaceDir || '', maxConversations: settings.maxConversations ?? DEFAULT_MAX_CONVERSATIONS, maxLoopIterations: settings.maxLoopIterations ?? 200, maxParallelSubAgents: settings.maxParallelSubAgents ?? 5, maxConcurrentLoops: settings.maxConcurrentLoops ?? 2 },
     confirmDiscard,
   )
 
@@ -67,6 +80,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
     if (open) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- modal-open reset: re-seeds the draft fields from props; the async path load follows
       setLocalWorkspaceDir(settings.workspaceDir || '')
+      setLocalMaxConversations(settings.maxConversations ?? DEFAULT_MAX_CONVERSATIONS)
       setLocalLoopLimit(settings.maxLoopIterations ?? 200)
       setLocalParallelLimit(settings.maxParallelSubAgents ?? 5)
       setLocalConcurrentLoops(settings.maxConcurrentLoops ?? 2)
@@ -77,7 +91,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           setDataPaths(null)
         })
     }
-  }, [open, settings.workspaceDir])
+  }, [open, settings.workspaceDir, settings.maxConversations])
 
   // The launch/cleanup toggles are LIVE settings — each writes exactly its own
   // field over the current object (the contract 数据与运行's group had before
@@ -110,14 +124,30 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
   }
 
   const handleSave = async () => {
+    const normalizedMaxConversations = normalizeMaxConversations(localMaxConversations)
+    const actualCount = currentConversationCount ?? 0
+    const overflow = Math.max(0, actualCount - normalizedMaxConversations)
+    if (overflow > 0) {
+      const confirmed = await modal.confirm({
+        title: t('dataRuntime.maxConversationsCleanupTitle'),
+        content: t('dataRuntime.maxConversationsCleanupContent', { count: actualCount, limit: normalizedMaxConversations, excess: overflow }),
+        okText: t('common.confirm'),
+        cancelText: t('common.cancel'),
+        okButtonProps: { danger: true },
+      })
+      if (!confirmed) return
+    }
+    setLocalMaxConversations(normalizedMaxConversations)
     try {
       await saveSettings({
         ...settings,
         workspaceDir: localWorkspaceDir,
+        maxConversations: normalizedMaxConversations,
         maxLoopIterations: localLoopLimit,
         maxParallelSubAgents: localParallelLimit,
         maxConcurrentLoops: localConcurrentLoops,
       })
+      if (overflow > 0) await onEnforceConversationLimit?.(normalizedMaxConversations)
       notify.success(t('environmentDrawer.saved'))
     } catch {
       notify.error(t('environmentDrawer.saveFailed'))
@@ -174,7 +204,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           <Select
             value={locale}
             onChange={handleLocaleChange}
-            style={{ width: 220 }}
+            style={SETTINGS_CONTROL_SHORT}
             options={[
               { value: 'zh', label: '中文' },
               { value: 'en', label: 'English' },
@@ -191,7 +221,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
           <Select
             value={settings.theme ?? 'light'}
             onChange={handleThemeChange}
-            style={{ width: 220 }}
+            style={SETTINGS_CONTROL_SHORT}
             options={[
               { value: 'light', label: t('environmentDrawer.appearanceLight') },
               { value: 'dark', label: t('environmentDrawer.appearanceDark') },
@@ -213,14 +243,42 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
         </section>
         <section>
           {heading('cleanup')}
-          {toggle('autoCleanup', settings.autoCleanup ?? false, (value) => { void save({ autoCleanup: value }) })}
-          <Text strong style={{ display: 'block', fontSize: 13, marginBottom: 8 }}>{t('dataRuntime.conversationRetention')}</Text>
-          <Select aria-label={t('dataRuntime.conversationRetention')} style={{ width: 260 }} disabled={disabled}
+          <Text strong style={{ display: 'block', fontSize: 13, marginBottom: 4 }}>{t('dataRuntime.maxConversations')}</Text>
+          <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>{t('dataRuntime.maxConversationsHelp')}</Text>
+          {currentConversationCount !== null && (
+            <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+              {t('dataRuntime.maxConversationsCurrent', { count: currentConversationCount })}
+            </Text>
+          )}
+          <InputNumber
+            aria-label={t('dataRuntime.maxConversations')}
+            min={MIN_MAX_CONVERSATIONS}
+            max={MAX_MAX_CONVERSATIONS}
+            step={100}
+            disabled={disabled}
+            value={localMaxConversations}
+            onChange={(val) => setLocalMaxConversations(val ?? DEFAULT_MAX_CONVERSATIONS)}
+            style={SETTINGS_CONTROL_SHORT}
+          />
+          {overflowConversationCount > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 8 }}
+              title={t('dataRuntime.maxConversationsOverflow', {
+                count: currentConversationCount ?? 0,
+                limit: normalizedDraftMaxConversations,
+                excess: overflowConversationCount,
+              })}
+            />
+          )}
+          <Text strong style={{ display: 'block', fontSize: 13, marginTop: 16, marginBottom: 8 }}>{t('dataRuntime.conversationRetention')}</Text>
+          <Select aria-label={t('dataRuntime.conversationRetention')} style={SETTINGS_CONTROL_SHORT} disabled={disabled}
             value={settings.conversationRetentionDays ?? 0} options={options}
             onChange={(days: number) => { void save({ conversationRetentionDays: days }) }} />
           <Alert type="warning" showIcon style={{ marginTop: 8, marginBottom: 16 }} title={t('dataRuntime.conversationRetentionHelp')} />
           <Text strong style={{ display: 'block', fontSize: 13, marginBottom: 8 }}>{t('dataRuntime.runRetention')}</Text>
-          <Select aria-label={t('dataRuntime.runRetention')} style={{ width: 260 }} disabled={disabled}
+          <Select aria-label={t('dataRuntime.runRetention')} style={SETTINGS_CONTROL_SHORT} disabled={disabled}
             value={settings.routineRunRetentionDays ?? 0} options={options}
             onChange={(days: number) => { void save({ routineRunRetentionDays: days }) }} />
           <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 8 }}>{t('dataRuntime.runRetentionHelp')}</Text>
@@ -241,7 +299,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             step={10}
             value={localLoopLimit}
             onChange={(val) => setLocalLoopLimit(val ?? 200)}
-            style={{ width: 160 }}
+            style={SETTINGS_CONTROL_SHORT}
           />
         </div>
 
@@ -258,7 +316,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             max={10}
             value={localParallelLimit}
             onChange={(val) => setLocalParallelLimit(val ?? 5)}
-            style={{ width: 160 }}
+            style={SETTINGS_CONTROL_SHORT}
           />
         </div>
 
@@ -275,7 +333,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             max={16}
             value={localConcurrentLoops}
             onChange={(val) => setLocalConcurrentLoops(val ?? 2)}
-            style={{ width: 160 }}
+            style={SETTINGS_CONTROL_SHORT}
           />
         </div>
 
@@ -285,7 +343,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             <FolderOutlined style={{ marginRight: 6 }} />
             {t('environmentDrawer.workspace')}
           </Text>
-          <Space.Compact style={{ width: '100%', maxWidth: 560 }}>
+          <Space.Compact style={SETTINGS_CONTROL_LONG}>
             <Input
               placeholder={dataPaths?.workspaceDir || t('environmentDrawer.workspacePlaceholder')}
               value={localWorkspaceDir}
@@ -293,9 +351,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations }: E
             />
             <Button
               type="text"
-              size="small"
               icon={<FolderOpenOutlined />}
-              style={{ marginLeft: 8, marginTop: 4 }}
               onClick={() => {
                 const dir = localWorkspaceDir || dataPaths?.workspaceDir
                 if (dir) {

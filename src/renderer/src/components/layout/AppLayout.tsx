@@ -49,7 +49,6 @@ import type { ToolState } from '../../tools/types'
 import type { KnowledgeManager } from '../../knowledge/KnowledgeManager'
 
 const { Header, Sider, Content } = Layout
-const MAX_SESSIONS = 100
 
 // Right-pane toggle glyph (the "panel right" shape every editor uses for its
 // dockable side panel): an outlined window split by a divider, the right
@@ -172,9 +171,6 @@ interface AppLayoutProps {
   children?: React.ReactNode
   conversations: ConversationListItem[]
   activeConversationKey: string | symbol | undefined
-  /** Session-cap inputs: creating is capped unless auto-cleanup is on. */
-  totalSessions: number
-  autoCleanup: boolean
   onCreateNew: () => void
   onDeleteConversation: (key: string) => void
   onRenameConversation: (key: string, newLabel: string) => void
@@ -193,6 +189,11 @@ interface AppLayoutProps {
   /** M4 (review 2026-09-18): SETTINGS_SET prunes expired conversations main-side;
    *  the settings page's 数据清理 (常规 tab) calls this afterwards so the sidebar drops them. */
   onReloadConversations?: () => void
+  /** Live count of the user's conversations — EnvironmentSettings shows it beside
+   *  the max-conversations limit and warns when lowering the limit would evict. */
+  conversationCount?: number
+  /** Immediately evict the oldest conversations down to `limit` (settings save). */
+  onEnforceConversationLimit?: (limit: number) => Promise<string[]>
   skills?: SkillState[]
   onToggleSkill?: (name: string) => void
   tools?: ToolState[]
@@ -213,8 +214,6 @@ interface AppLayoutProps {
 function AppLayout({
   conversations,
   activeConversationKey,
-  totalSessions,
-  autoCleanup,
   onCreateNew: onCreateNewProp,
   onDeleteConversation: onDeleteConversationProp,
   onRenameConversation: onRenameConversationProp,
@@ -224,6 +223,8 @@ function AppLayout({
   onFocusPoppedConversation: onFocusPoppedConversationProp,
   onEnterProjectWindow: onEnterProjectWindowProp,
   onReloadConversations: onReloadConversationsProp,
+  conversationCount,
+  onEnforceConversationLimit: onEnforceConversationLimitProp,
   skills,
   onToggleSkill: onToggleSkillProp,
   tools,
@@ -251,6 +252,7 @@ function AppLayout({
     onFocusPoppedConversation: onFocusPoppedConversationProp,
     onEnterProjectWindow: onEnterProjectWindowProp,
     onReloadConversations: onReloadConversationsProp,
+    onEnforceConversationLimit: onEnforceConversationLimitProp,
     onToggleSkill: onToggleSkillProp,
     onToggleTool: onToggleToolProp,
     onImportSkill: onImportSkillProp,
@@ -268,6 +270,7 @@ function AppLayout({
       onFocusPoppedConversation: onFocusPoppedConversationProp,
       onEnterProjectWindow: onEnterProjectWindowProp,
       onReloadConversations: onReloadConversationsProp,
+      onEnforceConversationLimit: onEnforceConversationLimitProp,
       onToggleSkill: onToggleSkillProp,
       onToggleTool: onToggleToolProp,
       onImportSkill: onImportSkillProp,
@@ -288,6 +291,10 @@ function AppLayout({
   const onFocusPoppedConversation = useCallback((key: string) => latestProps.current.onFocusPoppedConversation?.(key), [])
   const onEnterProjectWindow = useCallback((projectId: string, name: string) => latestProps.current.onEnterProjectWindow?.(projectId, name), [])
   const onReloadConversations = useCallback(() => latestProps.current.onReloadConversations?.(), [])
+  const onEnforceConversationLimit = useCallback(async (limit: number): Promise<string[]> => {
+    if (!latestProps.current.onEnforceConversationLimit) return []
+    return latestProps.current.onEnforceConversationLimit(limit)
+  }, [])
   const hasToggleSkill = !!onToggleSkillProp
   const onToggleSkill = useMemo(
     () => (hasToggleSkill ? (name: string) => latestProps.current.onToggleSkill?.(name) : undefined),
@@ -407,7 +414,9 @@ function AppLayout({
     void saveSettings({ ...settings, theme: themeMode === 'dark' ? 'light' : 'dark' })
   }, [settingsLoading, settings, saveSettings, themeMode])
 
-  const canCreateNew = autoCleanup || totalSessions < MAX_SESSIONS
+  // 自动清理强制开启（2026-12-21）：新建会话永远允许，超上限时由持久化层先
+  // 按用户自定义的 maxConversations 移除最旧会话。
+  const canCreateNew = true
   // The open conversation, resolved once: `''` while nothing is open, which is
   // not a conversation — see conversationKeyOf.
   const activeConvKey = conversationKeyOf(activeConversationKey)
@@ -1079,6 +1088,8 @@ function AppLayout({
                 importError={importError}
                 onSelectConversation={onSelectConversation}
                 onReloadConversations={onReloadConversations}
+                conversationCount={conversationCount}
+                onEnforceConversationLimit={onEnforceConversationLimit}
                 onPendingChange={setViewPending}
               />
             )}

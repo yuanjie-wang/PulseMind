@@ -468,7 +468,8 @@ describe('turn duration: user send → last output character', () => {
     // ……每一处 idle 清空都必须紧跟着清这三片（漏一处 = 一件跨会话的假事实：
     // 徽章永远外推 / 上下文环按上个会话的切深线定价 / 投影基准停在旧压缩事件）。
     const idleSites = pers.match(/setAgentStatus\(\{ status: 'idle' \}\)/g) ?? []
-    expect(idleSites.length).toBe(4)
+    // 2026-12-21: enforceConversationLimit 淘汰活跃会话时同样清空三片。
+    expect(idleSites.length).toBe(5)
     for (const seg of pers.split("setAgentStatus({ status: 'idle' })").slice(1)) {
       // 2026-12-05：hydrate 冷打开把**本会话**持久化的压缩事实种回环浮窗，
       // 所以该站不再是 null，而是刚载入会话自己的 lastCompaction。关键是来源

@@ -143,7 +143,7 @@ describe('不刷的那一面（判据不能宽到重建所有会话）', () => {
       { theme: 'light' },
       { conversationRetentionDays: 7 },
       { routineRunRetentionDays: 30 },
-      { autoCleanup: true },
+      { maxConversations: 1000 },
       { memoryEnabled: false },
       { experienceEnabled: false },
       { launchAtLogin: true },

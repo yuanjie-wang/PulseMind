@@ -48,10 +48,6 @@ export type SendResult = { ok: true } | { ok: false; reasonCode: SendBailReason 
 
 // ── Options ──
 
-/** Conversation cap without auto-cleanup — the same number the sidebar's
- *  新建任务 gate (AppLayout canCreateNew) and the eviction use; /new honors it. */
-const MAX_SESSIONS = 100
-
 /** Path strings → engine ImageBlocks (PLAN-0.5.3 二). The vision gate lives
  *  engine-side, so the renderer always builds the blocks; only path+mediaType
  *  ride (data is hydrated by the engine's ensureImageData at request assembly).
@@ -76,7 +72,8 @@ interface UseChatControllerOptions {
   soul: string
   yourName: string
   workspaceDir?: string
-  autoCleanup?: boolean
+  /** 历史会话数量上限（自动清理强制开启；未设 → 默认 500）。 */
+  maxConversations?: number
   /** 设置 → 经验 master switch: gates the old-conversation experience backfill. */
   experienceEnabled?: boolean
   /** 「新建会话沿用上次选择」的全局变量（settings.json 的 last-used 字段）：
@@ -95,7 +92,7 @@ interface UseChatControllerOptions {
 // ── Hook ──
 
 export function useChatController(options: UseChatControllerOptions) {
-  const { apiKey, baseURL, autoCleanup } = options
+  const { apiKey, baseURL, maxConversations } = options
   const { t } = useTranslation()
   const { message } = AntdApp.useApp()
 
@@ -151,7 +148,7 @@ export function useChatController(options: UseChatControllerOptions) {
 
   // ── 4. Persistence (save/load conversations) ──
   const persistence = useConversationPersistence({
-    autoCleanup,
+    maxConversations,
     savesEnabled: options.savesEnabled,
     messages: engine.messages,
     agentStatus: engine.agentStatus,
@@ -409,10 +406,6 @@ export function useChatController(options: UseChatControllerOptions) {
           message.warning(t('chatView.command.newUnavailable'))
           return { ok: true }
         }
-        if (!autoCleanup && persistence.conversations.length >= MAX_SESSIONS) {
-          message.warning(t('chatView.command.newLimit', { max: MAX_SESSIONS }))
-          return { ok: true }
-        }
         const current = conversationKeyOf(convId)
         const currentProjectId = current
           ? persistence.conversations.find((c) => String(c.key) === current)?.projectId
@@ -646,7 +639,6 @@ export function useChatController(options: UseChatControllerOptions) {
       engine.agentStatus,
       persistence.conversations,
       persistence.createNewConversation,
-      autoCleanup,
       options,
       managers.skills,
       t,
@@ -972,6 +964,18 @@ export function useChatController(options: UseChatControllerOptions) {
       ? turnTick.v
       : Math.round(engine.turnMs)
 
+  /** 设置页 lowering maxConversations below the current count triggers this
+   *  immediately: evicts the oldest rows and clears per-conversation runtime
+   *  state that the plain delete path also owns. */
+  const enforceConversationLimit = useCallback(async (limit?: number): Promise<string[]> => {
+    const evicted = await persistence.enforceConversationLimit(limit)
+    for (const key of evicted) {
+      titleGeneratedRef.current.delete(key)
+      clearStagedMessages(key)
+    }
+    return evicted
+  }, [persistence.enforceConversationLimit])
+
   // ── 8. Return ──
   return {
     conversations: persistence.conversations,
@@ -997,6 +1001,7 @@ export function useChatController(options: UseChatControllerOptions) {
         engine.agentStatus.status !== 'awaiting_extension' &&
         engine.agentStatus.status !== 'awaiting_continue'),
     createNewConversation: persistence.createNewConversation,
+    enforceConversationLimit,
     reloadConversations: persistence.reloadConversations,
     /** Resolved working directory for a conversation (M8), for UI display. */
     getWorkspaceDir: engine.getWorkspaceDir,

@@ -17,6 +17,7 @@ import { isLiveSessionSnapshot } from '../../../shared/agent-session/mirror'
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
 import { conversationKeyOf } from '../../../shared/conversation-key'
+import { normalizeMaxConversations } from '../../../shared/conversation-limits'
 import { MAX_CACHED_CONVERSATIONS, TERMINAL_EVICTABLE_STATUSES } from './useConversationEngine'
 import { useTranslation } from '../i18n/useTranslation'
 import { notify, notifyFailure, notifyUndo } from '../utils/notify'
@@ -67,7 +68,8 @@ export async function evictMirrorCandidates(candidates: string[], io: MirrorEvic
 }
 
 interface UseConversationPersistenceOptions {
-  autoCleanup?: boolean
+  /** 历史会话数量上限（自动清理强制开启；未设/非法 → 默认 500）。 */
+  maxConversations?: number
   /** Single-writer gate (PLAN-conversation-popout 2026-10-30): false in the
    *  popout window — it drives turns but never writes the transcript. The
    *  MAIN window is the one writer for every conversation, including ones it
@@ -121,7 +123,7 @@ interface UseConversationPersistenceOptions {
 
 export function useConversationPersistence(options: UseConversationPersistenceOptions) {
   const {
-    autoCleanup, messages, agentStatus,
+    maxConversations, messages, agentStatus,
     enginesRef, activeEngineIdRef, getOrCreateEngine, markConversationRead,
     setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan,
     listEvictionCandidates, evictEngine,
@@ -661,6 +663,63 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     return v ?? undefined
   }, [])
 
+  // Auto-cleanup is always on (2026-12-21): evict conversations beyond the
+  // user-configurable limit (default 500). The eviction must go through the
+  // same teardown as an explicit delete: a cached engine left in enginesRef was
+  // re-read by the 10s sweep and the beforeunload flush, and both write
+  // channels are UPSERTs — the deleted row came back on the next tick.
+  const evictOldestToLimit = useCallback(async (targetLimit: number): Promise<string[]> => {
+    const current = conversationsRef.current
+    const toRemove = current.length - targetLimit
+    if (toRemove <= 0) return []
+    const oldest = current.slice(-toRemove)
+    const evictedIds: string[] = []
+    // Keep the ref in step with the removals below: React state commits after
+    // the awaits, and a second enforcement call in the same tick must not
+    // re-read the pre-eviction list.
+    conversationsRef.current = current.slice(0, Math.max(0, current.length - toRemove))
+    for (const c of oldest) {
+      const key = String(c.key)
+      evictedIds.push(key)
+      removeConversation(c.key)
+      // 逐出走同一条软删除（2026-12-12 Nielsen P0-2）：行打 deleted_at 标记
+      // 保留 30 天。旧 deleteWorkspace 旗标（逐出即删 minted 目录，12h 磁盘
+      // bound）随撤销窗退役——目录删除由 purgeExpiredDeletedConversations 在
+      // 保留期后接管：守卫不变（项目绑定行/全局根本身/基址漂移过的目录永不
+      // 触碰），磁盘回收只退后了一个宽限期。
+      await teardownConversation(key, enginesRef.current, saveQueueRef.current,
+        id => window.electronAPI.deleteConversation(id).catch(() => false))
+    }
+    return evictedIds
+  }, [enginesRef, removeConversation])
+
+  /** Settings-triggered immediate cleanup: remove the oldest conversations
+   *  down to `limitOverride ?? maxConversations` and return the evicted ids.
+   *  createNewConversation calls the shared helper with `limit - 1` so the new
+   *  conversation itself stays within the cap. */
+  const enforceConversationLimit = useCallback(async (limitOverride?: number): Promise<string[]> => {
+    const limit = normalizeMaxConversations(limitOverride ?? maxConversations)
+    const evicted = await evictOldestToLimit(limit)
+    if (evicted.length === 0) return evicted
+    const activeKey = activeConversationKey ? String(activeConversationKey) : convIdRef.current
+    if (activeKey && evicted.includes(activeKey)) {
+      setIsLoadingConversation(false)
+      setMessages([])
+      setAgentStatus({ status: 'idle' })
+      setTurnMs(undefined)
+      setEpochTarget(undefined)
+      setLastCompaction(null)
+      setStreamingBlocks([])
+      setPlan(null)
+      convIdRef.current = ''
+      activeEngineIdRef.current = ''
+      setActiveConversationKey('')
+    }
+    return evicted
+  }, [maxConversations, activeConversationKey, evictOldestToLimit,
+      setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan,
+      activeEngineIdRef, setActiveConversationKey])
+
   const createNewConversation = useCallback(async (projectId?: string) => {
     pendingProjectIdRef.current = projectId ?? null
     // A level held for the conversation being composed does not carry into the
@@ -668,27 +727,9 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // last time, and the composer asks again. Without this, abandoning a new
     // chat after picking 自主模式 would silently widen the following one.
     usePendingApprovalStore.getState().clearMode()
-    // Auto-cleanup evicts beyond MAX_SESSIONS. The eviction must go through the
-    // same teardown as an explicit delete: the cached engine left in enginesRef
-    // was re-read by the 10s sweep and the beforeunload flush, and both write
-    // channels are UPSERTs — the deleted row came back on the next tick.
-    const evictedIds = new Set<string>()
-    const MAX_SESSIONS = 100
-    if (autoCleanup && conversations.length >= MAX_SESSIONS) {
-      const toRemove = conversations.length - MAX_SESSIONS + 1
-      const oldest = conversations.slice(-toRemove) as Array<{ key: string }>
-      for (const c of oldest) {
-        evictedIds.add(String(c.key))
-        removeConversation(c.key)
-        // 逐出走同一条软删除（2026-12-12 Nielsen P0-2）：行打 deleted_at 标记
-        // 保留 30 天。旧 deleteWorkspace 旗标（逐出即删 minted 目录，12h 磁盘
-        // bound）随撤销窗退役——目录删除由 purgeExpiredDeletedConversations 在
-        // 保留期后接管：守卫不变（项目绑定行/全局根本身/基址漂移过的目录永不
-        // 触碰），磁盘回收只退后了一个宽限期。
-        await teardownConversation(String(c.key), enginesRef.current, saveQueueRef.current,
-          id => window.electronAPI.deleteConversation(id).catch(() => false))
-      }
-    }
+    const limit = normalizeMaxConversations(maxConversations)
+    const evicted = await evictOldestToLimit(limit - 1)
+    const evictedIds = new Set(evicted)
 
     // Capture current state before clearing (messages from closure, before setMessages([]))
     const oldConvId = convIdRef.current
@@ -714,9 +755,9 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // must NOT be flushed here — this was the last resurrection path: the full
     // save re-upserted the row the sweep's append had already brought back.
     if (oldConvId && !evictedIds.has(oldConvId)) void saveConversationById(oldConvId)
-  }, [conversations, autoCleanup, enginesRef, saveConversationById,
+  }, [maxConversations, evictOldestToLimit, saveConversationById,
       setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan,
-      activeEngineIdRef, setActiveConversationKey, removeConversation])
+      activeEngineIdRef, setActiveConversationKey])
 
   // ── Delete conversation ──
   // The teardown order (engine out of the map → queue.forget → delete row) is
@@ -941,6 +982,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     adoptConversation,
     updateConversationTitleInList,
     createNewConversation,
+    enforceConversationLimit,
     deleteConversation,
     renameConversation,
     clearAllConversations,

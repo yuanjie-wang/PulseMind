@@ -232,7 +232,7 @@ const PAGE_HTML = `<!doctype html><html><head><style>
         activeProfileId: 'p1',
         profiles: [{ id: 'p1', name: '探针模型', provider: 'anthropic', model: 'probe-model', maxTokens: 8192, baseURL: '', apiKey: 'sk-probe' }],
         theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '${WS_DIR}',
-        autoCleanup: true, locale: 'zh',
+        maxConversations: 500, locale: 'zh',
       }),
       getWindowControls: () => (window.__CONTROLS__ || { side: 'left', inset: 70 }),
       getPlatformInfo: () => Promise.resolve({ platform: 'darwin' }),

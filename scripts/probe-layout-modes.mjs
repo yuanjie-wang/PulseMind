@@ -103,7 +103,6 @@ window.__mount = ({
             activeConversationKey={conversationId}
             activeConvShowCycle={!!conversationId}
             totalSessions={1}
-            autoCleanup={true}
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -167,7 +166,6 @@ window.__mountWelcomeTask = () => {
                 conversations={[CONV]}
                 activeConversationKey={activeKey}
                 totalSessions={1}
-                autoCleanup={true}
                 onCreateNew={() => {}}
                 onDeleteConversation={() => {}}
                 onRenameConversation={() => {}}
@@ -268,7 +266,7 @@ const STUB = `    window.__paneStates = [];
       : key === 'browserHistoryQuery' ? (text) => Promise.resolve(text ? window.__historyFixture.filter((r) => r.url.includes(text)) : window.__historyFixture)
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: 'zh',
+          workspaceDir: '', maxConversations: 500, locale: 'zh',
         })
       : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
       : /^on[A-Z]/.test(key) ? () => () => {}

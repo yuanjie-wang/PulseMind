@@ -202,7 +202,7 @@ for (const k of ['getFileStat', 'statPath', 'readFileBinary', 'writeFile', 'conv
   'copyFileToTmp', 'copyFile', 'browserHistoryQuery', 'browserHistoryClear', 'browserFavoriteQuery',
   'browserFavoriteRemove', 'browserFavoriteList', 'browserFavoriteHas', 'browserFavoriteAdd',
   'listSkills', 'listMcpServers', 'listTools', 'getSettings']) api[k] = noop
-api.getSettings = () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: true, locale: 'zh' })
+api.getSettings = () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' })
 api.onBrowserPaneUpdate = () => () => {}
 contextBridge.exposeInMainWorld('electronAPI', api)
 `)

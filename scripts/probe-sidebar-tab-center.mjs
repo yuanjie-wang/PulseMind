@@ -76,7 +76,6 @@ window.__mountLayout = () => {
       conversations={[]}
       activeConversationKey=""
       totalSessions={0}
-      autoCleanup={true}
       onCreateNew={() => {}}
       onDeleteConversation={() => {}}
       onRenameConversation={() => {}}
@@ -117,7 +116,7 @@ const stub = (storage = '') => `window.electronAPI = new Proxy({}, { get: (_t, k
       : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'darwin' })
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: 'zh',
+          workspaceDir: '', maxConversations: 500, locale: 'zh',
         })
       : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
       : /^on[A-Z]/.test(key) ? () => () => {}

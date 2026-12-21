@@ -258,7 +258,7 @@ const PM_SETTINGS = {
   myName: '',
   soul: '',
   yourName: '',
-  autoCleanup: false,
+  maxConversations: 500,
   locale: 'zh',
   projectSortMode: 'created'
 }
@@ -1449,7 +1449,6 @@ function ShellHarness() {
                 conversations={convs}
                 activeConversationKey="conv-shell-today"
                 totalSessions={100}
-                autoCleanup={false}
                 activeLoopConvIds={['conv-shell-old']}
                 retryingConvIds={['conv-shell-yest']}
                 onCreateNew={() => {}}

@@ -74,7 +74,7 @@ function Harness() {
   window.__load = () => { setMessages(buildFixture()); setStatus({ status: 'idle' }); setStreamingBlocks([]); return true }
   window.__count = () => messages.length
   return (
-    <AppLayout conversations={[]} activeConversationKey="" totalSessions={0} autoCleanup={true}
+    <AppLayout conversations={[]} activeConversationKey="" totalSessions={0}
       onCreateNew={() => {}} onDeleteConversation={() => {}} onRenameConversation={() => {}}
       onSelectConversation={() => {}} onTogglePinConversation={() => {}}>
       <ChatView messages={messages} conversationId={CONV_KEY} workspaceDir={WS} conversations={[]}
@@ -145,7 +145,7 @@ await page.route('http://pm-tail.local/**', (route) => route.fulfill({
     </style><script>
     window.electronAPI = new Proxy({
       getPlatformInfo: () => Promise.resolve({ platform: 'darwin' }),
-      getSettings: () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: true, locale: 'zh' }),
+      getSettings: () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' }),
     }, {
       get: (target, key) => key in target ? target[key]
         : key === 'getWindowControls' ? () => ({ side: 'left', inset: 70 })

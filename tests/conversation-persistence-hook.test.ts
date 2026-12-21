@@ -109,7 +109,7 @@ function installElectron(list: any[] = []): ElectronStub {
 }
 
 let hostRef: any = null
-let optionsRef: { autoCleanup?: boolean; savesEnabled?: boolean } = {}
+let optionsRef: { maxConversations?: number; savesEnabled?: boolean } = {}
 
 function Host(): React.ReactElement {
   const enginesRef = useRef((globalThis as any).__engines as Map<string, any>)
@@ -142,7 +142,7 @@ function Host(): React.ReactElement {
     ;(globalThis as any).__seeds.history.push({ key, msgs, summary })
   }, [])
   const value = useConversationPersistence({
-    autoCleanup: optionsRef.autoCleanup,
+    maxConversations: optionsRef.maxConversations,
     savesEnabled: optionsRef.savesEnabled,
     messages, agentStatus: status,
     enginesRef: enginesRef as any, activeEngineIdRef: activeEngineIdRef as any,
@@ -155,7 +155,7 @@ function Host(): React.ReactElement {
   return React.createElement('div', null, 'ok')
 }
 
-async function mount(opts: { autoCleanup?: boolean; savesEnabled?: boolean } = {}, list: any[] = []) {
+async function mount(opts: { maxConversations?: number; savesEnabled?: boolean } = {}, list: any[] = []) {
   optionsRef = opts
   const stub = installElectron(list)
   ;(globalThis as any).__engines = stub.engines
@@ -410,6 +410,50 @@ describe('useConversationPersistence (mounted)', () => {
       expect(m.host().value.activeConversationKey).toBe('')
       expect(m.host().messages).toEqual([])
       expect(m.stub.api.appendConversationMessages).toHaveBeenCalledWith('old', 'Old', [expect.objectContaining({ id: 'o2' })])
+    } finally { await m.close() }
+  })
+
+  it('forced auto-cleanup evicts oldest beyond maxConversations (no toggle)', async () => {
+    const list = Array.from({ length: 10 }, (_, i) => ({
+      id: `c${i}`,
+      title: `C${i}`,
+      pinned: false,
+      updatedAt: `2026-12-${String(20 - i).padStart(2, '0')}T00:00:00Z`,
+      createdAt: '2026-12-01T00:00:00Z',
+    }))
+    const m = await mount({ maxConversations: 10 }, list)
+    try {
+      expect(m.host().value.conversations).toHaveLength(10)
+      expect(m.host().value.conversations.at(-1).key).toBe('c9')
+      await m.render(() => { void m.host().value.createNewConversation() })
+      await flush(20)
+      expect(m.host().value.conversations).toHaveLength(9)
+      expect(m.host().value.conversations.find((c: any) => c.key === 'c9')).toBeUndefined()
+      expect(m.stub.api.deleteConversation).toHaveBeenCalledWith('c9')
+    } finally { await m.close() }
+  })
+
+  it('enforceConversationLimit immediately evicts oldest beyond the limit and clears an evicted active conversation', async () => {
+    const list = Array.from({ length: 12 }, (_, i) => ({
+      id: `c${i}`,
+      title: `C${i}`,
+      pinned: false,
+      updatedAt: `2026-12-${String(31 - i).padStart(2, '0')}T00:00:00Z`,
+      createdAt: '2026-12-01T00:00:00Z',
+    }))
+    const m = await mount({ maxConversations: 10 }, list)
+    try {
+      await m.render(() => { void m.host().value.handleSelectConversation('c11') })
+      await flush(20)
+      expect(m.host().value.activeConversationKey).toBe('c11')
+      let evicted: string[] = []
+      await m.render(() => { void m.host().value.enforceConversationLimit(10).then((ids: string[]) => { evicted = ids }) })
+      await flush(20)
+      expect(evicted).toEqual(['c10', 'c11'])
+      expect(m.host().value.conversations.map((c: any) => c.key)).toEqual(Array.from({ length: 10 }, (_, i) => `c${i}`))
+      expect(m.stub.api.deleteConversation).toHaveBeenCalledWith('c10')
+      expect(m.stub.api.deleteConversation).toHaveBeenCalledWith('c11')
+      expect(m.host().value.activeConversationKey).toBe('')
     } finally { await m.close() }
   })
 

@@ -216,6 +216,7 @@ function AppContent(): React.ReactElement {
     epochTarget,
     isRequesting,
     createNewConversation,
+    enforceConversationLimit,
     getWorkspaceDir,
     getWorkspaceDangling,
     applyWorkspaceChange,
@@ -275,7 +276,7 @@ function AppContent(): React.ReactElement {
     soul: settings.soul,
     yourName: settings.yourName,
     workspaceDir: settings.workspaceDir,
-    autoCleanup: settings.autoCleanup,
+    maxConversations: settings.maxConversations,
     // 「新建会话沿用上次选择」：welcome 页没选授权/模型时，第一条消息把它们
     // 作为新会话自己的初始值落列（useChatController 的 materialization）。
     lastUsedApprovalMode: settings.lastUsedApprovalMode,
@@ -861,8 +862,6 @@ function AppContent(): React.ReactElement {
               // 容器（零消息但 browser 优先）不是 welcome，循环钮照常在——
               // 那是它切回对话视图的唯一头部入口。
               activeConvShowCycle={!!activeConvKey && (primary !== 'chat' || messages.length > 0 || isRequesting)}
-              totalSessions={conversations.length}
-              autoCleanup={settings.autoCleanup ?? false}
               onCreateNew={handleCreateNew}
               onDeleteConversation={deleteConversation}
               onRenameConversation={renameConversation}
@@ -878,6 +877,8 @@ function AppContent(): React.ReactElement {
               // is driving, so no extra focus path is needed here.
               onEnterProjectWindow={handleEnterProjectWindow}
               onReloadConversations={reloadConversations}
+              conversationCount={conversations.length}
+              onEnforceConversationLimit={enforceConversationLimit}
               skills={skills}
               onToggleSkill={toggleSkill}
               tools={tools}

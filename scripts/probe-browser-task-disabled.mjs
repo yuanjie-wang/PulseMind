@@ -52,7 +52,7 @@ const TABLE = {
     { url: 'https://news.ycombinator.com/', title: 'Hacker News', visitCount: 3, lastVisitAt: NOW - 3600 * 1000 },
     { url: 'https://example.org/docs/very/long/path?with=query', title: null, visitCount: 1, lastVisitAt: NOW - 7200 * 1000 },
   ],
-  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' },
+  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' },
 }
 installThemeVars()
 applyThemeAttr('light')

@@ -88,7 +88,6 @@ window.__mountSidebar = ({ locale = 'zh', conversations = [], convLights = {} } 
       conversations={conversations}
       activeConversationKey=""
       totalSessions={conversations.length}
-      autoCleanup={true}
       convLights={convLights}
       onCreateNew={() => {}}
       onDeleteConversation={() => {}}
@@ -166,7 +165,7 @@ await page.addScriptTag({
       : key === 'projectList' ? () => Promise.resolve([])
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: window.__probeLocale || 'zh',
+          workspaceDir: '', maxConversations: 500, locale: window.__probeLocale || 'zh',
         })
       : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
       : /^on[A-Z]/.test(key) ? () => () => {}

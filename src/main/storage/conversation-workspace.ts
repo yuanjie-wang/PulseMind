@@ -164,7 +164,7 @@ export function isDeletableConversationWorkspace(
   return dirname(workspaceDir) === globalBase
 }
 
-/** Delete a conversation's minted workspace folder (autoCleanup eviction).
+/** Delete a conversation's minted workspace folder (session-limit / retention eviction).
  *  Best-effort by contract: false on any refusal or IO failure — a leftover
  *  folder is the status quo the feature improves on, never a reason to fail
  *  the conversation delete that follows.
@@ -199,7 +199,7 @@ export async function deleteConversationWorkspace(convId: string): Promise<boole
  *  中2): workspace folder first — guard-checked, best-effort — then the row.
  *  Workspace BEFORE the row because the guard reads the row's project binding
  *  and stored dir. Without this convergence the 12h disk bound lived only on
- *  the renderer's autoCleanup eviction: any retention policy (conversation or
+ *  the renderer's session-limit eviction: any retention policy (conversation or
  *  routine-run) deleted rows while their minted folders accumulated forever,
  *  orphaned — with the row gone there was nothing left to account for them.
  *  Manual deletes (chat list) deliberately do NOT ride this — the user ruling
@@ -220,7 +220,7 @@ export { classifyWorkspaceDirStatus, type WorkspaceDirStatus } from './workspace
 // ── 软删除保留期（2026-12-12 Nielsen 审查 P0-2）──
 // CONVERSATION_DELETE 现在只打 deleted_at 标记（conversation.db.ts）；真删收敛
 // 到这里：过了保留期的软删行先删 minted 工作区目录（守卫照旧：项目绑定行、
-// 全局根本身、基址漂移过的目录永不触碰），再删行。这把 autoCleanup 逐出的
+// 全局根本身、基址漂移过的目录永不触碰），再删行。这把会话上限逐出（maxConversations）的
 // 「逐出即删目录」退后了一个 30 天宽限期——撤销窗与磁盘回收各得其所。
 // 启动（runDeferredDbMaintenance 的同一段 setTimeout）与系统唤醒各跑一次。
 export const SOFT_DELETE_RETENTION_DAYS = 30

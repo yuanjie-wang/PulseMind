@@ -173,10 +173,50 @@ describe('the settings sections are wired end to end', () => {
     expect(handler![0]).toContain('if (failure) throw new Error(failure)')
   })
 
+  it('shows the current conversation count, warns when the draft limit is lower, and confirms/cleans immediately on save', () => {
+    const app = read('src', 'renderer', 'src', 'App.tsx')
+    const appLayout = read('src', 'renderer', 'src', 'components', 'layout', 'AppLayout.tsx')
+    const viewHost = read('src', 'renderer', 'src', 'components', 'layout', 'ViewHost.tsx')
+    // Component surface: live count line, overflow warning, danger confirm, and
+    // immediate enforcement only after a successful save.
+    expect(ENVIRONMENT).toContain('conversationCount?: number')
+    expect(ENVIRONMENT).toContain('onEnforceConversationLimit?: (limit: number) => Promise<string[]>')
+    expect(ENVIRONMENT).toContain("t('dataRuntime.maxConversationsCurrent'")
+    expect(ENVIRONMENT).toContain("t('dataRuntime.maxConversationsOverflow'")
+    expect(ENVIRONMENT).toContain("t('dataRuntime.maxConversationsCleanupTitle')")
+    expect(ENVIRONMENT).toContain("t('dataRuntime.maxConversationsCleanupContent'")
+    expect(ENVIRONMENT).toContain('overflowConversationCount > 0')
+    const saveBlock = /const handleSave = async[\s\S]*?\n {2}\}/.exec(ENVIRONMENT)
+    expect(saveBlock).not.toBeNull()
+    const body = saveBlock![0]
+    expect(body).toContain('modal.confirm')
+    expect(body.indexOf('modal.confirm')).toBeLessThan(body.indexOf('await saveSettings'))
+    expect(body.indexOf('await saveSettings')).toBeLessThan(body.indexOf('onEnforceConversationLimit?.'))
+    // Five-hop wiring: App → AppLayout → ViewHost → SettingsPage → EnvironmentSettings.
+    expect(app).toContain('enforceConversationLimit,')
+    expect(app).toContain('conversationCount={conversations.length}')
+    expect(app).toContain('onEnforceConversationLimit={enforceConversationLimit}')
+    expect(appLayout).toContain('conversationCount?: number')
+    expect(appLayout).toContain('onEnforceConversationLimit?: (limit: number) => Promise<string[]>')
+    expect(appLayout).toContain('onEnforceConversationLimit={onEnforceConversationLimit}')
+    expect(viewHost).toContain('conversationCount?: number')
+    expect(viewHost).toContain('onEnforceConversationLimit?: (limit: number) => Promise<string[]>')
+    expect(viewHost).toContain('onEnforceConversationLimit={onEnforceConversationLimit}')
+    expect(SETTINGS_PAGE).toContain('onEnforceConversationLimit={onEnforceConversationLimit}')
+    for (const locale of ['zh', 'en']) {
+      const table = read('src', 'renderer', 'src', 'i18n', 'locales', `${locale}.ts`)
+      expect(table).toContain('maxConversationsCurrent:')
+      expect(table).toContain('maxConversationsOverflow:')
+      expect(table).toContain('maxConversationsCleanupTitle:')
+      expect(table).toContain('maxConversationsCleanupContent:')
+    }
+  })
+
   it('one Switch click writes exactly one field through the live object', () => {
     // 启动/数据清理 toggles write on 常规; the power-user toggles stay on 高级.
     expect(ENVIRONMENT).toContain('launchAtLogin: value')
-    expect(ENVIRONMENT).toContain('autoCleanup: value')
+    expect(ENVIRONMENT).not.toContain('autoCleanup')
+    expect(ENVIRONMENT).toContain('maxConversations: localMaxConversations')
     expect(ENVIRONMENT).toContain('conversationRetentionDays: days')
     expect(ENVIRONMENT).toContain('routineRunRetentionDays: days')
     expect(COMPONENT).toContain('debugLlmRequests: value')

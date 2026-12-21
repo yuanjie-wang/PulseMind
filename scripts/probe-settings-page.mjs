@@ -65,7 +65,7 @@ import SettingsPage from './src/renderer/src/components/settings/SettingsPage'
 import { SettingsProvider } from './src/renderer/src/hooks/SettingsContext'
 import { TranslationProvider } from './src/renderer/src/i18n/useTranslation'
 
-let settings = { activeProfileId: 'profile_a', providers: ${JSON.stringify(FIXTURE_PROVIDERS)}, theme: 'light', locale: 'zh', workspaceDir: '/fixture/workspace', autoCleanup: false, launchAtLogin: false, conversationRetentionDays: 0, routineRunRetentionDays: 0, git: { contextInjection: true } }
+let settings = { activeProfileId: 'profile_a', providers: ${JSON.stringify(FIXTURE_PROVIDERS)}, theme: 'light', locale: 'zh', workspaceDir: '/fixture/workspace', maxConversations: 500, launchAtLogin: false, conversationRetentionDays: 0, routineRunRetentionDays: 0, git: { contextInjection: true } }
 window.initialSettings = JSON.parse(JSON.stringify(settings))
 window.settingsWrites = []
 window.openedFolders = []
@@ -179,11 +179,11 @@ check('保存携带 maxLoopIterations=80 / maxParallelSubAgents=5，其他字段
   limitsWrite.workspaceDir === '/fixture/workspace' && JSON.stringify(limitsWrite.providers) === JSON.stringify(FIXTURE_PROVIDERS),
   JSON.stringify({ loop: limitsWrite.maxLoopIterations, parallel: limitsWrite.maxParallelSubAgents }))
 
-// ── 3.6 启动 / 数据清理 on 常规 (moved out of 数据与运行, 2026-09-21): every
-// switch writes exactly its own preference over the live settings ──
-check('常规面板正好两个开关（开机自启 / 自动清理会话）', await page.evaluate(() => document.querySelectorAll('button.ant-switch').length) === 2,
+// ── 3.6 启动 / 数据清理 on 常规 (moved out of 数据与运行, 2026-09-21; 自动清理
+// 2026-12-21 强制开启不再有开关 — 改为自定义会话数量上限，草稿族走保存钮) ──
+check('常规面板正好一个开关（开机自启）', await page.evaluate(() => document.querySelectorAll('button.ant-switch').length) === 1,
   String(await page.evaluate(() => document.querySelectorAll('button.ant-switch').length)))
-const PROBE_KEYS = ['launchAtLogin', 'autoCleanup', 'debugLlmRequests', 'git', 'conversationRetentionDays', 'routineRunRetentionDays', 'workspaceDir', 'providers', 'activeProfileId', 'locale', 'theme']
+const PROBE_KEYS = ['launchAtLogin', 'maxConversations', 'debugLlmRequests', 'git', 'conversationRetentionDays', 'routineRunRetentionDays', 'workspaceDir', 'providers', 'activeProfileId', 'locale', 'theme']
 /** Which of the load-bearing fields the newest write moved relative to the write before it. */
 const lastDiff = () => page.evaluate((keys) => {
   const writes = window.settingsWrites
@@ -200,10 +200,16 @@ const toggle = async (label) => {
 const launch = await toggle('开机自启')
 check('「开机自启」只改动 launchAtLogin', JSON.stringify(launch.diff) === '["launchAtLogin"]', JSON.stringify(launch.diff))
 check('开机自启写入 true', launch.write.launchAtLogin === true, String(launch.write.launchAtLogin))
-const cleanup = await toggle('自动清理会话')
-check('「自动清理会话」只改动 autoCleanup', JSON.stringify(cleanup.diff) === '["autoCleanup"]', JSON.stringify(cleanup.diff))
-check('自动清理写入 true，providers 原样带过（不被写路径搅动）',
-  cleanup.write.autoCleanup === true && JSON.stringify(cleanup.write.providers) === JSON.stringify(FIXTURE_PROVIDERS) && cleanup.write.locale === 'zh')
+const maxConvInput = page.locator('input[aria-label="会话数量上限"]')
+check('会话数量上限显示默认 500', (await maxConvInput.inputValue()) === '500', await maxConvInput.inputValue())
+const writesBeforeMaxConv = await page.evaluate(() => window.settingsWrites.length)
+await maxConvInput.fill('700')
+await page.getByRole('button', { name: '保存常规设置' }).click()
+await page.waitForFunction((n) => window.settingsWrites.length > n, writesBeforeMaxConv)
+const maxConvWrite = await page.evaluate(() => window.settingsWrites[window.settingsWrites.length - 1])
+check('保存写入 maxConversations=700，providers 原样带过（不被写路径搅动）',
+  maxConvWrite.maxConversations === 700 && JSON.stringify(maxConvWrite.providers) === JSON.stringify(FIXTURE_PROVIDERS) && maxConvWrite.locale === 'zh',
+  JSON.stringify({ maxConversations: maxConvWrite.maxConversations }))
 
 // ── 3.7 Both retention selects offer the SAME choices (shared retention-options) ──
 const selectIndex = (label) => page.evaluate((l) => [...document.querySelectorAll('.ant-select')]
@@ -251,7 +257,7 @@ await page.keyboard.press('Escape')
 
 // ── 3.8 The copy that explains the moved toggles is on screen (常规) ──
 const generalText = await paneText()
-check('自动清理说明点名 100 条上限与关掉的后果', generalText.includes('100 条上限') && generalText.includes('无法新建'))
+check('会话数量上限说明点名默认 500 与自动移除最旧', generalText.includes('默认 500') && generalText.includes('自动移除最旧'))
 check('开机自启说明点名与托盘菜单同步', generalText.includes('托盘菜单'))
 
 // ── 4. 高级 (原数据与运行): the power-user toggles stay live writers ──

@@ -6,6 +6,7 @@ import { resolveEnvVarsDeep, resolveEnvVarsInString } from '../../shared/env'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider } from '../../shared/types/settings'
 import type { ProjectSortMode } from '../../shared/types/project'
+import { DEFAULT_MAX_CONVERSATIONS, normalizeMaxConversations } from '../../shared/conversation-limits'
 
 const DEFAULT_WORKSPACE_DIR = join(DATA_DIR, 'workspace')
 
@@ -575,7 +576,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   soul: '',
   yourName: '',
   workspaceDir: DEFAULT_WORKSPACE_DIR,
-  autoCleanup: false,
+  maxConversations: DEFAULT_MAX_CONVERSATIONS,
   locale: 'zh',
   launchAtLogin: false,
   serviceEnabled: true,
@@ -666,7 +667,7 @@ export class SettingsStore {
           soul: parsed.soul ?? '',
           yourName: parsed.yourName ?? '',
           workspaceDir: readWorkspaceDir(parsed),
-          autoCleanup: parsed.autoCleanup ?? false,
+          maxConversations: normalizeMaxConversations(parsed.maxConversations),
           locale: parsed.locale ?? 'zh',
           launchAtLogin: parsed.launchAtLogin ?? false,
           serviceEnabled: parsed.serviceEnabled ?? true,
@@ -763,7 +764,7 @@ export class SettingsStore {
       soul: '',
       yourName: '',
       workspaceDir: DEFAULT_WORKSPACE_DIR,
-      autoCleanup: false,
+      maxConversations: DEFAULT_MAX_CONVERSATIONS,
       locale: 'zh',
       memoryEnabled: true,
       experienceEnabled: true,

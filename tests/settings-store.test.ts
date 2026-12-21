@@ -165,6 +165,32 @@ describe('SettingsStore.get', () => {
     expect(s4.maxConcurrentLoops).toBe(2) // over the 16 ceiling → default
   })
 
+  // 历史会话数量上限（自动清理强制开启，2026-12-21）：默认 500、合法值原样、
+  // 非法/越界/缺席回落默认；布尔开关 autoCleanup 不再存在。
+  it('normalizes maxConversations (default 500, bounds 10–10000) and drops legacy autoCleanup', async () => {
+    const saved = await freshStore()
+    writeRaw({ ...RAW_BASE, maxConversations: 800 })
+    expect((await saved.get()).maxConversations).toBe(800)
+
+    const absent = await freshStore()
+    writeRaw({ ...RAW_BASE, autoCleanup: true })
+    const s = await absent.get()
+    expect(s.maxConversations).toBe(500)
+    expect('autoCleanup' in s).toBe(false)
+
+    const junk = await freshStore()
+    writeRaw({ ...RAW_BASE, maxConversations: 'lots' })
+    expect((await junk.get()).maxConversations).toBe(500)
+
+    const bounds = await freshStore()
+    writeRaw({ ...RAW_BASE, maxConversations: 9 })
+    expect((await bounds.get()).maxConversations).toBe(500)
+
+    const floored = await freshStore()
+    writeRaw({ ...RAW_BASE, maxConversations: 250.9 })
+    expect((await floored.get()).maxConversations).toBe(250)
+  })
+
   // 授权档位 is per conversation now (conversations.approval_mode): settings must
   // not carry it any more, even for a file written by an older build.
   it('ignores approvalMode / yoloMode left over in settings.json', async () => {

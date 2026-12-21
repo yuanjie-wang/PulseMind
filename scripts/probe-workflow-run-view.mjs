@@ -157,7 +157,7 @@ window.electronAPI = new Proxy({}, {
     }
     if (key === 'getSettings') {
       return Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '',
-        yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' })
+        yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' })
     }
     return Promise.resolve(undefined)
   },

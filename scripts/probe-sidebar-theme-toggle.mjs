@@ -74,7 +74,6 @@ window.__mountLayout = ({ locale = 'zh', theme = 'light' } = {}) => {
             conversations={[]}
             activeConversationKey=""
             totalSessions={0}
-            autoCleanup={true}
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -120,7 +119,7 @@ await page.addScriptTag({
       : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'darwin' })
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: window.__probeTheme || 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: window.__probeLocale || 'zh',
+          workspaceDir: '', maxConversations: 500, locale: window.__probeLocale || 'zh',
         })
       : key === 'setSettings' ? (s) => {
           (window.__savedSettings = window.__savedSettings || []).push(JSON.parse(JSON.stringify(s)))

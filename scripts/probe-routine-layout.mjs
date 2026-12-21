@@ -239,7 +239,7 @@ window.electronAPI = new Proxy({}, {
     // 模型 select reads.
     if (key === 'getSettings') {
       return Promise.resolve({ activeProfileId: window.__activeProfileId ?? '', profiles: window.__profiles ?? [], theme: 'light', myName: '', soul: '',
-        yourName: '', workspaceDir: '', autoCleanup: false, locale: window.__locale ?? 'zh' })
+        yourName: '', workspaceDir: '', maxConversations: 500, locale: window.__locale ?? 'zh' })
     }
     return Promise.resolve(undefined)
   },

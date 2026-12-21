@@ -102,7 +102,7 @@ function Harness() {
   window.__endStream = () => { setStreamingBlocks([]); setStatus({ status: 'idle' }); return true }
   window.__count = () => messages.length
   return (
-    <AppLayout conversations={[]} activeConversationKey="" totalSessions={0} autoCleanup={true}
+    <AppLayout conversations={[]} activeConversationKey="" totalSessions={0}
       onCreateNew={() => {}} onDeleteConversation={() => {}} onRenameConversation={() => {}}
       onSelectConversation={() => {}} onTogglePinConversation={() => {}}>
       <ChatView messages={messages} conversationId={CONV_KEY} workspaceDir={WS} conversations={[]}
@@ -318,7 +318,7 @@ await page.route('http://pm-scroll.local/**', (route) => route.fulfill({
       get: (target, key) => key in target ? target[key]
         : key === 'getWindowControls' ? () => ({ side: 'left', inset: 70 })
         : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'darwin' })
-        : key === 'getSettings' ? () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: true, locale: 'zh' })
+        : key === 'getSettings' ? () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' })
         : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
         : /^on[A-Z]/.test(key) ? () => () => {}
         : () => Promise.resolve(undefined)

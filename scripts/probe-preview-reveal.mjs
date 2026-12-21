@@ -83,7 +83,6 @@ function Harness() {
       conversations={[]}
       activeConversationKey=""
       totalSessions={0}
-      autoCleanup={true}
       onCreateNew={() => {}}
       onDeleteConversation={() => {}}
       onRenameConversation={() => {}}
@@ -202,7 +201,7 @@ await page.route('http://pm-probe.local/**', (route) => route.fulfill({
         : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'darwin' })
         : key === 'getSettings' ? () => Promise.resolve({
             activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-            workspaceDir: '', autoCleanup: true, locale: 'zh',
+            workspaceDir: '', maxConversations: 500, locale: 'zh',
           })
         : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
         : /^on[A-Z]/.test(key) ? () => () => {}

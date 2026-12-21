@@ -52,7 +52,7 @@ const TABLE = {
   knowledgeListFiles: [],
   browserHistoryQuery: [],
   getConversationLastUserMessage: '',
-  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' },
+  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' },
 }
 installThemeVars()
 applyThemeAttr('light')

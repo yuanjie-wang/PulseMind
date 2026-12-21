@@ -70,7 +70,6 @@ window.__mount = () => {
             conversations={[]}
             activeConversationKey={undefined}
             totalSessions={0}
-            autoCleanup={true}
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -144,7 +143,7 @@ await page.addScriptTag({
         : key === 'getPlatformInfo' ? () => Promise.resolve({ platform: 'darwin' })
         : key === 'getSettings' ? () => Promise.resolve({
             activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-            workspaceDir: '', autoCleanup: true, locale: 'zh',
+            workspaceDir: '', maxConversations: 500, locale: 'zh',
           })
         : key === 'projectList' ? () => { window.__calls.push('projectList'); return later(window.__projects.map((p) => ({ ...p }))) }
         : key === 'projectValidateDir' ? () => Promise.resolve({ ok: true })

@@ -1,5 +1,5 @@
 // ── Deletion vs the background save tick ──
-// The auto-cleanup eviction in createNewConversation (MAX_SESSIONS) removed the
+// The auto-cleanup eviction in createNewConversation (maxConversations) removed the
 // conversation from the list and fired the delete IPC, but left the cached
 // engine in enginesRef; the new 10s sweep and the beforeunload flush iterate
 // that map, so the deleted id was re-saved — and both write channels
@@ -195,10 +195,10 @@ describe('teardownConversation lifecycle (eviction vs background save tick)', ()
     // createNewConversation evicts the OLDEST entries of a newest-first list
     // (conversations.slice(-toRemove)) and then flushes the conversation the
     // user was leaving — when that one IS the oldest, the flush targets an id
-    // the cleanup just deleted. Production arithmetic, MAX_SESSIONS = 100.
-    const listLength = 100
-    const MAX_SESSIONS = 100
-    const toRemove = listLength - MAX_SESSIONS + 1
+    // the cleanup just deleted. Production arithmetic: limit = 500, list at cap.
+    const listLength = 500
+    const MAX_CONVERSATIONS = 500
+    const toRemove = listLength - MAX_CONVERSATIONS + 1
     const newestFirst = Array.from({ length: listLength }, (_, i) => `c${i}`)
     const activeId = newestFirst[newestFirst.length - 1] // the oldest = the flush target
     expect(newestFirst.slice(-toRemove)).toEqual([activeId])
@@ -275,7 +275,7 @@ describe('hook wiring of the teardown (source guard)', () => {
   )
 
   it('auto-cleanup evicts through teardownConversation, not a bare delete IPC', () => {
-    expect(src).toContain('await teardownConversation(String(c.key)')
+    expect(src).toContain('await teardownConversation(key')
     // The pre-fix shape — delete fired without teardown — must not return.
     expect(src).not.toMatch(/removeConversation\(c\.key\)\s*\n\s*window\.electronAPI\.deleteConversation/)
   })

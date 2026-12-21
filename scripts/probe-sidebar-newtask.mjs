@@ -89,15 +89,13 @@ const mount = (node) => {
 
 // AppLayout: the sidebar under test. useAppSettings loads over IPC and hands the
 // result straight to state, so the stub answers with a real shape.
-window.__mountLayout = ({ locale = 'zh', totalSessions = 0, autoCleanup = true } = {}) => {
+window.__mountLayout = ({ locale = 'zh' } = {}) => {
   window.__probeLocale = locale
   window.__created = 0
   mount(
     <AppLayout
       conversations={[]}
       activeConversationKey=""
-      totalSessions={totalSessions}
-      autoCleanup={autoCleanup}
       onCreateNew={() => { window.__created = (window.__created || 0) + 1 }}
       onDeleteConversation={() => {}}
       onRenameConversation={() => {}}
@@ -120,8 +118,6 @@ window.__mountChatView = ({ locale = 'zh' } = {}) => {
     <AppLayout
       conversations={[]}
       activeConversationKey=""
-      totalSessions={0}
-      autoCleanup={true}
       onCreateNew={() => { window.__created = (window.__created || 0) + 1 }}
       onDeleteConversation={() => {}}
       onRenameConversation={() => {}}
@@ -159,8 +155,6 @@ window.__mountConversation = ({ projectId = null, locale = 'zh' } = {}) => {
     <AppLayout
       conversations={[conv]}
       activeConversationKey={CONV_KEY}
-      totalSessions={1}
-      autoCleanup={true}
       onCreateNew={() => { window.__created = (window.__created || 0) + 1 }}
       onDeleteConversation={() => {}}
       onRenameConversation={() => {}}
@@ -251,7 +245,7 @@ await page.addScriptTag({
         }
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: window.__probeLocale || 'zh',
+          workspaceDir: '', maxConversations: 500, locale: window.__probeLocale || 'zh',
         })
       // Every *List call the welcome band makes resolves to an empty collection:
       // an undefined would reach a .filter/.map in a store.
@@ -328,9 +322,9 @@ check('对话 tab 新增 → mode=chat, no inherited pick', task.mode === 'chat'
 check('对话 tab 新增 still creates', (await page.evaluate(() => window.__createdCount())) === 1, `${await page.evaluate(() => window.__createdCount())} call(s)`)
 await page.evaluate(() => window.__resetTask())
 
-await page.evaluate(() => window.__mountLayout({ totalSessions: 100, autoCleanup: false }))
+await page.evaluate(() => window.__mountLayout({}))
 await page.waitForSelector('.ant-layout-sider')
-check('capped: 新建任务 disabled', await newTask().isDisabled())
+check('新建任务 stays enabled (session cap retired 2026-12-21)', !(await newTask().isDisabled()))
 
 /* ── ChatView: the welcome composer's send gate ─────────────────────────── */
 

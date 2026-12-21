@@ -102,7 +102,7 @@ await page.addScriptTag({
       : key === 'execLogs' ? (pid) => Promise.resolve('output tail of ' + pid)
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: 'zh',
+          workspaceDir: '', maxConversations: 500, locale: 'zh',
         })
       : /^on[A-Z]/.test(key) ? () => () => {}
       : () => Promise.resolve(undefined) })`,

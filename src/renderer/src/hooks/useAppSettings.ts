@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { AppSettings, LlmProfile, LlmProviderConfig } from '../types/settings'
+import { DEFAULT_MAX_CONVERSATIONS } from '../../../shared/conversation-limits'
 
 const DEFAULT_SETTINGS: AppSettings = {
   activeProfileId: '',
@@ -13,7 +14,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   soul: '',
   yourName: '',
   workspaceDir: '',
-  autoCleanup: false,
+  maxConversations: DEFAULT_MAX_CONVERSATIONS,
   locale: 'zh',
   maxLoopIterations: 200,
   maxParallelSubAgents: 5,

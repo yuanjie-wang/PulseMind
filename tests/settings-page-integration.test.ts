@@ -14,7 +14,7 @@ const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve()
 
 const initial = {
   activeProfileId: '', profiles: [], theme: 'light', locale: 'zh', workspaceDir: '/fixture/workspace',
-  launchAtLogin: false, autoCleanup: false, conversationRetentionDays: 0,
+  launchAtLogin: false, maxConversations: 500, conversationRetentionDays: 0,
   routineRunRetentionDays: 0, git: { contextInjection: true },
 }
 

@@ -65,7 +65,7 @@ function Harness() {
   const [status, setStatus] = useState({ status: 'idle' })
   return (
     <div style={{ height: 900, display: 'flex' }}>
-      <AppLayout conversations={[]} activeConversationKey={CONV_KEY} totalSessions={1} autoCleanup={true}
+      <AppLayout conversations={[]} activeConversationKey={CONV_KEY} totalSessions={1}
         onCreateNew={() => {}} onDeleteConversation={() => {}} onRenameConversation={() => {}}
         onSelectConversation={() => {}} onTogglePinConversation={() => {}}>
         <ChatView messages={MESSAGES} conversationId={CONV_KEY}
@@ -137,7 +137,7 @@ window.electronAPI = new Proxy({}, {
     : key === 'getPlatformInfo'
       ? () => Promise.resolve({ platform: 'darwin' })
       : key === 'getSettings'
-        ? () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' })
+        ? () => Promise.resolve({ activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' })
         : /[Ll]ist$|^list[A-Z]?/.test(key) ? () => Promise.resolve([])
         : /^on[A-Z]/.test(key) ? () => () => {}
         : () => Promise.resolve(undefined),

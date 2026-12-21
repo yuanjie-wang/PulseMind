@@ -61,7 +61,7 @@ const SPECIFIC = {
 const TABLE = {
   expertList: [], projectList: [], listConversations: [], routineList: [], routineRuns: [],
   knowledgeListFiles: [], projectValidateDir: { ok: true }, showOpenDialog: { canceled: true, filePaths: [] },
-  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', autoCleanup: false, locale: 'zh' },
+  getSettings: { activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '', workspaceDir: '', maxConversations: 500, locale: 'zh' },
 }
 window.electronAPI = new Proxy(SPECIFIC, {
   get: (t, key) => {

@@ -83,7 +83,6 @@ window.__mount = ({ tabs, activeTab = 'browser' } = {}) => {
             conversations={[CONV]}
             activeConversationKey={'${CONV_KEY}'}
             totalSessions={1}
-            autoCleanup={true}
             onCreateNew={() => {}}
             onDeleteConversation={() => {}}
             onRenameConversation={() => {}}
@@ -172,7 +171,7 @@ await page.addScriptTag({
       : key === 'browserPaneSetState' ? (state) => { window.__paneStates.push(state); return Promise.resolve() }
       : key === 'getSettings' ? () => Promise.resolve({
           activeProfileId: '', profiles: [], theme: 'light', myName: '', soul: '', yourName: '',
-          workspaceDir: '', autoCleanup: true, locale: 'zh',
+          workspaceDir: '', maxConversations: 500, locale: 'zh',
         })
       : /[Ll]ist$/.test(key) ? () => Promise.resolve([])
       : /^on[A-Z]/.test(key) ? () => () => {}

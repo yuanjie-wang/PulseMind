@@ -111,7 +111,9 @@ export interface AppSettings {
   soul: string
   yourName: string
   workspaceDir?: string
-  autoCleanup?: boolean
+  /** 历史会话数量上限（自动清理强制开启，不再提供开关；默认 500）：
+   *  达到上限后新建会话会自动移除最旧的会话。 */
+  maxConversations?: number
   locale?: 'zh' | 'en'
   /** Launch the app at OS login (applied via app.setLoginItemSettings; also toggled from the tray). */
   launchAtLogin?: boolean
