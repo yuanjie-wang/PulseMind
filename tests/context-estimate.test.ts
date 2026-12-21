@@ -5,7 +5,7 @@
 // last request's raw inputTokens (the tail appended after it invisible), and
 // the compactor's chars/3.5 estimate undercounted CJK ~3x. Both halves are
 // pinned here.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   contextTokensOf,
   estimateMessagesTokens,
@@ -55,6 +55,54 @@ describe('estimateTextTokens', () => {
     expect(estimateTextTokens('abcdefgh')).toBe(2) // 8 ascii → ceil(8/4)
     expect(estimateTextTokens('上下文长度超限')).toBe(7) // 7 CJK → 7
     expect(estimateTextTokens('abc上下')).toBe(3) // 2 CJK + ceil(3/4)
+  })
+})
+
+// ── Per-block identity memo (2026-12-21) ────────────────────────────────
+// prepareLoopRequest prices the transcript at least twice per iteration
+// (contextTokensOf + lastBuildCopyEstimate/copyTokensOf). The estimator keeps
+// a WeakMap per block object; the contract is the mirror's: a content change
+// replaces the block, runtime-only fields (tool_use.status/output) are not
+// priced. The spy pins that a second pass neither re-stringifies tool inputs
+// nor re-tokenizes anything.
+describe('per-block pricing memo', () => {
+  it('a second pricing pass reuses every cached block price', () => {
+    const msgs: AgentMessage[] = [
+      {
+        id: 'a1', role: 'assistant', createdAt: AT,
+        contentBlocks: [
+          { type: 'text', text: '很'.repeat(4000) },
+          { type: 'tool_use', id: 'u1', name: 'read', input: { path: '/tmp/a.ts', limit: 50 } },
+        ] as ContentBlock[],
+      },
+      {
+        id: 'u1', role: 'user', createdAt: AT,
+        contentBlocks: [{ type: 'tool_result', tool_use_id: 'u1', content: 'x'.repeat(16000) }] as ContentBlock[],
+      },
+    ]
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    try {
+      const first = estimateMessagesTokens(msgs)
+      const stringifiesAfterFirst = stringifySpy.mock.calls.length
+      expect(stringifiesAfterFirst).toBeGreaterThan(0) // tool_use input priced once
+      const second = estimateMessagesTokens(msgs)
+      expect(second).toBe(first)
+      expect(stringifySpy.mock.calls.length).toBe(stringifiesAfterFirst) // no re-stringify
+    } finally {
+      stringifySpy.mockRestore()
+    }
+  })
+
+  it('replacing a block (the mirror contract) re-prices only that block', () => {
+    const text = { type: 'text' as const, text: '很'.repeat(100) }
+    const original: AgentMessage = {
+      id: 'm1', role: 'user', createdAt: AT, contentBlocks: [text],
+    }
+    const before = estimateMessagesTokens([original])
+    // In-place mutation is outside the contract; a spread replacement is how
+    // applySessionEvent / ensureImageData / compactor clones signal a change.
+    const replaced: AgentMessage = { ...original, contentBlocks: [{ ...text, text: '很'.repeat(300) }] }
+    expect(estimateMessagesTokens([replaced])).toBe(before + 200)
   })
 })
 

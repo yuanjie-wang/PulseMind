@@ -101,8 +101,15 @@ export async function applyLlmRequestHook(
   body: unknown,
   opts: ApplyLlmHookOptions,
 ): Promise<{ url: string; headers: Record<string, string> | undefined; body: unknown }> {
-  // Body JSON-parsed once, up front: the gate reads `model` to disambiguate
-  // same-provider entries and the hook context reuses the same parse.
+  // Fast path (2026-12-21): no deployed llm-request.js ⇒ the hook can never
+  // change anything, so return BEFORE JSON.parse. The old order parsed the
+  // entire multi-MB request body (and read settings) on every loop iteration
+  // and every retry attempt just to discover there was no hook to run.
+  const hook = loadHook()
+  if (!hook) return { url, headers, body }
+
+  // Body JSON-parsed once for the hook path: the gate reads `model` to
+  // disambiguate same-provider entries and the hook context reuses the parse.
   let parsedBody: unknown = body
   if (typeof body === 'string') {
     try { parsedBody = JSON.parse(body) } catch { /* non-JSON body — pass through raw */ }
@@ -122,9 +129,6 @@ export async function applyLlmRequestHook(
     bodyModel: bodyModelOf(parsedBody),
   })
   if (profile?.llmHookEnabled === false) return { url, headers, body }
-
-  const hook = loadHook()
-  if (!hook) return { url, headers, body }
 
   const context: LlmRequestHookContext = {
     event: 'llm-request',

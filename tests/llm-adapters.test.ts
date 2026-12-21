@@ -1065,6 +1065,27 @@ describe('reconcile wide scan — a result past an interleaved assistant still r
     expect(JSON.stringify(messages)).toBe(before)
   })
 
+  it('a result BEFORE an assistant does not resolve a later duplicate id (last-occurrence index)', () => {
+    // O(N²)→O(N) reconcile rewrite (2026-12-21) keys on the LAST result index
+    // per id: a result earlier in the history must not resolve a later call.
+    const messages = [
+      msg('assistant', [toolUse('dup', 'spawn_agent')], 'mA'),
+      msg('user', [toolResult('dup', 'first')], 'mU1'),
+      msg('assistant', [toolUse('dup', 'spawn_agent')], 'mB'),
+      msg('user', [text('go on')], 'mU2'),
+    ]
+    anthropicAdapter.reconcileMessages!(messages)
+    // A stays untouched (its own result follows); B gets the synthetic result
+    // spliced in before the text user message.
+    expect(messages.filter((m) => m.id === 'mU2')[0].contentBlocks).toEqual([text('go on')])
+    const bIndex = messages.findIndex((m) => m.id === 'mB')
+    const injected = messages[bIndex + 1].contentBlocks[0] as ToolResultBlock
+    expect(injected).toMatchObject({ type: 'tool_result', tool_use_id: 'dup', _synthetic: true })
+    // The original result for A is still there.
+    expect((messages[1].contentBlocks[0] as ToolResultBlock).tool_use_id).toBe('dup')
+    expect(messages.filter((m) => m.contentBlocks.some((b) => b.type === 'tool_result' && (b as ToolResultBlock)._synthetic)).length).toBe(1)
+  })
+
   it('a genuinely orphaned call still gets its synthetic result (both adapters)', () => {
     for (const adapter of [openaiAdapter, anthropicAdapter]) {
       const messages = [

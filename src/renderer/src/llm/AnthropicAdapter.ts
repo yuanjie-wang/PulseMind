@@ -8,6 +8,17 @@ import type { StreamEventHandlers, StreamParser, LlmUsage } from './stream-types
 import { createStreamParser } from './stream-utils'
 import { reconcilePlaceholderFor } from './tool-reconcile'
 
+/** Same DEV gate as AgentEngine's DEBUG_REQUEST_LOGS: the post-reconcile
+ *  orphan audit is diagnostics only — it must not tax every request build in
+ *  a packaged renderer (Vite folds `import.meta.env.DEV` to false there). */
+const DEBUG_RECONCILE_VERIFY = (() => {
+  try {
+    return Boolean(import.meta.env?.DEV)
+  } catch {
+    return false
+  }
+})()
+
 // ── Helpers ────────────────────────────────────────────────────────────
 
 function contentBlocksToApi(blocks: ContentBlock[], lazyToolNames?: ReadonlySet<string>): string | Array<Record<string, unknown>> {
@@ -156,6 +167,25 @@ function fabricatedResultBlock(tu: ToolUseBlock): ToolResultBlock {
 }
 
 function reconcileToolResults(messages: AgentMessage[]): void {
+  // Wide scan semantics (chained plan dispatch, 2026-09-30): a result in ANY
+  // later message resolves its call — even one sitting after an interleaved
+  // assistant message. That used to be a per-assistant scan over every later
+  // message (O(N²); measured 15ms@800 / 72ms@1600-message histories). Index
+  // the LAST occurrence of each result id once instead: a call at original
+  // position i resolves iff that index is > i. Synthetic insertions from
+  // earlier iterations land at or before the current index and are never
+  // "later" for a subsequent assistant (the loop only moves forward), so
+  // original positions carry the same verdict as the live-array scan.
+  const originalIndex = new Map<AgentMessage, number>()
+  const lastResultIndex = new Map<string, number>()
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    originalIndex.set(msg, i)
+    for (const block of msg.contentBlocks) {
+      if (block.type === 'tool_result') lastResultIndex.set(block.tool_use_id, i)
+    }
+  }
+
   for (let i = 0; i < messages.length - 1; i++) {
     const cur = messages[i]
     if (cur.role !== 'assistant') continue
@@ -164,23 +194,11 @@ function reconcileToolResults(messages: AgentMessage[]): void {
     )
     if (toolUses.length === 0) continue
 
-    const resolvedIds = new Set<string>()
-    // Scan ALL later messages, not just the contiguous user run: chained plan
-    // dispatch (2026-09-30) lands an assistant message between a live batch
-    // and its still-arriving results, and a call answered AFTER that
-    // interleaved assistant is answered all the same. Breaking at the first
-    // non-user message once fabricated "interrupted" results for spawns that
-    // were merely still running — whose real outputs the duplicate guard in
-    // addToolResult then swallowed.
-    for (let j = i + 1; j < messages.length; j++) {
-      for (const block of messages[j].contentBlocks) {
-        if (block.type === 'tool_result') {
-          resolvedIds.add(block.tool_use_id)
-        }
-      }
-    }
-
-    const unresolvedToolUses = toolUses.filter(tu => !resolvedIds.has(tu.id))
+    const curIndex = originalIndex.get(cur) ?? i
+    const unresolvedToolUses = toolUses.filter((tu) => {
+      const last = lastResultIndex.get(tu.id)
+      return last === undefined || last <= curIndex
+    })
     if (unresolvedToolUses.length === 0) continue
 
     const next = messages[i + 1]
@@ -320,11 +338,8 @@ export const anthropicAdapter: LlmAdapter = {
   provider: 'anthropic',
 
   buildRequest(baseURL: string, apiKey: string, params: LlmRequestParams) {
-    // Defensive reconciliation: ensure every tool_use has a paired tool_result
-    // before serializing. Catches orphaned tool_use blocks from interrupted
-    // tool executions that slip past the startLoop/continueLoop checks.
-    reconcileToolResults(params.messages)
-
+    // Defensive reconciliation lives in buildMessages (its first step —
+    // calling it again here just doubled the full-history scan per request).
     const { model, maxTokens, messages, tools, systemPrompt, stream } = params
 
     const apiUrl = `${baseURL.replace(/\/+$/, '')}/v1/messages`
@@ -365,27 +380,30 @@ export const anthropicAdapter: LlmAdapter = {
     // caught by earlier reconciliation passes. Mutates messages in place.
     reconcileToolResults(messages)
 
-    // Debug: verify no orphaned tool_use blocks remain after reconciliation
-    for (let i = 0; i < messages.length; i++) {
-      if (messages[i].role !== 'assistant') continue
-      const toolUses = messages[i].contentBlocks.filter(b => b.type === 'tool_use')
-      if (toolUses.length === 0) continue
-      // Check if next messages have tool_results for these
-      const resolvedIds = new Set<string>()
-      for (let j = i + 1; j < messages.length; j++) {
-        // WIDE scan (same semantics as reconcileToolResults): a result landing
-        // after an interleaved assistant message still resolves its call —
-        // the narrow `break` here kept logging false "ORPHANED" alarms for
-        // exactly the chained-spawn shape reconcile had already fixed
-        // (full_20261011 M7-P1-1).
+    // Debug: verify no orphaned tool_use blocks remain after reconciliation.
+    // DEV-only and single-pass (2026-12-21): this verification used to run on
+    // every request with a per-assistant wide scan — O(N²) on top of the
+    // reconcile scan (the pair dominated the 15ms@800 / 72ms@1600
+    // buildMessages cost). Production builds lose nothing observable; the
+    // real contract is pinned by the adapter tests.
+    if (DEBUG_RECONCILE_VERIFY) {
+      const lastUserResultIndex = new Map<string, number>()
+      for (let j = 0; j < messages.length; j++) {
         if (messages[j].role !== 'user') continue
         for (const b of messages[j].contentBlocks) {
-          if (b.type === 'tool_result') resolvedIds.add(b.tool_use_id)
+          if (b.type === 'tool_result') lastUserResultIndex.set(b.tool_use_id, j)
         }
       }
-      const unresolved = toolUses.filter(tu => !resolvedIds.has(tu.id))
-      if (unresolved.length > 0) {
-        console.error(`[AnthropicAdapter] ORPHANED tool_use blocks AFTER reconciliation:`, unresolved.map(tu => tu.id))
+      for (let i = 0; i < messages.length; i++) {
+        if (messages[i].role !== 'assistant') continue
+        const unresolved = messages[i].contentBlocks.filter((b) => {
+          if (b.type !== 'tool_use') return false
+          const last = lastUserResultIndex.get(b.id)
+          return last === undefined || last <= i
+        })
+        if (unresolved.length > 0) {
+          console.error(`[AnthropicAdapter] ORPHANED tool_use blocks AFTER reconciliation:`, unresolved.map(tu => (tu as ToolUseBlock).id))
+        }
       }
     }
 
@@ -408,7 +426,28 @@ export const anthropicAdapter: LlmAdapter = {
 
     // Safety net: scan the final API-format result and inject synthetic
     // tool_result for any assistant tool_use that lacks a corresponding
-    // tool_result in a subsequent consecutive user message.
+    // tool_result in a subsequent user message.
+    //
+    // WIDE scan — the safety net must agree with reconcileToolResults about
+    // what "unresolved" means (full_20261011 M7-P1-1): a result sitting after
+    // an interleaved assistant message (chained spawns) counts as resolved.
+    // Under the old per-assistant wide scan this was O(N²) like reconcile; it
+    // now shares the last-occurrence index shape (original positions, since
+    // synthetic messages are only spliced in at or before later assistants).
+    const resultOriginalIndex = new Map<Record<string, unknown>, number>()
+    const lastUserResultIndex = new Map<string, number>()
+    for (let k = 0; k < result.length; k++) {
+      const msg = result[k]
+      resultOriginalIndex.set(msg, k)
+      if (msg.role !== 'user') continue
+      const c = msg.content
+      if (!Array.isArray(c)) continue
+      for (const b of c) {
+        if ((b as Record<string, unknown>).type === 'tool_result') {
+          lastUserResultIndex.set((b as Record<string, unknown>).tool_use_id as string, k)
+        }
+      }
+    }
     for (let i = 0; i < result.length; i++) {
       const msg = result[i]
       if (msg.role !== 'assistant') continue
@@ -417,30 +456,11 @@ export const anthropicAdapter: LlmAdapter = {
       const toolUses = content.filter((b: Record<string, unknown>) => b.type === 'tool_use') as Array<{ id: string }>
       if (toolUses.length === 0) continue
 
-      // Collect tool_use IDs from ALL consecutive user messages after this one
-      const resolvedIds = new Set<string>()
-      for (let j = i + 1; j < result.length; j++) {
-        const next = result[j]
-        // WIDE scan — the safety net must agree with reconcileToolResults
-        // about what "unresolved" means (full_20261011 M7-P1-1): under the
-        // narrow `break`, a result sitting after an interleaved assistant
-        // message (chained spawns) counted as missing and this net injected a
-        // SECOND tool_result for the same tool_use_id into the outgoing
-        // payload — a 400-shaped duplicate, or a fake "interrupted" verdict
-        // for a tool that is still running (the 2026-09-30 regression's
-        // exact shape). The injection only mutates the outgoing payload, not
-        // engine.messages, so addToolResult's duplicate guard cannot catch it.
-        if (next.role !== 'user') continue
-        const nextContent = next.content
-        if (!Array.isArray(nextContent)) continue
-        for (const b of nextContent) {
-          if ((b as Record<string, unknown>).type === 'tool_result') {
-            resolvedIds.add((b as Record<string, unknown>).tool_use_id as string)
-          }
-        }
-      }
-
-      const unresolved = toolUses.filter(tu => !resolvedIds.has(tu.id))
+      const msgIndex = resultOriginalIndex.get(msg) ?? i
+      const unresolved = toolUses.filter((tu) => {
+        const last = lastUserResultIndex.get(tu.id)
+        return last === undefined || last <= msgIndex
+      })
       if (unresolved.length > 0) {
       console.warn(`[AnthropicAdapter] Injecting synthetic tool_result for ${unresolved.length} orphaned tool_use(s):`, unresolved.map(tu => tu.id))
       result.splice(i + 1, 0, {

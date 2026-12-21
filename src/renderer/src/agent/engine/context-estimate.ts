@@ -26,7 +26,7 @@
 // explicit per-block additions double-counted ~300k tokens of thinking in a
 // long reasoning session.
 
-import type { AgentMessage, ToolResultBlock, ThinkingBlock } from '../../types/agent'
+import type { AgentMessage, ContentBlock, ToolResultBlock, ThinkingBlock } from '../../types/agent'
 
 const CJK_PATTERN = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/g
 
@@ -61,20 +61,39 @@ const REPORT_UNDERPRICE_FACTOR = 1.5
  *  price instead of text-only. */
 export const IMAGE_BLOCK_TOKEN_ESTIMATE = 1600
 
+/** Per-block identity memo (2026-12-21). Every prepare-loop iteration prices
+ *  the whole transcript at least twice (`contextTokensOf` for the compactor
+ *  trigger + `lastBuildCopyEstimate = copyTokensOf`), and each pass tokenizes
+ *  every block (CJK regex over multi-MB strings) — 24ms at an 800-message
+ *  history, 38ms at 1600. Sound under the same identity contract as the
+ *  mirror and `nanoBlockPrice`: a content change REPLACES the block object
+ *  (`applySessionEvent`, `ensureImageData`'s spread copies, compactor clones);
+ *  runtime-only mutations (`tool_use.status/output`, `tool_result` status)
+ *  are not priced. Streaming blocks (mutated in place) never reach this
+ *  estimator — it only ever sees persisted/mirrored `messages`. */
+const blockTokenCache = new WeakMap<object, number>()
+
+function priceBlock(block: ContentBlock): number {
+  const cached = blockTokenCache.get(block)
+  if (cached !== undefined) return cached
+  let price = 0
+  if (block.type === 'text') price = estimateTextTokens(block.text)
+  else if (block.type === 'tool_use') price = estimateTextTokens(JSON.stringify(block.input) + block.name)
+  // 截图随 tool_result 一起上线（Anthropic 规范的 content 数组）时同样是
+  // 一笔图片价：只数文本会让带截图的工具轮在定价里近乎免费——压制线因此
+  // 迟迟不触发，预览的占用也系统性偏低。
+  else if (block.type === 'tool_result') {
+    const tr = block as ToolResultBlock
+    price = estimateTextTokens(tr.content) + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)
+  } else if (block.type === 'thinking') price = estimateTextTokens((block as ThinkingBlock).thinking)
+  else if (block.type === 'image') price = IMAGE_BLOCK_TOKEN_ESTIMATE
+  blockTokenCache.set(block, price)
+  return price
+}
+
 function estimateBlocksTokens(blocks: AgentMessage['contentBlocks']): number {
   let total = 0
-  for (const block of blocks) {
-    if (block.type === 'text') total += estimateTextTokens(block.text)
-    else if (block.type === 'tool_use') total += estimateTextTokens(JSON.stringify(block.input) + block.name)
-    // 截图随 tool_result 一起上线（Anthropic 规范的 content 数组）时同样是
-    // 一笔图片价：只数文本会让带截图的工具轮在定价里近乎免费——压制线因此
-    // 迟迟不触发，预览的占用也系统性偏低。
-    else if (block.type === 'tool_result') {
-      const tr = block as ToolResultBlock
-      total += estimateTextTokens(tr.content) + (tr.imageData ? IMAGE_BLOCK_TOKEN_ESTIMATE : 0)
-    } else if (block.type === 'thinking') total += estimateTextTokens((block as ThinkingBlock).thinking)
-    else if (block.type === 'image') total += IMAGE_BLOCK_TOKEN_ESTIMATE
-  }
+  for (const block of blocks) total += priceBlock(block)
   return total
 }
 
