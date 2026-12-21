@@ -338,6 +338,30 @@ describe('窗口大小与缩放（pane display）', () => {
     expect(chrome).not.toContain('customRowOpen')
   })
 
+  it('页签条空白区双击新建页签（Chrome 同款；页签/按钮上的双击不触发）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const chrome = readFileSync('src/renderer/src/components/browser/BrowserPaneChrome.tsx', 'utf8')
+    expect(chrome).toContain('data-pm-tabstrip')
+    expect(chrome).toContain('onDoubleClick={handleTabStripDoubleClick}')
+    const fn = chrome.match(/const handleTabStripDoubleClick = [\s\S]{0,320}/)
+    expect(fn).toBeTruthy()
+    expect(fn![0]).toContain("closest('[data-tab-id], button, input')")
+    expect(fn![0]).toContain("onAction({ op: 'newTab' })")
+  })
+
+  it('新页签显示「新标签页」而非 about:blank（芯片 / ▾ 菜单 / tooltip 同源）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const chrome = readFileSync('src/renderer/src/components/browser/BrowserPaneChrome.tsx', 'utf8')
+    expect(chrome).toContain('const tabLabel = (tab: PaneTabInfo): string =>')
+    expect(chrome).toContain("isFreshTabUrl(tab.url) ? t('browserPane.newTabPlaceholder')")
+    // 芯片、菜单行、两处 tooltip 都改走 tabLabel，唯一直接拼 tab.title 的地方
+    // 就是 tabLabel 自身。
+    expect(chrome.match(/tab\.title \|\| tab\.url/g)?.length).toBe(1)
+    // 芯片文本 / 菜单行文本 / 两处 tooltip title 共 4 处消费。
+    expect(chrome.match(/tabLabel\(tab\)/g)?.length).toBe(4)
+    expect(chrome.match(/title=\{tabLabel\(tab\)\}/g)?.length).toBe(2)
+  })
+
   it('面板底色与乐观地址栏（用户 2026-12-16 卡顿裁定）：页面区走 --pm-pane-body，导航当帧显目标', async () => {
     const { readFileSync } = await import('node:fs')
     const chrome = readFileSync('src/renderer/src/components/browser/BrowserPaneChrome.tsx', 'utf8')

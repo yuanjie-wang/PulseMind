@@ -24,6 +24,7 @@ import type { AgentMessage } from '../types/agent'
 import type { AgentStatus } from '../types/agent'
 import type { ImageBlock } from '../types/agent'
 import type { SteerOutcome } from '../types/agent'
+import { browserTaskTitleFromUrl } from '../utils/browser-task-title'
 import { isWaitingOnUserStatus } from '../agent/engine/turn-clock'
 import { MAX_TURN_IMAGES } from '../agent/engine/engine-constants'
 import { imageMediaTypeForPath } from '../../../shared/types/agent'
@@ -649,14 +650,15 @@ export function useChatController(options: UseChatControllerOptions) {
   // ── 7.4 浏览器任务容器（PLAN-layout-modes 三期裁定）──
   // welcome 的 URL 表单提交 = 直接开页，不发任何消息（无 LLM 回合）：会话只
   // 是浏览器会话的容器（页签归属、侧栏可见）。乐观列表条目即容器——无消息
-  // 则无 DB 行，重启随页签一起消失（同「重启无活面板」裁定）。标题即 URL；
+  // 则无 DB 行，重启随页签一起消失（同「重启无活面板」裁定）。标题取 URL
+  // 去 scheme/www 后的短形态（有长度上限，不把整条地址塞进侧栏）；
   // auto-title 不参与（没有首条消息可提炼）。
   const createBrowserTask = useCallback(
     (url: string): string => {
       const now = new Date()
       const ts = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`
       const convId = `conv_${ts}`
-      persistence.addConversation({ key: convId, label: url, updatedAt: now.toISOString() }, 'prepend')
+      persistence.addConversation({ key: convId, label: browserTaskTitleFromUrl(url), updatedAt: now.toISOString() }, 'prepend')
       useWorkbenchStore.getState().setConversationPrimary(convId, 'browser')
       useWorkbenchStore.getState().setOpen(convId, true)
       // 首帧确定性：dock 落对话 tab（浏览器主视图下转录面的唯一出口）。

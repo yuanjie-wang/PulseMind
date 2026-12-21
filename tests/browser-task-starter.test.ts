@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserTaskDisplayName } from '../src/renderer/src/utils/browser-task-title'
+import { BROWSER_TASK_TITLE_MAX_CHARS, browserTaskDisplayName, browserTaskTitleFromUrl } from '../src/renderer/src/utils/browser-task-title'
 
 const ROOT = join(__dirname, '..')
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf-8')
@@ -26,12 +26,36 @@ describe('browserTaskDisplayName', () => {
 
   it('returns null for a blank/about:blank page so the caller says 正在打开', () => {
     expect(browserTaskDisplayName(undefined, 'about:blank')).toBeNull()
+    expect(browserTaskDisplayName('about:blank', 'about:blank')).toBeNull()
     expect(browserTaskDisplayName(null, '')).toBeNull()
     expect(browserTaskDisplayName('   ', null)).toBeNull()
   })
 
   it('returns null instead of throwing on a malformed URL', () => {
     expect(browserTaskDisplayName('', 'not a url')).toBeNull()
+  })
+})
+
+describe('browserTaskTitleFromUrl', () => {
+  it('strips scheme, www. and trailing slash for the sidebar title', () => {
+    expect(browserTaskTitleFromUrl('https://example.com')).toBe('example.com')
+    expect(browserTaskTitleFromUrl('https://www.example.com/')).toBe('example.com')
+    expect(browserTaskTitleFromUrl('http://github.com/owner/repo/pull/12')).toBe('github.com/owner/repo/pull/12')
+  })
+
+  it('caps long URLs with an ellipsis instead of showing the full address', () => {
+    const long = `https://example.com/${'a'.repeat(120)}?q=${'b'.repeat(80)}`
+    const title = browserTaskTitleFromUrl(long)
+    expect(Array.from(title).length).toBe(BROWSER_TASK_TITLE_MAX_CHARS)
+    expect(title.endsWith('…')).toBe(true)
+    expect(title).not.toContain('https://')
+    expect(long).not.toBe(title)
+  })
+
+  it('collapses blank input and keeps short non-http forms', () => {
+    expect(browserTaskTitleFromUrl('   ')).toBe('')
+    expect(browserTaskTitleFromUrl(null)).toBe('')
+    expect(browserTaskTitleFromUrl('about:blank')).toBe('about:blank')
   })
 })
 
@@ -74,6 +98,12 @@ describe('browser task starter wiring', () => {
 
   it('names the pane tab of THIS conversation, not whatever the snapshot last held', () => {
     expect(starter).toContain('update.conversationId === conversationId')
+  })
+
+  it('the browser task container titles from a capped URL, never the full address', () => {
+    const controller = read('src/renderer/src/hooks/useChatController.ts')
+    expect(controller).toContain('label: browserTaskTitleFromUrl(url)')
+    expect(controller).not.toMatch(/createBrowserTask[\s\S]{0,800}label: url/)
   })
 
   it('ships both locales', () => {

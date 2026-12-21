@@ -313,8 +313,8 @@ describe('接线扫描 — welcome 浏览器任务链路（模式跟任务走）
   it('createBrowserTask：URL 容器会话零消息（三期裁定）', () => {
     const src = read(CONTROLLER)
     expect(src).toMatch(/const createBrowserTask = useCallback/)
-    // 标题即 URL；乐观列表铸容器，无 startLoop / 无 handleRequest。
-    expect(src).toMatch(/createBrowserTask[\s\S]{0,800}label: url/)
+    // 标题取截断后的短 URL（不是整条地址）；乐观列表铸容器，无 startLoop / 无 handleRequest。
+    expect(src).toMatch(/createBrowserTask[\s\S]{0,800}label: browserTaskTitleFromUrl\(url\)/)
     const body = src.slice(src.indexOf('const createBrowserTask'), src.indexOf('const createBrowserTask') + 1400)
     expect(body).toContain("setConversationPrimary(convId, 'browser')")
     expect(body).toContain('setOpen(convId, true)')

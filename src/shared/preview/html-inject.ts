@@ -116,12 +116,23 @@ export function injectCardCsp(html: string): string {
   return meta + html
 }
 
-/** The script a FRAGMENT gets wrapped with: reports the document's scrollHeight
- *  to the card (message type is namespaced and source-checked card-side, so a
- *  hostile fragment can only move the card it lives in). Shared verbatim by the
- *  desktop card and the extension panel — the frame must report height the same
- *  way on both surfaces. */
-export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var s=function(){try{parent.postMessage({type:'pm-html-card-height',height:Math.ceil(document.documentElement.scrollHeight)},'*')}catch(e){}};window.addEventListener('load',s);document.addEventListener('DOMContentLoaded',s);window.addEventListener('resize',s);if('ResizeObserver' in window){new ResizeObserver(s).observe(document.documentElement)}s()})()</script>`
+/** The script a FRAGMENT gets wrapped with: reports the document's CONTENT
+ *  height to the card (message type is namespaced and source-checked card-side,
+ *  so a hostile fragment can only move the card it lives in). Shared verbatim
+ *  by the desktop card and the extension panel — the frame must report height
+ *  the same way on both surfaces.
+ *
+ *  Why not `document.documentElement.scrollHeight` (the original expression):
+ *  the scrolling element's scrollHeight is floored by the iframe's CURRENT
+ *  viewport height. A 60px fragment inside the 280px default frame reported
+ *  280, so the card never shrank below its default (and once a card grew it
+ *  could never shrink back — the parent only ever saw the viewport floor).
+ *  Standards mode measures `documentElement.getBoundingClientRect().height`
+ *  (root auto height = content, margins included, NOT viewport-floored) plus
+ *  `body.scrollHeight` (catches absolutely-positioned overflow); quirks-mode
+ *  no-doctype documents floor the root rect the same way, so when their scroll
+ *  size fits the viewport we measure the rendered content bottom directly. */
+export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var contentBottom=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].bottom+window.pageYOffset)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.bottom+window.pageYOffset)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingBottom)||0)};var measure=function(){var de=document.documentElement,b=document.body;if(!b)return 0;var h=0;if(document.compatMode==='CSS1Compat'){h=Math.max(de.getBoundingClientRect().height,b.scrollHeight)}else{var vp=de.clientHeight||window.innerHeight||0;var sc=Math.max(de.scrollHeight,b.scrollHeight||0);h=sc>vp?sc:contentBottom()}return Math.ceil(h)};var s=function(){try{parent.postMessage({type:'pm-html-card-height',height:measure()},'*')}catch(e){}};window.addEventListener('load',s);document.addEventListener('DOMContentLoaded',s);window.addEventListener('resize',s);if('ResizeObserver' in window){new ResizeObserver(s).observe(document.documentElement)}s()})()</script>`
 
 /** Build the frame's document. Both shapes report height: fragments get a
  *  zero-margin shell carrying the measure script; full documents keep their

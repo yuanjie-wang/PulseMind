@@ -8,7 +8,7 @@
  * What is mirrored value-for-value: the opaque-origin sandbox flags, the frame
  * document (buildCardDocument from shared/preview/html-inject — the same
  * fragment shell, full-document pass-through, meta-CSP strip and height
- * reporter), the height clamp [120, 800] driven by postMessage with a source
+ * reporter), the height clamp [48, 800] driven by postMessage with a source
  * check, the 1s streaming-snapshot quantization, and the hover chrome —
  * JS-driven (mouseenter/leave + leave-grace), NOT :hover: the pointer over
  * the iframe belongs to the frame's document, so a CSS hover gate on the card
@@ -34,7 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildCardDocument, HTML_ARTIFACT_SANDBOX } from '../../shared/preview/html-inject'
 import { Icon } from './icons'
 
-const CARD_MIN_HEIGHT = 120
+const CARD_MIN_HEIGHT = 48
 const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
 const STREAM_PREVIEW_MIN_INTERVAL = 1000

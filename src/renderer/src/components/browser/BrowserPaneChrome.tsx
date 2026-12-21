@@ -57,6 +57,7 @@ import {
   type HistorySuggestionRow,
   type MergedSuggestion,
   type PaneDeviceType,
+  type PaneTabInfo,
 } from '../../../../shared/browser/pane'
 import { useBrowserPaneStore } from '../../stores/browserPaneStore'
 
@@ -129,6 +130,10 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
   // an empty field, exactly like a real browser's new-tab page.
   const shownTabUrl = activeTab && activeTab.url !== '' && activeTab.url !== 'about:blank' ? activeTab.url : ''
   const shownUrl = draft.tabId === activeId ? (draft.text ?? shownTabUrl) : shownTabUrl
+  // 新页签（未导航的 about:blank）的显示名走 i18n「新标签页」：主进程从
+  // guest 读到的 title 是 "about:blank"，原先芯片/菜单直接把它暴露给用户。
+  const tabLabel = (tab: PaneTabInfo): string =>
+    isFreshTabUrl(tab.url) ? t('browserPane.newTabPlaceholder') : tab.title || tab.url || t('browserPane.newTabPlaceholder')
 
   const navigateDraft = () => {
     const typed = draft.tabId === activeId ? draft.text?.trim() : undefined
@@ -530,6 +535,15 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
+  // 页签条空白区双击 = 新建页签（Chrome 同款）。只认落在页签/按钮之外的
+  // 双击——页签芯片上的双击（选中文字/连点关闭钮）不触发；工具条里的按钮
+  // 已被 button 守卫挡掉。
+  const handleTabStripDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement
+    if (target.closest('[data-tab-id], button, input')) return
+    onAction({ op: 'newTab' })
+  }
+
   // 激活页签自动露出（乐观切换也触发）。手动写 scrollLeft，禁用
   // scrollIntoView —— 它会连滚外层滚动容器（probe-panel-scroll 的老教训）。
   useEffect(() => {
@@ -561,6 +575,8 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
       <style>{`.pm-pane-tabstrip { scrollbar-width: none; } .pm-pane-tabstrip::-webkit-scrollbar { display: none; } .pm-pane-toolbar-row { scrollbar-width: none; } .pm-pane-toolbar-row::-webkit-scrollbar { display: none; } .pm-pane-empty-item:hover { background: var(--pm-separator-faint); } .pm-pane-tab-menu { width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--pm-text-quiet); cursor: pointer; flex: none; } .pm-pane-tab-menu:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-tab-item { transition: background 0.15s ease, color 0.15s ease; } .pm-pane-tab-item:hover { background: var(--pm-tile-soft) !important; } .pm-pane-toolbar-btn { height: 24px; padding: 0 8px; border: none; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; background: transparent; color: var(--pm-text-secondary); font-size: 11px; cursor: pointer; flex: none; white-space: nowrap; } .pm-pane-toolbar-btn:hover { background: var(--pm-hover); color: var(--pm-graph-ink); } .pm-pane-menu-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; } .pm-pane-menu-item:hover { background: var(--pm-tile-soft); }`}</style>
       {/* Tab strip (32px) */}
       <div
+        data-pm-tabstrip
+        onDoubleClick={handleTabStripDoubleClick}
         style={{
           height: 32,
           flexShrink: 0,
@@ -610,7 +626,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   setOptimisticActive(tab.id)
                   onAction({ op: 'selectTab', tabId: tab.id })
                 }}
-                title={tab.title || tab.url}
+                title={tabLabel(tab)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -630,7 +646,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                   overflow: 'hidden',
                 }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tab.title || tab.url || t('browserPane.newTabPlaceholder')}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tabLabel(tab)}</span>
                 <Tooltip title={t('browserPane.closeTab')} mouseEnterDelay={0.4}>
                   <button
                     type="button"
@@ -1140,13 +1156,13 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           >
             {pane.tabs.map((tab) => {
               const active = tab.id === activeId
-              const hasPage = tab.url !== '' && tab.url !== 'about:blank'
+              const hasPage = !isFreshTabUrl(tab.url)
               return (
                 <div
                   key={tab.id}
                   data-pm-tab-menu-item={tab.id}
                   className="pm-pane-tab-item"
-                  title={tab.title || tab.url}
+                  title={tabLabel(tab)}
                   onClick={() => {
                     if (!active) {
                       setOptimisticActive(tab.id)
@@ -1178,7 +1194,7 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      {tab.title || tab.url || t('browserPane.newTabPlaceholder')}
+                      {tabLabel(tab)}
                     </div>
                     {hasPage && (
                       <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

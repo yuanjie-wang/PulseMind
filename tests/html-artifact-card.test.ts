@@ -11,6 +11,7 @@ import {
   persistHtmlCopy,
   toLocalFileUrl,
 } from '../src/renderer/src/components/chat/HtmlArtifactCard'
+import { HTML_CARD_MEASURE_SCRIPT } from '../src/shared/preview/html-inject'
 import zh from '../src/renderer/src/i18n/locales/zh'
 import en from '../src/renderer/src/i18n/locales/en'
 
@@ -115,6 +116,23 @@ describe('buildCardDocument', () => {
   it('never places the CSP meta ahead of the doctype (quirks-mode trap)', () => {
     const doc = buildCardDocument('<!doctype html><html><body>x</body></html>')
     expect(doc.startsWith('<!doctype html>')).toBe(true)
+  })
+})
+
+describe('height reporter measures content, not the viewport floor', () => {
+  // documentElement.scrollHeight is floored by the iframe's CURRENT height:
+  // a 60px fragment reported 280 and cards could never shrink. The reporter
+  // must read the root rect (standards mode) and body scroll extent instead.
+  it('uses getBoundingClientRect + body scrollHeight, not the old scrollHeight-only expression', () => {
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('pm-html-card-height')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('getBoundingClientRect().height')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('b.scrollHeight')
+    expect(HTML_CARD_MEASURE_SCRIPT).not.toContain('height:Math.ceil(document.documentElement.scrollHeight)')
+  })
+
+  it('handles quirks-mode documents where the root rect is viewport-floored too', () => {
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain("compatMode==='CSS1Compat'")
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('contentBottom')
   })
 })
 

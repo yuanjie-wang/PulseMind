@@ -37,9 +37,13 @@
  * calling it during render is safe under StrictMode). `streaming=false` is
  * the settled render — the full text, once.
  *
- * Height: EVERY card reports its document's scrollHeight via postMessage
+ * Height: EVERY card reports its document's CONTENT height via postMessage
  * (load + resize + ResizeObserver) and the card clamps it to
  * [CARD_MIN_HEIGHT, CARD_MAX_HEIGHT], letting the frame scroll past the cap.
+ * The reporter measures the root element's rect (+ body scroll extent), NOT
+ * documentElement.scrollHeight — that value is floored by the iframe's current
+ * viewport height, so short fragments stuck at the default 280px and a grown
+ * card could never shrink back (see shared/preview/html-inject.ts).
  * Fragments carry the measure script in their generated shell; a full
  * document (the model emitted `<!doctype html>`/`<html>`) keeps its markup
  * and gets the script injected before `</body>`. Full documents used to pass
@@ -81,7 +85,7 @@ import { notify, reportSilentFailure } from '../../utils/notify'
 // into the content-script bundle). Re-exported here for the existing tests.
 export { buildCardDocument }
 
-const CARD_MIN_HEIGHT = 120
+const CARD_MIN_HEIGHT = 48
 const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
 const STREAM_PREVIEW_MIN_INTERVAL = 1000
