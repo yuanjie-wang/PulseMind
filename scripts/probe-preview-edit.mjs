@@ -542,15 +542,15 @@ await page.waitForFunction(() => {
   return !!host && host.getAttribute('data-pm-cm-mode') === 'view' && !!window.__pmPreviewCM && window.__pmPreviewCM.state.doc.toString().startsWith('# 标题')
 }, undefined, { timeout: 10000 })
 check('view loads the file through the CM instance (loadedTexts recorded by the real read path)',
-  (await page.evaluate((p) => window.__store.getState().loadedTexts[p] === '# 标题\n正文\n', '/w/diff.txt')) === true)
+  (await page.evaluate((p) => window.__store.getState().loadedTexts['__draft__']?.[p] === '# 标题\n正文\n', '/w/diff.txt')) === true)
 // The agent edit lands: disk changes, the sync snapshots the pre-change
 // loadedText into the base AT EVENT time (the reload's own read would
 // overwrite it) and resets the explicit hide.
 await page.evaluate(() => {
   const st = window.__store.getState()
   window.__files['/w/diff.txt'] = '# 标题\n正文已改写\n新增一行\n'
-  st.setAgentDiffBase('/w/diff.txt', st.loadedTexts['/w/diff.txt'])
-  st.setDiffVisible('/w/diff.txt', true)
+  st.setAgentDiffBase('__draft__', '/w/diff.txt', { kind: 'text', content: st.loadedTexts['__draft__']?.['/w/diff.txt'] ?? '' })
+  st.setDiffVisible('__draft__', '/w/diff.txt', true)
   st.bumpReload('/w/diff.txt')
 })
 await page.waitForFunction(() => document.querySelectorAll('.cm-changedLine').length >= 1, undefined, { timeout: 3000 })
@@ -572,14 +572,17 @@ await caretToEnd()
 await page.keyboard.type('我的输入')
 await page.waitForTimeout(200)
 check('…typing in edit mode shows no markers either', (await page.locator('.cm-changedLine').count()) === 0)
-// Saving clears the base (the user's own text replaced the disk): back in
-// view, nothing highlights even though the store draft adoption re-reads.
+// A user save keeps the fixed task-start baseline (2026-12-22): the review
+// still shows task-start → current after the user's own typing is written.
 await page.keyboard.press('Meta+S')
 await page.waitForTimeout(200)
 await menuClick('预览')
 await page.waitForTimeout(150)
-check('a save clears the review base — view shows no diff afterwards', (await page.locator('.cm-changedLine').count()) === 0)
-check('…and the base map is clean', (await page.evaluate(() => Object.keys(window.__store.getState().agentDiffBases).length)) === 0)
+check('a user save keeps the fixed task-start base — review remains visible', (await page.locator('.cm-changedLine').count()) >= 1)
+check('…and the scoped base entry survives', await page.evaluate(() => {
+  const scopes = window.__store.getState().agentDiffBases
+  return Object.values(scopes).some((scope) => !!scope && '/w/diff.txt' in scope)
+}))
 
 /* ── ⋯菜单的 搜索/替换（2026-11-02 round 2）：真实菜单链路 ──
  * view 态点 替换 → 翻 source（park 意图）→ 面板带替换行打开；替换真正落

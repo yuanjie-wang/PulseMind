@@ -44,7 +44,7 @@ describe('P0-2 CodeMirror feature set + language map + per-file state cache', ()
   const cm = src('src/renderer/src/components/preview/CodeMirrorEditor.tsx')
 
   it('completion, brackets, folding, comment toggle, rectangular/crosshair, size-gated selection matches', () => {
-    for (const token of ['closeBrackets()', 'keymap.of(closeBracketsKeymap)', 'foldGutter()', 'codeFolding()', 'keymap.of(foldKeymap)', 'indentOnInput()', 'toggleComment', 'rectangularSelection()', 'crosshairCursor()']) {
+    for (const token of ['closeBrackets()', 'keymap.of(closeBracketsKeymap)', 'foldGutter({ markerDOM: foldMarkerDOM })', 'codeFolding()', 'keymap.of(foldKeymap)', 'indentOnInput()', 'toggleComment', 'rectangularSelection()', 'crosshairCursor()']) {
       expect(cm).toContain(token)
     }
     expect(cm).toContain("key: 'Mod-/'")

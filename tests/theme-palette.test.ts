@@ -53,6 +53,9 @@ describe('PALETTE', () => {
     // #141414 上看不出底色，浅色抬到 6%、深色抬到 8%。
     expect(PALETTE.light['--pm-code-bg']).toBe('rgba(0, 0, 0, 0.06)')
     expect(PALETTE.dark['--pm-code-bg']).toBe('rgba(255, 255, 255, 0.08)')
+    // 2026-12-22 user: text-file previews use a lighter wash than code blocks.
+    expect(PALETTE.light['--pm-preview-code-bg']).toBe('rgba(0, 0, 0, 0.03)')
+    expect(PALETTE.dark['--pm-preview-code-bg']).toBe('rgba(255, 255, 255, 0.04)')
     // The shell interior's own literals (M3/T0) — the same pin, for the same
     // reason: every one of these was carried inline by a component before the
     // migration, and a "tidier" value here would be a light-mode change.

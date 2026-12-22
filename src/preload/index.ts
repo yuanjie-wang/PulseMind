@@ -449,6 +449,11 @@ const electronAPI = {
 
   // ── File operations ──
   readFile: (filePath: string): Promise<string | null> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_READ_FILE, filePath),
+  getTaskBaseline: (
+    conversationId: string,
+    filePath: string,
+  ): Promise<import('../shared/preview/task-baseline').TaskBaseline | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PREVIEW_GET_TASK_BASELINE, conversationId, filePath),
   readFileBinary: (filePath: string): Promise<string | null> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_READ_FILE_BINARY, filePath),
   listDir: (dirPath: string): Promise<{ entries: Array<{ name: string; path: string; isDir: boolean }> } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_LIST_DIR, dirPath),
@@ -766,7 +771,8 @@ const electronAPI = {
   },
 
   // ── Project (immersive) window ──
-  projectWindowOpen: (projectId: string, name?: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WINDOW_OPEN, projectId, name),
+  projectWindowOpen: (projectId: string, name?: string, convId?: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WINDOW_OPEN, projectId, name, convId),
   secondaryWatch: (sessionId: string | null): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SECONDARY_WATCH, sessionId),
   projectWindowFocusConversation: (projectId: string, convId: string): Promise<boolean> =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WINDOW_FOCUS_CONV, projectId, convId),

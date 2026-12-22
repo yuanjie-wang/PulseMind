@@ -179,16 +179,29 @@ export interface ToolCallCountRow {
 }
 
 export function getToolCallCounts(windowDays: number | null): ToolCallCountRow[] {
-  const join = windowDays ? 'JOIN messages m ON m.id = tr.message_id AND m.created_at >= ?' : ''
-  const params = windowDays ? [isoWindowCutoff(windowDays)] : []
+  // 窗口查询以 messages 时间窗为驱动侧（2026-12-22 性能刀）：CROSS JOIN 固定
+  // 连接顺序，先用 idx_messages_created_at 命中窗口内的消息，再按
+  // idx_tool_results_message(message_id, tool_name, is_error) 覆盖取名字——旧
+  // 写法从 tool_results 全表驱动再逐行回探 messages，窗口越窄越吃亏。
+  if (windowDays) {
+    return getDb()
+      .prepare(
+        `SELECT COALESCE(tr.tool_name, '') AS name, COUNT(*) AS calls
+         FROM messages m CROSS JOIN tool_results tr ON tr.message_id = m.id
+         WHERE m.created_at >= ?
+         GROUP BY tr.tool_name
+         ORDER BY calls DESC`,
+      )
+      .all(isoWindowCutoff(windowDays)) as ToolCallCountRow[]
+  }
   return getDb()
     .prepare(
       `SELECT COALESCE(tr.tool_name, '') AS name, COUNT(*) AS calls
-       FROM tool_results tr ${join}
+       FROM tool_results tr
        GROUP BY tr.tool_name
        ORDER BY calls DESC`,
     )
-    .all(...params) as ToolCallCountRow[]
+    .all() as ToolCallCountRow[]
 }
 
 export interface ToolErrorRow {

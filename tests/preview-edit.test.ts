@@ -8,6 +8,8 @@ import {
   isDirty,
   conflictDecision,
   serializeDraft,
+  adoptSavedDraft,
+  keepDraftOverExternalDisk,
   isEditableSize,
   MAX_EDITABLE_BYTES,
 } from '../src/renderer/src/stores/preview-edit'
@@ -42,6 +44,30 @@ describe('EOL / BOM round trip', () => {
     expect(text).toBe('x')
     expect(restoreBom(text, hadBom)).toBe('\uFEFFx')
     expect(restoreBom('y', false)).toBe('y')
+  })
+
+  it('adoptSavedDraft advances baseline/diskText without clobbering newer typing', () => {
+    const started = makeDraftFromDisk('one\n')
+    const written = { ...started, content: 'one edited\n' }
+    const latest = { ...written, content: 'one edited more\n' }
+    const adopted = adoptSavedDraft(latest, written.content, serializeDraft(written))
+    expect(adopted.content).toBe('one edited more\n')
+    expect(adopted.baseline).toBe('one edited\n')
+    expect(adopted.diskText).toBe('one edited\n')
+    expect(isDirty(adopted)).toBe(true)
+
+    const same = adoptSavedDraft(written, written.content, serializeDraft(written))
+    expect(isDirty(same)).toBe(false)
+  })
+
+  it('keepDraftOverExternalDisk advances only diskText for the overwrite gate', () => {
+    const draft = makeDraftFromDisk('base\n')
+    const mine = { ...draft, content: 'my edit\n' }
+    const kept = keepDraftOverExternalDisk(mine, 'external text\n')
+    expect(kept.content).toBe('my edit\n')
+    expect(kept.baseline).toBe('base\n')
+    expect(kept.diskText).toBe('external text\n')
+    expect(isDirty(kept)).toBe(true)
   })
 
   it('EOL/BOM alone never make a clean file dirty', () => {

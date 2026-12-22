@@ -98,7 +98,9 @@ describe('deliverBackgroundNotice — the gate matrix (in-body order)', () => {
     // NOT drained here — the engine's own request builder drains the same
     // notices into the state block on this turn (双保险), and a user turn that
     // races in keeps its normal wake-up.
-    expect(body).toContain('await this.ask(sessionId, content)')
+    expect(body).toContain(
+      'await this.ask(sessionId, content, undefined, undefined, undefined, undefined, { preservePreviewBaseline: true })',
+    )
     expect(body).toContain('svcExecLogs(n.pid, 2048)')
     expect(body).toContain('退出码')
     expect(body).toContain('不要重新执行这些命令')

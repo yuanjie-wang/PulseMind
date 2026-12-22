@@ -41,6 +41,12 @@ describe('parseProjectParam (boot flag)', () => {
     expect(boot.IS_POPOUT).toBe(false)
   })
 
+  it('reads an optional ?conv=<convId> initial conversation', async () => {
+    const boot = await importWithSearch('?project=proj_20261030&conv=conv_42')
+    expect(boot.parseProjectParam()).toEqual({ projectId: 'proj_20261030', convId: 'conv_42' })
+    expect(boot.IS_PROJECT_WINDOW).toBe(true)
+  })
+
   it('a popout URL leaves the project flag off (and vice versa)', async () => {
     const boot = await importWithSearch('?popout=conv_1')
     expect(boot.parseProjectParam()).toBeNull()
@@ -95,15 +101,15 @@ describe('secondary-window IPC: channels → preload → bridge', () => {
 
   it('preload exposes projectWindowOpen / secondaryWatch', () => {
     const pre = read('preload/index.ts')
-    expect(pre).toContain('projectWindowOpen: (projectId: string, name?: string)')
-    expect(pre).toContain('ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WINDOW_OPEN, projectId, name)')
+    expect(pre).toContain('projectWindowOpen: (projectId: string, name?: string, convId?: string)')
+    expect(pre).toContain('ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WINDOW_OPEN, projectId, name, convId)')
     expect(pre).toContain('secondaryWatch: (sessionId: string | null)')
     expect(pre).toContain('ipcRenderer.invoke(IPC_CHANNELS.SECONDARY_WATCH, sessionId)')
   })
 
   it('the bridge types declare the same methods', () => {
     const b = read('shared/types/electron-bridge.ts')
-    expect(b).toContain('projectWindowOpen: (projectId: string, name?: string) => Promise<void>')
+    expect(b).toContain('projectWindowOpen: (projectId: string, name?: string, convId?: string) => Promise<void>')
     expect(b).toContain('secondaryWatch: (sessionId: string | null) => Promise<void>')
   })
 
@@ -129,7 +135,8 @@ describe('main: the project window reuses the secondary-window module', () => {
 
   it('loads the renderer entry with the project query param (dev URL + prod file)', () => {
     expect(pop).toContain("devUrl.searchParams.set('project', projectId)")
-    expect(pop).toContain("loadFile(join(__dirname, '../renderer/index.html'), { query: { project: projectId } })")
+    expect(pop).toContain("devUrl.searchParams.set('conv', conversationId)")
+    expect(pop).toContain('query: conversationId ? { project: projectId, conv: conversationId } : { project: projectId }')
   })
 
   it('BOTH watch broadcasts are actually sent (a sender-less event is invisible)', () => {
@@ -172,7 +179,7 @@ describe('renderer: window mode + single-writer chain', () => {
   it('main.tsx branches on the project param BEFORE the popout one', () => {
     const main = read('renderer/src/main.tsx')
     expect(main).toContain('parseProjectParam()')
-    expect(main).toContain('<PopoutApp projectId={project.projectId} />')
+    expect(main).toContain('<PopoutApp projectId={project.projectId} initialConvId={project.convId} />')
     expect(main).toContain('<PopoutApp convId={popout.convId} />')
   })
 
@@ -361,11 +368,11 @@ describe('renderer: window mode + single-writer chain', () => {
 describe('renderer: App wiring', () => {
   it('the sidebar entry reaches main through one IPC', () => {
     expect(read('renderer/src/App.tsx')).toContain(
-      'window.electronAPI.projectWindowOpen(projectId, name)',
+      'window.electronAPI.projectWindowOpen(projectId, name, conversationId)',
     )
     const layout = read('renderer/src/components/layout/AppLayout.tsx')
-    expect(layout).toContain('onEnterProjectWindow?: (projectId: string, name: string) => void')
-    expect(layout).toContain('onEnterImmersive={(project) => onEnterProjectWindow?.(project.id, project.name)}')
+    expect(layout).toContain('onEnterProjectWindow?: (projectId: string, name: string, conversationId?: string) => void')
+    expect(layout).toContain('onEnterImmersive={(project, conversationId) => onEnterProjectWindow?.(project.id, project.name, conversationId)}')
   })
 })
 
@@ -445,8 +452,12 @@ describe('三面板（2026-10-31 用户裁定：左 目录树|全文检索，右
 
     const ex = read('renderer/src/popout/ProjectExplorer.tsx')
     expect(ex).toContain('const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)')
-    expect(ex).toContain('...(rightCollapsed ? { flex: 1, minWidth: 0 } : { width: effExplorerWidth, flexShrink: 0 })')
-    expect(ex).toContain("display: rightCollapsed ? 'none' : 'flex'")
+    expect(ex).toContain("...(rightCollapsed\n            ? { width: rowWidth > 0 ? rowWidth : '100%', flexShrink: 0, minWidth: 0 }")
+    expect(ex).toContain(": { width: effExplorerWidth, flexShrink: 0 }),")
+    // 右卡不再是 display:none 瞬切（2026-12-22 开合平移）：常驻 DOM，以
+    // transform 滑出右缘（保留 ChatView 保活），inert/pointerEvents 拦住交互。
+    expect(ex).toContain('transform: rightCollapsed')
+    expect(ex).toContain("pointerEvents: rightCollapsed ? 'none' : undefined")
     expect(ex).toContain('{!rightCollapsed && (')
     expect(ex).toContain('data-pm-explorer-drag-handle')
 

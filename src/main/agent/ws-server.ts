@@ -741,8 +741,21 @@ export async function startAgentService(
               if (cookies.length > 0 && page?.url) {
                 const { session } = await import('electron')
                 const pane = session.fromPartition(PANE_SESSION_PARTITION)
+                let skipped = 0
                 for (const cookie of cookies) {
-                  await pane.cookies.set(handoffCookieDetails(page.url, cookie))
+                  // 单条 cookie 被 Chromium 拒绝不中断整次移交（此前一条域
+                  // cookie domain 对不上页面 host 就以 invalid Domain attribute
+                  // 整次报错，会话根本转不过去）；失败逐条落 main.log 留痕，
+                  // 其余登录态照常写入。
+                  try {
+                    await pane.cookies.set(handoffCookieDetails(page.url, cookie))
+                  } catch (err) {
+                    skipped++
+                    logMain('WARN', 'AgentService', `session handoff ${sessionId}: cookie skipped (${cookie.name} @ ${cookie.domain || 'page-host'}): ${errorMessage(err)}`)
+                  }
+                }
+                if (skipped > 0) {
+                  logMain('WARN', 'AgentService', `session handoff ${sessionId}: ${skipped}/${cookies.length} cookies skipped — desktop may require re-login for those`)
                 }
               } else {
                 // 扩展侧采集为空（getAll 失败/站点无 cookie）——桌面端打开页面

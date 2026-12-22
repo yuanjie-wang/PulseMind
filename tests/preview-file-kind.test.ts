@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { baseName, extensionOf, detectFileKind, isPreviewable, shouldAutoOpen, resolvePreviewPath } from '../src/shared/preview/file-kind'
+import { baseName, extensionOf, detectFileKind, isPreviewable, shouldAutoOpen, resolvePreviewPath, looksLikeText, resolveFileKind } from '../src/shared/preview/file-kind'
 
 describe('baseName / extensionOf', () => {
   it('handles both separators and strips query/hash', () => {
@@ -40,6 +40,41 @@ describe('detectFileKind', () => {
     expect(detectFileKind('repo/Makefile')).toBe('text')
     expect(detectFileKind('repo/Dockerfile')).toBe('text')
     expect(detectFileKind('repo/.gitignore')).toBe('text')
+  })
+
+  it('treats config / property / lock style text formats as text', () => {
+    expect(detectFileKind('app/config/application.properties')).toBe('text')
+    expect(detectFileKind('a/b.properties')).toBe('text')
+    expect(detectFileKind('a/b.prefs')).toBe('text')
+    expect(detectFileKind('a/b.tfvars')).toBe('text')
+    expect(detectFileKind('a/b.jsonl')).toBe('text')
+    expect(detectFileKind('a/b.diff')).toBe('text')
+    expect(detectFileKind('a/package-lock.lock')).toBe('text')
+    expect(detectFileKind('repo/.gitconfig')).toBe('text')
+    expect(detectFileKind('repo/.browserslistrc')).toBe('text')
+  })
+})
+
+describe('looksLikeText / resolveFileKind (unknown-extension sniff)', () => {
+  it('accepts ordinary UTF-8 text, including empty files and ANSI logs', () => {
+    expect(looksLikeText('')).toBe(true)
+    expect(looksLikeText('key=value\n# comment\n中文=值\n')).toBe(true)
+    expect(looksLikeText('\u001b[31merror\u001b[0m\n')).toBe(true)
+  })
+
+  it('rejects NULs, dense control characters and invalid-UTF-8 replacement runs', () => {
+    expect(looksLikeText('abc\u0000def')).toBe(false)
+    expect(looksLikeText('\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008')).toBe(false)
+    expect(looksLikeText('\ufffd'.repeat(50))).toBe(false)
+  })
+
+  it('upgrades unknown-extension / extension-less files only when loaded text looks textual', () => {
+    expect(resolveFileKind('a/b.xyz', 'hello=world\n')).toBe('text')
+    expect(resolveFileKind('a/README', 'plain text')).toBe('text')
+    expect(resolveFileKind('a/b.xyz', 'abc\u0000def')).toBe('binary')
+    expect(resolveFileKind('a/b.xyz', undefined)).toBe('binary')
+    expect(resolveFileKind('a/b.properties', undefined)).toBe('text')
+    expect(resolveFileKind('a/b.png', 'anything')).toBe('image')
   })
 })
 

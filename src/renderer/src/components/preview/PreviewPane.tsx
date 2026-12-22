@@ -13,16 +13,20 @@
 // event).
 
 import React, { useEffect, useRef, useState } from 'react'
-import { message } from 'antd'
 import { FileTextOutlined } from '@ant-design/icons'
 import { EmptyState } from '../common/EmptyState'
 import { FONT_SIZE } from '../../theme/tokens'
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
-import { useHtmlEditStore } from '../../stores/htmlEditStore'
-import { effectivePreviewMode, isDirty, serializeDraft } from '../../stores/preview-edit'
-import { detectFileKind } from '../../../../shared/preview/file-kind'
+import { effectivePreviewMode } from '../../stores/preview-edit'
+import { resolveFileKind } from '../../../../shared/preview/file-kind'
 import { PreviewContent } from './PreviewContent'
 import { EditorStatusBar } from './EditorStatusBar'
+import {
+  dirtyDraftPaths as dirtyDraftPathsImpl,
+  ensurePreviewAutosaveScheduler,
+  saveAllPreviewDrafts as saveAllPreviewDraftsImpl,
+  savePreviewDraft as savePreviewDraftImpl,
+} from './preview-save'
 
 /** How quickly the user must click again for the switches to count as a BURST
  *  (2026-10-31, user: 快速连续点击多个文件会卡顿，和文件大小无关). Each preview
@@ -78,80 +82,19 @@ interface Props {
   conversationId: string | undefined
 }
 
-/** Dirty draft paths in the store. `all=true` walks every draft (window close
- *  guard + Save All); otherwise only tabs open in the conversation. */
+/** Thin re-exports keep the historical PreviewPane API (shortcuts and the
+ *  close guard import these from here); the implementation lives in
+ *  preview-save.ts so the autosave scheduler outlives this component. */
 export function dirtyDraftPaths(conversationId?: string | null, all = false): string[] {
-  const store = usePreviewPaneStore.getState()
-  if (all || conversationId === undefined) {
-    return Object.keys(store.drafts).filter((path) => {
-      const entry = store.drafts[path]
-      return !!entry && isDirty(entry)
-    })
-  }
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
-  return (store.tabsByConversation[key] ?? [])
-    .map((tab) => tab.path)
-    .filter((path) => {
-      const entry = store.drafts[path]
-      return !!entry && isDirty(entry)
-    })
+  return dirtyDraftPathsImpl(conversationId, all)
 }
 
-/** The one save path (D5): draft → serialize (EOL/BOM restored) → writeFile →
- *  adopt as new baseline → bumpReload. The html iframe's key={reloadTick}
- *  remounts it, so no special-casing there. A source-mode save also drops any
- *  element-edit session — the session's file text no longer matches the disk,
- *  and it would re-initialize from the new text on the next entry. Exported so
- *  the close guard and shortcut layer share the exact same write sequence. */
-export async function savePreviewDraft(path: string): Promise<boolean> {
-  const store = usePreviewPaneStore.getState()
-  const entry = store.drafts[path]
-  if (!entry) return true
-  store.setSaveState(path, 'saving')
-  try {
-    // expectContent = the disk text EXACTLY as the draft last saw it — the
-    // normalized `baseline` never equals a CRLF/BOM disk file, which used to
-    // refuse every save of such files with "文件已被外部修改" (H8). The
-    // serialized content below restores EOL/BOM, so the written bytes and
-    // this gate compare against the same shape. If the disk moved under the
-    // draft, the main side refuses the overwrite and bumpReload re-reads.
-    const serialized = serializeDraft(entry)
-    const res = await window.electronAPI.writeFile({
-      filePath: path,
-      content: serialized,
-      expectContent: entry.diskText ?? entry.baseline,
-    })
-    if (res && res.success === false) {
-      store.setSaveState(path, 'error')
-      void message.error(res.error || 'Save failed')
-      store.bumpReload(path)
-      return false
-    }
-    store.setDraft(path, { ...entry, baseline: entry.content, diskText: serialized })
-    store.clearExternalChange(path)
-    // The user's own text just replaced the disk — any staged/resolved
-    // agent review diff is stale against it (2026-11-01).
-    store.clearAgentDiffBase(path)
-    store.clearAgentDiffCapture(path)
-    useHtmlEditStore.getState().forgetFile(path)
-    store.setSaveState(path, 'saved')
-    store.bumpReload(path)
-    return true
-  } catch (err) {
-    store.setSaveState(path, 'error')
-    void message.error(err instanceof Error ? err.message : 'Save failed')
-    return false
-  }
+export async function savePreviewDraft(path: string, conversationId?: string | null): Promise<boolean> {
+  return savePreviewDraftImpl(path, conversationId)
 }
 
-/** Save every dirty draft matched by the scope. Resolves true only when no
- *  dirty drafts remain in that scope (a conflict/refusal leaves the modal or
- *  status bar honest instead of closing). */
 export async function saveAllPreviewDrafts(conversationId?: string | null, all = false): Promise<boolean> {
-  const paths = dirtyDraftPaths(conversationId, all)
-  if (paths.length === 0) return true
-  const results = await Promise.all(paths.map((path) => savePreviewDraft(path)))
-  return results.every(Boolean) && dirtyDraftPaths(conversationId, all).length === 0
+  return saveAllPreviewDraftsImpl(conversationId, all)
 }
 
 export function PreviewPane({ conversationId }: Props): React.ReactElement {
@@ -159,21 +102,29 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const reloadTicks = usePreviewPaneStore((s) => s.reloadTicks)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
+  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[key])
   const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   // Edit/element intent on the ACTIVE path skips the burst debounce (see
   // useDeferredPreviewPath) — the body must never trail into an editor.
   const activeMode = activePath
-    ? effectivePreviewMode(previewModes[activePath], detectFileKind(activePath), immersiveDefaultEdit)
+    ? effectivePreviewMode(previewModes[activePath], resolveFileKind(activePath, loadedTexts?.[activePath]), immersiveDefaultEdit)
     : 'view'
   const displayPath = useDeferredPreviewPath(activePath, activeMode !== 'view')
   const displayMode = displayPath
-    ? effectivePreviewMode(previewModes[displayPath], detectFileKind(displayPath), immersiveDefaultEdit)
+    ? effectivePreviewMode(previewModes[displayPath], resolveFileKind(displayPath, loadedTexts?.[displayPath]), immersiveDefaultEdit)
     : 'view'
+
+  // Autosave starts on the first editor change (PreviewContent's updateDraft);
+  // calling ensure here too covers a pane mounted with dirty drafts already in
+  // the store (e.g. after switching back to the workbench tab).
+  useEffect(() => {
+    ensurePreviewAutosaveScheduler()
+  }, [])
 
   useEffect(() => {
     const onSaveRequest = (e: Event) => {
       const path = (e as CustomEvent<string>).detail
-      void savePreviewDraft(path)
+      void savePreviewDraft(path, key)
     }
     const onSaveAllRequest = (e: Event) => {
       const detail = (e as CustomEvent<{ conversationId?: string | null; all?: boolean; resolve?: (ok?: boolean) => void }>).detail ?? {}
@@ -222,7 +173,7 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: 'var(--pm-bg)' }}>
       <div style={{ flex: 1, minHeight: 0, overflow: displayMode === 'view' ? 'auto' : 'hidden' }}>
-        {displayPath ? <PreviewContent key={displayPath} path={displayPath} reloadTick={reloadTicks[displayPath] ?? 0} /> : null}
+        {displayPath ? <PreviewContent key={displayPath} path={displayPath} reloadTick={reloadTicks[displayPath] ?? 0} conversationId={conversationId ?? null} /> : null}
       </div>
       <EditorStatusBar conversationId={conversationId} />
     </div>

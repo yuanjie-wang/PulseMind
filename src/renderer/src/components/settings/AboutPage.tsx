@@ -33,7 +33,7 @@ const productIntroMdZh = `
 
 > 每一次脉动，皆是智能。
 
-PulseMind 是一款本地优先的桌面端 AI 助手，搭载自主 Agent 引擎：它能拆解任务、读写文件、执行命令、操作浏览器，自主推进把活干完，而不只是给建议。语音听写、定时任务、记忆与知识沉淀都在本机完成——所有数据都保存在你自己的电脑上。
+PulseMind 是一款本地优先的桌面端 AI 助手，内置 Agent 引擎，能拆解任务、读写文件、执行命令、操作浏览器。语音听写、定时任务、记忆与知识沉淀也都在本机完成，所有数据只保存在你的电脑上。
 
 ## 快速开始
 
@@ -266,7 +266,7 @@ const productIntroMdEn = `
 
 > Live Intelligence, In Every Pulse.
 
-PulseMind is a local-first desktop AI assistant powered by its own agent engine: it breaks a task down, reads and writes files, runs commands, drives a browser, and carries the work through on its own — advice, plus delivery. Voice dictation, scheduled tasks, memory, and knowledge curation all happen on your machine, and every byte of data stays on your own computer.
+PulseMind is a local-first desktop AI assistant with a built-in agent engine. It breaks a task down, reads and writes files, runs commands, and drives a browser. Voice dictation, scheduled tasks, memory, and knowledge curation all run on your machine, and your data stays on your computer.
 
 ## Quick Start
 

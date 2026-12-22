@@ -51,7 +51,7 @@ describe('PreviewContent 接线：读入即截断 + 粘性提示', () => {
   const code = src(CONTENT)
 
   it('usePreviewFile 读后过帽，ready 态携带 truncated', () => {
-    expect(code).toContain('import { capPreviewText, previewLimitLabel }')
+    expect(code).toContain('import { capPreviewText, previewLimitLabel, MAX_TEXT_SNIFF_BYTES }')
     expect(code).toContain('const capped = capPreviewText(text)')
     expect(code).toContain("{ status: 'ready', text: capped.text, truncated: capped.truncated }")
     expect(code).toContain('{ status: ' + "'ready'; text: string; truncated: boolean }")

@@ -16,6 +16,7 @@ import { getOrConvert } from '../storage/read-cache'
 import { guardFsTarget, checkFsTarget, normalizeUserPath } from '../sandbox/guard'
 import { currentSessionSandbox } from '../sandbox/session-context'
 import { withPathLock } from '../sandbox/write-lock'
+import { captureTaskBaseline } from '../preview/task-baseline'
 import { getBundledRipgrepPath } from './platform-info'
 
 export interface EditFileInput {
@@ -696,6 +697,14 @@ export async function svcEditFile(input: EditFileInput): Promise<EditFileResult>
         const freshNorm = fresh === null ? null : fresh.includes('\r\n') ? fresh.replace(/\r\n/g, '\n') : fresh
         return { success: false, replacements: 0, error: staleFileError(input.filePath, freshNorm, oldStr) }
       }
+      // Turn preview baseline (2026-12-22): only agent-session writes carry
+      // a session id; renderer-initiated utilities are the user's own edits
+      // and must not seed a turn baseline. Captured inside the path lock
+      // immediately before the mutation so first touch wins within the turn
+      // (session-manager cleared the previous turn's snapshots) and
+      // failed/stale edits above never record anything.
+      const sessionId = currentSessionSandbox()?.sessionId
+      if (sessionId) await captureTaskBaseline(sessionId, safePath)
       await writeFile(safePath, newContent, 'utf-8')
       // 落点回执从 LF 形态的 replaced 算：normalizedContent 与 replaced 在替换点
       // 之前字节相同，indexOf 的坐标直接可用来数行（count≥1 已过门，idx 必 ≥0）。
@@ -742,6 +751,11 @@ export async function svcWriteFile(input: WriteFileInput): Promise<WriteFileResu
           return { success: false, error: `${staleFileError(input.filePath, disk)}（文件已被外部修改，请刷新后重试）` }
         }
       }
+      // Turn preview baseline (2026-12-22): capture before the FIRST mutation
+      // in this user turn (append and overwrite alike; append's later chunks
+      // see the turn's immutable snapshot and skip until the next reset).
+      const sessionId = currentSessionSandbox()?.sessionId
+      if (sessionId) await captureTaskBaseline(sessionId, safePath)
       // A write materializes the conversation's lazily-minted workspace (and
       // any nested subdir — writeFile alone fails ENOENT on a missing parent).
       await mkdir(path.dirname(safePath), { recursive: true })

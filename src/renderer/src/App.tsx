@@ -843,8 +843,16 @@ function AppContent(): React.ReactElement {
     [popoutSeedFor],
   )
 
-  const handleEnterProjectWindow = useCallback((projectId: string, name: string) => {
-    void window.electronAPI.projectWindowOpen(projectId, name)
+  const handleEnterProjectWindow = useCallback(async (projectId: string, name: string, conversationId?: string) => {
+    // A conversation-row entry targets a specific conversation: raise the
+    // existing immersive window and switch it, or open a new one booted on
+    // that conversation. Without a target the header menu keeps its
+    // 「open the project window on its latest conversation」 behavior.
+    if (conversationId) {
+      const taken = await window.electronAPI.projectWindowFocusConversation(projectId, conversationId).catch(() => false)
+      if (taken) return
+    }
+    await window.electronAPI.projectWindowOpen(projectId, name, conversationId)
   }, [])
 
   return (

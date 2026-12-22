@@ -439,13 +439,16 @@ export async function openPopoutWindow(
  * three columns (tree | preview | chat) — deliberately much wider than a
  * conversation popout's 480–720px, which is built for a single chat column.
  */
-export async function openProjectWindow(projectId: string, name?: string): Promise<void> {
+export async function openProjectWindow(projectId: string, name?: string, conversationId?: string): Promise<void> {
   if (!projectId) return
   await app.whenReady()
   const existing = projectWindows.get(projectId)
   if (existing && !existing.isDestroyed()) {
     if (existing.isMinimized()) existing.restore()
     existing.focus()
+    if (conversationId) {
+      try { existing.webContents.send(IPC_CHANNELS.POPOUT_SWITCH, { sessionId: conversationId }) } catch { /* window closing */ }
+    }
     return
   }
 
@@ -492,11 +495,15 @@ export async function openProjectWindow(projectId: string, name?: string): Promi
   if (process.env.ELECTRON_RENDERER_URL) {
     const devUrl = new URL(process.env.ELECTRON_RENDERER_URL)
     devUrl.searchParams.set('project', projectId)
+    if (conversationId) devUrl.searchParams.set('conv', conversationId)
     void win.loadURL(devUrl.toString()).catch((err: unknown) => {
       console.warn(`[project-window] loadURL failed for ${projectId}:`, err)
     })
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { project: projectId } }).catch((err: unknown) => {
+    void win.loadFile(
+      join(__dirname, '../renderer/index.html'),
+      { query: conversationId ? { project: projectId, conv: conversationId } : { project: projectId } },
+    ).catch((err: unknown) => {
       console.warn(`[project-window] loadFile failed for ${projectId}:`, err)
     })
   }

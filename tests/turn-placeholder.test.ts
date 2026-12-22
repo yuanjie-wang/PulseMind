@@ -2,7 +2,9 @@
  * 空窗期占位（2026-11-28 user report）：刚发送消息、模型首个 token 还没到时，
  * 转录里只有用户自己的消息——徽章「执行中，已运行 X」的数字在走，但屏幕上
  * 没有任何「正在等模型」的痕迹，看起来像卡住了。现行契约：
- *   - 判据唯一在 `liveTurnAwaitingFirstOutput`（本轮尚无任何 assistant 内容）；
+ *   - 判据唯一在 `liveTurnAwaitingFirstOutput`（本轮尚无任何 assistant 输出，或末尾是
+ *     已结算的 ask_user 卡——2026-12-22 答完提问续跑同属空窗，混合批尚有未结算
+ *     兄弟工具除外）；
  *   - 渲染只在 ChatBody 的徽章块内，排在时长徽章**上方**，行式与 segment
  *     收起头逐项一致（34px 行、14×14 loading 圆环、13px/22px muted）；
  *   - 上方是执行段时，徽章块用负上外边距抵消段的 8px 下边距——段→徽章与
@@ -35,7 +37,13 @@ const msg = (role: 'user' | 'assistant', contentBlocks: ContentBlock[]): AgentMe
 })
 
 const text = (t: string): ContentBlock => ({ type: 'text', text: t })
-const tool = (id: string, name = 'write'): ToolUseBlock => ({ type: 'tool_use', id, name, input: {}, status: 'pending' })
+const tool = (id: string, name = 'write', status: ToolUseBlock['status'] = 'pending'): ToolUseBlock => ({
+  type: 'tool_use',
+  id,
+  name,
+  input: {},
+  status,
+})
 
 const NO_ACCUM = new Map()
 const build = (messages: AgentMessage[], streamingBlocks: ContentBlock[] = []): Segment[] =>
@@ -94,6 +102,63 @@ describe('liveTurnAwaitingFirstOutput (the send → first-token gap)', () => {
   it('an ask_user card after the send is output, not a gap', () => {
     const segs = build([msg('user', [text('go')]), msg('assistant', [tool('a1', 'ask_user')])])
     expect(liveTurnAwaitingFirstOutput(segs)).toBe(false)
+  })
+
+  it('an ANSWERED ask_user card re-opens the gap (same wait as a new send)', () => {
+    // 2026-12-22 user report: 答完 ask_user 后要显示「正在思考中，请稍候...」。
+    // The answer appends a tool_result that groupMessages drops (no pending
+    // execution), so the tail is the settled __ask single — the engine is now
+    // driving the next LLM round with no new user bubble.
+    const segs = build([
+      msg('user', [text('go')]),
+      msg('assistant', [tool('a1', 'ask_user', 'completed')]),
+      msg('user', [{ type: 'tool_result', tool_use_id: 'a1', content: 'cron 表达式' }]),
+    ])
+    expect(segs.map((s) => s.type)).toEqual(['single', 'single'])
+    expect(segs[segs.length - 1].msg.id.endsWith('__ask')).toBe(true)
+    expect(liveTurnAwaitingFirstOutput(segs)).toBe(true)
+  })
+
+  it('a rejected/skipped ask_user card also counts as settled', () => {
+    const segs = build([msg('user', [text('go')]), msg('assistant', [tool('a1', 'ask_user', 'rejected')])])
+    expect(liveTurnAwaitingFirstOutput(segs)).toBe(true)
+  })
+
+  it('a two-question ask batch only re-opens once EVERY question is settled', () => {
+    const partial = build([
+      msg('user', [text('go')]),
+      msg('assistant', [tool('a1', 'ask_user', 'completed'), tool('a2', 'ask_user', 'queued')]),
+    ])
+    expect(liveTurnAwaitingFirstOutput(partial)).toBe(false)
+    const all = build([
+      msg('user', [text('go')]),
+      msg('assistant', [tool('a1', 'ask_user', 'completed'), tool('a2', 'ask_user', 'completed')]),
+    ])
+    expect(liveTurnAwaitingFirstOutput(all)).toBe(true)
+  })
+
+  it('mixed batch: a settled ask next to an unsettled sibling tool is NOT the gap', () => {
+    // ask_user + a held/running tool from one assistant message: groupMessages
+    // flushes the sibling as an execution slice before the __ask single. The
+    // turn is parked on the sibling (approval / running), not thinking.
+    const held = build([
+      msg('user', [text('问一下再跑')]),
+      msg('assistant', [tool('a1', 'ask_user', 'completed'), tool('t1', 'exec', 'pending')]),
+    ])
+    expect(held.map((s) => s.type)).toEqual(['single', 'execution', 'single'])
+    expect(liveTurnAwaitingFirstOutput(held)).toBe(false)
+    const settled = build([
+      msg('user', [text('问一下再跑')]),
+      msg('assistant', [tool('a1', 'ask_user', 'completed'), tool('t1', 'exec', 'completed')]),
+    ])
+    expect(liveTurnAwaitingFirstOutput(settled)).toBe(true)
+  })
+
+  it('the next round’s streaming output closes the answered-ask gap again', () => {
+    const messages = [msg('user', [text('go')]), msg('assistant', [tool('a1', 'ask_user', 'completed')])]
+    expect(liveTurnAwaitingFirstOutput(build(messages))).toBe(true)
+    expect(liveTurnAwaitingFirstOutput(build(messages, [text('答')]))).toBe(false)
+    expect(liveTurnAwaitingFirstOutput(build(messages, [{ type: 'thinking', thinking: 'reasoning…' }]))).toBe(false)
   })
 
   it('a trailing orphan tool_result (no pending execution) is not a gap either', () => {

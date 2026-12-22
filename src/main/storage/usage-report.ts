@@ -95,6 +95,11 @@ export function invalidateUsageReport(): void {
   cache = null
 }
 
+/** 让出一次宏任务切片：每条聚合查询虽然已走覆盖索引（毫秒级），但冷磁盘/大
+ *  库时仍有几十毫秒的同步读，逐条 yield 让主进程事件循环有机会处理窗口消息，
+ *  避免多条查询叠成一次可感知的窗口无响应。 */
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 export async function getUsageAnalyticsReport(windowDays: number | null): Promise<UsageAnalytics> {
   // handler 之外也拦一道（null/其它值 = 全部），与 handler 的旧口径一致。
   const days = windowDays === 7 || windowDays === 30 ? windowDays : null
@@ -103,19 +108,33 @@ export async function getUsageAnalyticsReport(windowDays: number | null): Promis
   }
   const settings = await settingsStore.get().catch(() => null)
   const profileNames = new Map((settings?.profiles ?? []).map((p) => [p.id, p.name]))
+  // 逐条查询之间让出事件循环（2026-12-22 性能刀）：查询已覆盖索引化，但保持
+  // 分片执行，主进程不会因为一次统计请求连续同步读库而卡住窗口。
+  const hourly = fillHourlySlots(getHourlyTokenStats())
+  await yieldToEventLoop()
+  const daily = fillDailySlots(getDailyTokenStats())
+  await yieldToEventLoop()
+  const monthly = fillMonthlySlots(getMonthlyTokenStats())
+  await yieldToEventLoop()
+  const cacheRows = getCacheDailyStats(days)
+  await yieldToEventLoop()
+  const profileRows = getCacheByProfile(days)
+  await yieldToEventLoop()
+  const scriptRows = getScriptRoiRows(days)
+  await yieldToEventLoop()
+  const toolCallRows = getToolCallCounts(days)
+  await yieldToEventLoop()
+  // 失败行与调用数同一窗口（2026-12-16 修复）：分子此前恒全时间，30 天视图
+  // 曾把 2026-08 的 157 条历史事故算进 write 的分母（19.7% vs 真实 0.9%）。
+  const toolErrorRows = getToolErrorRows(days)
+  await yieldToEventLoop()
   const report = buildUsageAnalytics({
-    volume: {
-      hourly: fillHourlySlots(getHourlyTokenStats()),
-      daily: fillDailySlots(getDailyTokenStats()),
-      monthly: fillMonthlySlots(getMonthlyTokenStats()),
-    },
-    cacheRows: getCacheDailyStats(days),
-    profileRows: getCacheByProfile(days),
-    scriptRows: getScriptRoiRows(days),
-    toolCallRows: getToolCallCounts(days),
-    // 失败行与调用数同一窗口（2026-12-16 修复）：分子此前恒全时间，30 天视图
-    // 曾把 2026-08 的 157 条历史事故算进 write 的分母（19.7% vs 真实 0.9%）。
-    toolErrorRows: getToolErrorRows(days),
+    volume: { hourly, daily, monthly },
+    cacheRows,
+    profileRows,
+    scriptRows,
+    toolCallRows,
+    toolErrorRows,
     profileNameOf: (profileId) => (profileId ? profileNames.get(profileId) : undefined),
   })
   cache = { windowDays: days, builtAt: Date.now(), report }

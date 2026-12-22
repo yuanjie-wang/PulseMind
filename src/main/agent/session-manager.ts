@@ -20,6 +20,8 @@ import { setHost } from '../../renderer/src/agent/host'
 import { mainHost } from './main-host'
 import { bindLiveSkillManager } from './live-skill-registry'
 import { logMain, describeError } from '../main-log'
+import { loadSessionFileChanges, saveSessionFileChanges } from './session-file-changes-store'
+import { resetConversationTaskBaselines } from '../preview/task-baseline'
 
 /** Evict the oldest entries from an insertion-ordered Map once it exceeds
  *  `maxSize`, trimming down to `keepSize`. Unlike `map.clear()`, this preserves
@@ -1289,6 +1291,10 @@ export class AgentSessionManagerImpl {
     // P1-B：冷启动的引擎不知道这段历史被压缩过，先把事实从库里灌回去，让已压缩
     // chip 与环形的压缩后投影在首个请求重新锚定之前就是对的。
     engine.lastCompaction = getLastCompaction(sessionId)
+    // 工作区树会话改动着色跨重启（2026-12-22）：台账原先只在引擎内存，重启后
+    // 新引擎台账为空，树上的改动着色/计数全丢（预览 diff 因有独立基线文件而还在）。
+    // 创建时灌回该会话持久化的台账，再登记 session，snapshot/getFileChanges 立刻可用。
+    engine.hydrateFileChanges(await loadSessionFileChanges(sessionId))
     this.lastSentLen.set(sessionId, 0)
     this.sessions.set(sessionId, {
       engine,
@@ -1441,7 +1447,10 @@ export class AgentSessionManagerImpl {
    *  `knowledgeBase` (PLAN-knowledge-groups G5) is this turn's @知识库 scope:
    *  staged onto the engine so prepareTurn makes it the turn's retrieval
    *  scope; null (no mention) unscopes. `forcedSkills` is this turn's
-   *  $-pinned skill names — staged the same way, consumed for one turn. */
+   *  $-pinned skill names — staged the same way, consumed for one turn.
+   *  `turnOptions.preservePreviewBaseline` keeps the previous user turn's
+   *  preview baselines for synthetic continuations (background-notice
+   *  delivery, pipeline stage retry prompts) that are not a new user round. */
   async ask(
     sessionId: string,
     content: string,
@@ -1449,6 +1458,7 @@ export class AgentSessionManagerImpl {
     summon?: SummonedExpert[],
     knowledgeBase?: { id: string; name: string } | null,
     forcedSkills?: string[] | null,
+    turnOptions?: { preservePreviewBaseline?: boolean },
   ): Promise<void> {
     const entry = await this.ensureEntry(sessionId)
     this.refreshConversationApproval(sessionId, entry)
@@ -1486,6 +1496,14 @@ export class AgentSessionManagerImpl {
     } else {
       this.runningLoops += 1
       this.changeActiveLoops(sessionId, 1)
+    }
+    // Each user turn is a new review round: drop the previous turn's preview
+    // baselines now that this ask owns a slot and is about to start. The next
+    // agent mutation captures the current disk state as the new baseline;
+    // renderer panes drop cached bases on the paired event below.
+    if (!turnOptions?.preservePreviewBaseline) {
+      await resetConversationTaskBaselines(sessionId)
+      this.emit(sessionId, { type: 'preview_baseline_reset' })
     }
     const sandboxCtx = this.sandboxContexts.get(sessionId)
     const roster = normalizeSummonedExperts(summon)
@@ -1785,8 +1803,9 @@ export class AgentSessionManagerImpl {
         '请向用户简要汇报每个任务的结果（成功/失败与关键输出），不要重新执行这些命令。',
       ].join('\n')
       // ask 自带并发记账（runningLoops / FIFO）与授权/专家上下文刷新；合成
-      // 消息即普通回合——转录、持久化、token 记账全部按既有路径走。
-      await this.ask(sessionId, content)
+      // 消息即普通回合——转录、持久化、token 记账全部按既有路径走。它不是
+      // 用户新回合，保留上一轮预览基线，免得后台任务回报把审阅中的 diff 清掉。
+      await this.ask(sessionId, content, undefined, undefined, undefined, undefined, { preservePreviewBaseline: true })
       return 'delivered'
     } finally {
       this.deliveringBackground.delete(sessionId)
@@ -1938,7 +1957,13 @@ export class AgentSessionManagerImpl {
       },
       onStreamingBlocksChanged: (blocks: ContentBlock[]) => this.emit(sessionId, { type: 'streaming_blocks', blocks: blocks as unknown[] }),
       onPlanChanged: (plan: Plan | null) => this.emit(sessionId, { type: 'plan_update', plan }),
-      onFileChangesChanged: (changes: SessionFileChange[]) => this.emit(sessionId, { type: 'file_changes', changes }),
+      onFileChangesChanged: (changes: SessionFileChange[]) => {
+        this.emit(sessionId, { type: 'file_changes', changes })
+        // Persist the full ledger (counts + sticky set + diff segments) for
+        // restart hydration; empty snapshots delete the file.
+        const live = this.sessions.get(sessionId)
+        if (live) void saveSessionFileChanges(sessionId, live.engine.getFileChangesSnapshot())
+      },
       onCompaction: (event: CompactionEvent) => {
         // P1-B: persist before emitting — a live client renders from the event,
         // but only the DB can tell a cold-started engine that this history was

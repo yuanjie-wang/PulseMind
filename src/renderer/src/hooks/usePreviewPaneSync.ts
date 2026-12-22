@@ -21,6 +21,7 @@ import { useEffect } from 'react'
 import type { AgentEventData } from '../../../shared/agent-protocol/payloads'
 import { resolvePreviewPath, shouldAutoOpen } from '../../../shared/preview/file-kind'
 import { deriveEditReveal, deriveEditTargets, type EditRevealTarget } from '../../../shared/tool-display/edit-reveal'
+import type { TaskBaseline } from '../../../shared/preview/task-baseline'
 import { usePreviewPaneStore } from '../stores/previewPaneStore'
 
 export interface PaneFileEvent {
@@ -130,47 +131,80 @@ export function usePreviewPaneSync(conversationId: string | undefined, workspace
   useEffect(() => {
     const known = new Map<string, KnownToolMeta>()
     const fired = new Set<string>()
-    return window.electronAPI.onAgentSessionEvent(({ sessionId, data }) => {
+    let disposed = false
+
+    const finishFileEvent = async (sessionId: string, ev: PaneFileEvent, workspaceDir: string | undefined): Promise<void> => {
+      const abs = resolvePreviewPath(ev.path, workspaceDir)
+      const meta = known.get(ev.toolUseId)
+      const store = usePreviewPaneStore.getState()
+      // Epoch guard: a new user turn resets this conversation's cached bases
+      // while a baseline IPC may be in flight. Capture it before awaiting so a
+      // stale reply can never resurrect the previous turn's baseline.
+      const epochBefore = store.agentDiffEpochs[sessionId] ?? 0
+      // Capture the pane's last disk text BEFORE the await below — the reload
+      // that follows must not overwrite the fallback pre-change snapshot.
+      const before = store.loadedTexts[sessionId]?.[abs]
+      // 发射即弃（review_20261104 中5）：known 只活到发射这一拍，不把原始
+      // old_str/new_str 留在会话生命周期内。
+      known.delete(ev.toolUseId)
+
+      // Current-turn baseline (2026-12-22): main snapshotted the file lazily
+      // before this user turn's FIRST agent mutation (previous turns' snapshots
+      // were cleared when this ask started). It wins over the pane-local
+      // fallbacks and stays fixed across later edits in the same turn.
+      let taskBaseline: TaskBaseline | null = null
+      try {
+        taskBaseline = await window.electronAPI.getTaskBaseline(sessionId, abs)
+      } catch {
+        taskBaseline = null
+      }
+      if (disposed) return
+      const current = usePreviewPaneStore.getState()
+      if ((current.agentDiffEpochs[sessionId] ?? 0) === epochBefore) {
+        if (taskBaseline) {
+          current.setAgentDiffBase(sessionId, abs, taskBaseline)
+          current.clearAgentDiffCapture(sessionId, abs)
+          current.setDiffVisible(sessionId, abs, true)
+        } else if (before !== undefined) {
+          // Legacy fallback (no main-side baseline, e.g. pre-feature write):
+          // the pane held the file, so its last loaded text is the pre-change
+          // text. Snapshot was taken before the reload's read overwrote it.
+          current.setAgentDiffBase(sessionId, abs, { kind: 'text', content: before })
+          current.clearAgentDiffCapture(sessionId, abs)
+          current.setDiffVisible(sessionId, abs, true)
+        } else if (meta?.reconstruct) {
+          // Pane did not hold the file: stage the edit tool's old_str/new_str
+          // reconstruction, which PreviewContent resolves once the post-change
+          // read lands (before bumpReload — that read is what the reconstruct
+          // pairs against).
+          current.setAgentDiffCapture(sessionId, abs, meta.reconstruct)
+          current.setDiffVisible(sessionId, abs, true)
+        }
+      }
+      // D3's previewable-kind gate now serves edits too: the reveal is the
+      // review moment, and it must not open a pane on a binary blob.
+      if (ev.force || shouldAutoOpen(abs)) {
+        current.openFile(sessionId, abs)
+        // An already-open tab must re-read from disk too.
+        current.bumpReload(abs)
+      } else current.bumpReload(abs)
+      for (const extra of ev.extraPaths ?? []) {
+        current.bumpReload(resolvePreviewPath(extra, workspaceDir))
+      }
+      if (ev.reveal) current.requestReveal(abs, ev.reveal)
+    }
+
+    const off = window.electronAPI.onAgentSessionEvent(({ sessionId, data }) => {
       if (sessionId !== conversationId) return
       for (const ev of ingestAgentEvent(known, data as AgentEventData)) {
         if (fired.has(ev.toolUseId)) continue
         fired.add(ev.toolUseId)
-        const store = usePreviewPaneStore.getState()
-        const abs = resolvePreviewPath(ev.path, workspaceDir)
-        // Agent-change review diff (2026-11-01): fix the pre-change base at
-        // EVENT time — the pane holding the file wins (loadedTexts = the
-        // exact pre-change text, snapshotted NOW because the reload's own
-        // read would overwrite it); otherwise stage the edit tool's
-        // old_str/new_str reconstruction, which PreviewContent resolves once
-        // the post-change read lands (before bumpReload — that read is what
-        // the reconstruct pairs against).
-        const meta = known.get(ev.toolUseId)
-        const before = store.loadedTexts[abs]
-        if (before !== undefined) {
-          store.setAgentDiffBase(abs, before)
-          store.setDiffVisible(abs, true)
-        } else if (meta?.reconstruct) {
-          store.setAgentDiffCapture(abs, meta.reconstruct)
-          store.setDiffVisible(abs, true)
-        }
-        // 发射即弃（review_20261104 中5）：store 已接走自己的副本
-        // （setAgentDiffCapture 由 resolve 侧消费、自行清理），known 里再留
-        // 一份原始 old_str/new_str 就是会话生命周期内的纯滞留——违反本文件
-        // 头「绝不留原始 old_str/new_str」的纪律。fired 集合已挡重发，删除
-        // 只是让内存与纪律对齐。
-        known.delete(ev.toolUseId)
-        // D3's previewable-kind gate now serves edits too: the reveal is the
-        // review moment, and it must not open a pane on a binary blob.
-        if (ev.force || shouldAutoOpen(abs)) {
-          store.openFile(sessionId, abs)
-          // An already-open tab must re-read from disk too.
-          store.bumpReload(abs)
-        } else store.bumpReload(abs)
-        for (const extra of ev.extraPaths ?? []) {
-          store.bumpReload(resolvePreviewPath(extra, workspaceDir))
-        }
-        if (ev.reveal) store.requestReveal(abs, ev.reveal)
+        void finishFileEvent(sessionId, ev, workspaceDir)
       }
     })
+    return () => {
+      disposed = true
+      off()
+    }
   }, [conversationId, workspaceDir])
 }

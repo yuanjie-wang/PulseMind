@@ -23,6 +23,13 @@ import type { EditRevealTarget } from '../../../shared/tool-display/edit-reveal'
 import type { PreviewMode } from './preview-edit'
 export type { PreviewMode }
 import { touchRecord } from '../utils/lru-record'
+import type { TaskBaseline } from '../../../shared/preview/task-baseline'
+
+/** Per-conversation map keyed by path. Preview review state must never leak
+ *  between conversations that point at the same workspace file: a diff base
+ *  captured for task A is not task B's start baseline. */
+type ConversationScoped<T> = Record<string, Record<string, T>>
+type AgentDiffCapture = { mode: 'reconstruct'; oldStr: string; newStr: string; multiAll: boolean }
 
 /** Key for conversations that have no id yet (new-task draft). */
 export const DRAFT_CONVERSATION_KEY = '__draft__'
@@ -68,31 +75,38 @@ interface PreviewPaneState {
    *  new agent change resets the flag so the next review lands visible).
    *  Stored per path so the choice survives the PreviewContent remounts a
    *  tab switch causes. */
-  diffVisible: Record<string, boolean>
-  setDiffVisible: (path: string, on: boolean) => void
+  diffVisible: ConversationScoped<boolean>
+  setDiffVisible: (conversationId: string | null, path: string, on: boolean) => void
   // ── Agent-change review diff (2026-11-01 pivot: the diff shows what the
   // AGENT changed, in view mode, read-only — not the user's own typing). ──
   /** path → the text the pane last loaded from disk for it. Capture source
    *  for the agent-diff base (the pre-change disk text): usePreviewPaneSync
    *  snapshots it at the completion event, BEFORE the reload re-read lands.
    *  Nobody subscribes to it — written imperatively, zero re-render cost. */
-  loadedTexts: Record<string, string>
-  noteLoadedText: (path: string, text: string) => void
+  loadedTexts: ConversationScoped<string>
+  noteLoadedText: (conversationId: string | null, path: string, text: string) => void
   /** A pending agent change whose pre-change text must be REBUILT (the pane
    *  did not hold the file — no loadedTexts snapshot): the edit tool's own
    *  old_str/new_str reconstructs it from the post-change read. Resolved
    *  once by PreviewContent when the fresh text lands. When the pane DID
    *  hold the file, the sync sets the base DIRECTLY from loadedTexts — no
    *  capture needed (resolve-time reads would have already overwritten it). */
-  agentDiffCaptures: Record<string, { mode: 'reconstruct'; oldStr: string; newStr: string; multiAll: boolean }>
-  setAgentDiffCapture: (path: string, spec: { mode: 'reconstruct'; oldStr: string; newStr: string; multiAll: boolean }) => void
-  clearAgentDiffCapture: (path: string) => void
-  /** path → resolved pre-change text; the view-mode merge diff renders the
-   *  loaded doc against it. Cleared on save (the user's own text replaced the
-   *  disk — the agent diff is stale) and with the tab. */
-  agentDiffBases: Record<string, string>
-  setAgentDiffBase: (path: string, before: string) => void
-  clearAgentDiffBase: (path: string) => void
+  agentDiffCaptures: ConversationScoped<AgentDiffCapture>
+  setAgentDiffCapture: (conversationId: string | null, path: string, spec: AgentDiffCapture) => void
+  clearAgentDiffCapture: (conversationId: string | null | undefined, path: string) => void
+  /** path → the current user turn's starting baseline (or a legacy fallback
+   *  reconstructed from old_str/new_str / loadedTexts when main had none); the
+   *  view-mode merge diff renders the loaded doc against it. The baseline is
+   *  immutable within a turn and replaced when the next user message starts a
+   *  new review round (resetAgentDiffBases drops the whole conversation scope). */
+  agentDiffBases: ConversationScoped<TaskBaseline>
+  setAgentDiffBase: (conversationId: string | null, path: string, baseline: TaskBaseline) => void
+  clearAgentDiffBase: (conversationId: string | null | undefined, path: string) => void
+  /** Monotonic per-conversation turn epoch, bumped by resetAgentDiffBases. Async
+   *  baseline reads (main IPC) capture it before awaiting and drop a stale
+   *  result if a new user turn reset the cache meanwhile. */
+  agentDiffEpochs: Record<string, number>
+  resetAgentDiffBases: (conversationId: string | null) => void
   /** path → pending reveal (PLAN-ide-linkage 1b): the scroll + flash
    *  PreviewContent performs once the file text is ready. Producers are the
    *  agent sync (a completed edit lands where the change did) and chat tool
@@ -145,6 +159,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   loadedTexts: {},
   agentDiffCaptures: {},
   agentDiffBases: {},
+  agentDiffEpochs: {},
   revealTargets: {},
 
   requestReveal: (path, target) =>
@@ -189,23 +204,39 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
       delete externalChanges[path]
       return { externalChanges }
     }),
-  setDiffVisible: (path, on) => set((s) => ({ diffVisible: { ...s.diffVisible, [path]: on } })),
-  noteLoadedText: (path, text) => set((s) => ({ loadedTexts: { ...s.loadedTexts, [path]: text } })),
-  setAgentDiffCapture: (path, spec) => set((s) => ({ agentDiffCaptures: { ...s.agentDiffCaptures, [path]: spec } })),
-  clearAgentDiffCapture: (path) =>
+  setDiffVisible: (conversationId, path, on) =>
+    set((s) => ({ diffVisible: scopedSet(s.diffVisible, conversationId, path, on) })),
+  noteLoadedText: (conversationId, path, text) =>
+    set((s) => ({ loadedTexts: scopedSet(s.loadedTexts, conversationId, path, text) })),
+  setAgentDiffCapture: (conversationId, path, spec) =>
+    set((s) => ({ agentDiffCaptures: scopedSet(s.agentDiffCaptures, conversationId, path, spec) })),
+  clearAgentDiffCapture: (conversationId, path) =>
     set((s) => {
-      if (!(path in s.agentDiffCaptures)) return s
-      const agentDiffCaptures = { ...s.agentDiffCaptures }
-      delete agentDiffCaptures[path]
-      return { agentDiffCaptures }
+      const next = scopedOmit(s.agentDiffCaptures, conversationId, path)
+      return next === s.agentDiffCaptures ? s : { agentDiffCaptures: next }
     }),
-  setAgentDiffBase: (path, before) => set((s) => ({ agentDiffBases: { ...s.agentDiffBases, [path]: before } })),
-  clearAgentDiffBase: (path) =>
+  setAgentDiffBase: (conversationId, path, baseline) =>
+    set((s) => ({ agentDiffBases: scopedSet(s.agentDiffBases, conversationId, path, baseline) })),
+  clearAgentDiffBase: (conversationId, path) =>
     set((s) => {
-      if (!(path in s.agentDiffBases)) return s
-      const agentDiffBases = { ...s.agentDiffBases }
-      delete agentDiffBases[path]
-      return { agentDiffBases }
+      const next = scopedOmit(s.agentDiffBases, conversationId, path)
+      return next === s.agentDiffBases ? s : { agentDiffBases: next }
+    }),
+  resetAgentDiffBases: (conversationId) =>
+    set((s) => {
+      const key = convKey(conversationId)
+      const dropScope = <T>(map: ConversationScoped<T>): ConversationScoped<T> => {
+        if (!(key in map)) return map
+        const next = { ...map }
+        delete next[key]
+        return next
+      }
+      return {
+        agentDiffEpochs: { ...s.agentDiffEpochs, [key]: (s.agentDiffEpochs[key] ?? 0) + 1 },
+        agentDiffBases: dropScope(s.agentDiffBases),
+        agentDiffCaptures: dropScope(s.agentDiffCaptures),
+        loadedTexts: dropScope(s.loadedTexts),
+      }
     }),
 
   openFile: (conversationId, path) => {
@@ -241,10 +272,10 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
       previewModes: omitKey(s.previewModes, path),
       externalChanges: omitKey(s.externalChanges, path),
       oversized: omitKey(s.oversized, path),
-      diffVisible: omitKey(s.diffVisible, path),
-      loadedTexts: omitKey(s.loadedTexts, path),
-      agentDiffCaptures: omitKey(s.agentDiffCaptures, path),
-      agentDiffBases: omitKey(s.agentDiffBases, path),
+      diffVisible: scopedOmitPaths(s.diffVisible, conversationId, [path]),
+      loadedTexts: scopedOmitPaths(s.loadedTexts, conversationId, [path]),
+      agentDiffCaptures: scopedOmitPaths(s.agentDiffCaptures, conversationId, [path]),
+      agentDiffBases: scopedOmitPaths(s.agentDiffBases, conversationId, [path]),
       revealTargets: omitKey(s.revealTargets, path),
       saveStates: omitKey(s.saveStates, path),
       closedTabsByConversation: closedEntry
@@ -274,10 +305,10 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
       previewModes: omitKeys(s.previewModes, result.closed),
       externalChanges: omitKeys(s.externalChanges, result.closed),
       oversized: omitKeys(s.oversized, result.closed),
-      diffVisible: omitKeys(s.diffVisible, result.closed),
-      loadedTexts: omitKeys(s.loadedTexts, result.closed),
-      agentDiffCaptures: omitKeys(s.agentDiffCaptures, result.closed),
-      agentDiffBases: omitKeys(s.agentDiffBases, result.closed),
+      diffVisible: scopedOmitPaths(s.diffVisible, conversationId, result.closed),
+      loadedTexts: scopedOmitPaths(s.loadedTexts, conversationId, result.closed),
+      agentDiffCaptures: scopedOmitPaths(s.agentDiffCaptures, conversationId, result.closed),
+      agentDiffBases: scopedOmitPaths(s.agentDiffBases, conversationId, result.closed),
       revealTargets: omitKeys(s.revealTargets, result.closed),
       saveStates: omitKeys(s.saveStates, result.closed),
       closedTabsByConversation: {
@@ -338,21 +369,25 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   bumpReload: (path) => set((s) => ({ reloadTicks: { ...s.reloadTicks, [path]: (s.reloadTicks[path] ?? 0) + 1 } })),
 
   forgetConversation: (conversationId) => {
-    const paths = (get().tabsByConversation[conversationId] ?? []).map((t) => t.path)
+    const key = convKey(conversationId)
+    const paths = (get().tabsByConversation[key] ?? []).map((t) => t.path)
     for (const path of paths) useHtmlEditStore.getState().forgetFile(path)
+    const dropConversation = <T>(map: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(Object.entries(map).filter(([k]) => k !== key))
     set((s) => {
       return {
-        tabsByConversation: Object.fromEntries(Object.entries(s.tabsByConversation).filter(([k]) => k !== conversationId)),
-        activeByConversation: Object.fromEntries(Object.entries(s.activeByConversation).filter(([k]) => k !== conversationId)),
-        closedTabsByConversation: Object.fromEntries(Object.entries(s.closedTabsByConversation).filter(([k]) => k !== conversationId)),
+        tabsByConversation: dropConversation(s.tabsByConversation),
+        activeByConversation: dropConversation(s.activeByConversation),
+        closedTabsByConversation: dropConversation(s.closedTabsByConversation),
         drafts: omitKeys(s.drafts, paths),
         previewModes: omitKeys(s.previewModes, paths),
         externalChanges: omitKeys(s.externalChanges, paths),
         oversized: omitKeys(s.oversized, paths),
-        diffVisible: omitKeys(s.diffVisible, paths),
-        loadedTexts: omitKeys(s.loadedTexts, paths),
-        agentDiffCaptures: omitKeys(s.agentDiffCaptures, paths),
-        agentDiffBases: omitKeys(s.agentDiffBases, paths),
+        diffVisible: dropConversation(s.diffVisible),
+        loadedTexts: dropConversation(s.loadedTexts),
+        agentDiffCaptures: dropConversation(s.agentDiffCaptures),
+        agentDiffBases: dropConversation(s.agentDiffBases),
+        agentDiffEpochs: dropConversation(s.agentDiffEpochs),
         revealTargets: omitKeys(s.revealTargets, paths),
         saveStates: omitKeys(s.saveStates, paths),
       }
@@ -371,6 +406,50 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
     },
   ),
 )
+
+/** Set one path in the conversation's scoped map, keeping other conversations intact. */
+function scopedSet<T>(map: ConversationScoped<T>, conversationId: string | null, path: string, value: T): ConversationScoped<T> {
+  const key = convKey(conversationId)
+  return { ...map, [key]: { ...(map[key] ?? {}), [path]: value } }
+}
+
+/** Remove one path from one conversation scope (no-op identity when absent). */
+function scopedOmit<T>(map: ConversationScoped<T>, conversationId: string | null | undefined, path: string): ConversationScoped<T> {
+  if (conversationId === undefined) {
+    let changed = false
+    const out: ConversationScoped<T> = {}
+    for (const [k, scope] of Object.entries(map)) {
+      if (!(path in scope)) {
+        out[k] = scope
+        continue
+      }
+      changed = true
+      const next = omitKey(scope, path)
+      if (Object.keys(next).length > 0) out[k] = next
+    }
+    return changed ? out : map
+  }
+  const key = convKey(conversationId)
+  const scope = map[key]
+  if (!scope || !(path in scope)) return map
+  const next = omitKey(scope, path)
+  const out = { ...map, [key]: next }
+  if (Object.keys(next).length === 0) delete out[key]
+  return out
+}
+
+/** Remove a batch of paths from one conversation scope (no-op identity when absent). */
+function scopedOmitPaths<T>(map: ConversationScoped<T>, conversationId: string | null, paths: string[]): ConversationScoped<T> {
+  const key = convKey(conversationId)
+  const scope = map[key]
+  if (!scope) return map
+  let next = scope
+  for (const path of paths) next = omitKey(next, path)
+  if (next === scope) return map
+  const out = { ...map, [key]: next }
+  if (Object.keys(next).length === 0) delete out[key]
+  return out
+}
 
 /** Copy of `map` without `key` (no-op identity when the key is absent). */
 function omitKey<T>(map: Record<string, T>, key: string): Record<string, T> {

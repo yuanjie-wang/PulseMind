@@ -293,7 +293,10 @@ describe('usage-analytics wiring', () => {
     // 失败行与调用数同一窗口（2026-12-16 修复）：分子此前恒全时间，30 天视图
     // 曾把 2026-08 的 157 条历史事故算进 write 的失败率（19.7% vs 真实 0.9%）
     expect(src).toContain('export function getToolErrorRows(windowDays: number | null)')
-    expect(src.match(/JOIN messages m ON m\.id = tr\.message_id AND m\.created_at >= \?/g)?.length).toBe(2)
+    // 失败行窗口 JOIN 保留原写法；工具榜窗口查询改由 messages 时间窗驱动
+    // （CROSS JOIN 固定连接顺序 + 覆盖索引，2026-12-22 性能刀）。
+    expect(src.match(/JOIN messages m ON m\.id = tr\.message_id AND m\.created_at >= \?/g)?.length).toBe(1)
+    expect(src).toContain('FROM messages m CROSS JOIN tool_results tr ON tr.message_id = m.id')
   })
 
   it('database.ts: created_at index + tool_name column + backfill wired into deferred maintenance', () => {
@@ -316,6 +319,29 @@ describe('usage-analytics wiring', () => {
     expect(alterAt).toBeGreaterThan(-1)
     expect(idxAt).toBeGreaterThan(alterAt)
     expect(src.match(/CREATE INDEX IF NOT EXISTS idx_tool_results_tool_name/g)?.length).toBe(1)
+  })
+
+  it('database.ts: analytics covering/partial indexes created after migrations', () => {
+    const src = read('src/main/storage/database.ts')
+    // 统计页覆盖索引（2026-12-22 性能刀）：大表叶/溢出页不再被统计查询扫到
+    expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_messages_analytics ON messages(created_at, role, input_tokens, cached_tokens, conversation_id)')
+    expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_messages_id_created ON messages(id, created_at)')
+    expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_tool_results_message ON tool_results(message_id, tool_name, is_error)')
+    expect(src).toContain("CREATE INDEX IF NOT EXISTS idx_tool_results_errors ON tool_results(tool_name, substr(content, 1, 200)) WHERE is_error = 1")
+    expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_token_usage_analytics ON token_usage(created_at, input_tokens, output_tokens, cached_tokens)')
+    // 顺序：依赖 is_error/tool_name/cached_tokens 的索引必须建在全部迁移 ALTER 之后
+    const analyticsAt = src.indexOf('idx_messages_analytics')
+    expect(analyticsAt).toBeGreaterThan(src.indexOf('ALTER TABLE tool_results ADD COLUMN is_error'))
+    expect(analyticsAt).toBeGreaterThan(src.indexOf('ALTER TABLE messages ADD COLUMN cached_tokens'))
+    expect(analyticsAt).toBeGreaterThan(src.indexOf('ALTER TABLE tool_results ADD COLUMN tool_name TEXT'))
+    expect(analyticsAt).toBeLessThan(src.indexOf('migrateKnowledgeFavoriteSource(database)'))
+  })
+
+  it('usage-report: yields between aggregate queries so the main event loop stays responsive', () => {
+    const src = read('src/main/storage/usage-report.ts')
+    expect(src).toContain('const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))')
+    // 每条聚合查询后都有一次 let-out（8 条查询 = 8 次 yield）
+    expect(src.match(/await yieldToEventLoop\(\)/g)?.length).toBe(8)
   })
 
   it('conversation.db: every tool_results write carries tool_name + invalidates the report cache', () => {

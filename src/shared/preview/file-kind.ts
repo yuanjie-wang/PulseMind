@@ -18,21 +18,33 @@ const OFFICE_EXTS: ReadonlySet<string> = new Set([
 
 // Code sources and config/plain-text formats the highlighter family can show.
 const TEXT_EXTS: ReadonlySet<string> = new Set([
-  'txt', 'log', 'text', 'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'env',
+  'txt', 'text', 'log', 'out', 'err',
+  'json', 'jsonc', 'json5', 'jsonl', 'ndjson', 'geojson', 'har',
+  'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'config', 'properties', 'props', 'prefs', 'env',
+  'rc', 'desktop', 'service', 'socket', 'reg', 'tf', 'tfvars', 'hcl', 'nomad',
   'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts',
   'py', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'c', 'h', 'cpp', 'hpp', 'cc', 'hh', 'cs',
   'php', 'sql', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd',
   'css', 'scss', 'sass', 'less', 'styl',
   'vue', 'svelte', 'astro',
-  'xml', 'plist', 'graphql', 'gql', 'proto', 'lua', 'r', 'dart', 'scala', 'clj', 'ex', 'exs',
+  'xml', 'plist', 'xcconfig', 'pbxproj', 'xcscheme', 'storyboard', 'xib',
+  'graphql', 'gql', 'proto', 'lua', 'r', 'dart', 'scala', 'clj', 'ex', 'exs',
+  'erl', 'hrl', 'fs', 'fsx', 'vb', 'zig', 'nim', 'jl', 'groovy', 'gradle', 'sbt',
+  'cmake', 'mk', 'mak', 'asm', 's', 'v', 'sv', 'vhd', 'vhdl', 'tcl',
   'erb', 'hbs', 'ejs', 'pug', 'jade',
+  'patch', 'diff', 'tex', 'bib', 'rst', 'adoc', 'asciidoc', 'org',
+  'lock', 'sum', 'mod', 'work',
+  'pem', 'crt', 'key', 'pub',
 ])
 
 // Extension-less names the pane still previews as text.
 const TEXT_FILENAMES: ReadonlySet<string> = new Set([
-  'makefile', 'dockerfile', 'procfile', 'rakefile', 'gemfile', 'license', 'licence', 'notice',
-  '.gitignore', '.gitattributes', '.editorconfig', '.npmrc', '.nvmrc', '.prettierrc', '.eslintrc',
-  '.env', '.babelrc', '.dockerignore',
+  'makefile', 'dockerfile', 'procfile', 'brewfile', 'rakefile', 'gemfile', 'license', 'licence',
+  'notice', 'readme', 'changelog', 'authors', 'contributors',
+  '.gitignore', '.gitattributes', '.gitconfig', '.gitmodules', '.editorconfig', '.npmrc', '.npmignore',
+  '.nvmrc', '.prettierrc', '.prettierignore', '.eslintrc', '.eslintignore', '.stylelintrc',
+  '.browserslistrc', '.yarnrc', '.env', '.envrc', '.babelrc', '.dockerignore', '.htaccess', '.htpasswd',
+  '.tool-versions',
 ])
 
 /** Last path segment (both separators), query/hash stripped. */
@@ -63,6 +75,38 @@ export function detectFileKind(path: string): FileKind {
   if (OFFICE_EXTS.has(ext)) return 'office'
   if (TEXT_EXTS.has(ext)) return 'text'
   return 'binary'
+}
+
+/** Content-sniff heuristic for the unknown-extension fallback: a UTF-8 decode
+ *  of a binary file almost always carries NUL bytes, invalid-UTF-8 replacement
+ *  characters or a dense run of C0 control characters. UTF-16 text also carries
+ *  NUL bytes — the preview read decodes UTF-8 only, so rendering it would be
+ *  garbage anyway. */
+export function looksLikeText(text: string): boolean {
+  if (text.length === 0) return true
+  const sample = text.length > 8192 ? text.slice(0, 8192) : text
+  if (sample.includes('\u0000')) return false
+  let bad = 0
+  for (let i = 0; i < sample.length; i++) {
+    const code = sample.charCodeAt(i)
+    if (code === 0xfffd) {
+      bad++
+      continue
+    }
+    // Allow tab/LF/VT/FF/CR and ESC (ANSI coloured logs); anything else below
+    // 0x20 in quantity means binary.
+    if (code < 0x09 || (code > 0x0d && code < 0x20 && code !== 0x1b)) bad++
+  }
+  return bad / sample.length < 0.05
+}
+
+/** Kind with the content-sniff fallback applied: an unknown extension (or no
+ *  extension) whose already-loaded text passes looksLikeText() previews as
+ *  plain text. Path-only callers keep using detectFileKind. */
+export function resolveFileKind(path: string, loadedText: string | null | undefined): FileKind {
+  const kind = detectFileKind(path)
+  if (kind !== 'binary' || typeof loadedText !== 'string') return kind
+  return looksLikeText(loadedText) ? 'text' : 'binary'
 }
 
 /** Kinds the pane can render inline this milestone (D6). */

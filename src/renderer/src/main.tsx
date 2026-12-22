@@ -66,7 +66,7 @@ function renderRoot(): void {
       <AntdApp component={PassThrough} message={MESSAGE_CONFIG}>
         {project ? (
           <React.Suspense fallback={null}>
-            <PopoutApp projectId={project.projectId} />
+            <PopoutApp projectId={project.projectId} initialConvId={project.convId} />
           </React.Suspense>
         ) : popout ? (
           <React.Suspense fallback={null}>

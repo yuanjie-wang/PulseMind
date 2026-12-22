@@ -71,6 +71,19 @@ describe('styles: tokens, focus and motion', () => {
     expect(emptyBlock).not.toContain('background: var(--pm-welcome-ambient)')
   })
 
+  it('anchors the sessions menu to the header so it never overflows the panel', () => {
+    // 2026-12-22 user report「历史会话列表弹窗宽度太大，会超出整个插件的外边界，
+    // 导致被裁减展示不完整」：菜单此前以历史按钮（右侧还有 3-4 个按钮槽位）为
+    // 锚点、right:0 再向左侧展开最多 320px，左缘顶出 380px 面板后被 overflow:
+    // hidden 裁掉。改为以 header 为包含块、右缘对齐 header 右内边距，320px 上限
+    // 整体落在面板内。
+    expect(STYLES).toMatch(/\.pm-header\s*\{[^}]*position: relative;/)
+    expect(STYLES).not.toMatch(/\.pm-sessions-anchor\s*\{[^}]*position:/)
+    expect(STYLES).toMatch(/\.pm-sessions-menu\s*\{[^}]*right: 10px;/)
+    expect(STYLES).toMatch(/\.pm-sessions-menu\s*\{[^}]*max-width: 320px;/)
+    expect(STYLES).toMatch(/\.pm-panel\s*\{[^}]*width: 380px;/)
+  })
+
   it('converges motion under prefers-reduced-motion', () => {
     const block = STYLES.slice(STYLES.indexOf('@media (prefers-reduced-motion: reduce)'))
     expect(block).toContain('.pm-fab:hover')
@@ -153,6 +166,119 @@ describe('Transcript: rich empty state wired to onAsk', () => {
 
   it('App wires onAsk to panel.ask', () => {
     expect(APP).toContain('onAsk={(t) => void panel.ask(t)}')
+  })
+
+  it('keeps the previous answer action row when a new user message starts a busy turn', async () => {
+    // 2026-12-22 user report「用户发送的消息和上方转写区的间距太小了」：
+    // busy 时旧逻辑从尾部回搜最后一条 assistant single 并撤掉操作行——新
+    // 用户消息排在它后面时，那行是上一回合已落定的最终答案，它的 16px
+    // marginBottom 正是新气泡上方的间距；撤掉后气泡直接贴住上一条正文。
+    // 只有真正处在尾部的进行中 assistant 段才该保持无操作行。
+    const msg = (id: string, role: 'user' | 'assistant', text: string): any => ({
+      id,
+      role,
+      createdAt: '2026-12-22T00:00:00.000Z',
+      contentBlocks: [{ type: 'text', text }],
+    })
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        React.createElement(Transcript, {
+          session: {
+            ...freshSessionState(),
+            agentStatus: { status: 'streaming' },
+            messages: [
+              msg('u1', 'user', '第一问'),
+              msg('a1', 'assistant', '第一轮回答'),
+              msg('u2', 'user', '第二问'),
+            ] as any,
+          },
+          busy: true,
+          onApprovalResponse: () => {},
+          onAnswer: () => {},
+          onClearError: () => {},
+        }),
+      )
+    })
+    expect(container.querySelector('.pm-row-assistant .pm-actions')).not.toBeNull()
+
+    // 对照：只有一条已落地的 assistant 文本且回合仍在进行（它是尾部）→ 无操作行。
+    await act(async () => {
+      root!.render(
+        React.createElement(Transcript, {
+          session: {
+            ...freshSessionState(),
+            agentStatus: { status: 'streaming' },
+            messages: [msg('u1', 'user', '第一问'), msg('a1', 'assistant', '进行中的回答')] as any,
+          },
+          busy: true,
+          onApprovalResponse: () => {},
+          onAnswer: () => {},
+          onClearError: () => {},
+        }),
+      )
+    })
+    expect(container.querySelector('.pm-row-assistant .pm-actions')).toBeNull()
+  })
+
+  it('never hides the previous answer row during thinking, even before the new user message lands', async () => {
+    // 2026-12-22 user report「在思考过程中，前一条消息尾部的工具条会隐藏，之后又会出现」：
+    // 上一回合的最终答案行在 idle→busy 之前就已落定，本回合status streaming
+    // 可能先于新用户消息的 messages_append 到达（或快照 seed 滞后）——若只看
+    // 「尾部是 assistant single」就会把它误当进行中尾条撤掉行，等新消息/回合
+    // 结束再恢复，形成隐藏→重现的闪烁。思考流式块进来时前一条答案行必须一直在。
+    const msg = (id: string, role: 'user' | 'assistant', text: string): any => ({
+      id,
+      role,
+      createdAt: '2026-12-22T00:00:00.000Z',
+      contentBlocks: [{ type: 'text', text }],
+    })
+    const render = async (props: { busy: boolean; messages: any[]; streamingBlocks?: any[]; status?: any }) => {
+      await act(async () => {
+        root!.render(
+          React.createElement(Transcript, {
+            session: {
+              ...freshSessionState(),
+              agentStatus: props.status ?? { status: 'streaming' },
+              messages: props.messages,
+              streamingBlocks: props.streamingBlocks ?? [],
+            } as any,
+            busy: props.busy,
+            onApprovalResponse: () => {},
+            onAnswer: () => {},
+            onClearError: () => {},
+          }),
+        )
+      })
+    }
+    root = createRoot(container)
+    // idle：上一回合结束，答案行在。
+    await render({ busy: false, status: { status: 'idle' }, messages: [msg('u1', 'user', '第一问'), msg('a1', 'assistant', '第一轮回答')] })
+    expect(container.querySelector('.pm-row-assistant .pm-actions')).not.toBeNull()
+    // busy 先到、新用户消息尚未到达：上一回合的答案行不能被撤掉。
+    await render({ busy: true, messages: [msg('u1', 'user', '第一问'), msg('a1', 'assistant', '第一轮回答')] })
+    expect(container.querySelector('.pm-row-assistant .pm-actions')).not.toBeNull()
+    // 新用户消息到达 + 思考流式块：答案行照旧在。
+    await render({
+      busy: true,
+      messages: [msg('u1', 'user', '第一问'), msg('a1', 'assistant', '第一轮回答'), msg('u2', 'user', '第二问')],
+      streamingBlocks: [{ type: 'thinking', thinking: '先想一下' }],
+    })
+    expect(container.querySelector('.pm-row-assistant .pm-actions')).not.toBeNull()
+    // 本回合中途落地的 assistant 文本（真正进行中的尾条）仍然不带行。
+    await render({
+      busy: true,
+      messages: [
+        msg('u1', 'user', '第一问'),
+        msg('a1', 'assistant', '第一轮回答'),
+        msg('u2', 'user', '第二问'),
+        msg('a2', 'assistant', '进行中的回答'),
+      ],
+    })
+    const rows = [...container.querySelectorAll('.pm-row-assistant')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].querySelector('.pm-actions')).not.toBeNull()
+    expect(rows[1].querySelector('.pm-actions')).toBeNull()
   })
 })
 

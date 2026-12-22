@@ -332,6 +332,11 @@ button:focus-visible,
 }
 
 .pm-header {
+  /* 历史会话菜单的定位锚点（2026-12-22）：菜单右缘贴面板内边距，而不是
+     贴在历史按钮上——按钮右侧还有新会话/转出/放大/收起几个槽位，以按钮为
+     锚点再 left 展开 320px 会把菜单左缘顶出 380px 面板外，被 .pm-panel 的
+     overflow:hidden 裁掉。锚在 header 上则宽度随面板自适应且永不越界。 */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2414,7 +2419,7 @@ button:focus-visible,
 /* ── 历史会话下拉（2026-10-31 交付物4）——头部按钮 + 锚定菜单，与授权/模型
    下拉同一套 composedPath 外点关闭形态。 */
 .pm-sessions-anchor {
-  position: relative;
+  /* 不建立定位包含块 —— 让绝对定位的菜单以 .pm-header 为包含块。 */
   display: inline-flex;
 }
 
@@ -2426,7 +2431,8 @@ button:focus-visible,
 .pm-sessions-menu {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  /* 与 header 右内边距对齐（见 .pm-header 注释）：菜单整体落在面板内。 */
+  right: 10px;
   z-index: 30;
   min-width: 240px;
   max-width: 320px;

@@ -26,6 +26,7 @@ import {
   svcListDirectory,
 } from '../services/file-ops'
 import { registerPreviewNonce } from '../preview/nonce-registry'
+import { getTaskBaseline } from '../preview/task-baseline'
 import { measurePreviewFrame } from '../preview/frame-measure'
 import { exportHtmlCardImage } from '../preview/html-card-capture'
 import type {
@@ -81,6 +82,11 @@ export function registerFileOpsHandlers(): void {
 
   // ── Read file ────────────────────────────────────────────────────
   ipcMain.handle(IPC_CHANNELS.UTIL_READ_FILE, (_event, filePath: string) => svcReadFile(filePath))
+
+  // ── Task-start preview baseline (2026-12-22) ─────────────────────
+  ipcMain.handle(IPC_CHANNELS.PREVIEW_GET_TASK_BASELINE, (_event, conversationId: string, filePath: string) =>
+    getTaskBaseline(conversationId, filePath),
+  )
 
   // ── Read file as base64 (binary formats the renderer decodes itself) ──
   ipcMain.handle(IPC_CHANNELS.UTIL_READ_FILE_BINARY, (_event, filePath: string) => svcReadFileBinary(filePath))

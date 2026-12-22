@@ -207,6 +207,8 @@ export const IPC_CHANNELS = {
   // ── Utilities ──
   UTIL_READ_FILE: 'util:read-file',
   UTIL_READ_FILE_BINARY: 'util:read-file-binary',
+  /** Fixed per-conversation task-start baseline for the preview review diff. */
+  PREVIEW_GET_TASK_BASELINE: 'preview:get-task-baseline',
   UTIL_LIST_DIR: 'util:list-dir',
   UTIL_DELETE_PATH: 'util:delete-path',
   UTIL_EDIT_FILE: 'util:edit-file',

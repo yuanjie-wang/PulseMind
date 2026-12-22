@@ -194,7 +194,7 @@ describe('renderer secondary views stay lazy', () => {
     const src = read('src/renderer/src/main.tsx')
     expect(src).not.toContain("import { PopoutApp } from './popout/PopoutApp'")
     expect(src).toContain("const PopoutApp = React.lazy(() => import('./popout/PopoutApp')")
-    expect(src).toContain('<PopoutApp projectId={project.projectId} />')
+    expect(src).toContain('<PopoutApp projectId={project.projectId} initialConvId={project.convId} />')
     expect(src).toContain('<PopoutApp convId={popout.convId} />')
     expect(src).toContain('React.Suspense')
     expect(src).toContain(': <App />')

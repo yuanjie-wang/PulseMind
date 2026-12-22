@@ -10,9 +10,10 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, message } from 'antd'
 import { ReloadOutlined, WarningOutlined } from '@ant-design/icons'
-import { detectFileKind, isPreviewable, extensionOf, type FileKind } from '../../../../shared/preview/file-kind'
-import { capPreviewText, previewLimitLabel } from '../../../../shared/preview/view-cap'
+import { detectFileKind, isPreviewable, extensionOf, looksLikeText, resolveFileKind, type FileKind } from '../../../../shared/preview/file-kind'
+import { capPreviewText, previewLimitLabel, MAX_TEXT_SNIFF_BYTES } from '../../../../shared/preview/view-cap'
 import { reconstructPreChangeText } from '../../../../shared/diff/reconstruct-baseline'
+import { taskBaselineText, type TaskBaseline } from '../../../../shared/preview/task-baseline'
 import { MarkdownPreview } from './MarkdownPreview'
 import { Skeleton } from '../common/Skeleton'
 import { EmptyState } from '../common/EmptyState'
@@ -27,14 +28,16 @@ import { FallbackCard } from './FallbackCard'
 import { FileInfoBar } from './FileInfoBar'
 import { ImagePreview } from './ImagePreview'
 import { useTranslation } from '../../i18n/useTranslation'
-import { usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useHtmlEditStore } from '../../stores/htmlEditStore'
+import { ensurePreviewAutosaveScheduler } from './preview-save'
 import {
   makeDraftFromDisk,
   conflictDecision,
   effectivePreviewMode,
   isDirty,
   isEditableSize,
+  keepDraftOverExternalDisk,
   MAX_EDITABLE_BYTES,
 } from '../../stores/preview-edit'
 
@@ -52,6 +55,7 @@ const REVEAL_FLASH_MS = 1800
 type LoadState =
   | { status: 'loading' }
   | { status: 'ready'; text: string; truncated: boolean }
+  | { status: 'binary' }
   | { status: 'missing' }
   | { status: 'error' }
 
@@ -74,6 +78,7 @@ function usePreviewFile(
   path: string,
   kind: FileKind,
   reloadTick: number,
+  conversationId: string | null,
 ): { state: LoadState; reload: () => void } {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
 
@@ -82,27 +87,59 @@ function usePreviewFile(
       setState({ status: 'ready', text: '', truncated: false })
       return
     }
-    setState({ status: 'loading' })
+    // Keep an already-rendered file on screen while a reload read is in
+    // flight (autosave and agent writes bump the tick often): swapping to the
+    // skeleton unmounted the editor and flashed white on every save. Initial
+    // loads (and retries from error/missing) still show the loading state.
+    setState((prev) => (prev.status === 'ready' ? prev : { status: 'loading' }))
+    const applyText = (text: string | null) => {
+      if (text === null) {
+        setState({ status: 'missing' })
+        return
+      }
+      // Unknown-extension fallback: the file was read as UTF-8; reject it as
+      // binary here, before the capped text is published or rendered.
+      if (kind === 'binary' && !looksLikeText(text)) {
+        setState({ status: 'binary' })
+        return
+      }
+      // Deliberately NOT in a startTransition: the sync loading render
+      // would commit first (default lane beats the transition lane), so
+      // every reload visibly unmounted and remounted the editor (caught
+      // by probe-preview-edit's NOT-remounted check). The ready render is
+      // cheap since fast-code.ts — no transition needed.
+      const capped = capPreviewText(text)
+      // Publish for the agent-diff capture (2026-11-01): usePreviewPaneSync
+      // snapshots this at the completion event as the PRE-change text. Scoped
+      // per conversation so two tasks sharing a workspace never mix bases.
+      // Imperative write — nobody subscribes, zero re-render cost.
+      usePreviewPaneStore.getState().noteLoadedText(conversationId, path, capped.text)
+      setState({ status: 'ready', text: capped.text, truncated: capped.truncated })
+    }
+    if (kind === 'binary') {
+      // Content sniff for unknown extensions: stat first so a huge binary is
+      // never pulled across IPC just to learn it is binary.
+      window.electronAPI
+        .getFileStat(path)
+        .then((stat) => {
+          if (!stat) {
+            setState({ status: 'missing' })
+            return
+          }
+          if (stat.isDirectory || stat.size > MAX_TEXT_SNIFF_BYTES) {
+            setState({ status: 'binary' })
+            return
+          }
+          return window.electronAPI.readFile(path).then(applyText)
+        })
+        .catch(() => setState({ status: 'error' }))
+      return
+    }
     window.electronAPI
       .readFile(path)
-      .then((text) => {
-        if (text === null) setState({ status: 'missing' })
-        else {
-          // Deliberately NOT in a startTransition: the sync loading render
-          // would commit first (default lane beats the transition lane), so
-          // every reload visibly unmounted and remounted the editor (caught
-          // by probe-preview-edit's NOT-remounted check). The ready render is
-          // cheap since fast-code.ts — no transition needed.
-          const capped = capPreviewText(text)
-          // Publish for the agent-diff capture (2026-11-01): usePreviewPaneSync
-          // snapshots this at the completion event as the PRE-change text.
-          // Imperative write — nobody subscribes, zero re-render cost.
-          usePreviewPaneStore.getState().noteLoadedText(path, capped.text)
-          setState({ status: 'ready', text: capped.text, truncated: capped.truncated })
-        }
-      })
+      .then(applyText)
       .catch(() => setState({ status: 'error' }))
-  }, [path, kind])
+  }, [path, kind, conversationId])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load() marks the pane 'loading' before its await; that state belongs to the async load
@@ -162,8 +199,9 @@ function TruncationNotice({ show, children }: { show: boolean; children: React.R
 
 /** The D7 banner: shown only while an external change is waiting on the
  *  user's decision. 重新加载 discards the draft; 保留我的修改 clears the
- *  mark — the next save overwrites the external change. */
-function ConflictBanner({ path }: { path: string }): React.ReactElement {
+ *  mark — the next save overwrites the external change. `diskText` is the
+ *  freshly-read external text, adopted as the next expectContent gate. */
+function ConflictBanner({ path, diskText }: { path: string; diskText: string }): React.ReactElement {
   const { t } = useTranslation()
   const store = usePreviewPaneStore.getState()
   return (
@@ -192,7 +230,15 @@ function ConflictBanner({ path }: { path: string }): React.ReactElement {
       >
         {t('previewPane.conflictReload')}
       </Button>
-      <Button size="small" type="primary" onClick={() => store.clearExternalChange(path)}>
+      <Button
+        size="small"
+        type="primary"
+        onClick={() => {
+          const draft = store.drafts[path]
+          if (draft) store.setDraft(path, keepDraftOverExternalDisk(draft, diskText))
+          store.clearExternalChange(path)
+        }}
+      >
         {t('previewPane.conflictKeep')}
       </Button>
     </div>
@@ -238,10 +284,22 @@ function OfficePreview({ path, kind }: { path: string; kind: FileKind }): React.
   )
 }
 
-export function PreviewContent({ path, reloadTick }: { path: string; reloadTick: number }): React.ReactElement {
+export function PreviewContent({
+  path,
+  reloadTick,
+  conversationId = null,
+}: {
+  path: string
+  reloadTick: number
+  conversationId?: string | null
+}): React.ReactElement {
   const { t } = useTranslation()
-  const kind = detectFileKind(path)
-  const { state, reload } = usePreviewFile(path, kind, reloadTick)
+  const convKey = conversationId ?? DRAFT_CONVERSATION_KEY
+  const detectedKind = detectFileKind(path)
+  const { state, reload } = usePreviewFile(path, detectedKind, reloadTick, conversationId)
+  // Unknown extension / extension-less file whose loaded content sniffed as
+  // text: treat it as the ordinary text kind from here on (CM view + edit).
+  const kind = resolveFileKind(path, state.status === 'ready' ? state.text : undefined)
   const explicitMode = usePreviewPaneStore((s) => s.previewModes[path])
   const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   const mode = effectivePreviewMode(explicitMode, kind, immersiveDefaultEdit)
@@ -258,9 +316,39 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   // the AGENT changed (pre-change base vs the fresh disk text, read-only, no
   // controls). The user's own typing earns no diff (user ruling) — edit mode
   // never mounts the merge extension.
-  const diffOn = usePreviewPaneStore((s) => s.diffVisible[path] ?? true)
-  const agentBase = usePreviewPaneStore((s) => s.agentDiffBases[path])
+  const diffOn = usePreviewPaneStore((s) => s.diffVisible[convKey]?.[path] ?? true)
+  const agentBaseline = usePreviewPaneStore((s) => s.agentDiffBases[convKey]?.[path])
+  const agentBase = taskBaselineText(agentBaseline)
   const viewDiffBase = !editMode && diffOn && agentBase != null && !(state.status === 'ready' && state.text === agentBase) ? agentBase : null
+
+  // Restore the current user turn's persisted baseline when a file is opened
+  // or reopened (or after an app restart): the completion event is not the
+  // only moment a review can appear — the main-side snapshot outlives the
+  // renderer store. A present store copy wins; sync owns new-change captures,
+  // and the epoch guard drops a late IPC reply if a new user turn reset the
+  // conversation meanwhile. Draft conversations → no baseline.
+  useEffect(() => {
+    if (!conversationId || !isEditableKind(detectedKind)) return
+    let cancelled = false
+    const epochBefore = usePreviewPaneStore.getState().agentDiffEpochs[convKey] ?? 0
+    void (async () => {
+      let baseline: TaskBaseline | null = null
+      try {
+        baseline = await window.electronAPI.getTaskBaseline(conversationId, path)
+      } catch {
+        return
+      }
+      if (cancelled || !baseline) return
+      const st = usePreviewPaneStore.getState()
+      if ((st.agentDiffEpochs[convKey] ?? 0) !== epochBefore) return
+      if (st.agentDiffBases[convKey]?.[path]) return
+      st.setAgentDiffBase(conversationId, path, baseline)
+      st.clearAgentDiffCapture(conversationId, path)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, convKey, path, detectedKind])
 
   // ── Reveal (PLAN-ide-linkage 1b): a completed edit (agent sync) or a tool
   // card click anchored this path — locate the target line in the fresh text
@@ -306,6 +394,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   // type, not a runtime path).
   const updateDraft = useCallback(
     (next: string) => {
+      ensurePreviewAutosaveScheduler()
       const st = usePreviewPaneStore.getState()
       const disk = state.status === 'ready' ? state.text : ''
       const entry = st.drafts[path] ?? makeDraftFromDisk(disk)
@@ -367,7 +456,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   useEffect(() => {
     if (state.status !== 'ready') return
     const st = usePreviewPaneStore.getState()
-    const spec = st.agentDiffCaptures[path]
+    const spec = st.agentDiffCaptures[convKey]?.[path]
     const seen = lastReadyRef.current
     lastReadyRef.current = state
     if (!spec || seen === state) return
@@ -376,12 +465,12 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
     // review_20261103 中5) — the inline version carried a `$`-pattern and a
     // CRLF defect the hand-copied test could never see.
     const before = reconstructPreChangeText(after, spec)
-    st.setAgentDiffBase(path, before)
-    st.clearAgentDiffCapture(path)
+    st.setAgentDiffBase(conversationId, path, { kind: 'text', content: before })
+    st.clearAgentDiffCapture(conversationId, path)
     // A new review auto-shows (auto-show ruling reused): an explicit earlier
     // 隐藏改动 must not swallow the NEXT agent change.
-    st.setDiffVisible(path, true)
-  }, [state, path])
+    st.setDiffVisible(conversationId, path, true)
+  }, [state, path, convKey, conversationId])
 
   if (kind === 'image') return <ImagePreview path={path} />
   if (kind === 'office') {
@@ -403,12 +492,17 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
     if (ext === 'pptx') return <PptxPreview path={path} kind={kind} reloadTick={reloadTick} />
     return <OfficePreview path={path} kind={kind} />
   }
+  // A binary-unknown file waits on the sniff read before deciding between the
+  // text renderer and the fallback card — don't flash the card mid-flight.
+  if (!isPreviewable(kind) && state.status === 'loading') {
+    return <Skeleton lines={8} label="正在加载" style={{ padding: 24 }} />
+  }
   if (!isPreviewable(kind)) return <FallbackCard path={path} kind={kind} />
 
   if (state.status === 'loading') {
     return <Skeleton lines={8} label="正在加载" style={{ padding: 24 }} />
   }
-  if (state.status === 'missing' || state.status === 'error') {
+  if (state.status !== 'ready') {
     return <ErrorCard missing={state.status === 'missing'} onRetry={reload} />
   }
 
@@ -454,7 +548,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
   if (kind === 'text') {
     const body = (
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        {editMode && externalChange && <ConflictBanner path={path} />}
+        {editMode && externalChange && <ConflictBanner path={path} diskText={state.text} />}
         <div style={{ flex: 1, minHeight: 0 }}>
           <FileEditor
             value={editMode ? draft?.content ?? state.text : state.text}
@@ -489,7 +583,7 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
     const value = draft?.content ?? state.text
     return (
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        {externalChange && <ConflictBanner path={path} />}
+        {externalChange && <ConflictBanner path={path} diskText={state.text} />}
         <div style={{ flex: 1, minHeight: 0 }}>
           <FileEditor
             value={value}
@@ -506,7 +600,75 @@ export function PreviewContent({ path, reloadTick }: { path: string; reloadTick:
     )
   }
 
-  if (kind === 'markdown') return <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
+  if (kind === 'markdown') {
+    // Markdown has no source editor in view mode, so its agent-change review
+    // lives in a dedicated source-diff pane (2026-12-22): when a baseline
+    // exists and the file changed, offer 渲染 / 差异; the diff side reuses the
+    // read-only FileEditor merge view, the rendered side keeps MarkdownPreview.
+    const markdownDiffAvailable = !editMode && agentBase != null && state.status === 'ready' && state.text !== agentBase
+    if (!markdownDiffAvailable) return <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
+    const segmentStyle = (active: boolean): React.CSSProperties => ({
+      border: 'none',
+      cursor: 'pointer',
+      height: 20,
+      padding: '0 8px',
+      borderRadius: 4,
+      fontSize: 11,
+      lineHeight: '20px',
+      background: active ? 'var(--pm-bg)' : 'transparent',
+      color: active ? 'var(--pm-text-strong)' : 'var(--pm-text-muted)',
+    })
+    return (
+      <div data-pm-md-diff style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div
+          data-pm-md-diff-bar
+          style={{
+            height: 30,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '0 10px',
+            borderBottom: '1px solid var(--pm-separator-faint)',
+            background: 'var(--pm-bg)',
+          }}
+        >
+          <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>{t('previewPane.mdDiffLabel')}</span>
+          <div
+            role="group"
+            data-pm-md-diff-toggle
+            style={{ marginLeft: 'auto', display: 'inline-flex', padding: 2, borderRadius: 6, background: 'var(--pm-code-bg)' }}
+          >
+            <button
+              type="button"
+              data-pm-md-diff-rendered
+              aria-pressed={!diffOn}
+              style={segmentStyle(!diffOn)}
+              onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, false)}
+            >
+              {t('previewPane.mdDiffRendered')}
+            </button>
+            <button
+              type="button"
+              data-pm-md-diff-source
+              aria-pressed={diffOn}
+              style={segmentStyle(diffOn)}
+              onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, true)}
+            >
+              {t('previewPane.mdDiffSource')}
+            </button>
+          </div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0 }}>
+          {diffOn ? (
+            <FileEditor value={state.text} path={path} readOnly viewDiffBase={viewDiffBase} />
+          ) : (
+            <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
+          )}
+        </div>
+      </div>
+    )
+  }
   if (kind === 'csv') return <TruncationNotice show={state.truncated}><CsvPreview text={state.text} path={path} /></TruncationNotice>
   if (kind === 'html') return <HtmlPreview path={path} reloadTick={reloadTick} />
   return <FallbackCard path={path} kind={kind} />

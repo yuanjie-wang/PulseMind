@@ -14,6 +14,7 @@ import { useSessionFileChangesStore } from '../stores/sessionFileChangesStore'
 import { useBackgroundTasksStore, backgroundTaskLabel } from '../stores/backgroundTasksStore'
 import { usePopoutWatchStore, isPoppedOut } from '../stores/popoutWatchStore'
 import { useConvLightsStore, statusToLight } from '../stores/convLightsStore'
+import { usePreviewPaneStore } from '../stores/previewPaneStore'
 import type { CompactionEvent } from '../../../shared/agent-protocol'
 import type { SummonedExpert } from '../../../shared/expert-context'
 import { isBackgroundNoticeText } from '../../../shared/background-notice'
@@ -489,6 +490,14 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
           useConvLightsStore.getState().keepOrMarkUnread(sessionId)
         }
         onBackgroundTaskExitRef.current?.(sessionId, data.pid, data.code)
+        return
+      }
+      // ── new user turn → drop the previous turn's preview baselines ──
+      // Handled BEFORE the mirror gate: a popout/project window may hold the
+      // mirror, yet every window's preview store must invalidate its cached
+      // bases for this conversation when the main process starts a new round.
+      if (data.type === 'preview_baseline_reset') {
+        usePreviewPaneStore.getState().resetAgentDiffBases(sessionId)
         return
       }
       const st = statesRef.current.get(sessionId)

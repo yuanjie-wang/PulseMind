@@ -19,7 +19,7 @@
 // separate parsers rather than one 「window mode」 union so the popout flag the
 // existing pins and probes read stays byte-identical.
 let parsed: { convId: string } | null | undefined
-let parsedProject: { projectId: string } | null | undefined
+let parsedProject: { projectId: string; convId?: string } | null | undefined
 
 export function parsePopoutParam(): { convId: string } | null {
   if (parsed !== undefined) return parsed
@@ -32,12 +32,19 @@ export function parsePopoutParam(): { convId: string } | null {
   return parsed
 }
 
-/** `?project=<projectId>` — the immersive project window. */
-export function parseProjectParam(): { projectId: string } | null {
+/** `?project=<projectId>` (and optional `&conv=<convId>` — a conversation-row
+ *  entry opens the immersive window directly on that conversation). */
+export function parseProjectParam(): { projectId: string; convId?: string } | null {
   if (parsedProject !== undefined) return parsedProject
   try {
-    const id = new URLSearchParams(window.location.search).get('project')
-    parsedProject = id ? { projectId: id } : null
+    const params = new URLSearchParams(window.location.search)
+    const id = params.get('project')
+    if (!id) {
+      parsedProject = null
+    } else {
+      const convId = params.get('conv')
+      parsedProject = convId ? { projectId: id, convId } : { projectId: id }
+    }
   } catch {
     parsedProject = null
   }

@@ -93,6 +93,39 @@ export function getSegmentAnchorId(seg: Segment | undefined): string | undefined
   return seg.msgs[0]?.id ? stripMessageIdSuffix(seg.msgs[0].id) : undefined
 }
 
+/** A trailing ask_user card whose every block is settled (answered or skipped)
+ *  re-opens the send→first-token gap (2026-12-22 user report: 答完 ask_user
+ *  后和新输入一条消息一样要看到「正在思考中，请稍候...」). Answering calls
+ *  respondToTool → addToolResult → continueLoop; the tool_result user message
+ *  is dropped by groupMessages (no pending execution), so the transcript ends
+ *  on the ask card while the engine is already working on the next round.
+ *
+ *  Mixed-batch guard: groupMessages flushes the non-ask tools of the SAME
+ *  assistant message as an execution slice right before the `__ask` single
+ *  (same base id, `__exec` suffix). If any of those siblings is still
+ *  unsettled (held approval / still running), the turn is parked on IT, not
+ *  thinking — the gap stays closed. */
+function isSettledAskUserTail(seg: Segment, segs: readonly Segment[]): boolean {
+  if (seg.type !== 'single') return false
+  if (seg.msg.role !== 'assistant') return false
+  const blocks = seg.msg.contentBlocks
+  if (blocks.length === 0) return false
+  if (!blocks.every((b) => b.type === 'tool_use' && b.name === 'ask_user')) return false
+  if (!blocks.every((b) => (b as ToolUseBlock).status === 'completed' || (b as ToolUseBlock).status === 'rejected')) return false
+  const baseId = stripMessageIdSuffix(seg.msg.id)
+  for (const other of segs) {
+    if (other.type !== 'execution') continue
+    for (const m of other.msgs) {
+      if (m.role !== 'assistant' || stripMessageIdSuffix(m.id) !== baseId) continue
+      for (const b of m.contentBlocks) {
+        if (b.type !== 'tool_use' || b.name === 'ask_user') continue
+        if (b.status !== 'completed' && b.status !== 'rejected') return false
+      }
+    }
+  }
+  return true
+}
+
 /** The live turn has produced nothing yet — its only segment is the user's own
  *  send (2026-11-28 user report: 刚发送消息、模型还未开始响应时，转录里只剩
  *  「执行中，已运行 X」徽章，没有任何「在干活」的占位，像卡住了).
@@ -100,7 +133,9 @@ export function getSegmentAnchorId(seg: Segment | undefined): string | undefined
  *  Same turn-start rule as `isTurnStart` in deliverables.ts (a user message
  *  with no tool_result) so "last turn" means the same thing everywhere. Scan
  *  backwards; the first thing we meet decides:
- *   - execution / assistant segment → the turn has output, not the gap;
+ *   - execution / assistant segment → the turn has output, not the gap, EXCEPT
+ *     a settled ask_user card at the tail: answering it drives the next round
+ *     with no new user bubble, exactly the same wait as a fresh send;
  *   - a turn-start user message → the gap only if it is the LAST segment
  *     (anything after it was already ruled out above).
  *  A turn longer than the render window (PAGE_SIZE) never reaches its own
@@ -109,6 +144,7 @@ export function getSegmentAnchorId(seg: Segment | undefined): string | undefined
 export function liveTurnAwaitingFirstOutput(segs: readonly Segment[]): boolean {
   for (let i = segs.length - 1; i >= 0; i--) {
     const seg = segs[i]
+    if (i === segs.length - 1 && isSettledAskUserTail(seg, segs)) return true
     if (seg.type === 'execution') return false
     const isTurnStart = seg.msg.role === 'user' && !seg.msg.contentBlocks.some((b) => b.type === 'tool_result')
     if (isTurnStart) return i === segs.length - 1

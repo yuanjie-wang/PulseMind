@@ -13,10 +13,24 @@ import { verbCounts } from './deliverables'
 import { baseName, detectFileKind, resolvePreviewPath } from '../../../../shared/preview/file-kind'
 import { usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useTranslation } from '../../i18n/useTranslation'
+import { notifyFailure } from '../../utils/notify'
 
 /** Rows visible before the list scrolls — a summary, not a transcript. */
 export const VISIBLE_ROWS = 8
 export const ROW_HEIGHT = 28
+
+/** Row hover actions (预览 / 打开) look like inline links, not buttons. */
+const ROW_ACTION_STYLE: React.CSSProperties = {
+  background: 'none',
+  border: 'none',
+  padding: 0,
+  margin: 0,
+  font: 'inherit',
+  fontSize: 11,
+  lineHeight: 1,
+  color: 'var(--pm-link-preview)',
+  cursor: 'pointer'
+}
 
 export const KIND_GLYPH: Record<string, string> = {
   markdown: 'M↓',
@@ -90,6 +104,11 @@ export function DeliverableRows({
     usePreviewPaneStore
       .getState()
       .openFile(conversationId ?? null, resolvePreviewPath(row.path, workspaceDir ?? null))
+  }
+  const openInOs = (absolute: string): void => {
+    void window.electronAPI.openFolder(absolute).catch((err: unknown) => {
+      notifyFailure('deliverables.open', err, t('previewPane.openInOsFailed'))
+    })
   }
   const titleByConv = new Map(deliverable.sources.map((s) => [s.convId, s.title]))
 
@@ -177,15 +196,37 @@ export function DeliverableRows({
                 })}
               </span>
             )}
-            <span className="pm-dl-preview" style={{ flexShrink: 0, color: 'var(--pm-link-preview)', fontSize: 11, visibility: 'hidden' }}>
-              {t('deliverables.preview')}
+            <span className="pm-dl-actions" style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 10, visibility: 'hidden' }}>
+              <button
+                type="button"
+                className="pm-dl-action pm-dl-preview"
+                style={{ ...ROW_ACTION_STYLE }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  openRow(row)
+                }}
+              >
+                {t('deliverables.preview')}
+              </button>
+              <button
+                type="button"
+                className="pm-dl-action pm-dl-open"
+                style={{ ...ROW_ACTION_STYLE }}
+                title={t('previewPane.openInOs')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  openInOs(absolute)
+                }}
+              >
+                {t('deliverables.open')}
+              </button>
             </span>
           </div>
         )
       })}
       <style>{`
         .pm-dl-row:hover { background: var(--pm-tile-hover); }
-        .pm-dl-row:hover .pm-dl-preview { visibility: visible !important; }
+        .pm-dl-row:hover .pm-dl-actions { visibility: visible !important; }
       `}</style>
     </div>
   )

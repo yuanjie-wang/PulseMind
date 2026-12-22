@@ -257,6 +257,10 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
      *  抬到 8%，markdown-tables.css 把 x-markdown 的 `--light-bg` / `--dark-bg`
      *  也指回这里，聊天围栏与独立代码卡共用同一层底。 */
     '--pm-code-bg': 'rgba(0, 0, 0, 0.06)',
+    /** 工作区文本预览（CodeMirror 只读视图）的底色：2026-12-22 用户反馈
+     *  「灰色背景有点深，改浅一些」，从 --pm-code-bg 的 6% 降一半到 3%。
+     *  独立令牌而不是改 --pm-code-bg——聊天代码块/行内代码共用那一档，不动。 */
+    '--pm-preview-code-bg': 'rgba(0, 0, 0, 0.03)',
     '--pm-sidebar': 'linear-gradient(180deg, #f5f7fa 0%, #faf7f5 100%)',
     '--pm-scrollbar': '#d0d0d0',
     '--pm-scrollbar-active': '#b0b0b0',
@@ -548,6 +552,8 @@ export const PALETTE: { light: Record<string, string>; dark: Record<string, stri
     '--pm-hover-faint': 'rgba(255, 255, 255, 0.05)',
     '--pm-logo-filter': 'invert(1)',
     '--pm-code-bg': 'rgba(255, 255, 255, 0.08)',
+    /** See the light block: preview-only wash, half of --pm-code-bg. */
+    '--pm-preview-code-bg': 'rgba(255, 255, 255, 0.04)',
     // Lifted 2026-09-20 (user: 深色侧边栏要浅一些) — the sider now reads as a
     // distinct, slightly elevated surface instead of melting into the #141414
     // content ground. Top stays the lighter end (same shape as light).

@@ -184,8 +184,9 @@ interface AppLayoutProps {
    *  conversation must not be shown in two windows). */
   onFocusPoppedConversation?: (key: string) => void
   /** Open a project's immersive window (tree | preview | chat). Optional:
-   *  absent hides the sidebar's ⋯ menu item. */
-  onEnterProjectWindow?: (projectId: string, name: string) => void
+   *  absent hides the sidebar's ⋯ menu item. `conversationId` focuses that
+   *  conversation when entered from a conversation row's ⋯ menu. */
+  onEnterProjectWindow?: (projectId: string, name: string, conversationId?: string) => void
   /** M4 (review 2026-09-18): SETTINGS_SET prunes expired conversations main-side;
    *  the settings page's 数据清理 (常规 tab) calls this afterwards so the sidebar drops them. */
   onReloadConversations?: () => void
@@ -289,7 +290,7 @@ function AppLayout({
     [hasPopoutConversation],
   )
   const onFocusPoppedConversation = useCallback((key: string) => latestProps.current.onFocusPoppedConversation?.(key), [])
-  const onEnterProjectWindow = useCallback((projectId: string, name: string) => latestProps.current.onEnterProjectWindow?.(projectId, name), [])
+  const onEnterProjectWindow = useCallback((projectId: string, name: string, conversationId?: string) => latestProps.current.onEnterProjectWindow?.(projectId, name, conversationId), [])
   const onReloadConversations = useCallback(() => latestProps.current.onReloadConversations?.(), [])
   const onEnforceConversationLimit = useCallback(async (limit: number): Promise<string[]> => {
     if (!latestProps.current.onEnforceConversationLimit) return []
@@ -826,7 +827,7 @@ function AppLayout({
                 onManualOrder={() => changeProjectSort('manual')}
                 onCreateTask={handleProjectNewTask}
                 onEditProject={setProjectEditTarget}
-                onEnterImmersive={(project) => onEnterProjectWindow?.(project.id, project.name)}
+                onEnterImmersive={(project, conversationId) => onEnterProjectWindow?.(project.id, project.name, conversationId)}
                 onOpenConversation={(key: string) => {
                   if (isPoppedOut(key)) {
                     onFocusPoppedConversation?.(key)
