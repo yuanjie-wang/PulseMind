@@ -204,7 +204,9 @@ describe('the html card opens in the browser; user images render', () => {
     expect(TRANSCRIPT).toMatch(/b\.type === 'image' \|\|\s*\n\s*b\.type === 'tool_use'/)
     expect(TRANSCRIPT).toContain("const attachments = blocks.filter((b) => b.type === 'image')")
     expect(TRANSCRIPT).toContain('className="pm-user-image-ref"')
-    expect(TRANSCRIPT).toMatch(/if \(!text && images\.length === 0 && attachments\.length === 0 && clips\.length === 0\) return null/)
+    // 命令调用回合（commandInvocation）不受空判定影响，守卫因此多一个前项；
+    // 纯图片消息仍靠 attachments.length 一项活下来。
+    expect(TRANSCRIPT).toMatch(/if \(!commandInvocation && !text && images\.length === 0 && attachments\.length === 0 && clips\.length === 0\) return null/)
   })
 
   it('the user-arm counts imageData ONLY — a text tool_result carrier is not a user bubble', () => {

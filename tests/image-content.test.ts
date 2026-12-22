@@ -628,7 +628,7 @@ describe('image wiring contract (source scans)', () => {
   it('气泡去重只在显示侧：存储文本仍为图片保留 [file:]（非 vision 模型回落 ocr）', () => {
     // 桌面：用户文本块先剥同路径标记再进 FileRefChip；纯图片消息连空容器一起省
     const group = read('src/renderer/src/components/chat/MessageGroup.tsx')
-    expect(group).toContain('stripImageFileRefs(block.text, userImagePaths)')
+    expect(group).toContain('stripImageFileRefs(textBlock.text, userImagePaths)')
     expect(group).toContain('!shownText.trim() && !msg.autoSummary')
     // 扩展面板同一语义（镜像只收 path，文本里的同路径标记同样剥掉）
     const transcript = read('src/extension/ui/Transcript.tsx')

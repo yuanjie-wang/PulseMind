@@ -1,4 +1,3 @@
-import type AdmZip from 'adm-zip'
 import { createAdmZip } from './adm-zip'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join, basename } from 'node:path'

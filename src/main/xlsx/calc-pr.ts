@@ -5,7 +5,6 @@
 // without this attribute the cell can sit blank until the user edits
 // something. Both engines call this AFTER a successful write, and only when
 // the batch actually wrote a formula.
-import type AdmZip from 'adm-zip'
 import { createAdmZip } from '../utils/adm-zip'
 
 /** Add fullCalcOnLoad="1" to <calcPr>, creating the element when absent.

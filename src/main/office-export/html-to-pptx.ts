@@ -19,7 +19,6 @@
 //  the chart specs defensively and reports what it rendered plus what it
 //  degraded (never silently — SKILL 铁律 5).
 
-import type AdmZip from 'adm-zip'
 import { createAdmZip } from '../utils/adm-zip'
 import PptxGenJS from 'pptxgenjs'
 import { extname } from 'node:path'

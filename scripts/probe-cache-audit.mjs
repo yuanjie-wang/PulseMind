@@ -135,7 +135,6 @@ const compaction = query(`
     AND json_valid(last_compaction) AND json_extract(last_compaction,'$.ts') >= (strftime('%s','now','-${Number(DAYS)} days')*1000)`)
 
 const M = (n) => `${(Number(n || 0) / 1_000_000).toFixed(1)}M`
-const K = (n) => `${Math.round(Number(n || 0) / 1000)}K`
 const pct = (a, b) => (b ? `${((100 * Number(a || 0)) / Number(b)).toFixed(1)}%` : '—')
 
 if (AS_JSON) {
