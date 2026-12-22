@@ -343,6 +343,12 @@ function InputAreaImpl({
   // 麦克风 hover 提示里的快捷键展示（⌥V mac / Alt+V 其余平台）。
   const voiceShortcut = voiceShortcutLabel()
   const [inputValue, setInputValue] = useState('')
+  // The popup is derived from the text, so the token a selection just wrote
+  // (`@写作专家 `) would re-arm it — its query exactly matches the inserted
+  // name. Selection and Escape park the current text here to keep the popup
+  // shut; any further edit clears the park so typing the same string again
+  // (e.g. Escape on `/`, clear, then `/` again) re-arms the popup.
+  const [mentionDismissedValue, setMentionDismissedValue] = useState<string | null>(null)
   /** The composer's textarea, driven by the autoFocus rule below. */
   const composerRef = useRef<ComposerHandle>(null)
   // 插入与回滚都要读「当下」的草稿（回调经 hook 的 ref 转发，闭包会旧），镜像一份。
@@ -354,6 +360,7 @@ function InputAreaImpl({
   const writeVoiceDraft = useCallback((text: string): void => {
     const next = clampComposerInput(text)
     setInputValue(next)
+    setMentionDismissedValue(null)
     requestAnimationFrame(() => {
       const el = composerRef.current?.nativeElement?.querySelector('textarea') as HTMLTextAreaElement | null
       if (el) {
@@ -413,6 +420,7 @@ function InputAreaImpl({
     const next = clampComposerInput(`${prev.slice(0, start)}${joiner}${text}${prev.slice(end)}`)
     const caret = Math.min(next.length, start + joiner.length + text.length)
     setInputValue(next)
+    setMentionDismissedValue(null)
     // 锚点必须自己往前推。它是我们记的落点，不是 DOM 选区——不推进的话每段都
     // 插在同一处，后说的反而排在前面，整段语音变成倒序
     // （user 2026-11-23 反馈「AAAAAA 第三段 第二段 第一段 AAAAAA」）。
@@ -613,11 +621,6 @@ function InputAreaImpl({
   // `$name` on submit, so the popup is pure assistance.
   const [mentionNavIdx, setMentionNavIdx] = useState(0)
   const mentionPopupRef = useRef<HTMLDivElement | null>(null)
-  // The popup is derived from the text, so the token a selection just wrote
-  // (`@写作专家 `) would re-arm it — its query exactly matches the inserted
-  // name. Selection and Escape park the current text here to keep the popup
-  // shut; any further edit produces a different string and re-arms normally.
-  const [mentionDismissedValue, setMentionDismissedValue] = useState<string | null>(null)
   const notDismissed = inputValue !== mentionDismissedValue
   const wordStartIdx = (ch: string): number => {
     const idx = inputValue.lastIndexOf(ch)
@@ -699,6 +702,10 @@ function InputAreaImpl({
 
   const handleInputChange = (v: string): void => {
     setInputValue(v)
+    // Any edit ends the parked dismissal — even an edit back to the parked
+    // text. Without this, Escape on `/` parked `/` forever: clearing and typing
+    // `/` again matched the old park and the popup never opened again.
+    setMentionDismissedValue(null)
   }
 
   // Arrow keys move the highlight, and the popup is a maxHeight+overflow box,
@@ -1141,6 +1148,7 @@ function InputAreaImpl({
     history.push(outgoing)
     const clear = (): void => {
       setInputValue('')
+      setMentionDismissedValue(null)
       setSelectedFiles([])
       setSelectedFolders([])
       setQuotes([])
@@ -1255,6 +1263,7 @@ function InputAreaImpl({
       const images = selectedFiles.filter((p) => isImageFilePath(p))
       usePendingMessageStore.getState().stage(staging.convId, outgoing, images.length > 0 ? images : undefined)
       setInputValue('')
+      setMentionDismissedValue(null)
       setSelectedFiles([])
       setSelectedFolders([])
       setQuotes([])
@@ -1300,7 +1309,10 @@ function InputAreaImpl({
       void submit(inputValue.trim())
       return false
     }
-    history.onKeyDown(e, inputValue, setInputValue)
+    history.onKeyDown(e, inputValue, (v) => {
+      setInputValue(v)
+      setMentionDismissedValue(null)
+    })
   } /** Compose the outgoing message: attachment refs, then the quoted excerpts,
    *  then the typed text. The chips are a UI layer only — what the model gets
    *  is still plain markdown, exactly as if the refs had been typed out. */
@@ -1355,6 +1367,7 @@ function InputAreaImpl({
     history.push(outgoing)
     const clear = (): void => {
       setInputValue('')
+      setMentionDismissedValue(null)
       setSelectedFiles([])
       setSelectedFolders([])
       setQuotes([])

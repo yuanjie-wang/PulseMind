@@ -427,4 +427,14 @@ describe('composer trigger popup (source scan)', () => {
     expect(inputArea).toContain("const atStart = inputValue.slice(0, triggerIdx).trim() === ''")
     expect(inputArea).toContain('if (!showCommands || !atStart) return []')
   })
+
+  it('a parked dismissal (selection/Escape) clears on the next edit or reset — re-typing the same trigger re-arms', () => {
+    expect(inputArea).toContain('setMentionDismissedValue(inputValue)')
+    const start = inputArea.indexOf('const handleInputChange = (v: string): void => {')
+    expect(start).toBeGreaterThan(-1)
+    const body = inputArea.slice(start, inputArea.indexOf('\n  }', start))
+    expect(body).toContain('setInputValue(v)')
+    expect(body).toContain('setMentionDismissedValue(null)')
+    expect(inputArea).toMatch(/setInputValue\(''\)\n\s+setMentionDismissedValue\(null\)/)
+  })
 })
