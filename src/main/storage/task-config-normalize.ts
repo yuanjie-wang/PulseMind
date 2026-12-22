@@ -7,19 +7,22 @@
 
 import { randomBytes } from 'node:crypto'
 import { normalizeBatchConcurrency, normalizeBatchTimeoutMinutes } from '../../shared/routine/batch'
-import type { RoutineBatchConfig, RoutineFileTrigger, RoutineTrigger, RoutineWebhookTrigger } from '../../shared/types/routine'
+import { clampUrlIntervalMinutes, normalizeUrlTriggerUrl } from '../../shared/task/url-trigger'
+import type { RoutineBatchConfig, RoutineFileTrigger, RoutineTrigger, RoutineUrlTrigger, RoutineWebhookTrigger } from '../../shared/types/routine'
 
 /** Triggers normalize on EVERY write, so the store is the one place the
  *  invariants live — a webhook trigger always leaves with a token (minted
  *  HERE; the UI never invents secrets), file paths are trimmed/non-empty
- *  (≤20), and the debounce window is clamped. An all-invalid list normalizes
- *  to undefined (field dropped from the JSON). */
+ *  (≤20), and the debounce window is clamped. A URL trigger must be a
+ *  credential-free http(s) page (2026-12-22); its `last*` fields are the
+ *  poller's runtime state and ride through untouched. An all-invalid list
+ *  normalizes to undefined (field dropped from the JSON). */
 export function normalizeTriggers(triggers: unknown): RoutineTrigger[] | undefined {
   if (!Array.isArray(triggers)) return undefined
   const out: RoutineTrigger[] = []
   for (const raw of triggers.slice(0, 10)) {
     if (!raw || typeof raw !== 'object') continue
-    const t = raw as Partial<RoutineFileTrigger> & Partial<RoutineWebhookTrigger> & { type?: unknown }
+    const t = raw as Partial<RoutineFileTrigger> & Partial<RoutineWebhookTrigger> & Partial<RoutineUrlTrigger> & { type?: unknown }
     if (t.type === 'file') {
       const paths = (t.paths ?? [])
         .map((p) => String(p ?? '').trim())
@@ -31,6 +34,14 @@ export function normalizeTriggers(triggers: unknown): RoutineTrigger[] | undefin
     } else if (t.type === 'webhook') {
       const token = typeof t.token === 'string' && t.token.trim() ? t.token.trim() : randomBytes(16).toString('hex')
       out.push({ type: 'webhook', token })
+    } else if (t.type === 'url') {
+      const url = normalizeUrlTriggerUrl(t.url)
+      if (!url) continue
+      const urlTrigger: RoutineUrlTrigger = { type: 'url', url, intervalMinutes: clampUrlIntervalMinutes(t.intervalMinutes) }
+      if (typeof t.lastHash === 'string' && t.lastHash) urlTrigger.lastHash = t.lastHash
+      if (typeof t.lastCheckedAt === 'string' && t.lastCheckedAt) urlTrigger.lastCheckedAt = t.lastCheckedAt
+      if (typeof t.lastChangedAt === 'string' && t.lastChangedAt) urlTrigger.lastChangedAt = t.lastChangedAt
+      out.push(urlTrigger)
     }
   }
   return out.length > 0 ? out : undefined

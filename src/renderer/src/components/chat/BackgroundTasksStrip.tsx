@@ -17,6 +17,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoadingOutlined } from '@ant-design/icons'
 import { useBackgroundTasksStore, type BackgroundTaskRow } from '../../stores/backgroundTasksStore'
+import { useTranslation } from '../../i18n/useTranslation'
 import { COMPOSER_MAX_WIDTH } from './Composer'
 
 const OUTPUT_TAIL_BYTES = 4096
@@ -29,6 +30,7 @@ const CLOSE_DELAY_MS = 250
 /** One task row inside the expanded card: the label plus its live output
  *  tail. Polls while mounted — the parent only mounts rows while expanded. */
 function TaskRow({ row }: { row: BackgroundTaskRow }) {
+  const { t } = useTranslation()
   const [output, setOutput] = useState<string>('')
   useEffect(() => {
     let alive = true
@@ -76,7 +78,7 @@ function TaskRow({ row }: { row: BackgroundTaskRow }) {
           {output}
         </pre>
       ) : (
-        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--pm-text-faint)' }}>(尚无输出)</div>
+        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--pm-text-faint)' }}>{t('background.noOutput')}</div>
       )}
     </div>
   )
@@ -92,6 +94,7 @@ export function BackgroundTasksStrip({ conversationId }: { conversationId?: stri
   // 返回 store 里的数组引用，别会话的增删换的是别的键，本组件不随之重渲染。
   const ownRows = useBackgroundTasksStore((s) => (conversationId ? s.byConversation[conversationId] : undefined))
   const rows = ownRows ?? EMPTY_ROWS
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const openTimer = useRef<ReturnType<typeof setTimeout>>()
   const closeTimer = useRef<ReturnType<typeof setTimeout>>()
@@ -173,7 +176,7 @@ export function BackgroundTasksStrip({ conversationId }: { conversationId?: stri
         }}
       >
         <LoadingOutlined spin style={{ fontSize: 11, color: 'var(--pm-link)', flexShrink: 0 }} />
-        <span>后台任务 · {rows.length}</span>
+        <span>{t('background.stripLabel', { count: rows.length })}</span>
       </div>
       {expanded && (
         <div

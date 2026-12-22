@@ -669,6 +669,13 @@ function AppContent(): React.ReactElement {
     })
     return unsub
   }, [adoptHandoffTask])
+  // ── 通知跳转（2026-12-22）──
+  // 主进程的桌面通知被点击时请求主窗切到指定视图（目前只有任务中心的运行
+  // 记录页）。守卫同上：preload 早于渲染端改动时方法缺席，不得炸掉挂载。
+  useEffect(() => {
+    if (typeof window.electronAPI.onAppNavigate !== 'function') return
+    return window.electronAPI.onAppNavigate((view) => { navigate(view) })
+  }, [navigate])
   /** Nodes that resolve to somewhere — drives the graph's cursor and tooltip, so
    *  a node the model never dispatched does not advertise a click it drops. */
   const openableNodeIds = useMemo(() => {

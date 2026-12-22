@@ -14,6 +14,7 @@
 
 import React, { useEffect, useState } from 'react'
 import { formatFileSize } from '../../../../shared/file-size'
+import { formatDateTime } from '../../utils/datetime'
 
 export function FileInfoBar({ path }: { path: string }): React.ReactElement {
   const [info, setInfo] = useState<{ size: number | null; mtime: string | null }>({ size: null, mtime: null })
@@ -38,7 +39,7 @@ export function FileInfoBar({ path }: { path: string }): React.ReactElement {
       style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--pm-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
     >
       <span style={{ color: 'var(--pm-text-secondary)' }}>
-        {[sizeText, info.mtime ? new Date(info.mtime).toLocaleString() : ''].filter(Boolean).join(' · ')}
+        {[sizeText, info.mtime ? formatDateTime(info.mtime) : ''].filter(Boolean).join(' · ')}
       </span>
     </div>
   )

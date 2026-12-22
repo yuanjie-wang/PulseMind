@@ -35,14 +35,17 @@ import { auditStore } from '../storage/audit-store'
 import { routineRunner } from '../routine/routine-runner'
 import { launchWorkflowRun } from '../pipeline/launch'
 import type { TaskKind } from '../../shared/task/triggers'
-import type { RoutineWebhookTrigger, RoutineTrigger } from '../../shared/types/routine'
+import { buildWebhookContext, pickWebhookHeaders, WEBHOOK_BODY_MAX_BYTES, WEBHOOK_BODY_TIMEOUT_MS } from '../../shared/task/webhook-payload'
+import type { RoutineRunTrigger, RoutineTrigger, RoutineWebhookTrigger } from '../../shared/types/routine'
+import type { TriggerRunContext } from '../../shared/types/trigger-context'
 
 const WEBHOOK_PORTS = [8780, 8781, 8782, 8783, 8784, 8785, 8786, 8787, 8788, 8789]
 const DEFAULT_DEBOUNCE_MS = 5_000
 
-/** The two task families the manager serves. The key prefix keeps a routine id
- *  and a workflow id from ever colliding in the watcher maps. */
-type FireTrigger = 'file' | 'webhook'
+/** The event sources the manager fires (the other `RoutineRunTrigger` members,
+ *  `manual` and `schedule`, never pass through this door). The key prefix
+ *  keeps a routine id and a workflow id from ever colliding in the watcher maps. */
+type FireTrigger = Exclude<RoutineRunTrigger, 'manual' | 'schedule'>
 
 function taskKey(kind: TaskKind, id: string): string {
   return `${kind}:${id}`
@@ -198,13 +201,19 @@ export class TaskTriggerManager {
 
   /** The one fire door (both families). Returns false when the event was
    *  dropped (missing/disabled task, overlap) — the webhook layer answers 409,
-   *  file events just vanish with an audit row. */
-  fireTrigger(key: string, trigger: FireTrigger): boolean {
+   *  file events just vanish with an audit row. `context` (webhook payload,
+   *  page-change summary) rides into a routine run's prompt; a workflow fire
+   *  has no context channel and ignores it. */
+  fireTrigger(key: string, trigger: FireTrigger, context?: TriggerRunContext): boolean {
     const parsed = parseTaskKey(key)
     if (!parsed) return false
     const task = loadTask(parsed.kind, parsed.id)
     if (!task || !task.enabled) return false
     const action = `${parsed.kind}.fire`
+    // The URL poller serves routines only (the workflow poller does not
+    // exist), so a 'url' fire naming a workflow is a caller mistake, not an
+    // event: dropped before the audit row, like an unknown key.
+    if (task.kind === 'workflow' && trigger === 'url') return false
     if (this.hasRunningRun(task.kind, parsed.id)) {
       auditStore.record({
         scope: parsed.kind,
@@ -221,8 +230,10 @@ export class TaskTriggerManager {
       // 批量配置是 cron 的 opt-in（applyToSchedule），事件触发恒起**单个**
       // 实例：一次保存/一串 fs 事件不该起一整批；批量仍可手动发起。
       // 用 loadTask 已经读到的那一行（不再二次读盘）。
-      if (task.kind === 'routine') routineRunner.start(task.row, trigger)
-      else launchWorkflowRun({ workflow: task.row, trigger })
+      if (task.kind === 'routine') routineRunner.start(task.row, trigger, undefined, undefined, context ? { context } : undefined)
+      // 'url' is excluded by the guard above; the cast only states what the
+      // control flow already proved.
+      else launchWorkflowRun({ workflow: task.row, trigger: trigger as 'file' | 'webhook' })
     } catch (err) {
       console.warn(`[TaskTriggers] ${trigger} fire failed for ${key}:`, err instanceof Error ? err.message : err)
     }
@@ -294,8 +305,64 @@ export class TaskTriggerManager {
       res.end()
       return
     }
-    res.statusCode = this.fireTrigger(taskKey(task.kind, id), 'webhook') ? 204 : 409
+    // The body IS the event (2026-12-22): read it before firing so the run can
+    // see what arrived. It is read for both families — a workflow ignores the
+    // context, but a drained body is what keeps the keep-alive socket usable.
+    // Oversized or stalled bodies refuse the fire instead of running a task
+    // on half an event.
+    const read = await this.readWebhookBody(req)
+    if (!read.ok) {
+      res.statusCode = read.status
+      res.end()
+      return
+    }
+    const context: TriggerRunContext | undefined = task.kind === 'routine'
+      ? buildWebhookContext({
+        path: u.pathname,
+        contentType: req.headers['content-type'] ?? '',
+        headers: pickWebhookHeaders(req.headers),
+        body: read.body,
+        receivedAt: new Date().toISOString(),
+      })
+      : undefined
+    res.statusCode = this.fireTrigger(taskKey(task.kind, id), 'webhook', context) ? 204 : 409
     res.end()
+  }
+
+  /** Collect the request body up to WEBHOOK_BODY_MAX_BYTES. `ok: false` names
+   *  the refusal: 413 past the cap, 408 when the caller never finishes. */
+  private readWebhookBody(req: http.IncomingMessage): Promise<{ ok: true; body: Buffer } | { ok: false; status: 413 | 408 }> {
+    return new Promise((resolve) => {
+      const chunks: Buffer[] = []
+      let total = 0
+      let done = false
+      const settle = (value: { ok: true; body: Buffer } | { ok: false; status: 413 | 408 }): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(value)
+      }
+      const timer = setTimeout(() => {
+        req.destroy()
+        settle({ ok: false, status: 408 })
+      }, WEBHOOK_BODY_TIMEOUT_MS)
+      req.on('data', (chunk: Buffer) => {
+        if (done) return
+        total += chunk.length
+        if (total > WEBHOOK_BODY_MAX_BYTES) {
+          // Refuse, but let the caller finish: destroying mid-upload reads as
+          // a reset on its side instead of the 413 it should act on. The rest
+          // of the body is discarded (req.resume), nothing reaches a run.
+          req.resume()
+          settle({ ok: false, status: 413 })
+          return
+        }
+        chunks.push(chunk)
+      })
+      req.on('end', () => settle({ ok: true, body: Buffer.concat(chunks) }))
+      req.on('error', () => settle({ ok: false, status: 408 }))
+      req.on('aborted', () => settle({ ok: false, status: 408 }))
+    })
   }
 }
 

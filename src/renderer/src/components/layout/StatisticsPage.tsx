@@ -6,6 +6,8 @@
 // script ROI + 工具榜四板块）。Range 切换器（近 7 天 / 30 天 / 全部）只作用于
 // 后三个板块；token 趋势保持固定三窗口（12h/7d/6mo）。切换时不清数据——
 // 旧板块留在屏上直到新数据落地（查询是一次性聚合，无中间 loading 态）。
+// 2026-12-22：旧数据留屏期间面板调暗（refreshing），不再让旧数字冒充新范围；
+// 加载失败有专门的失败态与重试（此前没有 catch，失败后页面按「暂无数据」渲染）。
 //
 // The charts no longer carry a private Tailwind palette: series colours come
 // from the app's own semantic tokens (`--pm-warn` orange for output; cached and
@@ -29,6 +31,7 @@ import { PALETTE } from '../../theme/palette'
 import { FONT_SIZE, TABULAR_NUMS } from '../../theme/tokens'
 import CenteredPage from './CenteredPage'
 import { EmptyState } from '../common/EmptyState'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import type { UsageAnalytics } from '../../types/conversation'
 
@@ -110,18 +113,43 @@ function StatisticsPage(): React.ReactElement {
   const [loading, setLoading] = useState(true)
   const [range, setRange] = useState<RangeValue>(DEFAULT_RANGE)
   const [analytics, setAnalytics] = useState<UsageAnalytics | null>(null)
+  /** 本次加载失败（2026-12-22）：与「没有数据」分开渲染。 */
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null)
+  /** 已有旧数据在屏、新范围的数据还在路上：面板调暗作为指示（不退回骨架屏——
+   *  换个时间范围就把整页清空，读数对比反而被打断）。 */
+  const [refreshing, setRefreshing] = useState(false)
+  /** 重试令牌：失败态的「重试」 bump 它，effect 原样重跑。 */
+  const [reloadToken, setReloadToken] = useState(0)
+  const hasAnalyticsRef = useRef(false)
+  useEffect(() => {
+    hasAnalyticsRef.current = analytics != null
+  }, [analytics])
 
   useEffect(() => {
     let cancelled = false
-    window.electronAPI.getUsageAnalytics(range === ALL_RANGE ? null : range).then((data) => {
-      if (cancelled) return
-      setAnalytics(data)
-      setLoading(false)
-    })
+    // 首载走骨架屏；换范围时旧数据留屏、只调暗。
+    if (hasAnalyticsRef.current) setRefreshing(true)
+    else setLoading(true)
+    setLoadError(null)
+    window.electronAPI
+      .getUsageAnalytics(range === ALL_RANGE ? null : range)
+      .then((data) => {
+        if (cancelled) return
+        setAnalytics(data)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setLoadError({ error: err })
+      })
+      .finally(() => {
+        if (cancelled) return
+        setLoading(false)
+        setRefreshing(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [range])
+  }, [range, reloadToken])
 
   const volume = analytics?.volume
   const cache = analytics?.cache
@@ -188,7 +216,9 @@ function StatisticsPage(): React.ReactElement {
 
   return (
     <CenteredPage>
-      {loading ? (
+      {loadError ? (
+        <LoadErrorState error={loadError.error} onRetry={() => setReloadToken((n) => n + 1)} style={{ paddingTop: 48 }} />
+      ) : loading ? (
         // 按页面自己的形状占位：四个数字块 + 一张图——数据落地时不跳。
         <Skeleton label={t('common.loading')} style={{ paddingTop: 24 }}>
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 48 }}>
@@ -204,7 +234,11 @@ function StatisticsPage(): React.ReactElement {
       ) : !hasData ? (
         <EmptyState title={t('statisticsDrawer.noData')} style={{ paddingTop: 48 }} />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 40, paddingBottom: 24 }}>
+        <div
+          data-statistics-refreshing={refreshing ? '' : undefined}
+          aria-busy={refreshing || undefined}
+          style={{ display: 'flex', flexDirection: 'column', gap: 40, paddingBottom: 24, opacity: refreshing ? 0.55 : 1, transition: 'opacity 0.16s ease' }}
+        >
           {/* 累计口径说明（PLAN-parallel-experts L14）：token_usage 不随会话删除，
               否则「删了会话数字没变」会一直被当 bug 报回来。 */}
           <div>

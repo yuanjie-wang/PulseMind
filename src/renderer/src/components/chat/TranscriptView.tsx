@@ -15,6 +15,11 @@ import { collectTurnMessageStats, lastTurnStartAt } from '../../../../shared/age
 import { TurnElapsedLine } from './TurnElapsedLine'
 import { isWaitingOnUserStatus } from '../../agent/engine/turn-clock'
 import { ErrorDisplay } from './ErrorDisplay'
+import { JumpToBottomButton } from './MessageNavigator'
+import { useTailArrivals } from './use-tail-arrivals'
+import { DayDivider, dayDateFormatter, dayDividerLabel, opensNewDay, segmentDayKey } from './day-divider'
+import { useTranslation } from '../../i18n/useTranslation'
+import { ENTER_ANIM } from './motion'
 import { useTailFollow } from '../../../../shared/ui/useTailFollow'
 import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 import { computeTranscriptWindow, initialTranscriptWindow, EST_SEGMENT_HEIGHT, type TranscriptSegmentWindow } from '../../utils/transcript-window'
@@ -327,6 +332,14 @@ export function TranscriptView({
   const winStart = Math.min(windowRange.start, segCount)
   const winEnd = Math.min(windowRange.end, segCount)
   const tailOutside = segCount > 0 && winEnd < segCount
+  const { t, locale } = useTranslation()
+  // 日期分隔线（2026-12-22）：相邻两段跨了日历日才出一条，规则见 day-divider。
+  const formatDate = useMemo(() => dayDateFormatter(locale), [locale])
+  const dayLabel = (key: string): string => dayDividerLabel(key, { t, formatDate })
+  // 「回到底部」（2026-12-22）：此前 following 只喂虚拟窗口，滚上去之后没有任何
+  // 回去的控件——例程运行记录、子代理、工具工作室这些宿主只能手动拖回来。
+  // 与主对话同一个圆钮（JumpToBottomButton）+ 同一份新到达计数。
+  const newCount = useTailArrivals(segCount, !following, entranceKey)
 
   const renderSegment = (seg: Segment, i: number): React.ReactElement => {
     const segKey = getSegmentKey(seg)
@@ -362,10 +375,16 @@ export function TranscriptView({
       isLastSegment || (seg.type === 'single' && seg.live !== undefined)
         ? undefined
         : { contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }
+    // 第一段之前不画线；没有时间戳的段（流式尾段）不开新的一天。
+    const prevDay = i > 0 ? segmentDayKey(segments[i - 1]) : null
+    const divider = opensNewDay(prevDay, segmentDayKey(seg)) ? <DayDivider label={dayLabel(segmentDayKey(seg) as string)} /> : null
     return (
-      <div key={segKey} data-pm-seg-key={segKey} style={wrapStyle}>
-        {block}
-      </div>
+      <React.Fragment key={segKey}>
+        {divider}
+        <div data-pm-seg-key={segKey} style={wrapStyle}>
+          {block}
+        </div>
+      </React.Fragment>
     )
   }
 
@@ -374,6 +393,7 @@ export function TranscriptView({
   if (tailOutside) renderedRows.push(renderSegment(segments[segCount - 1], segCount - 1))
 
   return (
+    <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
     <div ref={scrollRef} onScroll={handleScroll} style={{ flex: 1, overflow: 'auto', padding: '12px 0 8px' }}>
       {!hasMessages && restoring && restoringHint}
       {!hasMessages && !restoring && (emptyContent ?? (
@@ -406,9 +426,34 @@ export function TranscriptView({
       {agentStatus.status === 'error' && (
         <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
           <ErrorDisplay
-            message={'error' in agentStatus ? agentStatus.error : 'Unknown error'}
+            message={'error' in agentStatus ? agentStatus.error : t('chatView.unknownError')}
             onDismiss={onClearError}
             onRetry={onRetry}
+          />
+        </div>
+      )}
+    </div>
+      {!following && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 12,
+            height: 36,
+            // The wrapper is a passive alignment frame; only the button takes the pointer.
+            pointerEvents: 'none',
+            animation: ENTER_ANIM,
+          }}
+        >
+          <JumpToBottomButton
+            onClick={() => follow.jump()}
+            newCount={newCount}
+            label={
+              newCount > 0
+                ? t('chatView.navigator.toBottomNew', { count: String(newCount) })
+                : t('chatView.navigator.toBottom')
+            }
           />
         </div>
       )}

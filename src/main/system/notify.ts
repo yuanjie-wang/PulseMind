@@ -5,19 +5,36 @@
 // 依赖，vitest 当场加载失败。
 
 import { BrowserWindow, Notification } from 'electron'
+import { IPC_CHANNELS } from '../../shared/ipc-channels'
+import type { AppNavigatePayload } from '../../shared/types/app-navigation'
 
-/** Best-effort desktop notification；点击把主窗口拉到前台。
+/** 把主窗口拉到前台（通知点击的第一步）。 */
+function focusMainWindow(): BrowserWindow | null {
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  if (win) {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+  return win ?? null
+}
+
+/** Best-effort desktop notification；点击把主窗口拉到前台，带了 `navigate`
+ *  时再请渲染端切到对应视图（2026-12-22：任务结算通知直达该任务的运行记录
+ *  页——此前「点击查看结果」只是把窗口举到前台）。
  *  不支持/抛错都静默——通知不是任何结算路径的前置条件。 */
-export function notify(title: string, body: string): void {
+export function notify(title: string, body: string, navigate?: AppNavigatePayload): void {
   try {
     if (!Notification.isSupported()) return
     const notification = new Notification({ title, body })
     notification.on('click', () => {
-      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
-      if (win) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
+      const win = focusMainWindow()
+      if (win && navigate) {
+        try {
+          win.webContents.send(IPC_CHANNELS.APP_NAVIGATE, navigate)
+        } catch {
+          /* a window mid-teardown cannot take the navigation — focusing it was the point */
+        }
       }
     })
     notification.show()

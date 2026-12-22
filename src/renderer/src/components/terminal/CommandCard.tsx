@@ -743,11 +743,11 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
           ) : block.status === 'queued' && !isAskUser ? (
             // Queued behind batch-mates — hourglass, not the executing spinner
             // (user 2026-09-30: hourglass 明确为排队中). Same grey as the gear.
-            <HourglassOutlined style={{ color: '#999' }} />
+            <HourglassOutlined style={{ color: 'var(--pm-text-muted)' }} />
           ) : isAskUser ? (
             <CommentOutlined style={{color:'var(--pm-text-secondary)'}} />
           ) : (
-            <SettingOutlined style={{color:'#999'}} />
+            <SettingOutlined style={{color:'var(--pm-text-muted)'}} />
           )}
         </span>
         <Text strong style={{ color: isAskUser ? 'var(--pm-ink)' : '#e0e0e0', fontSize: 13 }}>

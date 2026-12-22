@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react'
-import { Collapse, Drawer, Input, InputNumber, Select, Button, Typography, Space, Modal, Popconfirm, Tag, Switch } from 'antd'
-import { PlusOutlined, DeleteOutlined, SaveOutlined, CheckCircleOutlined, ExclamationCircleFilled } from '@ant-design/icons'
+import { Collapse, Drawer, Input, InputNumber, Select, Button, Typography, Space, Modal, Popconfirm, Tag, Switch, Tooltip } from 'antd'
+import { PlusOutlined, DeleteOutlined, SaveOutlined, CheckCircleOutlined, ExclamationCircleFilled, ApiOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useSettings } from '../../hooks/SettingsContext'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
+import { probeProvider, PROBE_TIMEOUT_MS, type ProbeResult } from '../../llm/provider-probe'
 import { registerSettingsLeaveGuard } from './settings-leave-guard'
 import type { LlmProviderConfig, LlmModelConfig } from '../../types/settings'
 import { SectionTitle } from './SectionTitle'
@@ -194,6 +195,18 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
   }
 
   // ── Save / use ──
+  /** The draft with its connection fields trimmed (2026-12-22). A key or
+   *  base URL pasted with a trailing newline or space used to be stored
+   *  byte-for-byte — the request then failed with a 401 that looked like a
+   *  wrong key. Every write goes through here. */
+  const trimmedDraft = (): LlmProviderConfig[] =>
+    draftProviders.map((p) => ({
+      ...p,
+      baseURL: p.baseURL.trim(),
+      ...(p.apiKey !== undefined ? { apiKey: p.apiKey.trim() } : {}),
+      headers: p.headers ? Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k.trim(), v.trim()])) : p.headers,
+    }))
+
   const validateDraft = (): boolean => {
     if (!draftProvider) return false
     if (!draftProvider.baseURL.trim()) {
@@ -210,12 +223,55 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
   const handleSave = async (): Promise<boolean> => {
     if (!validateDraft()) return false
     try {
-      await saveModelConfig(draftProviders)
+      await saveModelConfig(trimmedDraft())
       notify.success(t('settingsDrawer.modelSaved'))
       return true
-    } catch {
-      notify.error(t('settingsDrawer.modelSaveFailed'))
+    } catch (err) {
+      // 原始原因进附注（此前 catch {} 把它丢掉，只剩一句通用「保存失败」）。
+      notifyFailure('settings.saveModel', err, t('settingsDrawer.modelSaveFailed'))
       return false
+    }
+  }
+
+  // ── 测试连接（2026-12-22）──
+  // 用当前编辑中的供应商 + 模型发一次最小请求（provider-probe）：此前填错的密钥
+  // 或地址也能「保存成功」，要到第一条消息发出时才报错。结果句旁显示，明细进
+  // 悬停提示；草稿的连接字段一变，旧结果作废。
+  const [probing, setProbing] = useState(false)
+  const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
+  useEffect(() => {
+    setProbeResult(null)
+  }, [draftProvider?.id, draftProvider?.baseURL, draftProvider?.apiKey, draftProvider?.apiFormat, draftModel?.model])
+  /** The one-line verdict for a result (the raw detail rides the tooltip). */
+  const probeMessage = (r: ProbeResult): string => {
+    switch (r.outcome) {
+      case 'ok':
+        return t('settingsDrawer.probe.ok', { ms: r.latencyMs })
+      case 'server':
+        return t('settingsDrawer.probe.server', { status: r.httpStatus ?? '' })
+      case 'http':
+        // A 200 that carried an error object has no status to quote.
+        return r.httpStatus ? t('settingsDrawer.probe.http', { status: r.httpStatus }) : t('settingsDrawer.probe.rejected')
+      case 'timeout':
+        return t('settingsDrawer.probe.timeout', { seconds: Math.round(PROBE_TIMEOUT_MS / 1000) })
+      default:
+        return t(`settingsDrawer.probe.${r.outcome}`)
+    }
+  }
+  const handleProbe = async (): Promise<void> => {
+    if (!draftProvider || !draftModel || probing) return
+    setProbing(true)
+    try {
+      const result = await probeProvider({
+        apiFormat: draftProvider.apiFormat ?? 'openai',
+        baseURL: draftProvider.baseURL,
+        apiKey: draftProvider.apiKey ?? '',
+        headers: draftProvider.headers,
+        model: draftModel.model,
+      })
+      setProbeResult(result)
+    } finally {
+      setProbing(false)
     }
   }
 
@@ -225,10 +281,10 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
     if (!draftModel) return
     if (!validateDraft()) return
     try {
-      await saveModelConfig(draftProviders, draftModel.id)
+      await saveModelConfig(trimmedDraft(), draftModel.id)
       notify.success(t('settingsDrawer.modelSaved'))
-    } catch {
-      notify.error(t('settingsDrawer.modelSaveFailed'))
+    } catch (err) {
+      notifyFailure('settings.saveModel', err, t('settingsDrawer.modelSaveFailed'))
       return
     }
     onClose()
@@ -394,6 +450,11 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                   placeholder={draftProvider.apiFormat === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com'}
                   value={draftProvider.baseURL}
                   onChange={(e) => updateDraftProvider(draftProvider.id, { baseURL: e.target.value })}
+                  // 失焦时去掉首尾空白（2026-12-22）：粘贴带换行的地址不再原样入库。
+                  onBlur={() => {
+                    const trimmed = draftProvider.baseURL.trim()
+                    if (trimmed !== draftProvider.baseURL) updateDraftProvider(draftProvider.id, { baseURL: trimmed })
+                  }}
                 />
               </Field>
 
@@ -403,7 +464,8 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
                   placeholder={t('settingsDrawer.apiKeyPlaceholder')}
                   aria-label={t('settingsDrawer.apiKey')}
                   value={draftProvider.apiKey || ''}
-                  onChange={(e) => updateDraftProvider(draftProvider.id, { apiKey: e.target.value })}
+                  // 密钥里不会有有意义的空白：输入即去首尾（粘贴的尾随换行曾原样入库）。
+                  onChange={(e) => updateDraftProvider(draftProvider.id, { apiKey: e.target.value.trim() })}
                 />
               </Field>
 
@@ -426,14 +488,15 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
 
               {/* 缓存会话亲和（连接层，2026-12-13）：给同会话请求带 x-session-id，
                   支持粘性路由的网关（腾讯云 GLM / OpenRouter 等）把请求固定到同一
-                  推理实例，提升供应商侧 KV 缓存命中。opt-in——未知供应商多半忽略
-                  该头，缺省关；两种规范都渲染（头对两者无害）。 */}
+                  推理实例，提升供应商侧 KV 缓存命中。缺省开（2026-12-22）——不识别
+                  该头的供应商会忽略它，严格网关可用显式 false 关掉；两种规范都渲染
+                  （头对两者无害）。 */}
               <Field label={t('settingsDrawer.sessionAffinity')}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Switch
                     size="small"
-                    checked={draftProvider.sessionAffinity === true}
-                    onChange={(v) => updateDraftProvider(draftProvider.id, { sessionAffinity: v ? true : undefined })}
+                    checked={draftProvider.sessionAffinity !== false}
+                    onChange={(v) => updateDraftProvider(draftProvider.id, { sessionAffinity: v ? undefined : false })}
                     aria-label={t('settingsDrawer.sessionAffinity')}
                   />
                   <Text type="secondary" style={{ fontSize: 12 }}>{t('settingsDrawer.sessionAffinityHint')}</Text>
@@ -617,6 +680,27 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
       <Text type="secondary" style={{ fontSize: 12, flex: 1, visibility: isDirty ? 'visible' : 'hidden' }}>
         {t('settingsDrawer.unsavedHint')}
       </Text>
+      {draftProvider && draftModel && (
+        <>
+          <Button icon={<ApiOutlined />} loading={probing} onClick={() => void handleProbe()} data-probe-button="">
+            {t('settingsDrawer.testConnection')}
+          </Button>
+          {probeResult && (
+            <Tooltip title={probeResult.detail || undefined}>
+              <Text
+                data-probe-result={probeResult.outcome}
+                style={{
+                  fontSize: 12,
+                  color: probeResult.ok ? 'var(--pm-success-status)' : probeResult.outcome === 'timeout' || probeResult.outcome === 'network' ? 'var(--pm-warn)' : 'var(--pm-error-status)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {probeMessage(probeResult)}
+              </Text>
+            </Tooltip>
+          )}
+        </>
+      )}
       {showUseButton && (
         <Button icon={<CheckCircleOutlined />} onClick={handleUseModel}>
           {t('settingsDrawer.useThisProfile')}

@@ -8,8 +8,10 @@
 //      三个键**缺席**（不是 undefined，`'k' in ctx` 为 false）——探针/标题/
 //      记忆整理这类无会话旁路调用因此诚实缺失；
 //   2. 真漏斗：performLlmStream 的 LlmStreamOptions → applyLlmRequestHook
-//      → 真 hook 脚本（临时 HOME，生产的加载器）——身份只进 context，
-//      **不进 headers/body**（前缀缓存字节敏感，红线）；
+//      → 真 hook 脚本（临时 HOME，生产的加载器）——轮次身份只进 context，
+//      **不进 headers/body**（前缀缓存字节敏感，红线）；会话 id 自 2026-12-22
+//      缓存会话亲和缺省起以 `x-session-id` 这一个头上线路，供应商显式
+//      sessionAffinity:false 时线路不带任何身份；
 //   3. 引擎铸点纯函数：countUserTurns（真实用户输入才算一轮，tool_result
 //      载体不算）与 mintTurnId 形状；
 //   4. 接线扫描：prepareTurn 是唯一铸点（retryLastTurn/steer 刻意绕开
@@ -96,13 +98,44 @@ describe('applyLlmRequestHook session identity', () => {
   })
 })
 
-// ── 2. 真漏斗：LlmStreamOptions → hook context，且不碰 headers/body ────
+// ── 2. 真漏斗：LlmStreamOptions → hook context；线路上只允许亲和头 ──────
 
 describe('performLlmStream forwards identity to the hook only', () => {
   interface SeenRequest { path: string; headers: IncomingMessage['headers']; body: string }
   const seen: SeenRequest[] = []
   let server: Server | null = null
   let localBase = ''
+
+  const BODY = JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })
+  const settingsJson = (providerExtra: Record<string, unknown> = {}): string => JSON.stringify({
+    activeProfileId: 'model_x',
+    providers: [{
+      id: 'prov_x', name: 'P', apiFormat: 'openai', baseURL: localBase, apiKey: 'sk-x',
+      ...providerExtra,
+      models: [{ id: 'model_x', model: 'm' }],
+    }],
+  })
+  const writeSettings = (providerExtra: Record<string, unknown> = {}): void => {
+    const settingsPath = join(PM_DIR, 'settings.json')
+    writeFileSync(settingsPath, settingsJson(providerExtra), 'utf-8')
+    bumpMtime(settingsPath)
+  }
+  /** 发一次带完整身份三元组的流式请求，返回服务端看到的线路请求。 */
+  const streamWithIdentity = async (): Promise<SeenRequest | undefined> => {
+    const headers = { 'content-type': 'application/json', 'x-api-key': 'sk-x' }
+    await new Promise<void>((resolve) => {
+      void performLlmStream(
+        'api_t3', `${localBase}/v1/messages`,
+        { method: 'POST', headers, body: BODY, profileId: 'model_x', sessionId: 'conv_e2e', taskId: 'turn_e2e_1', turnIndex: 0 },
+        {
+          onError: () => {}, onRetry: () => {}, onChunk: () => {},
+          onDone: () => resolve(),
+        },
+        new AbortController(),
+      )
+    })
+    return seen.at(-1)
+  }
 
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -119,15 +152,7 @@ describe('performLlmStream forwards identity to the hook only', () => {
     // SSRF 门：私网地址只放行「与 activeProfile baseURL 同主机」——把配置
     // 指到本地服务器（与 oneshot-proxy-funnel 同款 fixture 形状）。
     mkdirSync(PM_DIR, { recursive: true })
-    const settingsPath = join(PM_DIR, 'settings.json')
-    writeFileSync(settingsPath, JSON.stringify({
-      activeProfileId: 'model_x',
-      providers: [{
-        id: 'prov_x', name: 'P', apiFormat: 'openai', baseURL: localBase, apiKey: 'sk-x',
-        models: [{ id: 'model_x', model: 'm' }],
-      }],
-    }), 'utf-8')
-    bumpMtime(settingsPath)
+    writeSettings()
     writeHook(HOOK_OBSERVER)
   })
 
@@ -135,32 +160,38 @@ describe('performLlmStream forwards identity to the hook only', () => {
     await new Promise<void>((resolve) => server?.close(() => resolve()))
   })
 
-  it('hook receives the triple; the wire request carries none of it', async () => {
-    const body = JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })
-    const headers = { 'content-type': 'application/json', 'x-api-key': 'sk-x' }
-    const done = new Promise<void>((resolve) => {
-      void performLlmStream(
-        'api_t3', `${localBase}/v1/messages`,
-        { method: 'POST', headers, body, profileId: 'model_x', sessionId: 'conv_e2e', taskId: 'turn_e2e_1', turnIndex: 0 },
-        {
-          onError: () => {}, onRetry: () => {}, onChunk: () => {},
-          onDone: () => resolve(),
-        },
-        new AbortController(),
-      )
-    })
-    await done
+  it('hook receives the triple; the wire carries the conversation id only as x-session-id (affinity on by default)', async () => {
+    const wire = await streamWithIdentity()
     const ctx = hookCtxs().at(-1) as Record<string, unknown>
     expect(ctx.sessionId).toBe('conv_e2e')
     expect(ctx.taskId).toBe('turn_e2e_1')
     expect(ctx.turnIndex).toBe(0)
-    // 红线：身份只进 context——线上字节（头与体）不得携带任何一项
-    const wire = seen.at(-1)
-    expect(wire?.body).toBe(body)
-    expect(JSON.stringify(wire?.headers ?? {})).not.toContain('conv_e2e')
-    expect(JSON.stringify(wire?.headers ?? {})).not.toContain('turn_e2e_1')
+    // 红线：轮次身份不进线路；请求体不携带任何身份
+    expect(wire?.body).toBe(BODY)
     expect(wire?.body).not.toContain('conv_e2e')
     expect(wire?.body).not.toContain('turn_e2e_1')
+    expect(JSON.stringify(wire?.headers ?? {})).not.toContain('turn_e2e_1')
+    // 缓存会话亲和缺省开（2026-12-22）：会话 id 只以 x-session-id 这一个头上线路
+    expect(wire?.headers['x-session-id']).toBe('conv_e2e')
+    const carriers = Object.entries(wire?.headers ?? {})
+      .filter(([, v]) => String(v).includes('conv_e2e'))
+      .map(([k]) => k)
+    expect(carriers).toEqual(['x-session-id'])
+  })
+
+  it('an opted-out provider (sessionAffinity: false) keeps the wire free of all identity', async () => {
+    writeSettings({ sessionAffinity: false })
+    try {
+      const wire = await streamWithIdentity()
+      expect(hookCtxs().at(-1)).toMatchObject({ sessionId: 'conv_e2e', taskId: 'turn_e2e_1', turnIndex: 0 })
+      expect(wire?.body).toBe(BODY)
+      expect(JSON.stringify(wire?.headers ?? {})).not.toContain('conv_e2e')
+      expect(JSON.stringify(wire?.headers ?? {})).not.toContain('turn_e2e_1')
+      expect(wire?.body).not.toContain('conv_e2e')
+      expect(wire?.body).not.toContain('turn_e2e_1')
+    } finally {
+      writeSettings()
+    }
   })
 })
 

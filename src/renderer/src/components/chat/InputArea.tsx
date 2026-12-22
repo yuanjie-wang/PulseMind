@@ -14,6 +14,7 @@ import {
   AudioOutlined,
   LoadingOutlined,
   CheckOutlined,
+  ExclamationCircleOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { ContextRing } from './ContextRing'
@@ -27,6 +28,7 @@ import { registerVoiceShortcutHost } from './voice-shortcut'
 import { VoiceWaveform } from './VoiceWaveform'
 import { VoiceGuideCard } from '../settings/VoiceGuideCard'
 import { usePendingMessageStore, type StagedMessage } from '../../stores/pendingMessageStore'
+import { useInputDraftStore, type ComposerDraft } from '../../stores/inputDraftStore'
 import type { LlmProfile } from '../../types/settings'
 import type { ExpertProfile } from '../../../../shared/types/expert'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
@@ -41,7 +43,8 @@ import { normalizePathInput } from '../../../../shared/path-input'
 import { notify, notifyFailure } from '../../utils/notify'
 import { BUILTIN_CHAT_COMMANDS, loadChatCommands, type ChatCommand } from '../../agent/chat-commands'
 import { GitBranchButton } from './GitBranchButton'
-import { PRESS_CLASS } from '../common/press'
+import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
+import { FONT_SIZE, FONT_WEIGHT, RADIUS } from '../../theme/tokens'
 
 /** 一次提交的应答：只回答「这条输入有没有被收下」。故意不 import hook 里的
  *  SendResult —— 组件层不该反向依赖 useChatController，结构兼容即可（它的
@@ -162,6 +165,8 @@ function InputAreaImpl({
   onCardBand,
   quoteRequest,
   onQuoteConsumed,
+  draftSlot,
+  onLocatePending,
 }: {
   isRequesting: boolean
   isStreaming: boolean
@@ -325,6 +330,16 @@ function InputAreaImpl({
    *  再消费一次，A 会话的引用跑到 B 会话里去（2026-11-06 实测）。请求消费
    *  完就收回，重建后便无物可重放。 */
   onQuoteConsumed?: () => void
+  /** 草稿槽位（2026-12-22）：传了才按会话保留草稿。宿主用 `key={conversationId}`
+   *  换会话重建本组件，文本/附件/引用这些组件内状态随之归零——用户读到的是
+   *  「切个会话，打的字没了」。传槽位名后：挂载时从 inputDraftStore 恢复、
+   *  每次变更写回、发送成功清槽。不传 = 不保留（工具 studio / 例程等复用宿主
+   *  不该捡到聊天的新任务草稿，它们与 'new' 槽无关）。 */
+  draftSlot?: string
+  /** 「前往」待审批/待回答的那一条（2026-12-22）：输入框上方的待办提示条被点击
+   *  时调用。宿主在这里把转写里的审批条（或末尾的提问卡）滚到可见位置；不传
+   *  则提示条只陈述状态、不可点。 */
+  onLocatePending?: () => void
 }): React.ReactElement {
   // Everything on when the prop is absent (the chat); a reuse site lists only
   // what it exposes.
@@ -342,7 +357,10 @@ function InputAreaImpl({
   const showVoice = features?.voice ?? features === undefined
   // 麦克风 hover 提示里的快捷键展示（⌥V mac / Alt+V 其余平台）。
   const voiceShortcut = voiceShortcutLabel()
-  const [inputValue, setInputValue] = useState('')
+  // 草稿初值：有槽位就从槽位恢复（切回该会话时重建的实例拿回上次的内容），
+  // 否则从空开始。读取只在首次渲染发生一次。
+  const restoredDraft: ComposerDraft | undefined = draftSlot ? useInputDraftStore.getState().read(draftSlot) : undefined
+  const [inputValue, setInputValue] = useState(restoredDraft?.text ?? '')
   /** The composer's textarea, driven by the autoFocus rule below. */
   const composerRef = useRef<ComposerHandle>(null)
   // 插入与回滚都要读「当下」的草稿（回调经 hook 的 ref 转发，闭包会旧），镜像一份。
@@ -459,6 +477,11 @@ function InputAreaImpl({
         // 转写中没有可做的事，也不消费按键；更不能动插入锚点——在途转写还要
         // 用它落字（取消是点击态的显式动作：cancel() 会丢掉这段转写并回滚草稿）。
         if (v.state.phase === 'transcribing') return false
+        // 启动中（等系统授权/采集链）再按一次 = 不录了，与麦克风按钮同一语义。
+        if (v.state.phase === 'starting') {
+          v.cancel()
+          return true
+        }
         const ta = textarea()
         // 与麦克风按钮的 pointerdown 同一条规则：此刻焦点在本框才用真实光标，
         // 否则落到末尾——失焦后的 selectionStart 读出来是 0，当起点会把整段
@@ -523,7 +546,7 @@ function InputAreaImpl({
   // 否则同一段引用会被叠进来两遍。
   const consumedQuoteRef = useRef(0)
   const quoteIdRef = useRef(0)
-  const [quotes, setQuotes] = useState<Array<{ id: number; text: string }>>([])
+  const [quotes, setQuotes] = useState<Array<{ id: number; text: string }>>(restoredDraft?.quotes ?? [])
   useEffect(() => {
     if (!quoteRequest || quoteRequest.token === consumedQuoteRef.current) return
     consumedQuoteRef.current = quoteRequest.token
@@ -742,8 +765,10 @@ function InputAreaImpl({
   }, [triggerFocusKey])
 
   // 一次性草稿通道已退役（2026-11-04 用户裁定）：welcome 的试试 chips 现在
-  // 点一下即发送，不再把文字塞进输入框等第二次确认——composerDraftStore 因此
-  // 没有生产者，整条通道连同订阅一起删除（留着就是邀请下一个人照旧路回去）。
+  // 点一下即发送，不再把文字塞进输入框等第二次确认——旧的 composerDraftStore
+  // 因此没有生产者，整条通道连同订阅一起删除（留着就是邀请下一个人照旧路回去）。
+  // 2026-12-22 的 inputDraftStore 是另一回事：它只做「切会话不丢已打的字」
+  // （见 draftSlot），没有任何代码往里写欢迎页建议。
 
   const history = useInputHistory()
 
@@ -754,11 +779,16 @@ function InputAreaImpl({
   const stagedQueue = usePendingMessageStore((s) => (staging ? s.queues[staging.convId] : undefined))
   const stagedCount = staging && stagedQueue ? stagedQueue.length : 0
   const hasStagedStrip = stagedCount > 0 && !!staging
+  // 待办提示条（2026-12-22）：有命令在等审批、或有问题在等回答时，输入框上方
+  // 出一条可点的提示。审批按钮只在转写流里——长任务滚上去之后，用户看到的是
+  // 一个「不能输入的输入框」，不知道应用在等什么（user 实报的困惑点）。
+  const hasPendingStrip = isAwaitingApproval || isAwaitingInput
   // The above-card slot's persistent content (caller's topSlot + the staged
-  // strip) — see onAboveCardReserve. Height is re-reported on every resize
-  // (rows staged/removed, plan strip appearing, width-driven reflow).
+  // strip + the pending strip) — see onAboveCardReserve. Height is re-reported
+  // on every resize (rows staged/removed, plan strip appearing, width-driven
+  // reflow).
   const aboveCardReserveRef = useRef<HTMLDivElement | null>(null)
-  const hasPersistentAboveCard = !!topSlot || hasStagedStrip
+  const hasPersistentAboveCard = !!topSlot || hasStagedStrip || hasPendingStrip
   useEffect(() => {
     if (!onAboveCardReserve) return
     const node = aboveCardReserveRef.current
@@ -780,7 +810,13 @@ function InputAreaImpl({
     }
   }, [onAboveCardReserve, hasPersistentAboveCard])
 
-  const isInputDisabled = isAwaitingApproval || isAwaitingInput
+  // 等待回答（ask_user）时输入框整体锁住：答案必须从转写里的提问卡走，输入框
+  // 里打的字没有出口。等待审批（2026-12-22 起解锁）：此前同样整体禁用，但
+  // 审批按钮在转写流里——用户被一个「不能输入的输入框」挡住，却找不到该点哪。
+  // 现在审批期间输入框保持可用：可以继续打字，回车把消息排进暂存队列（与
+  // 生成中的排队同一通道，审批通过、本回合结束后自动发送），上方另有一条
+  // 「有一条命令等待你的审批 · 前往」把人指回审批条。
+  const isInputDisabled = isAwaitingInput
 
   const activeProfile = profiles?.find((p) => p.id === activeProfileId)
   // Through the shared helper (the extension panel's 模型下拉 uses it too): one
@@ -803,8 +839,26 @@ function InputAreaImpl({
   // 外层不再占一行宽度）—— lastCompaction 仍透传给 ContextRing，那里出
   // 「压缩策略」结构化行（计数 + pending 分档 + 每策略一行效果描述）。
 
-  const [selectedFiles, setSelectedFiles] = useState<string[]>([])
-  const [selectedFolders, setSelectedFolders] = useState<string[]>([])
+  const [selectedFiles, setSelectedFiles] = useState<string[]>(restoredDraft?.files ?? [])
+  const [selectedFolders, setSelectedFolders] = useState<string[]>(restoredDraft?.folders ?? [])
+
+  // 草稿写回（2026-12-22）：文本/附件/引用任一变化都落到槽位。走 getState()
+  // 直写而不订阅——没有别的组件需要跟着草稿重渲染，槽位只在下一次挂载时被读。
+  // 空草稿会删除槽位，所以已发送或已清空的会话不占记录。
+  useEffect(() => {
+    if (!draftSlot) return
+    useInputDraftStore.getState().write(draftSlot, { text: inputValue, files: selectedFiles, folders: selectedFolders, quotes })
+  }, [draftSlot, inputValue, selectedFiles, selectedFolders, quotes])
+  /** 发送成功/进暂存队列后清空输入：状态与槽位一起清——只清状态的话，新会话
+   *  首条消息发出时宿主已换 key 重建（旧实例的 clear 落在卸载后），'new' 槽
+   *  会留着已发出的文字，下次新建任务时被当成草稿恢复出来。 */
+  const resetComposer = (): void => {
+    setInputValue('')
+    setSelectedFiles([])
+    setSelectedFolders([])
+    setQuotes([])
+    if (draftSlot) useInputDraftStore.getState().clear(draftSlot)
+  }
 
   const getFileName = (path: string) => path.replace(/^.*[\\/]/, '')
 
@@ -1139,12 +1193,7 @@ function InputAreaImpl({
     const images = selectedFiles.filter((p) => isImageFilePath(p))
     const imagePaths = images.length > 0 ? images : undefined
     history.push(outgoing)
-    const clear = (): void => {
-      setInputValue('')
-      setSelectedFiles([])
-      setSelectedFolders([])
-      setQuotes([])
-    }
+    const clear = resetComposer
     const outcome = onSteer ? await onSteer(outgoing, imagePaths) : { ok: false as const, reason: 'not_streaming' as const }
     if (outcome?.ok) {
       clear()
@@ -1254,10 +1303,7 @@ function InputAreaImpl({
       // 暂存行也带图片路径（2026-11-29）：drain / 立即发送时图片随行上线。
       const images = selectedFiles.filter((p) => isImageFilePath(p))
       usePendingMessageStore.getState().stage(staging.convId, outgoing, images.length > 0 ? images : undefined)
-      setInputValue('')
-      setSelectedFiles([])
-      setSelectedFolders([])
-      setQuotes([])
+      resetComposer()
       return false
     }
     // 无暂存通道的转向宿主兜底：队列关着时裸 Enter 保持 M1 的转向语义，插嘴
@@ -1286,6 +1332,7 @@ function InputAreaImpl({
     // 两条键不山头林立。
     // sendBlocked 由门排除——欢迎页表单还没选项目时，拒绝要带摇晃反馈
     // （Composer.send 的 onSendBlocked），这里不该绕过它。
+    // 只有附件、没有文字的草稿同样可发（2026-12-22，与提交钮/裸 Enter 同一口径）。
     if (
       !isRequesting &&
       !sendBlocked &&
@@ -1294,7 +1341,7 @@ function InputAreaImpl({
       !e.shiftKey &&
       !e.altKey &&
       !e.nativeEvent.isComposing &&
-      inputValue.trim()
+      (inputValue.trim() || hasAttachments)
     ) {
       e.preventDefault()
       void submit(inputValue.trim())
@@ -1353,12 +1400,7 @@ function InputAreaImpl({
     // 模型照旧走 ocr），ImageBlocks 由 handleRequest 铸造。
     const images = selectedFiles.filter((p) => isImageFilePath(p))
     history.push(outgoing)
-    const clear = (): void => {
-      setInputValue('')
-      setSelectedFiles([])
-      setSelectedFolders([])
-      setQuotes([])
-    }
+    const clear = resetComposer
     // Belt: the Sender routes submits through its loading flag, so this branch
     // is unreachable in practice — but a submit during a run must stage, never
     // race the in-flight turn.
@@ -1395,6 +1437,7 @@ function InputAreaImpl({
         onSubmit={submit}
         onCancel={onCancel}
         isRequesting={isRequesting}
+        hasAttachments={hasAttachments}
         disabled={isInputDisabled}
         readOnly={voice.state.phase !== 'idle'}
         sendBlocked={sendBlocked}
@@ -1433,11 +1476,60 @@ function InputAreaImpl({
           // wrapper because it is what the transcript reserves space for
           // (onAboveCardReserve) — the transient overlays must stay outside it
           // or the reserve would pump on every `@` keystroke / drag.
-          (topSlot || hasStagedStrip || popupOpen || dragActive) && (
+          (topSlot || hasStagedStrip || hasPendingStrip || popupOpen || dragActive) && (
             <>
               {hasPersistentAboveCard && (
                 <div ref={aboveCardReserveRef} data-above-card-reserve style={{ display: 'flex', flexDirection: 'column', gap: ABOVE_CARD_GAP }}>
                   {topSlot && <div style={{ display: 'flex', justifyContent: 'center' }}>{topSlot}</div>}
+                  {hasPendingStrip && (
+                    <div style={{ display: 'flex', justifyContent: 'center' }} data-pending-strip="">
+                      {onLocatePending ? (
+                        <button
+                          type="button"
+                          className={PRESS_ROW_CLASS}
+                          data-pending-strip-action=""
+                          onClick={onLocatePending}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            height: 30,
+                            padding: '0 14px 0 12px',
+                            borderRadius: RADIUS.pill,
+                            border: '1px solid var(--pm-warn-border)',
+                            background: 'var(--pm-warn-bg)',
+                            color: 'var(--pm-warn)',
+                            fontSize: FONT_SIZE.sm,
+                            cursor: 'pointer',
+                            boxShadow: 'var(--pm-shadow-soft)',
+                          }}
+                        >
+                          <ExclamationCircleOutlined style={{ fontSize: 13 }} aria-hidden="true" />
+                          <span>{isAwaitingApproval ? t('chatView.sender.pendingApproval') : t('chatView.sender.pendingInput')}</span>
+                          <span style={{ opacity: 0.55 }} aria-hidden="true">·</span>
+                          <span style={{ fontWeight: FONT_WEIGHT.medium }}>{t('chatView.sender.locatePending')}</span>
+                        </button>
+                      ) : (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            height: 30,
+                            padding: '0 14px 0 12px',
+                            borderRadius: RADIUS.pill,
+                            border: '1px solid var(--pm-warn-border)',
+                            background: 'var(--pm-warn-bg)',
+                            color: 'var(--pm-warn)',
+                            fontSize: FONT_SIZE.sm,
+                          }}
+                        >
+                          <ExclamationCircleOutlined style={{ fontSize: 13 }} aria-hidden="true" />
+                          <span>{isAwaitingApproval ? t('chatView.sender.pendingApproval') : t('chatView.sender.pendingInput')}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {hasStagedStrip && staging && (
                     <div
                       data-staged-strip
@@ -2053,16 +2145,23 @@ function InputAreaImpl({
                   title={
                     voice.state.phase === 'recording'
                       ? t('voiceInput.micStopTip', { shortcut: voiceShortcut })
-                      : voice.state.phase === 'transcribing'
-                        ? t('voiceInput.micTranscribing')
-                        : t('voiceInput.micStartTip', { shortcut: voiceShortcut })
+                      : voice.state.phase === 'starting'
+                        ? t('voiceInput.micStarting')
+                        : voice.state.phase === 'transcribing'
+                          // 转写中点击 = 取消本次转写（丢弃在途结果、草稿回滚），
+                          // 提示要把这个动作说出来——只写「转写中…」时，用户以为
+                          // 点下去没反应，再点才发现字没了。
+                          ? t('voiceInput.micCancelTranscribing')
+                          : t('voiceInput.micStartTip', { shortcut: voiceShortcut })
                   }
                   aria-label={
                     voice.state.phase === 'recording'
                       ? t('voiceInput.micStop')
-                      : voice.state.phase === 'transcribing'
-                        ? t('voiceInput.micTranscribing')
-                        : t('voiceInput.micStart')
+                      : voice.state.phase === 'starting'
+                        ? t('voiceInput.micStarting')
+                        : voice.state.phase === 'transcribing'
+                          ? t('voiceInput.micCancelTranscribing')
+                          : t('voiceInput.micStart')
                   }
                   icon={
                     voice.state.phase === 'recording'
@@ -2081,7 +2180,7 @@ function InputAreaImpl({
                           <VoiceWaveform levelRef={voice.state.levelRef} />
                         </span>
                       )
-                      : voice.state.phase === 'transcribing'
+                      : voice.state.phase === 'transcribing' || voice.state.phase === 'starting'
                         ? <LoadingOutlined style={{ fontSize: 14 }} spin />
                         : <AudioOutlined style={{ fontSize: 14 }} />
                   }
@@ -2096,13 +2195,15 @@ function InputAreaImpl({
                     // 转写态此前没有退出路径（Esc 只挂在 recording），一旦卡住
                     // 只能等或刷新——补上取消
                     else if (voice.state.phase === 'transcribing') voice.cancel()
+                    // 启动中再点一次 = 不录了（迟到的麦克风流由 hook 就地关闭）
+                    else if (voice.state.phase === 'starting') voice.cancel()
                     else if (voice.state.guideVisible) voice.dismissGuide()
                     else if (voice.state.phase === 'idle') voice.start()
                   }}
                   style={{
                     fontSize: 12,
                     // 录音中变红是「停止」的信号色（与发送态同源），不是装饰
-                    color: voice.state.phase === 'recording' ? 'var(--pm-error, #cf1322)' : 'var(--pm-text-secondary)'
+                    color: voice.state.phase === 'recording' ? 'var(--pm-error)' : 'var(--pm-text-secondary)'
                   }}
                 >
                   {/* 录音期间按钮宽度必须恒定：秒数交给固定宽度的 VoiceElapsed 自计时，

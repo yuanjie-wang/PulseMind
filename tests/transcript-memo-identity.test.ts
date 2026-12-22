@@ -15,6 +15,7 @@ import React, { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { AgentMessage } from '../src/renderer/src/types/agent'
+import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
 
 // React 18 的 act 门：jsdom 环境下不设它，act() 会退化成裸 render 并打警告
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -99,17 +100,20 @@ function inlineHandlers(tag: string, calls: string[]) {
 }
 
 function transcript(wired: Record<string, unknown>) {
-  return React.createElement(TranscriptView, {
-    messages,
-    agentStatus: { status: 'idle' },
-    streamingBlocks: [],
-    isRequesting: false,
-    restoring: false,
-    contentInset: 0,
-    ...wired,
-    onClearError: noop,
-    onRetry: noop,
-  })
+  // 2026-12-22 起转写区自己取词（「回到底部」钮的提示、未知错误文案），渲染要带语言上下文。
+  return React.createElement(TranslationProvider, { initialLocale: 'zh' },
+    React.createElement(TranscriptView, {
+      messages,
+      agentStatus: { status: 'idle' },
+      streamingBlocks: [],
+      isRequesting: false,
+      restoring: false,
+      contentInset: 0,
+      ...wired,
+      onClearError: noop,
+      onRetry: noop,
+    }),
+  )
 }
 
 describe('TranscriptView — handler identity is the memo contract', () => {

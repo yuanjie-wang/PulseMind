@@ -93,9 +93,9 @@ function normalizeProviders(raw: unknown): LlmProviderConfig[] {
       // Anthropic 系缓存断点开关（连接层字段）：缺席 = 开，只有显式 false 才关；
       // 显式 true 归一为缺席（与 llmHookEnabled 同款「true 与 undefined 同义」）。
       promptCache: p.promptCache === false ? false : undefined,
-      // 缓存会话亲和（连接层，2026-12-13）：opt-in 方向与 promptCache 相反——
-      // 只有显式 true 才注入 x-session-id；缺席/false 一律视为关。
-      sessionAffinity: p.sessionAffinity === true ? true : undefined,
+      // 缓存会话亲和（连接层，2026-12-13）：2026-12-22 起与 promptCache 同向——
+      // 缺席 = 开（注入 x-session-id），只有显式 false 才关；显式 true 归一为缺席。
+      sessionAffinity: p.sessionAffinity === false ? false : undefined,
       models: normalizeModels(p.models),
     } as LlmProviderConfig)
   }

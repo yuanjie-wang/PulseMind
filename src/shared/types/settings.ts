@@ -57,9 +57,10 @@ export interface LlmProviderConfig {
   /** 缓存会话亲和（2026-12-13，Pi 对标第三刀）：给同会话请求带
    *  `x-session-id: <conversationId>` 头，让支持粘性路由的网关（腾讯云 GLM
    *  接入指南的 X-Session-ID、OpenRouter 等）把同会话请求路由到同一推理实例，
-   *  提升供应商侧 KV / 前缀缓存命中。缺省/undefined = 关（opt-in——未知供应商
-   *  多半忽略该头，但用户显式开启才注入，与 promptCache 的缺省开方向相反）；
-   *  显式 true 才注入。两种 apiFormat 都下发（头对两者都无害）。 */
+   *  提升供应商侧 KV / 前缀缓存命中。缺省/undefined = 开（2026-12-22 起缺省开，
+   *  此前为 opt-in）：不识别该头的供应商会忽略它；显式 false 才不注入 —— 逃生舱，
+   *  给拒绝未知请求头的严格网关，方向与 promptCache 相同。两种 apiFormat 都下发
+   *  （头对两者都无害）。 */
   sessionAffinity?: boolean
   models: LlmModelConfig[]
 }
@@ -90,7 +91,7 @@ export interface LlmProfile {
   vision?: boolean
   /** 物化自所属供应商的 promptCache（连接层字段；缺席 = Anthropic 系打缓存断点）。 */
   promptCache?: boolean
-  /** 物化自所属供应商的 sessionAffinity（连接层字段；缺席 = 不注入 x-session-id）。 */
+  /** 物化自所属供应商的 sessionAffinity（连接层字段；缺席 = 注入 x-session-id，显式 false 不注入）。 */
   sessionAffinity?: boolean
   apiKey?: string
   headers?: Record<string, string>

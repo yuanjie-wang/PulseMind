@@ -23,7 +23,7 @@
 // resets the scroll position — the follow-tail effect lands the fresh mount
 // at the bottom anyway.
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Segmented } from 'antd'
 import type { AgentStatus, SteerOutcome } from '../../types/agent'
 import type { LlmProfile } from '../../types/settings'
@@ -31,6 +31,7 @@ import type { CompactionEvent } from '../../../../shared/agent-protocol'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import type { Segment } from './message-segments'
 import { getSegmentKey, liveTurnAwaitingFirstOutput } from './message-segments'
+import { DayDivider, dayDateFormatter, dayDividerLabel, opensNewDay, segmentDayKey } from './day-divider'
 import { ErrorDisplay } from './ErrorDisplay'
 import { WorktreeDanglingBanner } from './WorktreeDanglingBanner'
 import { ExtensionPrompt, SubAgentStopPrompt } from './ExtensionPrompt'
@@ -147,6 +148,8 @@ interface ChatBodyProps {
    *  segment 时渲染——消息一到就让位给转录，不参与滚动高度之外的布局。 */
   emptySlot?: React.ReactNode
   navTopSlot: React.ReactNode
+  /** 输入框上方待办提示条的「前往」（2026-12-22）：宿主把审批条滚到可见处。 */
+  onLocatePending?: () => void
   onSendMessage: (content: string, images?: string[]) => void | Promise<SendAck>
   onSteer?: (text: string, images?: string[]) => Promise<SteerOutcome>
   onCancel: () => void
@@ -226,6 +229,7 @@ function ChatBody({
   hasMessages,
   emptySlot,
   navTopSlot,
+  onLocatePending,
   onSendMessage,
   onSteer,
   onCancel,
@@ -254,6 +258,7 @@ function ChatBody({
   hasApiKey,
 }: ChatBodyProps): React.ReactElement {
   const { t, locale } = useTranslation()
+  const formatDate = useMemo(() => dayDateFormatter(locale), [locale])
   // Badge 共用 segment header 的圆环/淡入动画——keyframes 的模块副作用挂在
   // ChatView 的 SegmentBlock 链上，这里显式兜底（无 segment 的宿主也有动画）。
   useEffect(() => { ensureSegmentKeyframes() }, [])
@@ -446,6 +451,7 @@ function ChatBody({
           >
             <InputArea
               key={conversationId ?? 'new'}
+              draftSlot={conversationId ?? 'new'}
               layout="inline"
               focusToken={welcomeFocusToken}
               gitProjectId={gitProjectId}
@@ -533,6 +539,12 @@ function ChatBody({
 
         {renderedSegments.map((seg, i) => {
           const abs = windowTop + i
+          // 日期分隔线（2026-12-22）：窗口内相邻两段跨了日历日才出一条（规则见
+          // day-divider）；窗口首段的前一段不在切片里，不据此画线。
+          const segDay = segmentDayKey(seg)
+          const divider = i > 0 && opensNewDay(segmentDayKey(renderedSegments[i - 1]), segDay)
+            ? <DayDivider label={dayDividerLabel(segDay as string, { t, formatDate })} inset={24} />
+            : null
           const turn = turnPlacement.turnOf[abs]
           // 本轮产物卡等轮次完全落定（2026-10-25 用户裁定）：轮次未落定时最后一轮
           // 是 live 轮——文件行随 tool_result 逐个到齐，卡会跟着流式尾巴逐帧下坠、
@@ -550,6 +562,7 @@ function ChatBody({
           const cardInMessage = seg.type === 'single' && seg.msg.role === 'assistant'
           return (
             <React.Fragment key={getSegmentKey(seg)}>
+              {divider}
               {renderSegment(seg, abs, cardInMessage ? card : undefined)}
               {!cardInMessage && card && <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>{card}</div>}
             </React.Fragment>
@@ -703,7 +716,7 @@ function ChatBody({
           {/* Error state */}
           {isError && (
             <div style={{ maxWidth: MESSAGE_COLUMN_MAX_WIDTH, margin: '0 auto', padding: '0 24px' }}>
-              <ErrorDisplay message={'error' in agentStatus ? agentStatus.error : 'Unknown error'} onDismiss={onClearError} onRetry={onRetryLast} />
+              <ErrorDisplay message={'error' in agentStatus ? agentStatus.error : t('chatView.unknownError')} onDismiss={onClearError} onRetry={onRetryLast} />
             </div>
           )}
 
@@ -732,7 +745,7 @@ function ChatBody({
                   </path>
                 </svg>
                 <span>
-                  网络波动，正在重试
+                  {t('chatView.retrying')}
                   {/* The count is the payload of this banner — but only when it
                       actually arrived: undefined keys render `(/)`, so the
                       parens ride behind key presence, not truthiness. */}
@@ -774,6 +787,7 @@ function ChatBody({
 
       <InputArea
         key={conversationId ?? 'new'}
+        draftSlot={conversationId ?? 'new'}
         hidden={hideComposer}
         gitProjectId={gitProjectId}
         workspaceDir={workspaceDir}
@@ -788,6 +802,7 @@ function ChatBody({
         isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
         hasMessages={hasMessages}
         topSlot={navTopSlot}
+        onLocatePending={onLocatePending}
         onAboveCardReserve={setAboveCardReserve}
         onCardBand={setComposerBand}
         // No extra right inset: the host's reserve already ends the in-flow

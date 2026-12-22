@@ -15,7 +15,11 @@
 // is the antd-flavored shell plus the failure helpers:
 //   notifyFailure(scope, err, userMessage?) — user-initiated action failed:
 //     toast AND console.error. The toast is the user's surface, the tagged
-//     console line is the trace.
+//     console line is the trace. Since 2026-12-22 the toast leads with a human
+//     sentence (`userMessage`, else the generic notify.operationFailed) and
+//     carries the raw error as a trailing detail — it never shows err.message
+//     on its own. Pass the specific sentence (`t('notify.saveFailed')` or a
+//     section key); the detail is appended for you.
 //   reportSilentFailure(scope, err) — background/best-effort work failed:
 //     NO toast (by design), but the failure leaves the same tagged console
 //     trace instead of `catch(() => {})` erasing it.

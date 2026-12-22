@@ -394,7 +394,7 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
         // 条右端的 ⋯——与工作台地址栏同一份共享菜单，编辑/保存/刷新不因地址栏
         // 退场而失联。触发器真按钮、常驻（动作项各自 disabled 表达空屏）。
         <Dropdown menu={{ items: fileActions }} trigger={['click']}>
-          <button type="button" className="pm-ws-tab-menu" data-ws-strip-actions title="更多" aria-label="更多">
+          <button type="button" className="pm-ws-tab-menu" data-ws-strip-actions title={t('workbench.more')} aria-label={t('workbench.more')}>
             <EllipsisOutlined style={{ fontSize: 14 }} />
           </button>
         </Dropdown>

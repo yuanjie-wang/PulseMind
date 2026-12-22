@@ -68,13 +68,104 @@ export interface MessageNavControlsProps {
   onJumpToBottom: () => void
   /** 步进命中一条用户消息时上抛；到头（置灰方向）不会调用。 */
   onJumpPrompt: (msgId: string) => void
+  /** 离开底部期间新到达的段数（2026-12-22）：>0 时圆钮带计数徽标——用户在
+   *  上方读历史，后台仍在产出，「下面有新的」要有一个量，而不只是一个箭头。 */
+  newCount?: number
 }
+
+/** 「回到底部」圆钮的显示上限：更大的数没有信息量，徽标也放不下。 */
+export const NEW_COUNT_CAP = 99
+
+/** 计数徽标的文字：0 → 不显示；超过上限显示「99+」。 */
+export function newCountLabel(count: number | undefined): string | null {
+  if (!count || count <= 0) return null
+  return count > NEW_COUNT_CAP ? `${NEW_COUNT_CAP}+` : String(count)
+}
+
+/**
+ * 「回到底部」圆钮（2026-12-22 抽出）：主对话的悬浮导航组与 TranscriptView
+ * 的各复用宿主（例程运行记录、子代理、工具工作室、表单助手、工作流运行页）
+ * 共用同一个钮——此前只有主对话有它，其余转写区一旦滚上去就没有回去的路。
+ */
+export const JumpToBottomButton = React.memo(function JumpToBottomButton({
+  onClick,
+  newCount,
+  label,
+  style,
+}: {
+  onClick: () => void
+  newCount?: number
+  /** Tooltip 与 aria-label 的文字。 */
+  label: string
+  style?: React.CSSProperties
+}): React.ReactElement {
+  const badge = newCountLabel(newCount)
+  return (
+    <Tooltip title={label}>
+      <button
+        type="button"
+        data-jump-to-bottom=""
+        // Row-style press: the squash's scale() would lose to the inline
+        // translateX(-50%) centering anyway; the darken reads just as well.
+        className={`pm-nav-btn ${PRESS_ROW_CLASS}`}
+        aria-label={label}
+        onClick={onClick}
+        style={{
+          // ICON_BTN 必须先展开：它自带 background: transparent（步进钮
+          // 需要透出药丸底色），放在后面会把这里的 elevated 底色覆盖掉。
+          ...ICON_BTN,
+          position: 'absolute',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          bottom: 0,
+          width: 36,
+          height: 36,
+          borderRadius: '50%',
+          fontSize: 14,
+          background: 'var(--pm-elevated)',
+          border: '1px solid var(--pm-border-veil)',
+          boxShadow: 'var(--pm-shadow-pop)',
+          pointerEvents: 'auto',
+          ...style,
+        }}
+      >
+        {/* 实心三角：与步进对的空心长箭头区分（那也是 ↓），字形干净不歧义 */}
+        <CaretDownFilled />
+        {badge && (
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: -6,
+              right: -10,
+              minWidth: 18,
+              height: 18,
+              padding: '0 5px',
+              borderRadius: 999,
+              background: 'var(--pm-ink)',
+              color: 'var(--pm-ink-contrast)',
+              fontSize: 11,
+              lineHeight: '18px',
+              textAlign: 'center',
+              fontWeight: 600,
+              fontVariantNumeric: 'tabular-nums',
+              boxSizing: 'border-box',
+            }}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+    </Tooltip>
+  )
+})
 
 export const MessageNavControls = React.memo(function MessageNavControls({
   visible,
   prompts,
   onJumpToBottom,
   onJumpPrompt,
+  newCount,
 }: MessageNavControlsProps): React.ReactElement | null {
   const { t } = useTranslation()
   // ↑/↓ 可用性：与点击共用 measureStepTarget，滚动时实时重算（容器在宿主
@@ -132,36 +223,15 @@ export const MessageNavControls = React.memo(function MessageNavControls({
         animation: ENTER_ANIM,
       }}
     >
-      <Tooltip title={t('chatView.navigator.toBottom')}>
-        <button
-          type="button"
-          // Row-style press: the squash's scale() would lose to the inline
-          // translateX(-50%) centering anyway; the darken reads just as well.
-          className={`pm-nav-btn ${PRESS_ROW_CLASS}`}
-          aria-label={t('chatView.navigator.toBottom')}
-          onClick={onJumpToBottom}
-          style={{
-            // ICON_BTN 必须先展开：它自带 background: transparent（步进钮
-            // 需要透出药丸底色），放在后面会把这里的 elevated 底色覆盖掉。
-            ...ICON_BTN,
-            position: 'absolute',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            bottom: 0,
-            width: 36,
-            height: 36,
-            borderRadius: '50%',
-            fontSize: 14,
-            background: 'var(--pm-elevated)',
-            border: '1px solid var(--pm-border-veil)',
-            boxShadow: 'var(--pm-shadow-pop)',
-            pointerEvents: 'auto',
-          }}
-        >
-          {/* 实心三角：与步进对的空心长箭头区分（那也是 ↓），字形干净不歧义 */}
-          <CaretDownFilled />
-        </button>
-      </Tooltip>
+      <JumpToBottomButton
+        onClick={onJumpToBottom}
+        newCount={newCount}
+        label={
+          newCount && newCount > 0
+            ? t('chatView.navigator.toBottomNew', { count: newCountLabel(newCount) ?? String(newCount) })
+            : t('chatView.navigator.toBottom')
+        }
+      />
 
       {prompts.length > 0 && (
         <div

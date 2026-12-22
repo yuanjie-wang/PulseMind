@@ -463,9 +463,10 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
 
   const handleDelete = (file: KnowledgeFile) => {
     Modal.confirm({
-      title: t('knowledgePanel.confirmDelete'),
-      content: file.title,
+      title: t('knowledgePanel.confirmDelete', { name: file.title }),
+      content: t('knowledgePanel.confirmDeleteContent'),
       okText: t('common.delete'),
+      okButtonProps: { danger: true },
       cancelText: t('common.cancel'),
       onOk: async () => {
         // 与同文件导入操作的两套约定拉齐（full_20261011 M5-P2/X5）：删除失败
@@ -924,7 +925,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
         setCompiledPreview({ visible: true, content, title: file.title })
       }
     } catch (err) {
-      notifyFailure('knowledge.openRaw', err)
+      notifyFailure('knowledge.openRaw', err, t('notify.openFailed'))
     }
   }
 
@@ -934,7 +935,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       try {
         await window.electronAPI.openExternal(file.sourceUrl)
       } catch (err) {
-        notifyFailure('knowledge.openSourceUrl', err)
+        notifyFailure('knowledge.openSourceUrl', err, t('notify.openFailed'))
       }
       return
     }
@@ -942,7 +943,7 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
     try {
       await window.electronAPI.openFolder(file.sourcePath)
     } catch (err) {
-      notifyFailure('knowledge.openSourcePath', err)
+      notifyFailure('knowledge.openSourcePath', err, t('notify.openFailed'))
     }
   }
 

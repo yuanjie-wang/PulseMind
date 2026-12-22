@@ -14,7 +14,7 @@
 // 存储双轨不动：两个 kind 各写各的 store，本页只是壳。
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { App as AntdApp, Button, Input, Modal, Radio, Segmented, Tooltip } from 'antd'
+import { App as AntdApp, Button, Input, Modal, Radio, Segmented, Select, Tooltip } from 'antd'
 import { ArrowLeftOutlined, FormOutlined, ImportOutlined, LoadingOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { useSettings } from '../../hooks/SettingsContext'
@@ -42,7 +42,7 @@ import {
   applyWorkflowAssistantPatch,
   workflowFormSnapshot,
 } from './workflow-assist'
-import { applyAssistantPatch, draftToRoutineInput, EMPTY_DRAFT, routineToDraft, validateDraft, draftScheduleFromCron } from './routine-form-model'
+import { applyAssistantPatch, draftToRoutineInput, EMPTY_DRAFT, resolveExpertByName, routineToDraft, validateDraft, draftScheduleFromCron } from './routine-form-model'
 import { PRESS_ROW_CLASS } from '../common/press'
 import type { RoutineDraftState } from './routine-form-model'
 import { draftFromTemplate, routineTemplateById } from './routine-templates'
@@ -92,15 +92,28 @@ export interface TaskWizardPageProps {
   routineDraft?: ExtractedRoutineDraft
   /** workflow 编辑目标；absent = 新建。 */
   workflowId?: string
+  /** 入口预选的负责同事（专家 id）：「布置任务」从数字同事卡片进来时带入，
+   *  只作用于新建流程。 */
+  expertId?: string
 }
 
-export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineDraft, workflowId }: TaskWizardPageProps): React.ReactElement {
+export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineDraft, workflowId, expertId }: TaskWizardPageProps): React.ReactElement {
   const { modal, message } = AntdApp.useApp()
   const { t } = useTranslation()
   const navigate = useNavigationStore((s) => s.navigate)
   const { settings, switchProfile, loading: settingsLoading } = useSettings()
   const models = settings.profiles.map((p) => ({ id: p.id, name: p.name, providerName: p.providerName }))
   const activeModelId = settings.activeProfileId
+  // 数字同事（2026-12-22）：专家名单两用——基础步骤的「负责的同事」下拉，以及把
+  // 助手按名字提议的同事解析成 id。读失败按空名单处理（下拉只剩「不指定」）。
+  const [experts, setExperts] = useState<Array<{ id: string; name: string }>>([])
+  useEffect(() => {
+    let alive = true
+    void window.electronAPI.expertList()
+      .then((list) => { if (alive) setExperts(list.filter((e) => e.enabled !== false).map((e) => ({ id: e.id, name: e.name }))) })
+      .catch(() => { /* the select simply offers no colleagues */ })
+    return () => { alive = false }
+  }, [])
 
   const [kind, setKind] = useState<TaskKind>(kindProp)
   const [step, setStep] = useState<WizardStep>('basics')
@@ -408,7 +421,7 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     resetKey: sessionReset,
     onPatch: (patch) => {
       setUndoStack((stack) => [...stack, { kind: 'routine', draft, dirty }])
-      setDraft(applyAssistantPatch(patch, draft))
+      setDraft(applyAssistantPatch(patch, draft, { resolveExpertId: (name) => resolveExpertByName(experts, name) }))
       setDirty(true)
     },
   })
@@ -457,6 +470,17 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the reset empties the undo stack as part of one user-visible discard
     discardBoundSession()
   }, [kind, boundId, discardBoundSession])
+
+  // 入口预选的同事（2026-12-22，数字同事卡片的「布置任务」）：只在新建流程、
+  // 草稿还没有同事时落一次；助手随后提议的同事可以覆盖它。
+  const presetExpertAppliedRef = useRef(false)
+  useEffect(() => {
+    if (kind !== 'routine' || routineId || presetExpertAppliedRef.current) return
+    if (!expertId || draft.expertId) return
+    presetExpertAppliedRef.current = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consuming a one-shot navigation param
+    setDraft((d) => (d.expertId ? d : { ...d, expertId }))
+  }, [kind, routineId, expertId, draft.expertId])
   // workflow 新建态同款：进来先把草稿桶丢掉，保证每次新建都从干净线程开始。
   useEffect(() => {
     if (kind !== 'workflow' || wfBoundId !== null) return
@@ -503,14 +527,15 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
 
   // ── routine 保存（原样迁入） ──
   const saveRoutine = async (): Promise<void> => {
-    const error = validateDraft(draft)
+    // 校验提示经 t 取词（2026-12-22）：英文界面不再露出中文校验句。
+    const error = validateDraft(draft, t)
     if (error) {
       notify.error(error)
       return
     }
     setSaving(true)
     try {
-      const input = draftToRoutineInput(draft)
+      const input = draftToRoutineInput(draft, t)
       const updated = updateId ? await window.electronAPI.routineUpdate(updateId, input) : null
       if (updateId && updated) {
         notify.success(t('task.saved'))
@@ -585,7 +610,10 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     void (kind === 'routine' ? saveRoutine() : saveWorkflow())
   }
 
-  const formSnapshot = (): Record<string, unknown> => ({
+  /** [当前表单] 快照（随每次提问附给助手）。触发器只给形状：webhook 令牌是
+   *  主进程铸造的端点身份，不进模型上下文；同事名单随附，助手据此把名字解析
+   *  成 `expert` 字段。 */
+  const formSnapshot = useCallback((): Record<string, unknown> => ({
     name: draft.name,
     description: draft.description,
     prompt: draft.prompt,
@@ -597,7 +625,11 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
     workspaceDir: draft.workspaceDir,
     approvalMode: draft.approvalMode,
     profileId: draft.profileId,
-  })
+    timeoutMinutes: draft.timeoutMinutes,
+    expertId: draft.expertId ?? '',
+    experts: experts.map((e) => ({ id: e.id, name: e.name })),
+    triggers: (draft.triggers ?? []).map((trigger) => (trigger.type === 'webhook' ? { type: 'webhook' } : trigger)),
+  }), [draft, experts])
   const askAssistant = (text: string): void => {
     assist.send(text, kind === 'routine' ? formSnapshot() : workflowFormSnapshot(def))
   }
@@ -850,6 +882,29 @@ export function TaskWizardPage({ kind: kindProp, routineId, templateId, routineD
                     placeholder={t('routineForm.descPlaceholder')}
                   />
                 </div>
+                {/* 负责的同事（2026-12-22，数字同事）：把专家人设绑给这项任务；人设
+                    本身在能力中心编辑，这里只做选择。名单为空时字段照样渲染——
+                    看得到才有入口。 */}
+                {kind === 'routine' && (
+                  <div data-routine-field="expert">
+                    <div style={{ marginBottom: 6, fontWeight: 600 }}>{t('routineForm.expertLabel')}</div>
+                    <Select
+                      style={{ maxWidth: 480 }}
+                      value={draft.expertId ?? ''}
+                      options={[
+                        { value: '', label: t('routineForm.expertNone') },
+                        ...experts.map((e) => ({ value: e.id, label: e.name })),
+                        // A colleague that was deleted or disabled since the task
+                        // was saved: shown by id and unselectable, never silently
+                        // swapped for 「不指定」 — the task still names it.
+                        ...(draft.expertId && !experts.some((e) => e.id === draft.expertId)
+                          ? [{ value: draft.expertId, label: draft.expertId, disabled: true }]
+                          : []),
+                      ]}
+                      onChange={(expertId) => editDraft({ ...draft, expertId: expertId || undefined })}
+                    />
+                  </div>
+                )}
                 {/* 变量声明从「任务内容」步迁入（user 2026-11-08）——变量属于
                   任务声明而非内容文本。两种 kind 共用同一个编辑器
                   （VariableSection，行布局与文案以对话式任务为准）；workflow

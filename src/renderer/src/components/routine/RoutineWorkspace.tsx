@@ -41,6 +41,7 @@ import { stopRunConfirm, stopRoutineRun } from './stop-run'
 import type { Routine, RoutineRun } from '../../../../shared/types/routine'
 import type { MenuProps } from 'antd'
 import { DEFAULT_BATCH_TIMEOUT_MINUTES } from '../../../../shared/routine/batch'
+import { formatDateTime } from '../../utils/datetime'
 
 /** How often run rows (statuses, newly fired scheduled runs) are refreshed. */
 const RUNS_POLL_MS = 3000
@@ -191,7 +192,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
         try {
           await stopRoutineRun(run)
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : String(err))
+          notifyFailure('routine.stopRun', err, t('notify.stopFailed'))
           throw err
         }
         await openRuns(routineId, run.id)
@@ -214,7 +215,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
         try {
           await window.electronAPI.routineRunDelete(run.id)
         } catch (err) {
-          notifyFailure('routine.removeRun', err)
+          notifyFailure('routine.removeRun', err, t('notify.deleteFailed'))
           throw err
         }
         await refreshKeeping(run.id)
@@ -234,7 +235,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
         try {
           removed = await window.electronAPI.routineRunsClear(routineId)
         } catch (err) {
-          notifyFailure('routine.clearRuns', err)
+          notifyFailure('routine.clearRuns', err, t('notify.clearFailed'))
           throw err
         }
         notify.success(t('routineWorkspace.clearRunsDone', { count: removed }))
@@ -251,7 +252,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
       await saveSettings({ ...settings, routineRunRetentionDays: days })
       notify.success(days === 0 ? t('routineWorkspace.retentionKeepForever') : t('routineWorkspace.retentionAutoCleanup', { days }))
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('routine.retention', err, t('notify.saveFailed'))
     }
   }
 
@@ -262,7 +263,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
     try {
       removed = await window.electronAPI.routineRunsPrune()
     } catch (err) {
-      notifyFailure('routine.pruneNow', err)
+      notifyFailure('routine.pruneNow', err, t('notify.clearFailed'))
       return
     }
     notify.success(removed > 0 ? t('routineWorkspace.pruneDone', { count: removed }) : t('routineWorkspace.pruneNothing'))
@@ -396,7 +397,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                   {/* When a run started is information, not decoration: muted ink
                       (the faintest rung it wore was #bbb on white, 1.9:1). */}
                   <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', marginInlineStart: 'auto' }}>
-                    {describeRelativeTimeText(run.startedAt, runsFetchedAt, t) ?? new Date(run.startedAt).toLocaleString()}
+                    {describeRelativeTimeText(run.startedAt, runsFetchedAt, t) ?? formatDateTime(run.startedAt)}
                   </span>
                   {/* 停止 sits in the same hover-revealed action slot as the
                       delete beside it — the row's own escape hatch, so a run
@@ -458,7 +459,7 @@ export function RoutineWorkspace({ routines, initialRoutineId, initialRunId, act
                 <>
                   <RunStatusIcon status={selectedRun.status} />
                   <span style={{ fontSize: 12, color: 'var(--pm-text-quiet)' }}>{selectedRun.trigger === 'schedule' ? t('routineWorkspace.triggeredSchedule') : t('routineWorkspace.triggeredManual')}</span>
-                  <span style={{ fontSize: 12, color: 'var(--pm-text-faint)' }}>{new Date(selectedRun.startedAt).toLocaleString()}</span>
+                  <span style={{ fontSize: 12, color: 'var(--pm-text-faint)' }}>{formatDateTime(selectedRun.startedAt)}</span>
                   <span style={{ flex: 1 }} />
                   {/* A single run's 停止 — the batch parent's counterpart lives
                       in BatchRunView's header. Visible only while the runner
@@ -689,7 +690,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
         try {
           await stopRoutineRun(run)
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : String(err))
+          notifyFailure('routine.stopRun', err, t('notify.stopFailed'))
           throw err
         }
         await openItems(run.id)
@@ -715,7 +716,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
           await openItems(run.id)
           onResumed?.()
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : String(err))
+          notifyFailure('routine.resumeBatch', err, t('notify.runFailed'))
           throw err
         }
       },
@@ -729,7 +730,7 @@ function BatchRunView({ run, routine, onResumed }: { run: RoutineRun; routine: R
     if (!routine) return
     void window.electronAPI.routineRun(routine.id, item.paramsSnapshot)
       .then(() => notify.success(t('routineWorkspace.retried', { row: (item.rowIndex ?? 0) + 1 })))
-      .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
+      .catch((err) => notifyFailure('routine.retryRow', err, t('notify.runFailed')))
   }
 
   const durationText = (item: RoutineRun): string => {

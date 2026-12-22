@@ -12,12 +12,13 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { App as AntdApp, Button, Dropdown, Switch, Tooltip } from 'antd'
 import { ClockCircleOutlined, CopyOutlined, DatabaseOutlined, EditOutlined, EllipsisOutlined, ExportOutlined, ImportOutlined, PlayCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { WORKFLOW_TASKS_UI } from '../../feature-flags'
 import { checkCron } from '../../../../shared/schedule/cron'
 import { describeCron } from '../../utils/schedule-text'
 import { RoutineWorkspace } from './RoutineWorkspace'
+import { ColleaguesSection } from './ColleaguesSection'
 import { useRoutineRunNow } from './RoutineRunModal'
 import { useRoutineBatchRun } from './BatchRunModal'
 import { WorkflowBatchModal } from './WorkflowBatchModal'
@@ -31,11 +32,17 @@ import { discardAssistConversation } from '../form-assist/session-lifecycle'
 import { formAssistConversationId } from '../form-assist/form-assist'
 import { ROUTINE_ASSIST_SPEC } from './routine-assist'
 import { EmptyState } from '../common/EmptyState'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import { RADIUS } from '../../theme/tokens'
-import type { Routine } from '../../../../shared/types/routine'
+import type { Routine, RoutineRun } from '../../../../shared/types/routine'
 import type { WorkflowDefinition } from '../../../../shared/workflow/types'
 import type { SharePreviewItem } from '../../../../shared/share/types'
+
+/** Past this many ms a run no longer counts as 「过去 24 小时」 on a colleague card. */
+const COLLEAGUE_RUN_WINDOW_MS = 24 * 60 * 60 * 1000
+/** Runs fetched for that window — one IPC round trip, filtered in place. */
+const COLLEAGUE_RUN_FETCH_LIMIT = 200
 
 export interface RoutineCenterProps {
   /** Deep link (e.g. the welcome page's routine card): open the run-history
@@ -101,6 +108,9 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
    *  LOADING state, not an empty one — without this flag the page flashed
    *  「还没有任务」on every entry for the length of the IPC (2026-12-07). */
   const [loaded, setLoaded] = useState(false)
+  /** 首载失败（2026-12-22）：与「已落定且为空」分开渲染——列表读不进来时页面
+   *  不该写「还没有任务」。 */
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null)
   /** Non-null = the run workspace is open for this task (three-pane mode). */
   const [historyOfId, setHistoryOfId] = useState<string | null>(runHistoryOf ?? null)
   /** A specific run to preselect on first workspace mount. */
@@ -113,6 +123,13 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
   const [importToken, setImportToken] = useState('')
   const [importItems, setImportItems] = useState<SharePreviewItem[]>([])
   const [importError, setImportError] = useState<string | undefined>(undefined)
+  // 数字同事卡片的两份只读数据（2026-12-22）：专家名单与近 24 小时运行记录，
+  // 随同一次 reload 读取。
+  const [experts, setExperts] = useState<Array<{ id: string; name: string; description?: string }>>([])
+  const [recentRuns, setRecentRuns] = useState<RoutineRun[]>([])
+  /** When recentRuns were read — the window is measured from this stamp, not
+   *  from the render clock (a render must not depend on the current time). */
+  const [recentRunsAt, setRecentRunsAt] = useState(0)
 
   const reload = useCallback(async () => {
     try {
@@ -123,8 +140,18 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         const wf = (await window.electronAPI.pipelineWorkflows('list')) as WorkflowDefinition[]
         setWorkflows(wf ?? [])
       }
+      setLoadError(null)
+      // 数字同事卡片的两份只读数据与任务列表同拍刷新；任一失败只让卡片停在
+      // 原处（带 catch 的旁路），不把任务网格的加载判成失败。
+      void window.electronAPI.expertList()
+        .then((list) => setExperts(list.filter((e) => e.enabled !== false).map((e) => ({ id: e.id, name: e.name, description: e.description ?? undefined }))))
+        .catch(() => { /* no roster → no colleague cards */ })
+      void window.electronAPI.routineRuns(undefined, COLLEAGUE_RUN_FETCH_LIMIT)
+        .then((runs) => { setRecentRunsAt(Date.now()); setRecentRuns(runs ?? []) })
+        .catch(() => { /* stale card stats are better than a failed grid */ })
     } catch (err) {
       console.warn('[RoutineCenter] load failed:', err)
+      setLoadError({ error: err })
     } finally {
       // 读取失败也算落定——否则页面永远停在骨架上，连失败后的空态都看不到。
       setLoaded(true)
@@ -170,6 +197,12 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
     setImportOpen(true)
   }, [message])
 
+  const toggleRoutine = (routine: Routine, checked: boolean): void => {
+    window.electronAPI.routineToggle(routine.id, checked)
+      .then(() => reload())
+      .catch((err: unknown) => notifyFailure('routine.toggle', err, t('notify.toggleFailed')))
+  }
+
   /** 关闭预览：提交与取消都落到这里——重拉一次列表，导入过的行立刻出现。 */
   const closeImport = (): void => {
     setImportOpen(false)
@@ -206,7 +239,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         try {
           await window.electronAPI.routineDelete(routine.id)
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : t('routineCenter.deleteFailed'))
+          notifyFailure('routine.delete', err, t('notify.deleteFailed'))
           return
         }
         // The assistant thread dies with its routine — dispose the live
@@ -231,7 +264,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         try {
           await window.electronAPI.pipelineWorkflows('delete', wf.id)
         } catch (err) {
-          notify.error(err instanceof Error ? err.message : t('routineCenter.deleteFailed'))
+          notifyFailure('workflow.delete', err, t('notify.deleteFailed'))
           throw err
         }
         void reload()
@@ -244,7 +277,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
       if (!res.canceled) {
         notify.success(res.path ? t('routineCenter.exportedTo', { path: res.path }) : t('routineCenter.exported'))
       }
-    }).catch((err: unknown) => notify.error(err instanceof Error ? err.message : String(err)))
+    }).catch((err: unknown) => notifyFailure('routine.export', err, t('notify.exportFailed')))
   }
 
   // ── 复制任务（user 2026-11-18）──
@@ -267,10 +300,12 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
       timeoutMinutes: routine.timeoutMinutes,
       batch: routine.batch,
       triggers: duplicateTriggers(routine.triggers),
+      // 副本沿用负责的同事。
+      expertId: routine.expertId,
     }).then(() => {
       notify.success(t('routine.duplicated'))
       void reload()
-    }).catch((err: unknown) => notify.error(err instanceof Error ? err.message : String(err)))
+    }).catch((err: unknown) => notifyFailure('routine.duplicate', err, t('notify.duplicateFailed')))
   }
 
   const duplicateWorkflow = (wf: WorkflowDefinition): void => {
@@ -283,7 +318,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
     }).then(() => {
       notify.success(t('routine.duplicated'))
       void reload()
-    }).catch((err: unknown) => notify.error(err instanceof Error ? err.message : String(err)))
+    }).catch((err: unknown) => notifyFailure('routine.duplicate', err, t('notify.duplicateFailed')))
   }
 
   // ── 混排卡片：两类同壳，按名称排序（不区分是哪一种，user 2026-11-08）。 ──
@@ -324,7 +359,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         window.electronAPI.routineToggle(routine.id, checked)
           .then(() => reload())
           .catch((err: unknown) => {
-            notify.error(err instanceof Error ? err.message : t('routineCenter.toggleFailed'))
+            notifyFailure('routine.toggle', err, t('notify.toggleFailed'))
             reload()
           })
       },
@@ -354,7 +389,7 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         window.electronAPI.pipelineWorkflows('toggle', { id: wf.id, enabled: checked })
           .then(() => reload())
           .catch((err: unknown) => {
-            notify.error(err instanceof Error ? err.message : t('routineCenter.toggleFailed'))
+            notifyFailure('routine.toggle', err, t('notify.toggleFailed'))
             reload()
           })
       },
@@ -368,6 +403,8 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
     })
   }
   cards.sort((a, b) => a.name.localeCompare(b.name))
+  // 数字同事卡片只统计近 24 小时的运行（以读取那一拍为基准）。
+  const runsInWindow = recentRuns.filter((run) => recentRunsAt - Date.parse(run.startedAt) < COLLEAGUE_RUN_WINDOW_MS)
 
   return (
     /* flex column：workspace 分支整页接管（height:100% 百分比高度照旧解析）。 */
@@ -427,8 +464,21 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                   </div>
                 )}
               />
-              {loaded && cards.length === 0 && (
-                <EmptyState title={t('routine.emptyHint')} style={{ padding: '8px 0 12px', marginBlock: 0, textAlign: 'left' }} />
+              <ColleaguesSection
+                experts={experts}
+                routines={routines}
+                recentRuns={runsInWindow}
+                onToggle={toggleRoutine}
+                onRun={runNow}
+                onAssign={(expertId) => navigate({ kind: 'routines', routineEditing: true, routineExpertId: expertId })}
+                onOpen={(r) => openHistory(r.id)}
+              />
+              {loaded && loadError ? (
+                <LoadErrorState error={loadError.error} onRetry={() => void reload()} style={{ padding: '8px 0 12px', marginBlock: 0, textAlign: 'left' }} />
+              ) : (
+                loaded && cards.length === 0 && (
+                  <EmptyState title={t('routine.emptyHint')} style={{ padding: '8px 0 12px', marginBlock: 0, textAlign: 'left' }} />
+                )
               )}
               {!loaded ? (
                 // 首载在途：按任务卡自己的形状占位（标题 + 两行简介 + 计划胶囊 +

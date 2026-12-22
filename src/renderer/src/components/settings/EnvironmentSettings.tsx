@@ -10,7 +10,7 @@ import { Alert, Drawer, Input, InputNumber, Button, Typography, Space, Select, S
 import { SaveOutlined, GlobalOutlined, BgColorsOutlined, ThunderboltOutlined, TeamOutlined, FolderOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { useSettings } from '../../hooks/SettingsContext'
 import { useTranslation } from '../../i18n/useTranslation'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
 import { DEFAULT_MAX_CONVERSATIONS, MAX_MAX_CONVERSATIONS, MIN_MAX_CONVERSATIONS, normalizeMaxConversations } from '../../../../shared/conversation-limits'
@@ -117,7 +117,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations, con
       // success branch only (a failed save deleted nothing).
       onReloadConversations?.()
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('environment.save', err, t('notify.saveFailed'))
     } finally {
       setBusy(false)
     }
@@ -149,8 +149,9 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations, con
       })
       if (overflow > 0) await onEnforceConversationLimit?.(normalizedMaxConversations)
       notify.success(t('environmentDrawer.saved'))
-    } catch {
-      notify.error(t('environmentDrawer.saveFailed'))
+    } catch (err) {
+      // 原始原因进附注（2026-12-22），不再只剩一句通用「保存失败」。
+      notifyFailure('environment.save', err, t('environmentDrawer.saveFailed'))
     }
   }
 
@@ -158,7 +159,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations, con
   // P2）——原来直接调 saveSettings 不接 catch，写盘失败时控件视觉已翻、零提示。
   const saveLive = (patch: Partial<AppSettings>): void => {
     void saveSettings({ ...settings, ...patch }).catch((err) => {
-      notify.error(err instanceof Error ? err.message : t('environmentDrawer.saveFailed'))
+      notifyFailure('environment.saveLive', err, t('notify.saveFailed'))
     })
   }
 
@@ -356,7 +357,7 @@ function EnvironmentSettings({ open, onClose, inline, onReloadConversations, con
                 const dir = localWorkspaceDir || dataPaths?.workspaceDir
                 if (dir) {
                   window.electronAPI.openFolder(dir).catch((err: unknown) => {
-                    notify.error(err instanceof Error ? err.message : String(err))
+                    notifyFailure('environment.openFolder', err, t('notify.openFailed'))
                   })
                 }
               }}

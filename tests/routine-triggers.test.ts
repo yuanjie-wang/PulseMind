@@ -20,10 +20,12 @@ mkdirSync(join(process.env.HOME, '.pulsemind'), { recursive: true })
 
 const calls: {
   routineRunner: Array<{ routineId: string; trigger: string }>
+  /** Every argument of routineRunner.start — the event context rides in the 5th (2026-12-22). */
+  routineStartArgs: Array<{ trigger: string; opts: { context?: unknown } | undefined }>
   workflowLaunch: Array<{ workflowId: string; trigger: string }>
   audit: Array<Record<string, unknown>>
   storeGet: number
-} = { routineRunner: [], workflowLaunch: [], audit: [], storeGet: 0 }
+} = { routineRunner: [], routineStartArgs: [], workflowLaunch: [], audit: [], storeGet: 0 }
 
 interface Fixture {
   id: string
@@ -40,8 +42,9 @@ let workflowFixture: Fixture | null = null
 
 vi.mock('../src/main/routine/routine-runner', () => ({
   routineRunner: {
-    start: (routine: { id: string }, trigger: string) => {
+    start: (routine: { id: string }, trigger: string, _params?: unknown, _onSettled?: unknown, opts?: { context?: unknown }) => {
       calls.routineRunner.push({ routineId: routine.id, trigger })
+      calls.routineStartArgs.push({ trigger, opts })
       return { id: 'run_x' }
     },
     stop: () => {},
@@ -109,6 +112,7 @@ describe('taskTriggerManager', () => {
 
   beforeEach(() => {
     calls.routineRunner.length = 0
+    calls.routineStartArgs.length = 0
     calls.workflowLaunch.length = 0
     calls.audit.length = 0
     routineFixture = null
@@ -141,6 +145,15 @@ describe('taskTriggerManager', () => {
       expect(mgr.fireTrigger('bogus:r1', 'file')).toBe(false)
       expect(mgr.fireTrigger('routine:', 'file')).toBe(false)
       expect(calls.routineRunner).toHaveLength(0)
+    })
+
+    // 2026-12-22：'url' 是网址轮询器的触发种类，轮询器只服务对话式任务——
+    // 指名一个工作流的 'url' 触发是调用方的错误，按未知键处理：不落审计行。
+    it("a 'url' fire naming a workflow is dropped before the audit row", () => {
+      workflowFixture = { id: 'w1', name: '流程', triggers: [] }
+      expect(mgr.fireTrigger('workflow:w1', 'url')).toBe(false)
+      expect(calls.workflowLaunch).toHaveLength(0)
+      expect(calls.audit).toHaveLength(0)
     })
   })
 
@@ -290,6 +303,48 @@ describe('taskTriggerManager', () => {
       workflowFixture = { id: 'w1', name: '流程', triggers: [{ type: 'file', paths: [watchDir] }] }
       expect(await fire('w1', 'tok', 'POST', 'workflow')).toBe(404)
       expect(calls.workflowLaunch).toHaveLength(0)
+    })
+
+    // 2026-12-22：请求体就是事件本身。此前端点从不读 body，任务只能凭空猜测
+    // 到达了什么。
+    it('the POST body rides into the run as event context; credentials in headers do not', async () => {
+      routineFixture = { id: 'r1', name: '任务', enabled: true, triggers: [{ type: 'webhook', token: 'tok' }] }
+      const res = await fetch(`http://127.0.0.1:${mgr.port}/routine/r1/fire?token=tok`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: 'session=secret-cookie', 'x-pulsemind-event': 'invoice', authorization: 'Bearer secret-token' },
+        body: JSON.stringify({ file: 'a.pdf' }),
+      })
+      expect(res.status).toBe(204)
+      void res.body?.cancel()
+      const { trigger, opts } = calls.routineStartArgs[0]
+      expect(trigger).toBe('webhook')
+      const context = opts?.context as { source: string; title: string; body: string; attachment?: { name: string } }
+      expect(context.source).toBe('webhook')
+      expect(context.title).toBe('Webhook 事件 · /routine/r1/fire')
+      expect(context.body).toContain('"file":"a.pdf"')
+      expect(context.body).toContain('x-pulsemind-event: invoice')
+      expect(context.body).not.toContain('secret-cookie')
+      expect(context.body).not.toContain('secret-token')
+      expect(context.attachment?.name).toMatch(/\.json$/)
+    })
+
+    it('a body past the cap is refused with 413 and never fires', async () => {
+      routineFixture = { id: 'r1', name: '任务', enabled: true, triggers: [{ type: 'webhook', token: 'tok' }] }
+      const res = await fetch(`http://127.0.0.1:${mgr.port}/routine/r1/fire?token=tok`, {
+        method: 'POST',
+        body: 'x'.repeat(300 * 1024),
+      })
+      expect(res.status).toBe(413)
+      void res.body?.cancel()
+      expect(calls.routineRunner).toHaveLength(0)
+    })
+
+    it('a workflow POST with a body still fires (the body is drained, no context channel)', async () => {
+      workflowFixture = { id: 'w1', name: '流程', triggers: [{ type: 'webhook', token: 'wtok' }] }
+      const res = await fetch(`http://127.0.0.1:${mgr.port}/workflow/w1/fire?token=wtok`, { method: 'POST', body: 'hello' })
+      expect(res.status).toBe(204)
+      void res.body?.cancel()
+      expect(calls.workflowLaunch).toHaveLength(1)
     })
   })
 })

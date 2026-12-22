@@ -20,20 +20,24 @@
 // rows and calls the primitive per row, suppressing the per-row notification
 // and collecting settlements through `onSettled`.
 
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { shortUuid } from '../utils/id'
 import { notify } from '../system/notify'
 import { agentSessionManager } from '../agent/session-manager'
 import { routineStore } from '../storage/routine-store'
 import { auditStore } from '../storage/audit-store'
-import { saveConversation } from '../storage/conversation.db'
+import { saveConversation, setConversationExpert } from '../storage/conversation.db'
 import { resolveTaskRunContext } from '../task/run-context'
 import { agentMessagesToConversation } from '../../renderer/src/utils/message-utils'
 import { assertRunnableParams, renderRoutinePrompt } from '../../shared/routine/params'
 import { DEFAULT_BATCH_TIMEOUT_MINUTES, effectiveRunTimeoutMinutes } from '../../shared/routine/batch'
+import { renderTriggerContext } from '../../shared/types/trigger-context'
 import { postSettlementEvent } from './webhook-out'
 import type { AgentEventData } from '../../shared/agent-protocol'
 import type { AgentMessage } from '../../renderer/src/types/agent'
 import type { Routine, RoutineRun } from '../../shared/types/routine'
+import type { TriggerRunContext } from '../../shared/types/trigger-context'
 
 /** Hard ceiling for one routine run (a hung run must not hold the slot forever).
  *  Derived from the shared batch default so the single-run ceiling and a batch
@@ -112,6 +116,30 @@ export interface UnattendedRunOptions {
    *  approval/question counts — the batch parent aggregates them for the one
    *  settlement webhook. Optional params keep every existing consumer valid. */
   onSettled?: (status: 'success' | 'failed', error?: string, skipped?: { approvals: number; questions: number }) => void
+  /** The event that started this run, when the event carries content (a
+   *  webhook POST's payload, a watched page's change summary). Appended to
+   *  the rendered prompt as an <event-context> block; absent = the prompt
+   *  runs as written. */
+  context?: TriggerRunContext
+}
+
+/** Save a context's full payload into the run's workspace (`<workspace>/
+ *  webhook/<name>`) and point the block's `file` at it. Best-effort: a
+ *  refused write leaves the block without the pointer — the text body still
+ *  reaches the model, and the warning lands in main.log. */
+function saveContextAttachment(workspaceDir: string, context: TriggerRunContext): TriggerRunContext {
+  const attachment = context.attachment
+  if (!attachment || !workspaceDir || /[\\/]/.test(attachment.name)) return context
+  const dir = join(workspaceDir, 'webhook')
+  const target = join(dir, attachment.name)
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(target, attachment.content)
+    return { ...context, file: target }
+  } catch (err) {
+    console.warn(`[RoutineRunner] event payload not saved (${target}):`, err instanceof Error ? err.message : err)
+    return context
+  }
 }
 
 export interface UnattendedRunHandle {
@@ -157,6 +185,8 @@ export function executeUnattended(opts: UnattendedRunOptions): UnattendedRunHand
         notify(
           status === 'success' ? `任务完成：${routine.name}` : `任务失败：${routine.name}`,
           (status === 'success' ? '点击查看结果' : (error ?? '').slice(0, 120)) + skippedNote,
+          // The click opens this task's run-history workspace (2026-12-22).
+          { kind: 'routines', runHistoryOf: routine.id },
         )
         void postSettlementEvent({
           event: 'routine.settled',
@@ -298,7 +328,28 @@ export function executeUnattended(opts: UnattendedRunOptions): UnattendedRunHand
         finish('failed', '用户停止')
         return
       }
-      await agentSessionManager.ask(convId, renderRoutinePrompt(routine, opts.params, { workspaceDir, row: opts.row }))
+      // 数字同事 (2026-12-22): a task bound to an expert hands that persona to
+      // its run. The binding is the conversation's `expert_id` column — the
+      // same one a user-picked chat expert writes — and the session manager
+      // composes it before every ask, so the run speaks as the colleague. A
+      // deleted/disabled profile degrades to an ordinary run (the session
+      // manager's own fallback), never to a failed one.
+      if (routine.expertId) {
+        try {
+          setConversationExpert(convId, routine.expertId)
+        } catch (err) {
+          console.warn(`[RoutineRunner] expert binding failed for ${routine.expertId}:`, err instanceof Error ? err.message : err)
+        }
+      }
+      // 事件内容（文件/webhook/网页变化）由触发器门经 opts.context 带入；没有
+      // 事件的运行（手动、定时）不带。
+      let eventContext = opts.context
+      let prompt = renderRoutinePrompt(routine, opts.params, { workspaceDir, row: opts.row })
+      if (eventContext) {
+        eventContext = saveContextAttachment(workspaceDir, eventContext)
+        prompt += `\n\n${renderTriggerContext(eventContext)}`
+      }
+      await agentSessionManager.ask(convId, prompt)
     } catch (err) {
       finish('failed', err instanceof Error ? err.message : String(err))
     }
@@ -332,7 +383,13 @@ export const routineRunner = {
    *  transcript persisted — the scheduler's slot-release event (a fixed poller
    *  bound cannot cover a 120-minute run); it also fires on the fast-fail path
    *  (params/timeout refusal settled the row synchronously). */
-  start(routine: Routine, trigger: RoutineRun['trigger'], params?: Record<string, string>, onSettled?: () => void): RoutineRun {
+  start(
+    routine: Routine,
+    trigger: RoutineRun['trigger'],
+    params?: Record<string, string>,
+    onSettled?: () => void,
+    opts?: { context?: TriggerRunContext },
+  ): RoutineRun {
     // A run whose required params resolved blank would execute a mangled prompt
     // (「检查  仓库的漏洞」) with nothing warning — refuse here instead. A manual
     // run throws so the click surfaces the reason; a scheduled fire has nobody
@@ -361,6 +418,7 @@ export const routineRunner = {
       convId,
       params,
       timeoutMs,
+      context: opts?.context,
       // The pool's slot-release point doubles as registry cleanup: once the
       // row is finished AND its transcript persisted there is nothing left
       // for 停止 to interrupt.

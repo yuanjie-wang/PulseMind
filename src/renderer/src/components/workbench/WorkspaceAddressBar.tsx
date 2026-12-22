@@ -102,7 +102,7 @@ export function WorkspaceAddressBar({ conversationId }: Props): React.ReactEleme
           onClick={() => displayPath && void window.electronAPI.openFolder(displayPath).catch((err: unknown) => {
             // 失败要看得见（2026-12-12 Nielsen 审查 P2）：同一条 IPC 在树行有
             // toast，这里吞掉会让「点了没反应」与「成功」不可分辨。
-            notifyFailure('workspace.openFolder', err)
+            notifyFailure('workspace.openFolder', err, t('notify.openFailed'))
           })}
         >
           <FolderOpenOutlined style={{ fontSize: 13 }} />

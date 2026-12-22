@@ -10,7 +10,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Input, Modal } from 'antd'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { useTranslation } from '../../i18n/useTranslation'
 import { missingRequiredParamKeys } from '../../../../shared/routine/params'
 import { effectiveRunTimeoutMinutes } from '../../../../shared/routine/batch'
@@ -53,7 +53,7 @@ export function RoutineRunModal({ routine, open, onClose, onRun }: RoutineRunMod
       focusable={{ focusTriggerAfterClose: false }}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
-        <div style={{ fontSize: 12, color: '#999' }}>{t('routine.runModalHint')}</div>
+        <div style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('routine.runModalHint')}</div>
         {/* The task's 最长执行时长 bounds a single run (resolved top-level
             config → batch-resident legacy → default), so say so where the run
             is started — a task whose ceiling is 60 minutes should not read as
@@ -61,7 +61,7 @@ export function RoutineRunModal({ routine, open, onClose, onRun }: RoutineRunMod
             0 = 永不超时 (2026-11-23) gets its own sentence: printing
             「0 分钟」 would read as the opposite of what it does. */}
         {routine != null && (
-          <div style={{ fontSize: 12, color: '#999' }} data-run-timeout>
+          <div style={{ fontSize: 12, color: 'var(--pm-text-muted)' }} data-run-timeout>
             {effectiveRunTimeoutMinutes(routine) === 0
               ? t('routine.runModalTimeoutNever')
               : t('routine.runModalTimeout', { minutes: effectiveRunTimeoutMinutes(routine) })}
@@ -117,7 +117,7 @@ export function useRoutineRunNow(onStarted?: (routine: Routine) => void): {
           notify.success(t('routine.runStarted', { name: routine.name }))
           onStartedRef.current?.(routine)
         })
-        .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
+        .catch((err) => notifyFailure('routine.run', err, t('notify.runFailed')))
     },
     [t],
   )

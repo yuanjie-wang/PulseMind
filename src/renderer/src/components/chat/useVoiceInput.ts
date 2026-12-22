@@ -30,7 +30,7 @@ import { createSegmenter, type Segmenter } from '../../utils/audio-segmenter'
 import { notify, notifyFailure } from '../../utils/notify'
 import { frameLevel, type VoiceLevelRef } from './VoiceWaveform'
 
-export type VoiceInputPhase = 'idle' | 'recording' | 'transcribing'
+export type VoiceInputPhase = 'idle' | 'starting' | 'recording' | 'transcribing'
 
 export interface VoiceInputState {
   phase: VoiceInputPhase
@@ -154,6 +154,10 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
   })
   /** 开录那一刻的草稿快照；null = 没有可回滚的内容 */
   const draftSnapshotRef = useRef<string | null>(null)
+  /** 这次听写有没有转出过文字。停止时若整次为空，要给用户一句话——否则
+   *  「点了停止、什么都没发生」与「按钮坏了」无法区分（2026-12-22；
+   *  voiceInput.emptyResult 这条文案早已备好，只是从没被接线）。 */
+  const producedTextRef = useRef(false)
 
   const setPhaseSafe = (p: VoiceInputPhase): void => {
     phaseRef.current = p
@@ -262,7 +266,10 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
         try {
           const text = await transcribeSegment(segment)
           if (cancelledRef.current) break
-          if (text) transcribedHandlerRef.current?.(text)
+          if (text) {
+            producedTextRef.current = true
+            transcribedHandlerRef.current?.(text)
+          }
         } catch (e) {
           if (cancelledRef.current) break
           // 引擎/模型级失败：继续试下一段只会刷屏，停在这里
@@ -287,6 +294,10 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
   }, [handleTranscribeError, transcribeSegment])
 
   const startRecording = useCallback(async (): Promise<void> => {
+    // 启动中（2026-12-22）：从按下到麦克风真正开始收音之间隔着系统授权弹窗
+    // 与 worklet 加载（蓝牙设备可到数百毫秒）。此前这段时间相位仍是 idle：
+    // 按钮没有任何变化、提示仍写「语音输入」，用户不知道那一按已被收到。
+    setPhaseSafe('starting')
     try {
       // 采集链耗时进 main.log（「按下快捷键后响应很慢」的可观测面）：
       // getUserMedia 受系统/蓝牙设备唤醒影响，AudioContext+worklet 是本地开销。
@@ -294,6 +305,12 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       })
+      // 启动期间被取消（再点一次 / Esc）：迟到的麦克风流必须就地关掉，
+      // 否则菜单栏的麦克风指示灯会一直亮着，而相位早已回到 idle。
+      if (cancelledRef.current) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
       const micMs = Math.round(performance.now() - t0)
       streamRef.current = stream
       const ctx = new AudioContext({ sampleRate: SAMPLE_RATE })
@@ -369,9 +386,14 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
         }
       }
       await drain()
-      if (!cancelledRef.current) finish()
+      if (cancelledRef.current) return
+      // 整次听写一字未出的提示（见 producedTextRef）。在 finish() 之前读：
+      // finish 把相位收回 idle，提示与按钮复位同帧发生。
+      const hadText = producedTextRef.current
+      finish()
+      if (!hadText) notify.warning(t('voiceInput.emptyResult'))
     })()
-  }, [drain, finish, teardownCapture])
+  }, [drain, finish, t, teardownCapture])
 
   const cancel = useCallback((): void => {
     if (phaseRef.current === 'idle') return
@@ -387,6 +409,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions): VoiceInputApi {
   const start = useCallback((): void => {
     if (phaseRef.current !== 'idle') return
     cancelledRef.current = false
+    producedTextRef.current = false
     // 预热引擎/模型（不转写）：与麦克风采集并行，把子进程冷启 + 228MB 模型
     // 加载（本机实测 ~1.2s，空闲 5 分钟释放后每次首按都要重付）藏进用户开口
     // 的时间里。invoke 立即 resolve，失败静默——真正的错误由后续转写给出。

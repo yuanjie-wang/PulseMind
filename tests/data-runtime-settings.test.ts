@@ -95,9 +95,10 @@ describe('the settings sections are wired end to end', () => {
 
   it('fails visibly when a save errors instead of dying silently', () => {
     // 2026-09-19: toasts consolidated onto the shared notify outlet —
-    // the visible-failure contract itself is unchanged.
-    expect(COMPONENT).toContain('notify.error')
-    expect(ENVIRONMENT).toContain('notify.error')
+    // the visible-failure contract itself is unchanged. 2026-12-22：失败走
+    // notifyFailure（人话句开头 + 原始原因附注），不再把 err.message 单独甩给用户。
+    expect(COMPONENT).toContain("notifyFailure('dataRuntime.save', err, t('notify.saveFailed'))")
+    expect(ENVIRONMENT).toContain('notifyFailure(')
   })
 
   it('warns before the save that deletes conversations immediately', () => {

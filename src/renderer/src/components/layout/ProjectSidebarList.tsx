@@ -162,6 +162,25 @@ function ProjectSidebarList({
     return () => clearInterval(timer)
   }, [])
 
+  // Sorted groups. Declared above handleDrop, which reads it inside the drop
+  // handler: a manual useMemo referenced before its declaration is the one
+  // shape React Compiler cannot preserve (react-hooks/preserve-manual-
+  // memoization), and that diagnostic opts the whole component out of
+  // compilation. No hook sits between here and the old position, so the move
+  // leaves hook order untouched.
+  const sorted = useMemo(
+    () => sortProjectGroups(
+      projects
+        .filter((p) => p.id !== DEFAULT_PROJECT_ID)
+        .map((project) => ({
+          project,
+          conversations: conversations.filter((c) => c.projectId === project.id)
+        })),
+      sortMode
+    ),
+    [projects, conversations, sortMode]
+  )
+
   // Toggle a group's conversation list; unknown ids read as expanded.
   const toggleCollapse = (projectId: string): void => {
     setCollapsedIds((prev) => {
@@ -199,7 +218,7 @@ function ProjectSidebarList({
       onManualOrder?.()
       await reload()
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('project.reorder', err, t('notify.saveFailed'))
     }
   }
   const handleDragOver = (e: React.DragEvent, projectId: string): void => {
@@ -231,7 +250,7 @@ function ProjectSidebarList({
         try {
           await window.electronAPI.projectDelete(project.id)
         } catch (err) {
-          notifyFailure('project.delete', err)
+          notifyFailure('project.delete', err, t('notify.deleteFailed'))
           throw err
         }
         convs.forEach((c) => onDelete(c.key))
@@ -279,19 +298,6 @@ function ProjectSidebarList({
       else if (key === 'delete') removeProject(project, convs)
     },
   })
-
-  const sorted = useMemo(
-    () => sortProjectGroups(
-      projects
-        .filter((p) => p.id !== DEFAULT_PROJECT_ID)
-        .map((project) => ({
-          project,
-          conversations: conversations.filter((c) => c.projectId === project.id)
-        })),
-      sortMode
-    ),
-    [projects, conversations, sortMode]
-  )
 
   if (sorted.length === 0) {
     return (

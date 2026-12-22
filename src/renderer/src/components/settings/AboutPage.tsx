@@ -57,7 +57,7 @@ PulseMind 是一款本地优先的桌面端 AI 助手，搭载自主 Agent 引�
 ## 核心能力
 
 - **Agent 引擎** — 自主循环、流式渲染（渐显生长的文本本身就是进行中的指示）、上下文按真实请求用量自动压缩（逼近窗口上限才动手，压完留足余量，少打断前缀缓存）；输入框旁的上下文环实时显示占用与压缩线刻度，压缩详情收在环的浮窗里（累计执行次数与释放量随会话记忆）；系统提示词跨工作区保持前缀稳定，换项目也能复用同一段前缀缓存
-- **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；每个模型可单独开关图片输入与 LLM 请求钩子；供应商连接可开 Anthropic 提示词缓存断点（默认开）与缓存会话亲和（开启后同会话请求带上 x-session-id，支持粘性路由的网关会把它们送到同一推理实例）
+- **多模型** — Anthropic / OpenAI 双协议适配，模型按供应商分组共享凭据，单个会话还可单独指定模型；每个模型可单独开关图片输入与 LLM 请求钩子；供应商连接可开 Anthropic 提示词缓存断点（默认开）与缓存会话亲和（默认开，同会话请求带上 x-session-id，支持粘性路由的网关会把它们送到同一推理实例）
 - **会话与统计** — 本地 SQLite 存储，自动标题（第三条消息后还会重写得更准）、超出数量上限自动清理旧会话；每个回合带完成时间戳与回合合计的 Token 数（运行中有一枚走秒的秒表徽标），Token 用量按小时 / 日 / 月统计，缓存命中单独记账
 - **长跑更稳** — 闲置会话自动逐出内存、终端输出封顶、网络断流自动续跑、调度槽位不再卡死——12 小时无人值守也不失控
 - **双语** — 中文 / English 即时切换，当前语言自动注入提示词
@@ -290,7 +290,7 @@ Create as many configurations as you need and switch per task — to verify one,
 ## Core Capabilities
 
 - **Agent engine** — autonomous loop, streaming rendering (the text fading in as it grows is the progress indicator), context compaction driven by real request usage (it only acts as the window fills up, leaves headroom after, and rarely breaks the prompt cache); the context ring beside the composer shows live occupancy and the compaction line, with the details folded into its popover (cumulative compaction count and freed tokens, remembered per session); the system prompt stays prefix-stable across workspaces, so switching projects still reuses the same prefix cache
-- **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; each model can toggle image input and the LLM request hook on its own; provider connections can enable Anthropic prompt-cache breakpoints (on by default) and cache session affinity (same-conversation requests carry x-session-id so sticky-routing gateways land them on the same inference instance)
+- **Multi-model** — Anthropic and OpenAI protocols via adapters; group models under shared-credential providers, or pin a different model to a single conversation; each model can toggle image input and the LLM request hook on its own; provider connections can enable Anthropic prompt-cache breakpoints (on by default) and cache session affinity (on by default; same-conversation requests carry x-session-id so sticky-routing gateways land them on the same inference instance)
 - **Sessions & usage** — local SQLite storage, auto titles (rewritten once more accurately after the third message), automatic cleanup beyond the conversation limit; every turn carries its completion timestamp and turn-total tokens (a live stopwatch badge while it runs), token usage charted by hour / day / month, with cache hits accounted separately
 - **Long runs hold** — idle conversations evicted from memory, terminal output capped, interrupted streams auto-resume, scheduler slots never wedge — 12 hours unattended without losing control
 - **Bilingual** — Chinese and English switch instantly; the active language rides the prompt

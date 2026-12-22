@@ -277,8 +277,8 @@ export default function ExpertEditor({
   /** Deleting is destructive and irreversible — always ask first. */
   const deleteExpert = (profile: ExpertProfile): void => {
     Modal.confirm({
-      title: t('expertCenter.deleteConfirmTitle'),
-      content: t('expertCenter.deleteConfirmContent', { name: profile.name }),
+      title: t('expertCenter.deleteConfirmTitle', { name: profile.name }),
+      content: t('expertCenter.deleteConfirmContent'),
       okText: t('common.confirm'),
       cancelText: t('common.cancel'),
       okButtonProps: { danger: true },

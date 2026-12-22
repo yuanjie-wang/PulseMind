@@ -1,6 +1,13 @@
 import type { StreamParser } from './stream-types'
 import { getHost } from '../agent/host'
 
+/** Optional per-call hooks of fetchStreamChunks. */
+export interface FetchStreamOptions {
+  /** Called with every raw chunk as it arrives (the provider probe uses it to
+   *  stop at the first byte). Absent = the historical behaviour. */
+  onChunk?: (chunk: string) => void
+}
+
 /**
  * Fetch all SSE chunks from the streaming API proxy in the main process.
  * Returns the raw chunk strings, or rejects on error.
@@ -9,12 +16,16 @@ export function fetchStreamChunks(
   requestId: string,
   url: string,
   headers: Record<string, string>,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  opts: FetchStreamOptions = {}
 ): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const chunks: string[] = []
     const unsubChunk = getHost().onApiStreamChunk(data => {
-      if (data.requestId === requestId) chunks.push(data.data)
+      if (data.requestId === requestId) {
+        chunks.push(data.data)
+        opts.onChunk?.(data.data)
+      }
     })
     const unsubError = getHost().onApiStreamError(data => {
       if (data.requestId !== requestId) return

@@ -255,7 +255,9 @@ describe('auto-apply wiring (source scans)', () => {
   it('the routine host captures the PRE-patch frame BEFORE writing the patch', () => {
     const page = readSrc('components', 'routine', 'TaskWizardPage.tsx')
     const push = page.indexOf('setUndoStack')
-    const apply = page.indexOf('applyAssistantPatch(patch, draft)')
+    // 2026-12-22 the call grew a third argument (the expert-name resolver for
+    // 数字同事); the prefix is what the order assertion is about.
+    const apply = page.indexOf('applyAssistantPatch(patch, draft,')
     expect(push).toBeGreaterThan(-1)
     expect(apply).toBeGreaterThan(push)
     // The frame carries the dirty flag too — 撤销 restores the 未保存 marker's honesty.

@@ -393,6 +393,67 @@ describe('useConversationPersistence (mounted)', () => {
     } finally { await m.close() }
   })
 
+  // 2026-12-22：重命名/置顶是乐观更新，IPC 拒绝必须回滚并提示——此前失败被吞，
+  // 侧栏留着新标签/新置顶而 DB 仍是旧值，下次启动才悄悄变回去。
+  it('rename / pin roll the affected row back and toast when the IPC rejects', async () => {
+    const m = await mount({}, [
+      { id: 'c1', title: 'C', pinned: false, updatedAt: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'c2', title: 'D', pinned: false, updatedAt: '2026-12-02T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+    ])
+    try {
+      // rename: the optimistic label lands (pinned by the test above), the
+      // rejection restores the old one
+      m.stub.api.updateConversationTitle.mockRejectedValueOnce(new Error('db locked'))
+      await m.render(() => m.host().value.renameConversation('c1', 'Renamed'))
+      await flush()
+      expect(m.host().value.conversations.find((c: any) => c.key === 'c1').label).toBe('C')
+      expect(notifyMock.notifyFailure).toHaveBeenCalledTimes(1)
+      expect(notifyMock.notifyFailure).toHaveBeenCalledWith('conversation.rename', expect.objectContaining({ message: 'db locked' }), 'conversationSidebar.renameFailed')
+      // renameConversation stays synchronous for callers: the returned value is void
+      expect(m.host().value.renameConversation.length).toBe(2)
+      // a later successful rename sticks
+      await m.render(() => m.host().value.renameConversation('c1', 'Renamed'))
+      await flush()
+      expect(m.host().value.conversations.find((c: any) => c.key === 'c1').label).toBe('Renamed')
+      expect(notifyMock.notifyFailure).toHaveBeenCalledTimes(1)
+
+      // pin: the optimistic move to the top is undone — value AND position
+      // (c1 sits below c2 by updatedAt; pinning lifts it, the rollback drops it back)
+      m.stub.api.toggleConversationPin.mockRejectedValueOnce(new Error('db locked'))
+      await m.render(() => { void m.host().value.togglePin('c1', true) })
+      await flush()
+      expect(m.host().value.conversations.find((c: any) => c.key === 'c1').pinned).toBe(false)
+      expect(m.host().value.conversations.map((c: any) => c.key)).toEqual(['c2', 'c1'])
+      expect(notifyMock.notifyFailure).toHaveBeenLastCalledWith('conversation.pin', expect.objectContaining({ message: 'db locked' }), 'conversationSidebar.pinSaveFailed')
+      // the rename that had already stuck survives the pin rollback
+      expect(m.host().value.conversations.find((c: any) => c.key === 'c1').label).toBe('Renamed')
+    } finally { await m.close() }
+  })
+
+  it('rollback touches only the affected row; a later edit of the same row wins', async () => {
+    const m = await mount({}, [
+      { id: 'c1', title: 'C', pinned: false, updatedAt: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'c2', title: 'D', pinned: false, updatedAt: '2026-12-02T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
+    ])
+    try {
+      // First rename rejects late; before the rejection lands the user renames
+      // the same row again and another row changes — the late rollback must
+      // not undo either.
+      m.stub.api.updateConversationTitle.mockRejectedValueOnce(new Error('db locked'))
+      await m.render(() => {
+        m.host().value.renameConversation('c1', 'First')
+        m.host().value.renameConversation('c1', 'Second')
+        m.host().value.updateConversationTitleInList('c2', 'Elsewhere', 'default')
+      })
+      await flush()
+      const c1 = m.host().value.conversations.find((c: any) => c.key === 'c1')
+      const c2 = m.host().value.conversations.find((c: any) => c.key === 'c2')
+      expect(c1.label).toBe('Second')
+      expect(c2.label).toBe('Elsewhere')
+      expect(notifyMock.notifyFailure).toHaveBeenCalledTimes(1)
+    } finally { await m.close() }
+  })
+
   it('createNewConversation resets state, stores the project for the first materialization, and saves the old one', async () => {
     const m = await mount({}, [
       { id: 'old', title: 'Old', pinned: false, updatedAt: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },

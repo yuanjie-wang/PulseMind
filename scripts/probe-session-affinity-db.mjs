@@ -1,6 +1,6 @@
 /**
- * 缓存会话亲和（2026-12-13）探针：opt-in 的 `x-session-id` 是否真的、只在
- * 该出现的地方出现。
+ * 缓存会话亲和（2026-12-13；2026-12-22 起缺省开）探针：`x-session-id` 是否真的、
+ * 只在该出现的地方出现。
  *
  * vitest（tests/session-affinity.test.ts）已经钉住 applyProfileHeaders 的合并
  * 语义；这里补的是「真主进程模块 + 真 HTTP 传输」那一段——performLlmStream 的
@@ -8,8 +8,8 @@
  * 纯 Node 单测之外。
  *
  * 默认（mock）模式：本地 http 服务收请求头，断言
- *   - 供应商开 sessionAffinity → 带 x-session-id = 传入的 sessionId；
- *   - 关闭/缺席 → 不带；
+ *   - 供应商缺席 sessionAffinity（缺省开）→ 带 x-session-id = 传入的 sessionId；
+ *   - 显式 false → 不带；
  *   - 两次请求（同一会话）值稳定；
  *   - 一次性 performSimpleFetch 路径不带（它没有会话归属）。
  *
@@ -107,7 +107,7 @@ async function phaseMock() {
   writeSettings(port, true)
   await callStream('conv_probe_aaa')
   const h1 = seen.at(-1).headers
-  check('opt-in: x-session-id equals the conversation id', h1['x-session-id'] === 'conv_probe_aaa', String(h1['x-session-id']))
+  check('explicit true: x-session-id equals the conversation id', h1['x-session-id'] === 'conv_probe_aaa', String(h1['x-session-id']))
 
   // 2) stability across two requests of the same conversation
   await callStream('conv_probe_aaa')
@@ -117,13 +117,13 @@ async function phaseMock() {
   await callStream('conv_probe_bbb')
   check('another conversation carries its own id', seen.at(-1).headers['x-session-id'] === 'conv_probe_bbb')
 
-  // 4) off / absent: no header
+  // 4) explicit false opts out; an absent flag stays on (default-on since 2026-12-22)
   writeSettings(port, false)
   await callStream('conv_probe_aaa')
   check('explicit false: no header', seen.at(-1).headers['x-session-id'] === undefined)
   writeSettings(port, undefined)
   await callStream('conv_probe_aaa')
-  check('absent: no header (opt-in direction)', seen.at(-1).headers['x-session-id'] === undefined)
+  check('absent: header present (on by default)', seen.at(-1).headers['x-session-id'] === 'conv_probe_aaa', String(seen.at(-1).headers['x-session-id']))
 
   // 5) one-shot path never receives it (no sessionId plumbed)
   const oneShot = await performSimpleFetch(url, {

@@ -19,6 +19,7 @@ import CapabilityCard, {
   CapabilitySwitch
 } from '../common/CapabilityCard'
 import { EmptyState } from '../common/EmptyState'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton } from '../common/Skeleton'
 import { notifyFailure } from '../../utils/notify'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -254,6 +255,9 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
   // 骨架卡；[] = 确认空 → EmptyState；数组 = 就绪。原来 [] 起步会让打开
   // 设置的头几百 ms 闪「还没有连接器」的误导性空态。
   const [servers, setServers] = useState<MCPManagedServer[] | undefined>(undefined)
+  // 首载失败（2026-12-22）：此前 refresh 的 catch 只 console.log，servers 永远停在
+  // undefined —— 骨架卡无限转。现在失败落在这里，渲染成「加载失败 + 原因 + 重试」。
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null)
   const [loading, setLoading] = useState<Record<string, boolean>>({})
   const [formOpen, setFormOpen] = useState(false)
   const [transportCategory, setTransportCategory] = useState('local')
@@ -265,8 +269,10 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
     try {
       const list = await window.electronAPI.mcpListServers()
       setServers(list)
+      setLoadError(null)
     } catch (err) {
       console.log('[MCPSettings] Failed to list servers:', err)
+      setLoadError({ error: err })
     }
   }, [])
 
@@ -422,7 +428,9 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
   const content = (
     <>
       <style>{CARD_CSS}</style>
-      {servers === undefined ? (
+      {servers === undefined && loadError ? (
+        <LoadErrorState error={loadError.error} onRetry={() => void refresh()} />
+      ) : servers === undefined ? (
         // 骨架卡与真卡同栅格（CAPABILITY_GRID）、同圆角——数据落地时网格不跳。
         <Skeleton variant="cards" count={3} label={t('mcpSettings.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
       ) : servers.length === 0 ? (

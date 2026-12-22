@@ -192,5 +192,10 @@ function normalizeInput(input: Partial<Routine>): Omit<Routine, 'id' | 'createdA
     timeoutMinutes: normalizeBatchTimeoutMinutes(input.timeoutMinutes),
     batch: normalizeBatchConfig(input.batch),
     triggers: input.triggers,
+    // 数字同事 (2026-12-22): the expert is an id the user picked in the form
+    // (or the assistant proposed by name and the wizard resolved) — not
+    // existence-checked here, same as profileId: a deleted expert degrades to
+    // an ordinary run instead of blocking the save.
+    expertId: input.expertId?.trim() || undefined,
   }
 }

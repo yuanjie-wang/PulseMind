@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { CheckOutlined, LoadingOutlined, LockOutlined, RightOutlined } from '@ant-design/icons'
 import type { ThinkingBlock } from '../../../../shared/types/agent'
+import { useTranslation } from '../../i18n/useTranslation'
 
 /** Collapsed one-liner. Settled: the head of the reasoning + a line count.
  *  Streaming: the TAIL — the head is static from the first second, the tail is
@@ -76,6 +77,7 @@ export function ThinkingBlockView({
   streaming?: boolean
 }): React.ReactElement {
   const [expanded, setExpanded] = useState(false)
+  const { t } = useTranslation()
   const preview = previewOf(block.thinking, streaming)
 
   return (
@@ -90,7 +92,7 @@ export function ThinkingBlockView({
         <span style={GLYPH}>
           {streaming ? <LoadingOutlined spin /> : <CheckOutlined style={{ color: DONE_GREEN }} />}
         </span>
-        <span style={LABEL}>深度思考</span>
+        <span style={LABEL}>{t('executionSegment.thinkingLabel')}</span>
         <span style={SUMMARY}>{preview}</span>
         <RightOutlined style={{ ...CHEVRON, transform: expanded ? 'rotate(90deg)' : undefined }} />
       </div>
@@ -121,14 +123,15 @@ export function ThinkingBlockView({
 
 /** The redacted variant — same row construction, lock glyph, nothing to expand. */
 export function ThinkingRedactedRow(): React.ReactElement {
+  const { t } = useTranslation()
   return (
     <div style={{ margin: '2px 0' }}>
       <div style={{ ...HEAD, cursor: 'default' }}>
         <span style={{ ...GLYPH, color: 'var(--pm-text-muted)' }}>
           <LockOutlined />
         </span>
-        <span style={LABEL}>深度思考</span>
-        <span style={SUMMARY}>（已隐藏）</span>
+        <span style={LABEL}>{t('executionSegment.thinkingLabel')}</span>
+        <span style={SUMMARY}>{t('executionSegment.thinkingRedacted')}</span>
       </div>
     </div>
   )

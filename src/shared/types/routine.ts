@@ -74,9 +74,26 @@ export interface Routine {
   triggers?: RoutineTrigger[]
   /** Persisted by the scheduler for catch-up decisions across restarts. */
   nextRunAt?: string
+  /** The digital colleague this task belongs to (2026-12-22): an expert
+   *  profile id from the capability center. A run binds it to its conversation
+   *  before the first ask, so the session manager composes the expert's
+   *  instructions exactly as it does for a user-picked chat expert. Absent =
+   *  an ordinary task with no persona. A deleted/disabled expert degrades to
+   *  an ordinary run (session-manager's fallback). */
+  expertId?: string
+  /** Retired marker (2026-12-22). The daily brief shipped as a task the
+   *  main process seeded with `builtin: 'daily-brief'` and was removed the
+   *  same day; nothing creates the field any more and the runner no longer
+   *  reads it. It survives on the type only so the startup sweep
+   *  (main/routine/brief-retirement.ts) can recognise and delete what that
+   *  build seeded. Absent = every task written from now on. */
+  builtin?: RoutineBuiltin
   createdAt: string
   updatedAt: string
 }
+
+/** The one built-in kind the retired brief seeding ever wrote. */
+export type RoutineBuiltin = 'daily-brief'
 
 /** Watch declared paths (files or directories) for changes; a debounced
  *  change fires the routine. */
@@ -94,10 +111,26 @@ export interface RoutineWebhookTrigger {
   token: string
 }
 
-export type RoutineTrigger = RoutineFileTrigger | RoutineWebhookTrigger
+/** Watch a public web page for content changes (2026-12-22). The scheduler's
+ *  tick polls it every `intervalMinutes` (clamped 15–1440, absent = 60); a
+ *  changed hash of the page's extracted text fires the routine with a change
+ *  summary. The FIRST check only records the baseline. The `last*` fields are
+ *  runtime state written by the main-side poller — the form never edits them
+ *  and the write normalizer passes them through. Loopback/private addresses
+ *  are refused (same SSRF gate as webfetch). */
+export interface RoutineUrlTrigger {
+  type: 'url'
+  url: string
+  intervalMinutes?: number
+  lastHash?: string
+  lastCheckedAt?: string
+  lastChangedAt?: string
+}
+
+export type RoutineTrigger = RoutineFileTrigger | RoutineWebhookTrigger | RoutineUrlTrigger
 
 export type RoutineRunStatus = 'running' | 'success' | 'failed' | 'skipped' | 'partial'
-export type RoutineRunTrigger = 'manual' | 'schedule' | 'file' | 'webhook'
+export type RoutineRunTrigger = 'manual' | 'schedule' | 'file' | 'webhook' | 'url'
 
 /** Progress of a batch parent run, derived from its child rows at read time
  *  (never stored — a stored copy would always be stale). */

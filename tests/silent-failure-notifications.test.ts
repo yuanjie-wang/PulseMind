@@ -72,9 +72,9 @@ describe('知识库：编译与打开', () => {
   })
 
   it('预览原始内容 / 打开来源失败走 notifyFailure', () => {
-    expect(knowledgePanel).toContain("notifyFailure('knowledge.openRaw', err)")
-    expect(knowledgePanel).toContain("notifyFailure('knowledge.openSourceUrl', err)")
-    expect(knowledgePanel).toContain("notifyFailure('knowledge.openSourcePath', err)")
+    expect(knowledgePanel).toContain("notifyFailure('knowledge.openRaw', err, t('notify.openFailed'))")
+    expect(knowledgePanel).toContain("notifyFailure('knowledge.openSourceUrl', err, t('notify.openFailed'))")
+    expect(knowledgePanel).toContain("notifyFailure('knowledge.openSourcePath', err, t('notify.openFailed'))")
   })
 })
 
@@ -88,36 +88,37 @@ describe('浏览器面板：动作失败', () => {
 describe('任务中心：删除/清理链路', () => {
   it('删除工作流不再吞错（失败提示 + 确认框保持开着）', () => {
     const body = functionBody(routineCenter, 'removeWorkflow')
-    expect(body).toMatch(/catch \(err\) \{[\s\S]{0,200}notify\.error\([\s\S]{0,80}throw err/)
+    // 2026-12-22 起失败提示走 notifyFailure（人话句开头 + 原始原因附注），不再直出 err.message
+    expect(body).toMatch(/catch \(err\) \{[\s\S]{0,200}notifyFailure\('workflow\.delete', err, t\('notify\.deleteFailed'\)\)[\s\S]{0,80}throw err/)
     expect(routineCenter).not.toContain("pipelineWorkflows('delete', wf.id).catch(() => {})")
   })
 
   it('删除运行记录 / 清空历史失败可见且不谎报成功', () => {
-    expect(routineWorkspace).toContain("notifyFailure('routine.removeRun', err)")
-    expect(routineWorkspace).toContain("notifyFailure('routine.clearRuns', err)")
+    expect(routineWorkspace).toContain("notifyFailure('routine.removeRun', err, t('notify.deleteFailed'))")
+    expect(routineWorkspace).toContain("notifyFailure('routine.clearRuns', err, t('notify.clearFailed'))")
   })
 
   it('pruneNow 把失败与「无事可清」分开（.catch(() => 0) 已退役）', () => {
     const body = functionBody(routineWorkspace, 'pruneNow')
-    expect(body).toContain("notifyFailure('routine.pruneNow', err)")
+    expect(body).toContain("notifyFailure('routine.pruneNow', err, t('notify.clearFailed'))")
     expect(routineWorkspace).not.toContain('routineRunsPrune().catch(() => 0)')
   })
 
   it('时间线上停止工作流运行与 routine 行同一语义：先确认、失败可见', () => {
     const body = functionBody(runsSidebar, 'stopWorkflow')
     expect(body).toContain('modal.confirm({')
-    expect(body).toContain("notifyFailure('runs.stopWorkflow', err)")
+    expect(body).toContain("notifyFailure('runs.stopWorkflow', err, t('notify.stopFailed'))")
     expect(body).toContain('await reload()')
     expect(runsSidebar).not.toContain('pipelineStop(runId).catch(() => {})')
     // routine 行的停止失败同样可见
-    expect(runsSidebar).toContain("notifyFailure('runs.stopRoutine', err)")
+    expect(runsSidebar).toContain("notifyFailure('runs.stopRoutine', err, t('notify.stopFailed'))")
   })
 })
 
 describe('项目 / 设置：删除与即时保存', () => {
   it('删除项目失败可见（与同文件拖拽排序的提示对齐）', () => {
     const body = functionBody(projectSidebar, 'removeProject')
-    expect(body).toContain("notifyFailure('project.delete', err)")
+    expect(body).toContain("notifyFailure('project.delete', err, t('notify.deleteFailed'))")
     expect(body).toContain('throw err')
   })
 
@@ -129,26 +130,26 @@ describe('项目 / 设置：删除与即时保存', () => {
 
   it('记忆设置：MEMORY.md 保存失败可见，开关/数值即时保存走 saveLive', () => {
     const saveBody = functionBody(memorySettings, 'handleSaveMd')
-    expect(saveBody).toContain("notifyFailure('memory.saveMd', err)")
+    expect(saveBody).toContain("notifyFailure('memory.saveMd', err, t('notify.saveFailed'))")
     expect(memorySettings).toContain('const saveLive = ')
     expect(memorySettings).not.toMatch(/onChange=\{\(checked\) => saveSettings\(/)
     expect(memorySettings).not.toMatch(/onChange=\{\(v\) => saveSettings\(/)
   })
 
   it('插件服务状态刷新失败可见（打包版 GUI 没有 devtools）', () => {
-    expect(extensionSettings).toContain("notifyFailure('extension.serviceStatus', err)")
+    expect(extensionSettings).toContain("notifyFailure('extension.serviceStatus', err, t('notify.loadFailed'))")
   })
 })
 
 describe('工作区 / 记忆页：打开与删除', () => {
   it('地址栏「打开」不再吞掉失败（与树行同一条 IPC 的提示对齐）', () => {
-    expect(addressBar).toContain("notifyFailure('workspace.openFolder', err)")
+    expect(addressBar).toContain("notifyFailure('workspace.openFolder', err, t('notify.openFailed'))")
     expect(addressBar).not.toContain('openFolder(displayPath).catch(() => {})')
   })
 
   it('记忆页删除失败可见（与同文件开关失败形态对齐）', () => {
     const body = functionBody(memoryPages, 'handleDelete')
-    expect(body).toContain("notifyFailure('memoryPages.delete', err)")
+    expect(body).toContain("notifyFailure('memoryPages.delete', err, t('notify.deleteFailed'))")
   })
 })
 

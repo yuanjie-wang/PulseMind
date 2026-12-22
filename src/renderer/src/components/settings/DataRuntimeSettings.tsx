@@ -9,7 +9,7 @@ import { FolderOpenOutlined } from '@ant-design/icons'
 import { useSettings } from '../../hooks/SettingsContext'
 import { useTranslation } from '../../i18n/useTranslation'
 import { ROUTINE_WEBHOOK_UI } from '../../feature-flags'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { parseProxyUrl, PROXY_URL_EXAMPLE } from '../../../../shared/proxy'
 import type { DataPaths } from '../../types/electron'
 import type { AppSettings } from '../../types/settings'
@@ -42,12 +42,12 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
         if (!disposed) setPaths(value)
       })
       .catch((err: unknown) => {
-        if (!disposed) notify.error(err instanceof Error ? err.message : String(err))
+        if (!disposed) notifyFailure('dataRuntime.dataPaths', err, t('notify.loadFailed'))
       })
     return () => {
       disposed = true
     }
-  }, [open])
+  }, [open, t])
 
   const save = async (patch: Partial<AppSettings>): Promise<void> => {
     if (disabled) return
@@ -55,7 +55,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
     try {
       await saveSettings({ ...settings, ...patch })
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('dataRuntime.save', err, t('notify.saveFailed'))
     } finally {
       setBusy(false)
     }
@@ -65,7 +65,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
     try {
       await window.electronAPI.openFolder(path)
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('dataRuntime.openFolder', err, t('notify.openFailed'))
     }
   }
 
@@ -85,7 +85,7 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
       }
       await openFolder(dir)
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('dataRuntime.openLogDir', err, t('notify.openFailed'))
     }
   }
 
@@ -144,7 +144,9 @@ function DataRuntimeSettings({ open, onClose, inline }: DataRuntimeSettingsProps
       try {
         parseProxyUrl(trimmed)
       } catch (err) {
-        notify.error(err instanceof Error ? err.message : String(err))
+        // 校验器的报错本身就是完整的人话（代理地址无效: …），作附注接在
+        // 「保存失败」之后；这次提交被拒绝、什么都没写入。
+        notifyFailure('dataRuntime.proxyUrl', err, t('notify.saveFailed'))
         return
       }
     }

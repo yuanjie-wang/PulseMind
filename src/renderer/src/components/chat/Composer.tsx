@@ -89,8 +89,14 @@ export function sendAccent(hue: number): { fill: string; hover: string } {
 export interface ComposerProps {
   value: string
   onChange: (value: string) => void
-  /** Called with the trimmed value when the user sends (button or Enter). */
+  /** Called with the trimmed value when the user sends (button or Enter). The
+   *  value is EMPTY when the host sends attachments alone (see hasAttachments). */
   onSubmit: (value: string) => void
+  /** The host is holding attachments (files, folders) that alone make a
+   *  sendable message. Without it an attachment-only draft reads as an empty
+   *  box: the send button dimmed and Enter dropped on the floor (2026-12-22 —
+   *  InputArea's submit already accepted it; this gate was what said no). */
+  hasAttachments?: boolean
   /** Called instead of submit while a request is in flight (the stop button). */
   onCancel: () => void
   isRequesting: boolean
@@ -150,7 +156,7 @@ export interface ComposerProps {
    *  toward the gold status accent, `transcribing` holds that colour steady,
    *  `idle` leaves the resting veil. Colour only — never the card's height,
    *  which is measured for the transcript's bottom reserve. */
-  voicePhase?: 'idle' | 'recording' | 'transcribing'
+  voicePhase?: 'idle' | 'starting' | 'recording' | 'transcribing'
   /** Focus the textarea once mounted. */
   autoFocus?: boolean
   /** Reports the height of the band the card occupies at the bottom of the
@@ -172,6 +178,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onSubmit,
     onCancel,
     isRequesting,
+    hasAttachments,
     disabled,
     readOnly,
     sendBlocked,
@@ -244,10 +251,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     containerRef.current?.querySelector('textarea')?.focus()
   }, [autoFocus])
 
-  // Two reasons not to send — an empty box and a form that still owes a choice
-  // (the welcome page's project pick) — and one disabled look for both: a button
-  // that cannot be pressed may not read as one that can.
-  const sendDisabled = !isRequesting && (!value.trim() || sendBlocked)
+  // Two reasons not to send — nothing to send and a form that still owes a
+  // choice (the welcome page's project pick) — and one disabled look for both:
+  // a button that cannot be pressed may not read as one that can. "Nothing to
+  // send" is an empty box WITHOUT attachments: a card holding only chips is a
+  // complete message.
+  const hasContent = value.trim().length > 0 || hasAttachments === true
+  const sendDisabled = !isRequesting && (!hasContent || sendBlocked)
 
   // A project task wears its project's color, and only while one is picked: the
   // hue is undefined for a plain conversation, so the button stays the app's
@@ -270,8 +280,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       onSendBlocked?.()
       return
     }
-    if (!value.trim()) return
-    onSubmit(value)
+    if (!hasContent) return
+    onSubmit(value.trim())
   }
 
   // Esc stops a running turn (2026-12-12 Nielsen audit: the stop button was the
@@ -308,11 +318,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, [isRequesting, onCancel])
 
   // Voice classes drive the breathing border in the style sheet below:
-  // recording breathes (mic live), transcribing holds the warm colour steady
-  // (mic closed, card still busy), idle leaves the resting veil.
+  // recording breathes (mic live), transcribing — and the new `starting`
+  // phase, the stretch while the OS hands over the mic — hold the warm colour
+  // steady, idle leaves the resting veil. Starting shares the steady look so
+  // the card answers the click in the same frame instead of after the
+  // permission prompt.
   let voiceClass = ''
   if (voicePhase === 'recording') voiceClass = ' pm-voice-busy pm-voice-recording'
-  else if (voicePhase === 'transcribing') voiceClass = ' pm-voice-busy'
+  else if (voicePhase === 'transcribing' || voicePhase === 'starting') voiceClass = ' pm-voice-busy'
 
   return (
     <div
@@ -385,17 +398,18 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 {/* Near the character cap the count shows in the footer, amber at
                     the line: the honest companion of the onChange clamp — a big
                     paste that got clipped reads what happened instead of
-                    discovering it in the transcript. #d46b08 is the composer's
-                    own amber (InputArea's UNRESTRICTED_COLOR, rgb(212,107,8) —
-                    not imported, that would cycle); #999 is the app's muted
-                    ink. */}
+                    discovering it in the transcript. Both inks are theme
+                    variables: the warning amber and the muted text rung, so
+                    the count reads in dark mode too (2026-12-22 — they were
+                    the literal #d46b08 / #999, which the dark ground washed
+                    out). */}
                 {nearLimit && (
                   <span
                     className="pm-composer-count"
                     style={{
                       fontSize: 11,
                       lineHeight: 1,
-                      color: value.length >= COMPOSER_MAX_CHARS ? '#d46b08' : '#999',
+                      color: value.length >= COMPOSER_MAX_CHARS ? 'var(--pm-warn)' : 'var(--pm-text-muted)',
                       fontVariantNumeric: 'tabular-nums',
                       whiteSpace: 'nowrap',
                     }}
@@ -444,7 +458,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           onSubmit={(val) => {
-            if (val && typeof val === 'string') send()
+            // An empty string is still a submit attempt: with attachments on
+            // the card it is the attachment-only send (hasAttachments decides
+            // in send()), and the Sender fires this for every Enter at rest.
+            if (typeof val === 'string') send()
           }}
           onCancel={onCancel}
         />

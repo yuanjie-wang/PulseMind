@@ -83,10 +83,10 @@ export default function CapabilityCenter({
     mcp: (
       <>
         <Button size="small" icon={<ReloadOutlined />} onClick={() => mcpRef.current?.reloadFromDisk()}>
-          重新加载
+          {t('mcpSettings.reload')}
         </Button>
         <Button size="small" icon={<PlusOutlined />} onClick={() => mcpRef.current?.openAddModal()}>
-          添加连接器
+          {t('mcpSettings.addTitle')}
         </Button>
       </>
     ),
@@ -94,12 +94,12 @@ export default function CapabilityCenter({
       <>
         {onRefreshSkills && (
           <Button size="small" icon={<ReloadOutlined />} onClick={onRefreshSkills}>
-            扫描新技能
+            {t('skills.scanNew')}
           </Button>
         )}
         {onImportSkill && (
           <Button size="small" icon={<PlusOutlined />} onClick={onImportSkill}>
-            导入技能
+            {t('skills.importAction')}
           </Button>
         )}
       </>

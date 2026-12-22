@@ -31,7 +31,9 @@ import type { RoutineAssistantPatch } from './routine-assist'
 import type { RoutineTrigger, RoutineWebhookTrigger } from '../../../../shared/types/routine'
 import { taskWebhookUrl } from '../../../../shared/task/triggers'
 import type { TaskKind } from '../../../../shared/task/triggers'
+import { normalizeUrlTriggerUrl, URL_INTERVAL_DEFAULT, URL_INTERVAL_OPTIONS } from '../../../../shared/task/url-trigger'
 import { ROUTINE_WEBHOOK_UI } from '../../feature-flags'
+import { formatDateTime } from '../../utils/datetime'
 
 /** Schedule kinds in Segmented order; short labels — the block control splits
  *  the row evenly, the friendly detail lives in the row below it. Labels are
@@ -262,11 +264,11 @@ export function ScheduleSection({ draft, onChange }: { draft: RoutineDraftState;
     if (!draft.scheduleEnabled) return t('routineForm.schedOffHint')
     if (draft.sched.kind === 'custom') {
       return cronCheck?.valid
-        ? t('routineForm.nextRun', { time: new Date(nextRun(draft.sched.cron)!).toLocaleString() })
+        ? t('routineForm.nextRun', { time: formatDateTime(nextRun(draft.sched.cron)!) })
         : t('routineForm.cronInvalid', { error: cronCheck?.error ?? '' })
     }
     const next = nextRun(configToCron(draft.sched))
-    return next ? t('routineForm.nextRun', { time: new Date(next).toLocaleString() }) : null
+    return next ? t('routineForm.nextRun', { time: formatDateTime(next) }) : null
   }
   const pickKind = (kind: ScheduleConfig['kind']): void => {
     onChange({
@@ -714,6 +716,7 @@ export function TriggersSection({ draft, onChange, webhook }: {
   const { t } = useTranslation()
   const fileTrigger = draft.triggers?.find((t): t is Extract<RoutineTrigger, { type: 'file' }> => t.type === 'file')
   const webhookTrigger = draft.triggers?.find((t): t is RoutineWebhookTrigger => t.type === 'webhook')
+  const urlTrigger = draft.triggers?.find((t): t is Extract<RoutineTrigger, { type: 'url' }> => t.type === 'url')
   const setTriggers = (next: RoutineTrigger[]): void => onChange({ ...draft, triggers: next.length > 0 ? next : undefined })
 
   // The loopback port resolves once per mount; 0 = the endpoint is dormant —
@@ -752,6 +755,17 @@ export function TriggersSection({ draft, onChange, webhook }: {
 
   const patchFile = (patch: (t: Extract<RoutineTrigger, { type: 'file' }>) => RoutineTrigger): void => {
     setTriggers((draft.triggers ?? []).map((t) => (t.type === 'file' ? patch(t) : t)))
+  }
+  const patchUrl = (patch: (t: Extract<RoutineTrigger, { type: 'url' }>) => RoutineTrigger): void => {
+    setTriggers((draft.triggers ?? []).map((t) => (t.type === 'url' ? patch(t) : t)))
+  }
+  // The URL line is judged by the same rule the store normalizes with — an
+  // address the store would silently drop is flagged here, before the save.
+  const urlInvalid = !!urlTrigger && urlTrigger.url.trim() !== '' && normalizeUrlTriggerUrl(urlTrigger.url) === undefined
+  const intervalLabel = (minutes: number): string => {
+    if (minutes % 1440 === 0) return t('routineForm.triggerUrlDaily')
+    if (minutes >= 60 && minutes % 60 === 0) return t('routineForm.triggerUrlHours', { hours: minutes / 60 })
+    return t('routineForm.triggerUrlMinutes', { minutes })
   }
 
   return (
@@ -828,6 +842,40 @@ export function TriggersSection({ draft, onChange, webhook }: {
             />
             <span style={ROW_LABEL}>{t('routineForm.debounceSuffix')}</span>
           </Space>
+        </div>
+      )}
+      <div style={SCHED_ROW}>
+        <Switch
+          size="small"
+          checked={!!urlTrigger}
+          onChange={(on) => {
+            setTriggers(on
+              ? [...(draft.triggers ?? []).filter((t) => t.type !== 'url'), { type: 'url', url: urlTrigger?.url ?? '', intervalMinutes: urlTrigger?.intervalMinutes ?? URL_INTERVAL_DEFAULT }]
+              : (draft.triggers ?? []).filter((t) => t.type !== 'url'))
+          }}
+        />
+        <span style={ROW_LABEL}>{t('routineForm.triggerUrl')}</span>
+      </div>
+      {urlTrigger && (
+        <div style={{ marginTop: 8 }}>
+          <div style={CAPTION}>{t('routineForm.triggerUrlCaption')}</div>
+          <Space style={{ display: 'flex', marginBottom: 6, flexWrap: 'wrap' }} align="start">
+            <Input
+              style={{ width: 330 }}
+              value={urlTrigger.url}
+              status={urlInvalid ? 'error' : undefined}
+              placeholder={t('routineForm.triggerUrlPlaceholder')}
+              onChange={(e) => patchUrl((t) => ({ ...t, url: e.target.value }))}
+            />
+            <Select
+              size="small"
+              style={{ width: 120, flexShrink: 0 }}
+              value={urlTrigger.intervalMinutes ?? URL_INTERVAL_DEFAULT}
+              options={URL_INTERVAL_OPTIONS.map((m) => ({ value: m, label: intervalLabel(m) }))}
+              onChange={(v) => patchUrl((t) => ({ ...t, intervalMinutes: v }))}
+            />
+          </Space>
+          {urlInvalid && <div style={{ ...CAPTION, color: 'var(--pm-error)' }}>{t('routineForm.triggerUrlInvalid')}</div>}
         </div>
       )}
       {ROUTINE_WEBHOOK_UI && (

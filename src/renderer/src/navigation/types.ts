@@ -64,6 +64,9 @@ export interface AppView {
     cron: string
     sourceConversationId: string
   }
+  /** `routines` editor page (create-new): the colleague pre-selected for the new
+   *  task (数字同事 card's 布置任务) — an expert id. */
+  routineExpertId?: string
   /** `knowledge`: which base the left rail has selected — the whole right side
    *  (table, stats, search, import target, compile/rebuild) scopes to it.
    *  Absent = the default base. Survives tab switches, not restarts. */

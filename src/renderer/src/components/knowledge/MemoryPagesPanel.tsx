@@ -174,7 +174,7 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
     try {
       await window.electronAPI.deleteMemoryPage(id)
     } catch (err) {
-      notifyFailure('memoryPages.delete', err)
+      notifyFailure('memoryPages.delete', err, t('notify.deleteFailed'))
       return
     }
     notify.success(t('memoryPages.deleted'))
@@ -190,7 +190,7 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
       else notify.success(t('memoryPages.distillStarted'))
       await load()
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('memoryPages.distillSop', err, t('notify.runFailed'))
     } finally {
       setDistillingId(null)
     }
@@ -208,7 +208,7 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
       await window.electronAPI.setMemoryPageEnabled(p.id, next)
     } catch (err) {
       setPages((prev) => prev.map((x) => (x.id === p.id ? { ...x, enabled: wasOn } : x)))
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('memoryPages.toggle', err, t('notify.toggleFailed'))
     }
   }
 

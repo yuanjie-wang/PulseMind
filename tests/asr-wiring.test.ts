@@ -395,8 +395,12 @@ describe('渲染端接线', () => {
     expect(input).toContain('voiceShortcutLabel()')
     expect(input).toContain("t('voiceInput.micStartTip'")
     expect(input).toContain("t('voiceInput.micStopTip'")
-    // 转写中不给快捷键（⌥V 在该相位无事可做）
-    expect(input).toContain("voice.state.phase === 'transcribing'\n                        ? t('voiceInput.micTranscribing')")
+    // 转写中不给快捷键（⌥V 在该相位无事可做）；提示要说清「点击 = 取消本次转写」
+    // （2026-12-22：此前只写「转写中…」，用户以为点了没反应）
+    expect(input).toContain("voice.state.phase === 'transcribing'\n                          // 转写中点击 = 取消本次转写")
+    expect(input).toContain("? t('voiceInput.micCancelTranscribing')")
+    // 启动中（系统授权 / 采集链就绪之前）有自己的提示——按下即有回应
+    expect(input).toContain("? t('voiceInput.micStarting')")
     // 设置页 hint 同源插值（composer 与设置页词汇必须一致）
     const settings = read('src/renderer/src/components/settings/VoiceSettings.tsx')
     expect(settings).toContain("t('voiceInput.shortcutHint', { shortcut: voiceShortcutLabel() })")
@@ -486,7 +490,7 @@ describe('渲染端接线', () => {
 
   it('录音时输入区边框呼吸、阴影转红（user 2026-11-22：阴影也要变、更偏红）', () => {
     const composer = read('src/renderer/src/components/chat/Composer.tsx')
-    expect(composer).toContain("voicePhase?: 'idle' | 'recording' | 'transcribing'")
+    expect(composer).toContain("voicePhase?: 'idle' | 'starting' | 'recording' | 'transcribing'")
     const input = read('src/renderer/src/components/chat/InputArea.tsx')
     expect(input).toContain('voicePhase={voice.state.phase}')
     // 边框呼吸 = 静止的浅灰 → 录音红。关键约束是「只动颜色」：卡片高度被测量

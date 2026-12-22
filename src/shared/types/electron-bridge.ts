@@ -36,6 +36,7 @@ import type { CsvPreviewResult } from '../routine/batch'
 import type { UserTool } from './user-tool'
 import type { AgentSessionCreateOptions, StatusSnapshot } from '../agent-protocol'
 import type { ChatCommand } from '../chat-commands'
+import type { AppNavigatePayload } from './app-navigation'
 
 /** The donor window's side-window state handed to a popout at open time
  *  (2026-10-31 ruling: 弹出携带侧边窗口的打开状态). In-memory only — main
@@ -938,6 +939,10 @@ export interface ElectronAPI {
   /** PLAN-extension-handoff：一个扩展会话移交到了桌面端（origin 已重戳、扩展
    *  侧已解绑）。主窗消费（收养 + 内置浏览器打开页面）；次级窗口忽略。 */
   onConversationHandoff: (callback: (event: { sessionId: string; title: string; url: string }) => void) => () => void
+
+  /** 通知跳转（2026-12-22）：主进程的桌面通知被点击后请求主窗切到指定视图
+   *  （目前只有任务中心的运行记录页）。返回取消订阅函数。 */
+  onAppNavigate: (callback: (view: AppNavigatePayload) => void) => () => void
 
   // ── Project (immersive) window (2026-10-30) ──
   /** Open the immersive window for a project — a project-scoped secondary

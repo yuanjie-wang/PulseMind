@@ -171,7 +171,7 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
   }
 
   const stopRoutine = (run: RoutineRun): void => {
-    modal.confirm({ ...stopRunConfirm(run, t), okButtonProps: { danger: true }, onOk: () => void stopRoutineRun(run).then(onRoutineChanged).catch((err: unknown) => notifyFailure('runs.stopRoutine', err)) })
+    modal.confirm({ ...stopRunConfirm(run, t), okButtonProps: { danger: true }, onOk: () => void stopRoutineRun(run).then(onRoutineChanged).catch((err: unknown) => notifyFailure('runs.stopRoutine', err, t('notify.stopFailed'))) })
   }
   // 工作流行与 routine 行同一条时间线、同一个按钮——停止语义必须一致
   // （2026-12-12 Nielsen 审查 P1）：原来无确认、失败静默（成功与否都零反馈）。
@@ -191,7 +191,7 @@ export function UnifiedRunsSidebar({ routines, onOpenRoutineRun, onRoutineChange
           if (batchId) await window.electronAPI.pipelineBatchStop(batchId)
           else await window.electronAPI.pipelineStop(row.id)
         } catch (err) {
-          notifyFailure('runs.stopWorkflow', err)
+          notifyFailure('runs.stopWorkflow', err, t('notify.stopFailed'))
           throw err // 失败保持弹窗开着
         }
         await reload()

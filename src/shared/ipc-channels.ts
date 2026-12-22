@@ -291,6 +291,10 @@ export const IPC_CHANNELS = {
   // blurred/minimized or another conversation) — fire the OS notification
   // (settings.notifications.turnComplete, default on).
   AGENT_SESSION_NOTIFY_TURN_COMPLETE: 'agent-session:notify-turn-complete',
+  // Main → renderer (2026-12-22): a desktop notification was clicked and asks
+  // the main window to show a view (today: a task's run-history workspace).
+  // The click always focuses the window first; this is the "open it" half.
+  APP_NAVIGATE: 'app:navigate',
   // PLAN-background-tasks C: the delivery loop's idempotent entry — main
   // decides (gates) whether a pending notice becomes a synthetic turn now.
   AGENT_SESSION_DELIVER_BACKGROUND: 'agent-session:deliver-background',

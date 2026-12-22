@@ -100,7 +100,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
     try {
       await memoryManager.saveMemoryMd(mdContent)
     } catch (err) {
-      notifyFailure('memory.saveMd', err)
+      notifyFailure('memory.saveMd', err, t('notify.saveFailed'))
       return
     }
     // 草稿转正：基线跟上，脏态归零。
@@ -112,7 +112,7 @@ function MemorySettings({ open, onClose, memoryManager, inline }: MemorySettings
    *  直接调 saveSettings 不接 catch，开关视觉回弹、零提示。 */
   const saveLive = (patch: Partial<AppSettings>): void => {
     void saveSettings({ ...settings, ...patch }).catch((err) => {
-      notifyFailure('memory.liveSave', err)
+      notifyFailure('memory.liveSave', err, t('notify.saveFailed'))
     })
   }
 

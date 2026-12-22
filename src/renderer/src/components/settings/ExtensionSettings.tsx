@@ -52,8 +52,8 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
       // Not silent on purpose: a failing status fetch is exactly what makes
       // the toggle "not change" (state stays stale) — 打包版 GUI 没有
       // devtools，只留 console 等于零反馈（2026-12-12 Nielsen 审查 P2）。
-      .catch((err) => notifyFailure('extension.serviceStatus', err))
-  }, [])
+      .catch((err) => notifyFailure('extension.serviceStatus', err, t('notify.loadFailed')))
+  }, [t])
 
   useEffect(() => {
     if (open) refreshService()
@@ -109,7 +109,7 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
       else if (r.canceled) notify.info(t('extensionSettings.exportCanceled'))
       else notify.error(r.message || t('extensionSettings.exportFailed'))
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('extension.export', err, t('extensionSettings.exportFailed'))
     } finally {
       setExportBusy(false)
     }
@@ -235,7 +235,7 @@ function ExtensionSettings({ open, onClose, inline }: ExtensionSettingsProps): R
                 icon={<FolderOpenOutlined />}
                 onClick={() =>
                   window.electronAPI.openFolder(service.extensionDir!).catch((err: unknown) => {
-                    notify.error(err instanceof Error ? err.message : String(err))
+                    notifyFailure('extension.openDir', err, t('notify.openFailed'))
                   })
                 }
               >

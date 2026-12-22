@@ -102,11 +102,11 @@ function VoiceSettingsBody(): React.JSX.Element {
               {t('voiceInput.engineVersion')}: {state.engine.version}
             </Tag>
             <Tag>{state.engine.platform}</Tag>
-            <Tag>{state.numThreads} threads</Tag>
+            <Tag>{t('voiceInput.engineThreads', { count: state.numThreads })}</Tag>
           </div>
         ) : (
           <Text type="danger" style={{ fontSize: 12 }}>
-            {t('voiceInput.engineError')}：{state?.engineError ?? '—'}
+            {t('voiceInput.engineErrorDetail', { detail: state?.engineError ?? '—' })}
           </Text>
         )}
       </div>

@@ -14,6 +14,7 @@ import { decideScheduleFire } from '../../shared/schedule/schedule-decision'
 import { routineRunner, notify } from './routine-runner'
 import { routineBatchRunner } from './batch-runner'
 import { taskTriggerManager } from '../task/task-triggers'
+import { urlTriggerManager } from '../task/url-watch'
 import { routineRunHistory } from './routine-run-history'
 import { auditStore } from '../storage/audit-store'
 import { launchWorkflowRun } from '../pipeline/launch'
@@ -107,6 +108,14 @@ class RoutineScheduler {
       if (decision.fire) this.fire(routine, decision.advanceTo ?? now)
     }
     this.tickWorkflows(now)
+    // URL triggers (2026-12-22) ride the same tick. The poller returns at
+    // once (its fetches run detached, at most a few per tick) and logs its
+    // own failures — a dead watched page must never take the cron tick down.
+    try {
+      urlTriggerManager.tick(now)
+    } catch (err) {
+      console.warn('[RoutineScheduler] url trigger tick failed:', err)
+    }
   }
 
   /** Workflow 的 cron 触发段（P1 任务共享内核）：同一拍复用 decideScheduleFire，

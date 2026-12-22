@@ -326,12 +326,14 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     // 查不到键，?.length 兜成 false，无需显式守卫。
     expect(v).toMatch(/const hasBgTasks = useBackgroundTasksStore\(\(s\) => !!s\.byConversation\[conversationId \?\? ''\]\?\.length\)/)
     expect(v).toContain('<BackgroundTasksStrip conversationId={conversationId} />')
-    const memo = v.slice(v.indexOf('const navTopSlot = useMemo'), v.indexOf('const pendingScrollRef'))
+    // 2026-12-22：navTopSlot 挪到了 allSegments 之后（它读新消息计数 useTailArrivals
+    // 的返回值），切片终点改为紧随其后的下一个声明。
+    const memo = v.slice(v.indexOf('const navTopSlot = useMemo'), v.indexOf('const freshSegKeys = useSegmentEntrance'))
     expect(memo).not.toContain('byConversation')
     // conversationId 进 memo 依赖：换会话必须换发 strip 的取数键（行级变化
     // 仍不进——strip 自订阅 store）。
     expect(memo).toContain('conversationId={conversationId}')
-    expect(memo).toContain('handleNavJump, conversationId]')
+    expect(memo).toContain('handleNavJump, conversationId, newBelowCount]')
   })
 
   // 2026-11-09 用户实锤「后台任务跨会话了」：store 按 conversationId 键控，
@@ -349,7 +351,9 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
   // 根），MessageNavControls 的 stripAbove 让位机制随之退役。
   it('plan strip and background strip align to the COMPOSER card left edge', () => {
     const v = src('src/renderer/src/components/layout/ChatView.tsx')
-    const memo = v.slice(v.indexOf('const navTopSlot = useMemo'), v.indexOf('const pendingScrollRef'))
+    // 2026-12-22：navTopSlot 挪到了 allSegments 之后（它读新消息计数 useTailArrivals
+    // 的返回值），切片终点改为紧随其后的下一个声明。
+    const memo = v.slice(v.indexOf('const navTopSlot = useMemo'), v.indexOf('const freshSegKeys = useSegmentEntrance'))
     expect(memo).toContain("maxWidth: 952, margin: '0 auto', display: 'flex', justifyContent: 'flex-start'")
     expect(memo).not.toContain('stripAbove')
     const nav = src('src/renderer/src/components/chat/MessageNavigator.tsx')

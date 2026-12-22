@@ -9,7 +9,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Modal, Select, Spin, Tag } from 'antd'
 import { FileTextOutlined } from '@ant-design/icons'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { useTranslation } from '../../i18n/useTranslation'
 import { analyzeCsvBatch, BATCH_TIMEOUT_MINUTE_OPTIONS, DEFAULT_BATCH_CONCURRENCY, DEFAULT_BATCH_TIMEOUT_MINUTES, effectiveRunTimeoutMinutes, MAX_BATCH_CONCURRENCY, MAX_BATCH_ROWS, NEVER_TIMEOUT_MINUTES } from '../../../../shared/routine/batch'
 import type { CsvPreview } from '../../../../shared/routine/batch'
@@ -70,7 +70,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
         notify.success(t('batchRun.started', { name: routine.name }))
         onStarted(routine)
       })
-      .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
+      .catch((err) => notifyFailure('routine.batchRun', err, t('notify.runFailed')))
       .finally(() => setStarting(false))
   }
 
@@ -96,7 +96,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
             </Tag>
           </div>
         )}
-        {error && <div style={{ fontSize: 12, color: '#cf1322' }}>{error}</div>}
+        {error && <div style={{ fontSize: 12, color: 'var(--pm-error-status)' }}>{error}</div>}
         {/* 在途占位（读本地 CSV，通常一拍）：居中一行，不撑开 reserve。 */}
         {!preview && !error && (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 12, color: 'var(--pm-text-muted)' }} data-batch-loading>
@@ -105,7 +105,7 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
         )}
         {preview && analysis && (
           <>
-            <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.eachRow')}</div>
+            <div style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('batchRun.eachRow')}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Select
                 size="small"
@@ -136,12 +136,12 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                   const param = routine?.params?.find((p) => p.key === h)
                   return (
                     <div key={h} style={{ flex: 1, minWidth: 0, padding: '6px 8px', fontSize: 11, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {param ? <span style={{ color: '#389e0d' }}>{h} · {param.label || param.key}</span> : <span style={{ color: '#999' }}>{h} · {t('batchRun.unusedColumn')}</span>}
+                      {param ? <span style={{ color: 'var(--pm-success-status)' }}>{h} · {param.label || param.key}</span> : <span style={{ color: 'var(--pm-text-muted)' }}>{h} · {t('batchRun.unusedColumn')}</span>}
                     </div>
                   )
                 })}
                 {preview.headers.length > shownHeaders.length && (
-                  <div style={{ padding: '6px 8px', fontSize: 11, color: '#999', flexShrink: 0 }}>{t('batchRun.extraColumns', { count: preview.headers.length - shownHeaders.length })}</div>
+                  <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--pm-text-muted)', flexShrink: 0 }}>{t('batchRun.extraColumns', { count: preview.headers.length - shownHeaders.length })}</div>
                 )}
               </div>
               {preview.previewRows.map((row, i) => (
@@ -154,15 +154,15 @@ export function BatchRunModal({ routine, open, onClose, onStarted }: {
                 </div>
               ))}
             </div>
-            <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.totalRows', { total: preview.totalRows, rows: preview.previewRows.length })}</div>
+            <div style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('batchRun.totalRows', { total: preview.totalRows, rows: preview.previewRows.length })}</div>
             {analysis.missingRequiredHeaders.length > 0 && (
-              <div style={{ fontSize: 12, color: '#cf1322' }}>{t('batchRun.missingHeaders', { headers: analysis.missingRequiredHeaders.join(t('batchRun.listSeparator')) })}</div>
+              <div style={{ fontSize: 12, color: 'var(--pm-error-status)' }}>{t('batchRun.missingHeaders', { headers: analysis.missingRequiredHeaders.join(t('batchRun.listSeparator')) })}</div>
             )}
             {analysis.unmatchedHeaders.length > 0 && (
-              <div style={{ fontSize: 12, color: '#999' }}>{t('batchRun.unmatchedHeaders', { headers: analysis.unmatchedHeaders.join(t('batchRun.listSeparator')) })}</div>
+              <div style={{ fontSize: 12, color: 'var(--pm-text-muted)' }}>{t('batchRun.unmatchedHeaders', { headers: analysis.unmatchedHeaders.join(t('batchRun.listSeparator')) })}</div>
             )}
             {preview.overRowLimit && (
-              <div style={{ fontSize: 12, color: '#cf1322' }}>{t('batchRun.overLimit', { total: preview.totalRows, limit: MAX_BATCH_ROWS })}</div>
+              <div style={{ fontSize: 12, color: 'var(--pm-error-status)' }}>{t('batchRun.overLimit', { total: preview.totalRows, limit: MAX_BATCH_ROWS })}</div>
             )}
             {/* The cost note is the last line of the body — directly above the
                 footer's 开始, where the user signs it. The count deliberately

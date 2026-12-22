@@ -15,7 +15,7 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal, Space, Switch } from 'antd'
-import { notify } from '../../utils/notify'
+import { notify, notifyFailure } from '../../utils/notify'
 import { FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { Project, ProjectCreateInput, ProjectUpdateInput } from '../../../../shared/types/project'
 import { PROJECT_OVERVIEW_MAX_LENGTH } from '../../../../shared/types/project'
@@ -252,7 +252,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       onClose()
     } catch (err) {
       // Duplicate names / unusable workspace dirs surface from the main process.
-      notify.error(err instanceof Error ? err.message : String(err))
+      notifyFailure('project.create', err, t('notify.createFailed'))
     } finally {
       setSaving(false)
     }

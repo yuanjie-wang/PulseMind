@@ -8,6 +8,7 @@ import { useNavigationStore } from '../../stores/navigationStore'
 import { SegmentBlock } from '../chat/SegmentView'
 import { buildSegments, createLiveKeys, getSegmentAnchorId, getSegmentKey, stripMessageIdSuffix, type Segment } from '../chat/message-segments'
 import { useSegmentEntrance } from '../chat/use-segment-entrance'
+import { useTailArrivals } from '../chat/use-tail-arrivals'
 import { routineEntryAllowed, routineEntryTargetIndex } from '../chat/routine-entry'
 import { ChatBody, CHAT_SCROLLER_EDGE_GAP } from '../chat/ChatBody'
 import { useDeliverables } from '../../hooks/useDeliverables'
@@ -576,84 +577,6 @@ function ChatView({
   // 只看**本会话**的行（2026-11-09 用户实锤「后台任务跨会话了」）：别的会话
   // 在跑不占本对话的槽；空/未物化的 conversationId 查不到键，?.length 兜 false。
   const hasBgTasks = useBackgroundTasksStore((s) => !!s.byConversation[conversationId ?? '']?.length)
-  // topSlot 也是 InputArea 的 memo 入参，同样必须引用稳定。
-  // The strip is a POINTER to the workbench's 计划 tab, so it only exists
-  // where that pane can show (hideWorkbench would make its click a no-op).
-  const planStrip = useMemo(
-    () =>
-      plan && !plan.completed && planTotal > 0 && !workbenchOpen && !hideWorkbench ? (
-        <div
-          onClick={() => useWorkbenchStore.getState().openTab(wbKey, 'plan')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            height: 26,
-            padding: '0 12px',
-            borderRadius: 999,
-            background: 'var(--pm-elevated)',
-            border: '1px solid var(--pm-pop-border)',
-            boxShadow: 'var(--pm-shadow-soft)',
-            fontSize: 11,
-            color: 'var(--pm-text-body)',
-            cursor: 'pointer',
-            ...TABULAR_NUMS,
-          }}
-        >
-          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--pm-link)', flexShrink: 0 }} />
-          <span>
-            {plan?.mode === 'direct' ? t('chatView.planListRunning') : t('chatView.planPlanRunning')} · {planSettled}/{planTotal}
-          </span>
-          <span style={{ color: 'var(--pm-link)' }}>{t('chatView.view')}</span>
-        </div>
-      ) : null,
-    [plan, planTotal, planSettled, workbenchOpen, wbKey, hideWorkbench, t],
-  )
-  // 回到底部：平滑滚回尾部（用户裁定：点击后要有滚动动画）并重新接上跟随。
-  // 落点在点击瞬间就固定为当时的 scrollHeight，而流式期间尾部还在长——动画
-  // 走完时落点已经落后。引擎的 jump() 自己挂 hold 窗口，窗口到期后由 settle
-  // 循环按帧接管尾部（旧实现为此挂了一枚 bottom-pinner），这里只需压住窗口化
-  // 的早退：平滑滚动会扫过顶部，那些帧不该触发懒加载与 extraTop 塌缩。
-  const bottomSuppressTimerRef = useRef<ReturnType<typeof setTimeout>>()
-  const jumpToBottom = useCallback(() => {
-    // eslint-disable-next-line react-hooks/immutability -- 同步置守卫，防动画中途的滚动事件触发塌缩
-    suppressJumpScrollRef.current = true
-    clearTimeout(bottomSuppressTimerRef.current)
-    bottomSuppressTimerRef.current = setTimeout(() => {
-      suppressJumpScrollRef.current = false
-    }, 700)
-    // 落地后必须继续钉住尾巴（review_20261006 中4）：引擎的 jump() 记下
-    // holdUntil，动画期间的中间位置不算用户滚动，hold 到期后 settle 循环重新
-    // 接管——旧的二次钉底 pinner（utils/bottom-pin）因此退役。
-    follow.jump()
-  }, [follow])
-  // topSlot 也是 InputArea 的 memo 入参，同样必须引用稳定：计划条与悬浮导
-  // 航组合一个 slot——计划条/后台任务条**左对齐**（2026-11-08 用户裁定：居中
-  // 与【回到底部】圆钮冲突），回到底部居中、步进对右侧，互不占位——
-  // stripAbove 让位机制随之退役。条子包一层 flex-start 恢复收缩（直接放进
-  // 块级 wrapper 会拉伸成通栏条）；按钮组自带与输入卡片同宽同心的卡框，
-  // right:0 即卡片右缘。
-  const navTopSlot = useMemo(
-    () =>
-      planStrip || awayFromBottom || hasBgTasks ? (
-        <div style={{ position: 'relative', width: '100%' }}>
-          {/* 计划条左缘 = 输入卡左缘（2026-11-08 用户裁定「和消息输入区的
-              左侧对齐」）：navTopSlot 槽横跨 Composer 根（floating 1000px），
-              卡本身帽宽 COMPOSER_MAX_WIDTH=952 再居中——条子盒收到同一帽宽
-              再 margin auto 居中，盒左缘即卡左缘（MessageNavControls 的卡框
-              同一套数学）。 */}
-          {planStrip && <div style={{ maxWidth: 952, margin: '0 auto', display: 'flex', justifyContent: 'flex-start' }}>{planStrip}</div>}
-          {/* 后台任务条（PLAN-background-tasks D）：行级变化自订阅 store、不进
-              本 memo 的依赖——只有「有无任务」的翻面（hasBgTasks）才重建槽
-              （槽必须在有任务时存在，否则条子随 null 一起消失）；「topSlot
-              引用稳定」契约保住。conversationId 穿线取数键（会话作用域，
-              2026-11-09 实锤「跨会话」），进依赖——只在换会话时重建一拍。 */}
-          <BackgroundTasksStrip conversationId={conversationId} />
-          <MessageNavControls visible={awayFromBottom} prompts={userPrompts} onJumpToBottom={jumpToBottom} onJumpPrompt={handleNavJump} />
-        </div>
-      ) : null,
-    [planStrip, awayFromBottom, hasBgTasks, userPrompts, jumpToBottom, handleNavJump, conversationId],
-  )
   const pendingScrollRef = useRef(false)
   // 从未落过底的首水合也按切换处理（2026-10-31 弹窗裁定「会话区滚动条滚动到
   // 底部」）：弹窗的 conversationId 首帧即到位（activeConvKey 回退 convId），
@@ -804,6 +727,109 @@ function ChatView({
   // extraTop older segments above it. Keeps DOM size bounded for long threads.
   const windowTop = Math.max(0, allSegments.length - PAGE_SIZE - extraTop)
   const renderedSegments = allSegments.slice(windowTop)
+
+  // 离开底部期间新到达的段数（2026-12-22）：「回到底部」圆钮带一个量。规则见
+  // use-tail-arrivals（与 TranscriptView 同一份）。
+  const newBelowCount = useTailArrivals(allSegments.length, awayFromBottom, conversationId)
+
+  // topSlot 也是 InputArea 的 memo 入参，同样必须引用稳定。
+  // The strip is a POINTER to the workbench's 计划 tab, so it only exists
+  // where that pane can show (hideWorkbench would make its click a no-op).
+  const planStrip = useMemo(
+    () =>
+      plan && !plan.completed && planTotal > 0 && !workbenchOpen && !hideWorkbench ? (
+        <div
+          onClick={() => useWorkbenchStore.getState().openTab(wbKey, 'plan')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            height: 26,
+            padding: '0 12px',
+            borderRadius: 999,
+            background: 'var(--pm-elevated)',
+            border: '1px solid var(--pm-pop-border)',
+            boxShadow: 'var(--pm-shadow-soft)',
+            fontSize: 11,
+            color: 'var(--pm-text-body)',
+            cursor: 'pointer',
+            ...TABULAR_NUMS,
+          }}
+        >
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--pm-link)', flexShrink: 0 }} />
+          <span>
+            {plan?.mode === 'direct' ? t('chatView.planListRunning') : t('chatView.planPlanRunning')} · {planSettled}/{planTotal}
+          </span>
+          <span style={{ color: 'var(--pm-link)' }}>{t('chatView.view')}</span>
+        </div>
+      ) : null,
+    [plan, planTotal, planSettled, workbenchOpen, wbKey, hideWorkbench, t],
+  )
+  // 回到底部：平滑滚回尾部（用户裁定：点击后要有滚动动画）并重新接上跟随。
+  // 落点在点击瞬间就固定为当时的 scrollHeight，而流式期间尾部还在长——动画
+  // 走完时落点已经落后。引擎的 jump() 自己挂 hold 窗口，窗口到期后由 settle
+  // 循环按帧接管尾部（旧实现为此挂了一枚 bottom-pinner），这里只需压住窗口化
+  // 的早退：平滑滚动会扫过顶部，那些帧不该触发懒加载与 extraTop 塌缩。
+  const bottomSuppressTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const jumpToBottom = useCallback(() => {
+    // eslint-disable-next-line react-hooks/immutability -- 同步置守卫，防动画中途的滚动事件触发塌缩
+    suppressJumpScrollRef.current = true
+    clearTimeout(bottomSuppressTimerRef.current)
+    bottomSuppressTimerRef.current = setTimeout(() => {
+      suppressJumpScrollRef.current = false
+    }, 700)
+    // 落地后必须继续钉住尾巴（review_20261006 中4）：引擎的 jump() 记下
+    // holdUntil，动画期间的中间位置不算用户滚动，hold 到期后 settle 循环重新
+    // 接管——旧的二次钉底 pinner（utils/bottom-pin）因此退役。
+    follow.jump()
+  }, [follow])
+  // 「前往」待审批的那一条（2026-12-22，InputArea 上方的待办提示条）：转写里
+  // 最后一个审批条滚到视口中央——已经完整可见时不动（用户正看着它）。滚上去
+  // 意味着离开底部，先 release()，否则跟随引擎会把这次滚动当成抖动再拉回
+  // 尾巴。没有审批条 = 等待回答（提问卡在转写末尾），走回到底部。
+  const locatePending = useCallback(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const areas = scroller.querySelectorAll<HTMLElement>('[data-approval-area]')
+    const target = areas.length > 0 ? areas[areas.length - 1] : null
+    if (!target) {
+      jumpToBottom()
+      return
+    }
+    const rect = target.getBoundingClientRect()
+    const box = scroller.getBoundingClientRect()
+    const fullyVisible = rect.top >= box.top && rect.bottom <= box.bottom
+    if (fullyVisible) return
+    follow.release()
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [follow, jumpToBottom])
+  // topSlot 也是 InputArea 的 memo 入参，同样必须引用稳定：计划条与悬浮导
+  // 航组合一个 slot——计划条/后台任务条**左对齐**（2026-11-08 用户裁定：居中
+  // 与【回到底部】圆钮冲突），回到底部居中、步进对右侧，互不占位——
+  // stripAbove 让位机制随之退役。条子包一层 flex-start 恢复收缩（直接放进
+  // 块级 wrapper 会拉伸成通栏条）；按钮组自带与输入卡片同宽同心的卡框，
+  // right:0 即卡片右缘。
+  const navTopSlot = useMemo(
+    () =>
+      planStrip || awayFromBottom || hasBgTasks ? (
+        <div style={{ position: 'relative', width: '100%' }}>
+          {/* 计划条左缘 = 输入卡左缘（2026-11-08 用户裁定「和消息输入区的
+              左侧对齐」）：navTopSlot 槽横跨 Composer 根（floating 1000px），
+              卡本身帽宽 COMPOSER_MAX_WIDTH=952 再居中——条子盒收到同一帽宽
+              再 margin auto 居中，盒左缘即卡左缘（MessageNavControls 的卡框
+              同一套数学）。 */}
+          {planStrip && <div style={{ maxWidth: 952, margin: '0 auto', display: 'flex', justifyContent: 'flex-start' }}>{planStrip}</div>}
+          {/* 后台任务条（PLAN-background-tasks D）：行级变化自订阅 store、不进
+              本 memo 的依赖——只有「有无任务」的翻面（hasBgTasks）才重建槽
+              （槽必须在有任务时存在，否则条子随 null 一起消失）；「topSlot
+              引用稳定」契约保住。conversationId 穿线取数键（会话作用域，
+              2026-11-09 实锤「跨会话」），进依赖——只在换会话时重建一拍。 */}
+          <BackgroundTasksStrip conversationId={conversationId} />
+          <MessageNavControls visible={awayFromBottom} prompts={userPrompts} onJumpToBottom={jumpToBottom} onJumpPrompt={handleNavJump} newCount={newBelowCount} />
+        </div>
+      ) : null,
+    [planStrip, awayFromBottom, hasBgTasks, userPrompts, jumpToBottom, handleNavJump, conversationId, newBelowCount],
+  )
 
   // Newly arrived segments play the entrance animation; hydration renders
   // settled (see the hook — conversationId resets it if a conversation ever
@@ -1199,6 +1225,7 @@ function ChatView({
             >
               <InputArea
                 key={conversationId ?? 'new'}
+                draftSlot={conversationId ?? 'new'}
                 layout="inline"
                 focusToken={welcomeFocusToken}
                 gitProjectId={composerProjectId}
@@ -1301,6 +1328,7 @@ function ChatView({
       hideComposer={hideComposer}
       hasMessages={hasMessages}
       navTopSlot={navTopSlot}
+      onLocatePending={locatePending}
       onSendMessage={sendMessageAndPin}
       onSteer={onSteer}
       onCancel={onCancel}

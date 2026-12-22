@@ -46,8 +46,8 @@ interface ApplyProfileHeadersOptions {
    * the provider actually being posted to.
    */
   url?: string
-  /** 会话 id（2026-12-13，缓存会话亲和）：存在且解析出的供应商显式开启
-   *  sessionAffinity 时，注入 `x-session-id` 头做粘性路由。一次性调用
+  /** 会话 id（2026-12-13，缓存会话亲和）：存在且解析出的供应商没有显式关闭
+   *  sessionAffinity（缺省开）时，注入 `x-session-id` 头做粘性路由。一次性调用
    *  （performSimpleFetch）不传——它没有会话归属。 */
   sessionId?: string
 }
@@ -76,9 +76,9 @@ export async function applyProfileHeaders(
   await ensureLaunchHooks()
   const base: Record<string, string> = headers ? Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, resolveEnvVarsInString(v)])) : {}
   let result: Record<string, string> | undefined
-  // 缓存会话亲和（2026-12-13，Pi 对标第三刀）：连接层 opt-in，只有显式 true
-  // 才注入（方向与 promptCache 的缺省开相反）。先按与 custom header 相同的
-  // 解析顺序找出请求实际落到的供应商。
+  // 缓存会话亲和（2026-12-13，Pi 对标第三刀）：连接层开关，2026-12-22 起缺省开
+  // （与 promptCache 同向）——只有显式 false 才不注入。先按与 custom header
+  // 相同的解析顺序找出请求实际落到的供应商。
   let sessionAffinityOn = false
   if (opts.mergeProfileHeaders === false) {
     result = Object.keys(base).length ? base : headers
@@ -89,7 +89,8 @@ export async function applyProfileHeaders(
     // 活动模型未必是它打往的供应商（ApplyProfileHeadersOptions.url 的
     // conv_20260927170026 案），必须按 URL 认主。
     const profile = resolveRequestProfile(settings, { profileId: opts.profileId, url: opts.url })
-    sessionAffinityOn = profile?.sessionAffinity === true
+    // 认主成功才谈缺省：解析不出任何供应商的请求不凭空获得会话头。
+    sessionAffinityOn = !!profile && profile.sessionAffinity !== false
     if (!profile?.headers) {
       result = Object.keys(base).length ? base : headers
     } else {
@@ -331,7 +332,8 @@ export interface LlmStreamOptions {
   profileId?: string
   /** Session identity (2026-11-20) — rides into the llm-request hook's context.
    *  NOT into headers/body (prefix-cache bytes are sensitive) — the one
-   *  exception is the provider's opt-in `sessionAffinity` (2026-12-13), which
+   *  exception is the provider's `sessionAffinity` (2026-12-13; on by default
+   *  since 2026-12-22, explicit false opts out), which
    *  injects `x-session-id` so sticky-routing gateways pin the conversation to
    *  one inference instance. Present on agent-loop requests; the renderer's
    *  non-streaming one-shots (ns_) omit it. */

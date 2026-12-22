@@ -71,7 +71,7 @@ describe('project row ⋯ menu', () => {
 
   it('menu items: 沉浸模式 first, divider, then 编辑 / 删除(danger)', () => {
     const src = list()
-    const menu = src.slice(src.indexOf('const projectMenu ='), src.indexOf('const sorted ='))
+    const menu = src.slice(src.indexOf('const projectMenu ='), src.indexOf('if (sorted.length === 0) {'))
     const order = [
       "key: 'immersive'",
       "type: 'divider'",
@@ -90,7 +90,7 @@ describe('project row ⋯ menu', () => {
     const src = list()
     // With a controlled `open` antd does NOT auto-close on item click — every
     // handler must clear openMenuId itself (ConversationRows' menuFor contract).
-    const onClick = src.slice(src.indexOf('onClick: ({ key }) => {'), src.indexOf('const sorted ='))
+    const onClick = src.slice(src.indexOf('onClick: ({ key }) => {'), src.indexOf('if (sorted.length === 0) {'))
     expect(onClick.indexOf('setOpenMenuId(null)')).toBeGreaterThan(-1)
     expect(src).toContain("if (key === 'immersive') onEnterImmersive?.(project)")
     expect(src).toContain("else if (key === 'edit') onEditProject?.(project)")

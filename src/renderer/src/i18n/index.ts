@@ -27,6 +27,12 @@ export function setI18nLocale(locale: Locale): void {
   currentLocale = locale
 }
 
+/** The provider's live locale for NON-React callers that need the locale
+ *  itself (date formatting), not a translated string. */
+export function getI18nLocale(): Locale {
+  return currentLocale
+}
+
 /** t() against the live locale — the store-side counterpart of useTranslation. */
 export function tCurrent(path: string, values?: Record<string, string | number>): string {
   return t(dictMap[currentLocale], path, values)

@@ -806,16 +806,37 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     )
   }, [removeConversation, enginesRef, setMessages, setAgentStatus, setTurnMs, setEpochTarget, setLastCompaction, setStreamingBlocks, setPlan, setConversations, conversationsRef, t])
 
+  // ── Optimistic row write + rollback (rename / pin) ──
+  // 列表先改、DB 后写（乐观更新）。IPC 拒绝时必须回滚并告知（2026-12-22）：
+  // 此前失败被吞，侧栏留着新标签/新置顶而 DB 仍是旧值，下次启动才悄悄变回去。
+  // 回滚只动受影响的那一行（store 的逐项 setter，读的是 live 列表，不依赖
+  // post-commit 的 conversationsRef）；该行若在 IPC 在途期间又被改过（用户
+  // 紧接着又重命名了一次），以用户的最新操作为准，不把它改回旧值。
+  const rollbackRow = useCallback(<K extends 'label' | 'pinned'>(key: string, field: K, attempted: unknown, previous: unknown): void => {
+    const live = getConversation(key)
+    if (!live || live[field] !== attempted) return
+    setConversation(key, { key, [field]: previous } as ConversationData)
+  }, [getConversation, setConversation])
+
   // ── Rename conversation ──
+  // 同步签名保持不变：调用方（AppLayout 的 onRenameConversation）按 void 消费。
   const renameConversation = useCallback((key: string, newLabel: string) => {
+    const previous = getConversation(key)?.label
     setConversations(
       conversationsRef.current.map(
         (c) =>
           String(c.key) === key ? { ...c, label: newLabel } : c
       )
     )
-    window.electronAPI.updateConversationTitle(key, newLabel)
-  }, [setConversations])
+    void (async () => {
+      try {
+        await window.electronAPI.updateConversationTitle(key, newLabel)
+      } catch (err) {
+        rollbackRow(key, 'label', newLabel, previous)
+        notifyFailure('conversation.rename', err, t('conversationSidebar.renameFailed'))
+      }
+    })()
+  }, [setConversations, getConversation, rollbackRow, t])
 
   // ── Clear all conversations ──
   const clearAllConversations = useCallback(async () => {
@@ -843,6 +864,7 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
 
   // ── Toggle pin ──
   const togglePin = useCallback(async (key: string, pinned: boolean) => {
+    const previous = getConversation(key)?.pinned
     setConversations(
       sortConversations(
         conversationsRef.current.map(
@@ -851,8 +873,15 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
         )
       )
     )
-    await window.electronAPI.toggleConversationPin(key, pinned)
-  }, [setConversations])
+    try {
+      await window.electronAPI.toggleConversationPin(key, pinned)
+    } catch (err) {
+      rollbackRow(key, 'pinned', pinned, previous)
+      // 置顶改变行序：回滚后按原规则重排，行回到它原来的位置。
+      setConversations(sortConversations(conversationsRef.current))
+      notifyFailure('conversation.pin', err, t('conversationSidebar.pinSaveFailed'))
+    }
+  }, [setConversations, getConversation, rollbackRow, t])
 
   // ── Bump conversation to top of list ──
   const bumpConversation = useCallback((convId: string) => {

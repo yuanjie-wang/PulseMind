@@ -14,6 +14,7 @@ import type {
 import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry, UsageAnalytics } from '../shared/types/conversation'
 import type { ProjectCreateInput, ProjectUpdateInput } from '../shared/types/project'
 import type { AppSettings } from '../shared/types/settings'
+import type { AppNavigatePayload } from '../shared/types/app-navigation'
 import type {
   TerminalOutputEvent,
   TerminalExitEvent,
@@ -256,6 +257,13 @@ const electronAPI = {
     ipcRenderer.on(IPC_CHANNELS.SETTINGS_CHANGED, listener)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, listener)
+    }
+  },
+  onAppNavigate: (callback: (view: AppNavigatePayload) => void): (() => void) => {
+    const listener = (_e: unknown, view: AppNavigatePayload): void => callback(view)
+    ipcRenderer.on(IPC_CHANNELS.APP_NAVIGATE, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.APP_NAVIGATE, listener)
     }
   },
 

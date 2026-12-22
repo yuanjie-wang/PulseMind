@@ -11,6 +11,7 @@ import { ExportOutlined } from '@ant-design/icons'
 import { baseName, type FileKind } from '../../../../shared/preview/file-kind'
 import { formatFileSize } from '../../../../shared/file-size'
 import { useTranslation } from '../../i18n/useTranslation'
+import { formatDateTime } from '../../utils/datetime'
 
 /** `hint` replaces the binary hint line — the PDF renderer's encrypted /
  *  oversized gates land on this same card shape with their own honest copy. */
@@ -39,7 +40,7 @@ export function FallbackCard({ path, kind, hint }: { path: string; kind: FileKin
       <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', marginBottom: 2 }}>
         {kind === 'office' ? 'Office' : 'Binary'}
         {sizeText ? ` · ${sizeText}` : ''}
-        {info.mtime ? ` · ${new Date(info.mtime).toLocaleString()}` : ''}
+        {info.mtime ? ` · ${formatDateTime(info.mtime)}` : ''}
       </div>
       <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', margin: '12px 0 16px' }}>{hint ?? t('previewPane.binaryHint')}</div>
       <Button size="small" icon={<ExportOutlined style={{ fontSize: 12 }} />} onClick={() => void window.electronAPI.openFolder(path).catch(() => {})}>

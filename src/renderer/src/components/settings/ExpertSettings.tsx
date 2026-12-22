@@ -17,6 +17,7 @@ import CapabilityCard, {
   CapabilitySwitch
 } from '../common/CapabilityCard'
 import { EmptyState } from '../common/EmptyState'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton } from '../common/Skeleton'
 
 const { Text, Paragraph } = Typography
@@ -114,6 +115,8 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
   const [skillOptions, setSkillOptions] = useState<ExpertRefOption[]>([])
   const [connectorOptions, setConnectorOptions] = useState<ExpertRefOption[]>([])
   const [loading, setLoading] = useState(false)
+  /** 列表首载失败（2026-12-22）：与「确实没有专家」分开——读不进来时不写空态。 */
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [mode, setMode] = useState<'browse' | 'edit'>('browse')
   // Bumped whenever the user picks a different expert: remounting the editor
@@ -126,6 +129,7 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
     try {
       const list = await window.electronAPI.expertList()
       setProfiles(list)
+      setLoadError(null)
 
       // 可用能力候选：技能按 name 引用，连接器按 MCP 服务 id 引用。
       try {
@@ -142,6 +146,7 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
       }
     } catch (err) {
       console.log('[ExpertSettings] Failed to list experts:', err)
+      setLoadError({ error: err })
     } finally {
       setLoading(false)
     }
@@ -172,8 +177,10 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
 
   const handleDelete = (profile: ExpertProfile): void => {
     Modal.confirm({
-      title: t('expertCenter.deleteConfirmTitle'),
-      content: t('expertCenter.deleteConfirmContent', { name: profile.name }),
+      title: t('expertCenter.deleteConfirmTitle', { name: profile.name }),
+      content: t('expertCenter.deleteConfirmContent'),
+      okText: t('common.delete'),
+      okButtonProps: { danger: true },
       onOk: async () => {
         const updated = await window.electronAPI.expertDelete(profile.id)
         setProfiles(updated)
@@ -235,6 +242,10 @@ const ExpertSettings = React.forwardRef<ExpertSettingsHandle, ExpertSettingsProp
   if (loading) {
     // 骨架卡与真卡同栅格、同圆角——专家列表落地时网格不跳。
     return <Skeleton variant="cards" count={3} label={t('common.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
+  }
+
+  if (loadError) {
+    return <LoadErrorState error={loadError.error} onRetry={() => void refresh()} />
   }
 
   if (profiles.length === 0) {

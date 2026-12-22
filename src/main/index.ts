@@ -998,6 +998,16 @@ if (gotTheLock) {
       // promote pre-M5R legacy template copies (both idempotent).
       toolStore.seedPresets(getBundlePresetsDir())
       toolStore.migrateLegacyTemplates()
+      // 每日简报 (2026-12-22) shipped as a seeded built-in task and was retired
+      // the same day (user「把【每日简报】去掉」): sweep what the seeding left on
+      // a data directory that launched that build, BEFORE the scheduler's first
+      // tick so a brief the user had switched on cannot fire once more.
+      try {
+        const { retireSeededBrief } = await import('./routine/brief-retirement')
+        await retireSeededBrief()
+      } catch (err) {
+        writeLog('WARN', `startup: brief retirement sweep failed: ${err}`)
+      }
       // Routine scheduler: ticks for due cron schedules (works under tray
       // residency). Loaded lazily here — its schedule-decision import pulls
       // cron-parser/luxon (~13 ms) that no boot path needs before the window.

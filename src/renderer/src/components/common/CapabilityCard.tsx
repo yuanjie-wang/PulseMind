@@ -21,6 +21,7 @@
 import React from 'react'
 import { Button, Card, Switch, Tooltip } from 'antd'
 import { DeleteOutlined } from '@ant-design/icons'
+import { useTranslation } from '../../i18n/useTranslation'
 
 /** The capability pane's inset. It has to live *inside* the scroll container's clip,
  *  because an `overflow: auto` box clips its descendants at its own padding box —
@@ -179,13 +180,15 @@ export function CapabilitySwitch({
  *  技能 deletes outright, 连接器 and 专家 confirm first. */
 export function CapabilityDeleteButton({
   onClick,
-  tooltip = '删除'
+  tooltip
 }: {
   onClick: () => void
+  /** Tooltip copy. Falls back to the generic 删除 label when omitted. */
   tooltip?: string
 }): React.ReactElement {
+  const { t } = useTranslation()
   return (
-    <Tooltip title={tooltip}>
+    <Tooltip title={tooltip ?? t('common.delete')}>
       <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={onClick} />
     </Tooltip>
   )

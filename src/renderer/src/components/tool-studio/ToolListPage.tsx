@@ -13,6 +13,7 @@ import { notify } from '../../utils/notify'
 import type { UserTool } from '../../../../shared/types/user-tool'
 import { ToolList } from './ToolList'
 import { ToolRunner } from './ToolRunner'
+import { LoadErrorState } from '../common/LoadErrorState'
 
 export function ToolListPage({ selectedId }: { selectedId: string | null }): React.ReactElement {
   const { t } = useTranslation()
@@ -20,6 +21,9 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
   const { token } = theme.useToken()
   const navigate = useNavigationStore((s) => s.navigate)
   const [tools, setTools] = useState<UserTool[]>([])
+  /** 列表加载失败（2026-12-22）：此前 catch 只 console.warn，页面随后按「没有
+   *  工具」渲染空态。现在失败占满内容区并给出重试。 */
+  const [loadError, setLoadError] = useState<{ error: unknown } | null>(null)
   const [deletedPresets, setDeletedPresets] = useState<string[]>([])
   // Create flow: the tool is named first, so it exists before the workspace
   // opens (no unnamed record, no name guessed from the prompt).
@@ -35,8 +39,12 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
       .then(([list, deleted]) => {
         setTools(list)
         setDeletedPresets(deleted)
+        setLoadError(null)
       })
-      .catch((err) => console.warn('[ToolListPage] load failed:', err))
+      .catch((err) => {
+        console.warn('[ToolListPage] load failed:', err)
+        setLoadError({ error: err })
+      })
   }, [])
 
   useEffect(() => { void load() }, [load])
@@ -127,6 +135,14 @@ export function ToolListPage({ selectedId }: { selectedId: string | null }): Rea
   }, [notify, load, t])
 
   const selected = tools.find((t) => t.id === selectedId) ?? null
+
+  if (loadError) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: token.colorBgContainer }}>
+        <LoadErrorState error={loadError.error} onRetry={() => void load()} />
+      </div>
+    )
+  }
 
   return (
     <div style={{ height: '100%', display: 'flex', overflow: 'hidden', background: token.colorBgContainer }}>

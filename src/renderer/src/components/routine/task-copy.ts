@@ -25,11 +25,17 @@ export function copyName(name: string, suffix: string): string {
 }
 
 /** 副本的触发器：文件触发器原样带走（浅拷贝），webhook 省略 token 让主进程
- *  现铸。`as RoutineWebhookTrigger` 是诚实的：运行期 normalizeTriggers 对
- *  缺 token 的 webhook 条目铸一枚新令牌，类型层要求 token 只是为了读侧安全。 */
+ *  现铸，网址触发器只带走地址与间隔。`as RoutineWebhookTrigger` 是诚实的：
+ *  运行期 normalizeTriggers 对缺 token 的 webhook 条目铸一枚新令牌，类型层
+ *  要求 token 只是为了读侧安全。 */
 export function duplicateTriggers(triggers?: RoutineTrigger[]): RoutineTrigger[] | undefined {
   if (!triggers?.length) return undefined
-  return triggers.map((t) =>
-    t.type === 'webhook' ? ({ type: 'webhook' } as RoutineWebhookTrigger) : { ...t, paths: [...t.paths] },
-  )
+  return triggers.map((t) => {
+    if (t.type === 'webhook') return { type: 'webhook' } as RoutineWebhookTrigger
+    if (t.type === 'file') return { ...t, paths: [...t.paths] }
+    // A copied URL trigger starts from scratch: the baseline hash and the
+    // check clock are the original's poll history, and a copy that inherits
+    // them would judge its first check against a baseline it never took.
+    return { type: 'url', url: t.url, intervalMinutes: t.intervalMinutes }
+  })
 }
