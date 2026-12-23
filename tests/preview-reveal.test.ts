@@ -250,8 +250,8 @@ describe('wiring 扫描', () => {
 
   it('sync 钩子：edits 与 writes 同过 shouldAutoOpen 门 + reveal 落 store + extraPaths 重载', () => {
     const sync = src('src/renderer/src/hooks/usePreviewPaneSync.ts')
-    expect(sync).toContain('store.requestReveal(abs, ev.reveal)')
-    expect(sync).toContain('store.bumpReload(resolvePreviewPath(extra, workspaceDir))')
+    expect(sync).toContain('current.requestReveal(abs, ev.reveal)')
+    expect(sync).toContain('current.bumpReload(resolvePreviewPath(extra, workspaceDir))')
     // edit 自动打开的裁定：reveal 必须可见才有价值
     expect(sync).toContain('if (ev.force || shouldAutoOpen(abs))')
   })

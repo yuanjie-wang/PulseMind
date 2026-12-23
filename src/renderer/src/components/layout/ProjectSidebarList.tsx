@@ -98,8 +98,10 @@ interface ProjectSidebarListProps {
   /** Open the project's edit modal (AppLayout owns the ProjectModal). */
   onEditProject?: (project: Project) => void
   /** Open the project's immersive window (tree | preview | chat in its own
-   *  window). Absent hides the menu item. */
-  onEnterImmersive?: (project: Project) => void
+   *  window). The optional conversation id focuses that conversation in the
+   *  window (used by the conversation rows' ⋯ menu). Absent hides the menu
+   *  item. */
+  onEnterImmersive?: (project: Project, conversationId?: string) => void
   onOpenConversation: (key: string) => void
   onDelete: (key: string) => void
   onRename: (key: string, newLabel: string) => void
@@ -479,6 +481,7 @@ function ProjectSidebarList({
                 onRename={onRename}
                 onTogglePin={onTogglePin}
                 onPopout={onPopout}
+                onEnterImmersive={onEnterImmersive ? (conv) => onEnterImmersive(project, conv.key) : undefined}
               />
             ))}
           </div>

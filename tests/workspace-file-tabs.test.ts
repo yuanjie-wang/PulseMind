@@ -160,7 +160,7 @@ describe('地址栏：说当前预览的文件，不再说树选中', () => {
     // 动作本体搬进 preview-file-actions（地址栏 ⋯ 与沉浸页签条 ⋯ 共用），
     // 这里钉的是「动作仍绑 activePath」的语义本体 + 两个消费面都取共享构造。
     const actions = src(ACTIONS)
-    expect(actions).toContain('const activeKind = activePath ? detectFileKind(activePath) : null')
+    expect(actions).toContain('const activeKind = activePath ? resolveFileKind(activePath, loadedTexts?.[activePath]) : null')
     expect(actions).toContain('if (!activePath || editDisabled) return')
     expect(actions).toContain('if (!activePath) return')
     // 编辑/元素两态与保存都落共享构造，且保存仍走唯一接缝事件。

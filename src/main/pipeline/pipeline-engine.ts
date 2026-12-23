@@ -177,6 +177,11 @@ function settleStage(
           convId,
           `你的阶段没有正确结束：${reason}。请继续完成本阶段工作；完成后调用 \`finish_stage\` 工具声明结果（verdict 只能是 ${node.verdicts.join(' / ')} 之一，summary 一句话总结，artifacts 是交付物相对路径）。如果工具不可用，才在最后一条消息末尾单独输出一行契约：
 PIPELINE_RESULT: {"verdict":"<…>","summary":"<一句话总结>","artifacts":["<交付物相对路径>"]}`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { preservePreviewBaseline: true },
         )
       } catch (err) {
         finish({

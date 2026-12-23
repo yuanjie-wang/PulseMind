@@ -430,6 +430,10 @@ export type AgentEventData =
    *  state block, invisible to UI). `code` is the process's exit status;
    *  null = killed/unobservable. */
   | { type: 'background_task'; phase: 'exit'; pid: number; code: number | null }
+  /** A new user turn started (main cleared the conversation's preview
+   *  baselines). Renderer previews drop cached bases so the next agent edit
+   *  diffs against the state at this user message, not the session start. */
+  | { type: 'preview_baseline_reset' }
   /** The engine compacted the outgoing context copy (or prewarmed the summary
    *  for it). Carries its own numbers so a client can show what happened —
    *  compaction is otherwise invisible, which reads to the user as "the model

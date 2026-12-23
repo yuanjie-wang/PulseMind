@@ -94,18 +94,40 @@ export function sanitizeHandoffCookies(raw: unknown): ParsedHandoffCookie[] {
   return out
 }
 
+/** cookie 归属 host → set 用的 origin URL。IPv6 字面量补方括号；scheme 由
+ *  secure 决定（secure cookie 必须走 https，Chromium 才会接受）。 */
+function originUrl(host: string, secure: boolean): string {
+  const normalized = host.toLowerCase()
+  const authority =
+    normalized.includes(':') && !normalized.startsWith('[') ? `[${normalized}]` : normalized
+  return `${secure ? 'https' : 'http'}://${authority}/`
+}
+
+/** 页面 URL 保留原路径，仅在 cookie 为 secure 且页面是 http 时抬到 https。 */
+function pageUrlForScheme(pageUrl: string, secure: boolean): string {
+  if (!secure) return pageUrl
+  try {
+    const u = new URL(pageUrl)
+    return u.protocol === 'https:' ? pageUrl : u.toString().replace(/^http:/, 'https:')
+  } catch {
+    return pageUrl
+  }
+}
+
 /** 清洗形态 → Electron cookies.set details。
  *
- *  url 按 cookie 的归属 host 取，而不是一律用页面 URL：host-only cookie 的
- *  host 必须与 cookie 的 host 一致（域 cookie 才能用页面 URL 定方向、显式
- *  domain 声明作用域）——注册域扩采后姊妹子域（auth./api.）的 host-only
- *  cookie 用页面 URL set 会落到页面 host 上，登录态边界就错了。 */
+ *  url 按 cookie 的归属 host 取，而不是一律用页面 URL：Chromium 要求
+ *  `url` 的 host 能 domain-match `domain` 属性，且 host-only cookie 的 host
+ *  必须与 cookie 的 host 一致（否则登录态边界会落到错误 host 上）。注册域
+ *  扩采会带回兄弟子域的 cookie（域 cookie 与 host-only 都有）——它们用页面
+ *  URL set 要么被 Chromium 以「invalid Domain attribute」整次拒绝（域 cookie
+ *  `.sso.example.com` 对不上 `oa.example.com`，2026-12-22 实锤），要么落到
+ *  页面 host 上。域 cookie 同样把 url 钉到 domain 自己的 host。 */
 export function handoffCookieDetails(pageUrl: string, cookie: ParsedHandoffCookie): HandoffCookieDetails {
   if (cookie.domain && !cookie.domain.startsWith('.')) {
     // host-only 且归属别的 host（扩采而来）：url 直接钉到该 host，绝不带 domain。
-    const scheme = cookie.secure ? 'https' : 'http'
     return {
-      url: `${scheme}://${cookie.domain}/`,
+      url: originUrl(cookie.domain, cookie.secure),
       name: cookie.name,
       value: cookie.value,
       path: cookie.path,
@@ -115,12 +137,27 @@ export function handoffCookieDetails(pageUrl: string, cookie: ParsedHandoffCooki
       ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
     }
   }
+  if (cookie.domain.startsWith('.')) {
+    // 域 cookie：url 的 host 必须能 domain-match domain（前导点去掉），
+    // 否则 Chromium 直接拒绝；不能一律用页面 URL。
+    const domainHost = cookie.domain.replace(/^\.+/, '')
+    return {
+      url: domainHost ? originUrl(domainHost, cookie.secure) : pageUrlForScheme(pageUrl, cookie.secure),
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.domain,
+      path: cookie.path,
+      secure: cookie.secure,
+      httpOnly: cookie.httpOnly,
+      ...(cookie.expirationDate !== undefined ? { expirationDate: cookie.expirationDate } : {}),
+      ...(cookie.sameSite !== undefined ? { sameSite: cookie.sameSite } : {}),
+    }
+  }
   return {
-    url: pageUrl,
+    url: pageUrlForScheme(pageUrl, cookie.secure),
     name: cookie.name,
     value: cookie.value,
     // host-only（空 domain）：绝不带 domain（带了就把主机 cookie 改写成域 cookie）
-    ...(cookie.domain ? { domain: cookie.domain } : {}),
     path: cookie.path,
     secure: cookie.secure,
     httpOnly: cookie.httpOnly,

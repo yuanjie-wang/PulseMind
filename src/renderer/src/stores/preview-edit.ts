@@ -94,7 +94,30 @@ export function isEditableSize(byteLength: number): boolean {
   return byteLength <= MAX_EDITABLE_BYTES
 }
 
+/** 保留我的修改 (D7): keep the user's content/baseline but move the expectContent
+ *  gate to the disk text that triggered the conflict. Without this the next
+ *  save would still send the stale pre-conflict diskText and the main-side
+ *  expectContent gate would refuse it forever — with autosave it would also
+ *  re-raise the conflict banner ~900ms later. The write still fails honestly
+ *  if a THIRD external revision lands before the save. */
+export function keepDraftOverExternalDisk(entry: DraftEntry, diskText: string): DraftEntry {
+  return { ...entry, diskText }
+}
+
 /** Serialize a draft back to disk bytes: edited text, original EOL, original BOM. */
 export function serializeDraft(entry: DraftEntry): string {
   return restoreBom(applyEol(entry.content, entry.eol), entry.bom)
+}
+
+/** Adopt a successful write without clobbering typing that landed while the
+ *  write was in flight. `latest` is the draft in the store NOW; the baseline
+ *  and diskText move to the bytes that were actually written. If the user
+ *  kept typing during the write, `content` stays newer and isDirty remains
+ *  true (the autosave scheduler then writes the next revision). */
+export function adoptSavedDraft(
+  latest: DraftEntry,
+  writtenContent: string,
+  serializedDiskText: string,
+): DraftEntry {
+  return { ...latest, baseline: writtenContent, diskText: serializedDiskText }
 }

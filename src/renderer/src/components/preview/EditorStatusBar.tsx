@@ -7,7 +7,7 @@
 import React, { useSyncExternalStore } from 'react'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { detectEol, effectivePreviewMode, isDirty } from '../../stores/preview-edit'
-import { detectFileKind, extensionOf } from '../../../../shared/preview/file-kind'
+import { extensionOf, resolveFileKind } from '../../../../shared/preview/file-kind'
 import { resolveCodeLang } from '../../../../shared/preview/code-lang'
 import { getPreviewCmStatus, subscribePreviewCmStatus } from './preview-cm-seam'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -21,7 +21,7 @@ export function EditorStatusBar({ conversationId }: Props): React.ReactElement |
   const key = conversationId ?? DRAFT_CONVERSATION_KEY
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const drafts = usePreviewPaneStore((s) => s.drafts)
-  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts)
+  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[key])
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
   const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   const saveStates = usePreviewPaneStore((s) => s.saveStates)
@@ -29,9 +29,9 @@ export function EditorStatusBar({ conversationId }: Props): React.ReactElement |
 
   if (!activePath) return null
 
-  const kind = detectFileKind(activePath)
   const entry = drafts[activePath]
-  const raw = loadedTexts[activePath]
+  const raw = loadedTexts?.[activePath]
+  const kind = resolveFileKind(activePath, raw)
   const eol = entry ? entry.eol : raw ? detectEol(raw) : '\n'
   const bom = entry ? entry.bom : raw ? raw.charCodeAt(0) === 0xfeff : false
   const mode = effectivePreviewMode(previewModes[activePath], kind, immersiveDefaultEdit)

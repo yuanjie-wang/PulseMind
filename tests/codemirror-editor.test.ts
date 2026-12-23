@@ -138,6 +138,16 @@ describe('wiring: CodeMirrorEditor invariants', () => {
     expect(cm).toContain('var(--pm-text-strong)')
   })
 
+  it('fold gutter: SVG chevron flex-centered in each cell (2026-12-22 user「折叠按钮没有在行内垂直居中」)', () => {
+    expect(cm).toContain('foldGutter({ markerDOM: foldMarkerDOM })')
+    expect(cm).toContain("span.className = 'pm-cm-fold-marker'")
+    expect(cm).toContain("svg.setAttribute('viewBox', '0 0 16 16')")
+    expect(cm).toContain("open ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'")
+    expect(cm).toContain("'.cm-foldGutter .cm-gutterElement'")
+    expect(cm).toContain("alignItems: 'center'")
+    expect(cm).toContain("'.cm-foldGutter .pm-cm-fold-marker svg'")
+  })
+
   it('line numbers on; grammar via cmLangFor; probe seam present', () => {
     expect(cm).toContain('lineNumbers()')
     expect(cm).toContain('cmLangFor(')
@@ -164,6 +174,8 @@ describe('wiring: the view half rides the same instance (PLAN-codemirror-view)',
   it('view group: not editable + read-only state + card theme on --pm-code-bg + soft wrap', () => {
     expect(cm).toContain('EditorView.editable.of(false)')
     expect(cm).toContain('EditorState.readOnly.of(true)')
+    // 2026-12-22 user: the view wash is the lighter preview-only token.
+    expect(cm).toContain("'var(--pm-preview-code-bg)'")
     expect(cm).toContain("'var(--pm-code-bg)'")
     expect(cm).toContain('EditorView.lineWrapping')
   })

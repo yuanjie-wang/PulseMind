@@ -256,11 +256,10 @@ window.__placement = () => {
   }
 }
 window.__pageText = () => document.body.textContent
-// Horizontal alignment (user report 2026-09-21: 产物框和消息输入框没有垂直
-// 居中对齐): width:100% + the card's 16px side margins pushed both mounts'
-// cards 16px RIGHT of the column — left edge inset from the bubble while the
-// right edge stuck out past it, off the composer's centerline. Margins ride
-// outside a percentage width in a flex-start column just as in a block.
+// Horizontal alignment: the card is full-bleed inside the message column
+// (2026-12-22 user ruling「左右不用留小边距，和正文宽度一致就行」) — width:100%
+// with boxSizing:border-box and no side margins, so both mounts' cards share
+// the bubble's exact left/right edges and stay on the composer's centerline.
 window.__hAlign = () => {
   const rect = (el) => {
     const r = el.getBoundingClientRect()
@@ -395,11 +394,11 @@ await page.waitForTimeout(300)
   const placement = await page.evaluate(() => window.__placement())
   check('轮卡在对话工具条上方', placement.cardAboveToolbar === true && placement.toolbarGap >= 4, JSON.stringify(placement))
   check('轮卡与下一轮用户消息有间距不重叠', placement.nextMsgGap >= 8, `gap=${placement.nextMsgGap}px`)
-  // Horizontal alignment: the card must sit on the composer's centerline —
-  // 16px inset per side (the documented spacing contract), never pushed right.
+  // Horizontal alignment: the card must sit on the composer's centerline and
+  // span the message column edge-to-edge — matching the bubble, no side inset.
   const ha = await page.evaluate(() => window.__hAlign())
   check('轮卡与输入框同轴（中心差 ≤ 1px）', !!ha.sender && ha.cards.every((c) => Math.abs(c.cx - ha.sender.cx) <= 1), JSON.stringify(ha.cards.map((c) => Math.round((c.cx - ha.sender.cx) * 10) / 10)))
-  check('轮卡两侧各内缩 16px 不越过气泡', !!ha.inMsgBubble && ha.cards.every((c) => Math.abs(c.width - (ha.sender.width - 32)) <= 1) && Math.abs(ha.cards[0].right - ha.inMsgBubble.right + 16) <= 1 && Math.abs(ha.cards[0].left - ha.inMsgBubble.left - 16) <= 1, `cardW=${ha.cards[0].width} senderW=${ha.sender.width} inMsgΔL=${Math.round((ha.cards[ha.cards.length - 1].left - ha.inMsgBubble.left) * 10) / 10} inMsgΔR=${Math.round((ha.cards[ha.cards.length - 1].right - ha.inMsgBubble.right) * 10) / 10}`)
+  check('轮卡与正文等宽贴齐气泡（左右差 ≤ 1px）', !!ha.inMsgBubble && ha.cards.every((c) => Math.abs(c.width - ha.inMsgBubble.width) <= 1) && Math.abs(ha.cards[0].right - ha.inMsgBubble.right) <= 1 && Math.abs(ha.cards[0].left - ha.inMsgBubble.left) <= 1, `cardW=${ha.cards[0].width} bubbleW=${ha.inMsgBubble.width} inMsgΔL=${Math.round((ha.cards[ha.cards.length - 1].left - ha.inMsgBubble.left) * 10) / 10} inMsgΔR=${Math.round((ha.cards[ha.cards.length - 1].right - ha.inMsgBubble.right) * 10) / 10}`)
   // Screenshot at the last turn's card, not wherever the widening left us.
   await page.evaluate(() => {
     const cards = window.__turnCards()

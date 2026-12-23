@@ -55,6 +55,54 @@ async function phaseAnalytics() {
   const { initializeDatabase, getDb } = await import('../src/main/storage/database')
   await initializeDatabase()
 
+  // 统计页覆盖/部分/表达式索引（2026-12-22 性能刀）必须真的建出来——建索引的
+  // 单条 catch 只降级速度不拖垮初始化，没有这个断言语法错误会静默溜过去。
+  const analyticsIndexNames = [
+    'idx_messages_analytics',
+    'idx_messages_id_created',
+    'idx_tool_results_message',
+    'idx_tool_results_errors',
+    'idx_token_usage_analytics',
+  ]
+  // 2026-12-22 索引审计补齐的 storage/knowledge 索引也必须真建出来——同样每条
+  // 有 catch 降级，没有断言语法/列序错误会静默溜过去。
+  const storageIndexNames = [
+    'idx_projects_created_at',
+    'idx_routine_runs_parent_started',
+    'idx_routine_runs_running_started',
+    'idx_pipeline_runs_workflow_status',
+    'idx_pipeline_runs_batch',
+    'idx_browser_history_last_visit',
+    'idx_browser_favorites_created',
+    'idx_browser_favorites_updated',
+    'idx_memory_pages_content_hash',
+    'idx_memory_pages_live_type',
+    'idx_memory_pages_live_list',
+    'idx_experience_uses_superseded_by',
+    'idx_conversations_deleted_at',
+    'idx_conversations_origin_tab_updated',
+    'idx_knowledge_source_path',
+    'idx_knowledge_source_url',
+    'idx_knowledge_content_hash',
+    'idx_knowledge_file_path_base',
+    'idx_knowledge_base_created',
+    'idx_knowledge_base_status_created',
+  ]
+  const presentIndexes = getDb()
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'")
+    .all()
+    .map((r) => r.name)
+  check(
+    'analytics covering/partial indexes created at init',
+    analyticsIndexNames.every((n) => presentIndexes.includes(n)),
+    analyticsIndexNames.filter((n) => !presentIndexes.includes(n)).join(',') || 'all present',
+  )
+  check(
+    'storage lookup/order indexes created at init',
+    storageIndexNames.every((n) => presentIndexes.includes(n)),
+    storageIndexNames.filter((n) => !presentIndexes.includes(n)).join(',') || 'all present',
+  )
+
   const { saveConversation, setConversationProfile } = await import('../src/main/storage/conversation.db')
   const { getCacheDailyStats, getCacheByProfile, getScriptRoiRows, getToolCallCounts, getToolErrorRows } = await import('../src/main/storage/stats.db')
   const { buildUsageAnalytics } = await import('../src/main/storage/analytics-report')
@@ -301,7 +349,9 @@ async function launcher() {
     platform: 'node',
     format: 'cjs',
     outfile: bundle,
-    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi'],
+    // sharp 只经 browser/screenshot-emit 的模块层级被拉进来（探针不调用）；外置避免
+    // esbuild 试图解析平台 .node 二进制。
+    external: ['better-sqlite3', 'esbuild', 'jsdom', 'playwright-core', 'chromium-bidi', 'sharp'],
     plugins: [
       {
         name: 'electron-stub',

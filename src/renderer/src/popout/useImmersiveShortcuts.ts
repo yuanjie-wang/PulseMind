@@ -63,7 +63,7 @@ export function useImmersiveShortcuts({ enabled, conversationId, onQuickOpen }: 
 
       switch (action) {
         case 'save':
-          if (activePath) void savePreviewDraft(activePath)
+          if (activePath) void savePreviewDraft(activePath, conv)
           return
         case 'saveAll':
           void saveAllPreviewDrafts(conv, false)

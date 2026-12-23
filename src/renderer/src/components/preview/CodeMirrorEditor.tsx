@@ -75,7 +75,6 @@ import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleCo
 import { HighlightStyle, bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
-import { unifiedMergeView } from '@codemirror/merge'
 import { tags } from '@lezer/highlight'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import {
@@ -89,6 +88,7 @@ import { useThemeMode } from '../../theme/mode'
 import { extensionOf } from '../../../../shared/preview/file-kind'
 import { resolveCodeLang } from '../../../../shared/preview/code-lang'
 import { cmLangFor } from './codemirror-lang'
+import { reviewDiffExtension } from './review-diff'
 import type { StyleObj, ThemeObj } from '../common/fast-code'
 
 export interface CodeMirrorEditorProps {
@@ -250,15 +250,17 @@ const chromeTheme = EditorView.theme({
   '.cm-cursor': { borderLeftColor: 'var(--pm-ink)' },
 })
 
-/** View-half chrome: the retired CodeHighlight card look — the `--pm-code-bg`
- *  card, the view font stack, the 12px padding — with no active-line pair and
- *  no cursor. Soft wrapping rides this group too (the view pre was pre-wrap);
- *  the editor half keeps no-wrap with horizontal scroll. */
+/** View-half chrome: the retired CodeHighlight card look — the
+ *  `--pm-preview-code-bg` wash (2026-12-22: lighter than `--pm-code-bg`, the
+ *  user found the gray too deep for text-file previews), the view font stack,
+ *  the 12px padding — with no active-line pair and no cursor. Soft wrapping
+ *  rides this group too (the view pre was pre-wrap); the editor half keeps
+ *  no-wrap with horizontal scroll. */
 const viewTheme = EditorView.theme({
   '&': {
     height: '100%',
     fontSize: '12px',
-    backgroundColor: 'var(--pm-code-bg)',
+    backgroundColor: 'var(--pm-preview-code-bg)',
     color: 'var(--pm-text-strong)',
     borderRadius: '8px',
   },
@@ -272,11 +274,34 @@ const viewTheme = EditorView.theme({
     caretColor: 'transparent',
   },
   '.cm-gutters': {
-    backgroundColor: 'var(--pm-code-bg)',
+    backgroundColor: 'var(--pm-preview-code-bg)',
     color: 'var(--pm-text-faint)',
     border: 'none',
   },
 })
+
+/** Fold-gutter marker DOM: an SVG chevron whose ink is geometrically centered
+ *  in its 16×16 viewBox (open = down, folded = right). Replaces the upstream
+ *  text glyphs so the cell's flex centering is exact on every platform font. */
+const SVG_NS = 'http://www.w3.org/2000/svg'
+function foldMarkerDOM(open: boolean): HTMLElement {
+  const span = document.createElement('span')
+  span.className = 'pm-cm-fold-marker'
+  span.title = open ? 'Fold line' : 'Unfold line'
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(SVG_NS, 'path')
+  path.setAttribute('d', open ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4')
+  path.setAttribute('fill', 'none')
+  path.setAttribute('stroke', 'currentColor')
+  path.setAttribute('stroke-width', '1.5')
+  path.setAttribute('stroke-linecap', 'round')
+  path.setAttribute('stroke-linejoin', 'round')
+  svg.appendChild(path)
+  span.appendChild(svg)
+  return span
+}
 
 /** Search panel / completion tooltip / match highlights on the app's
  *  variables (CM's own base theme hard-codes light-ish colors that would sit
@@ -292,6 +317,27 @@ const viewTheme = EditorView.theme({
  *  warn OUTLINE (outline paints outside the flow; a border would reflow the
  *  line) and the current match deepens the fill. */
 const uiTheme = EditorView.theme({
+  // Fold gutter markers (2026-12-22 user「折叠按钮没有在行内垂直居中」):
+  // upstream draws `⌄` / `›` as text, whose Menlo glyph rides the baseline and
+  // visibly sags inside a 1.6 line-height row. Center an SVG chevron in the
+  // gutter cell itself so alignment never depends on font metrics.
+  '.cm-foldGutter .cm-gutterElement': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  '.cm-foldGutter .pm-cm-fold-marker': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '0 1px',
+    cursor: 'pointer',
+  },
+  '.cm-foldGutter .pm-cm-fold-marker svg': {
+    display: 'block',
+    width: '14px',
+    height: '14px',
+  },
   '.cm-panels': {
     backgroundColor: 'var(--pm-bg)',
     color: 'var(--pm-text-strong)',
@@ -428,25 +474,65 @@ function searchPhrases(t: (path: string) => string): Record<string, string> {
   }
 }
 
-/** The merge chrome on the app palette: @codemirror/merge's base theme
- *  hard-codes light-leaning greens (`#2b2` gutter, `rgba(100,160,128,.08)`
- *  fill). The changed-line and gutter roles map to `--pm-success` so the
- *  diff reads on BOTH palettes (palette.ts owns the values). Declared AFTER
- *  unifiedMergeView in buildMergeExt so same-specificity overrides win on
- *  array order. */
+/** The merge chrome on the app palette (2026-12-22 user「预览里的 AI 改动
+ *  diff 标识样式还能再好看一些吗」): the editor root carries `cm-merge-b` in
+ *  view-diff mode (from review-diff.ts), while the theme tokens replace the
+ *  upstream light-leaning colors (`#2b2` / `#e43` gutter bars,
+ *  `#22bb22aa` changed-text underline, `#ff000033` deleted text,
+ *  `rgba(160,128,100,.08)` deleted-chunk wash). Every change role maps to
+ *  the app tokens in a two-step wash per side:
+ *    added   — line fill 9% success, inline changed token 20% success,
+ *              3px solid success gutter bar;
+ *    deleted — chunk fill 8% error, deleted token 20% error, error gutter bar;
+ *    folded  — collapsed-line band on the theme ink (no #f3f3f3 glare).
+ *  The 2px token radius is the REPO's micro radius (RADIUS.micro). */
 const mergeTheme = EditorView.baseTheme({
+  '&.cm-merge-b.cm-editor .cm-changeGutter': { width: '3px', paddingLeft: '0' },
+  '&.cm-merge-b.cm-editor .cm-changeGutter .cm-changedLineGutter': { background: 'var(--pm-success)' },
+  '&.cm-merge-b.cm-editor .cm-changeGutter .cm-deletedLineGutter': { background: 'var(--pm-error)' },
   '&.cm-merge-b.cm-editor .cm-changedLine': {
-    backgroundColor: 'color-mix(in srgb, var(--pm-success) 10%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--pm-success) 9%, transparent)',
   },
-  '&.cm-merge-b.cm-editor .cm-changedLineGutter': { background: 'var(--pm-success)' },
+  // 行内修改（改了一行里的片段，而不是整行替换）用浅黄底：与整行新增的
+  // 绿色、行内删除片的红色都拉开色相，同时保留行内删除片段红 / 新增片段绿
+  // 的字面高亮。
+  '&.cm-merge-b.cm-editor .cm-inlineChangedLine': {
+    backgroundColor: 'color-mix(in srgb, var(--pm-gold-solid) 11%, transparent)',
+  },
+  '&.cm-merge-b.cm-editor .cm-inlineChangedLineGutter': {
+    background: 'var(--pm-gold-solid)',
+  },
+  '&.cm-merge-b.cm-editor .cm-changedText': {
+    background: 'color-mix(in srgb, var(--pm-success) 20%, transparent)',
+    borderRadius: '2px',
+  },
+  '&.cm-merge-b.cm-editor .cm-deletedChunk': {
+    backgroundColor: 'color-mix(in srgb, var(--pm-error) 8%, transparent)',
+    paddingLeft: '6px',
+  },
+  '&.cm-merge-b.cm-editor .cm-insertedLine, &.cm-merge-b.cm-editor .cm-deletedLine, &.cm-merge-b.cm-editor .cm-deletedLine del': {
+    textDecoration: 'none',
+    whiteSpace: 'pre-wrap',
+  },
+  '&.cm-merge-b.cm-editor .cm-deletedChunk .cm-deletedText, &.cm-merge-b.cm-editor .cm-deletedText': {
+    background: 'color-mix(in srgb, var(--pm-error) 20%, transparent)',
+    borderRadius: '2px',
+  },
+  '&.cm-merge-b.cm-editor .cm-collapsedLines': {
+    color: 'var(--pm-text-muted)',
+    background: 'var(--pm-code-bg)',
+  },
 })
 
 function buildMergeExt(original: string): Extension[] {
   return [
-    // mergeControls: false — this is a READ-ONLY review surface (user ruling
-    // 「不用接受和拒绝按钮」): changed lines tinted, deleted chunks shown as
-    // widgets, nothing clickable.
-    unifiedMergeView({ original, mergeControls: false }),
+    // Read-only review surface (user ruling 「不用接受和拒绝按钮」): changed
+    // lines tinted, deleted chunks shown as widgets, nothing clickable.
+    // review-diff.ts makes same-line replacements deterministically inline
+    // (old fragment struck via <del class="cm-deletedText">, new fragment
+    // marked with cm-changedText) instead of relying on upstream's delete
+    // ratio cutoff, which fell back to full red/green lines for short lines.
+    reviewDiffExtension(original),
     mergeTheme,
   ]
 }
@@ -595,7 +681,7 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
             bracketMatching(),
             indentUnit.of('  '),
             history(),
-            foldGutter(),
+            foldGutter({ markerDOM: foldMarkerDOM }),
             codeFolding(),
             keymap.of(foldKeymap),
             indentOnInput(),

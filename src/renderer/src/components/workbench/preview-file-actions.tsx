@@ -7,7 +7,7 @@
 import { message } from 'antd'
 import type { MenuProps } from 'antd'
 import { CheckOutlined, DiffOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons'
-import { detectFileKind } from '../../../../shared/preview/file-kind'
+import { resolveFileKind } from '../../../../shared/preview/file-kind'
 import { effectivePreviewMode, isDirty } from '../../stores/preview-edit'
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { openPreviewSearchPanel, parkPreviewPanelOpen } from '../preview/preview-cm-seam'
@@ -20,12 +20,13 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   const tabs = usePreviewPaneStore((s) => s.tabsByConversation[key])
   const drafts = usePreviewPaneStore((s) => s.drafts)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
+  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[key])
   const oversized = usePreviewPaneStore((s) => s.oversized)
-  const diffVisible = usePreviewPaneStore((s) => s.diffVisible)
-  const agentDiffBases = usePreviewPaneStore((s) => s.agentDiffBases)
+  const diffVisible = usePreviewPaneStore((s) => s.diffVisible[key])
+  const agentDiffBases = usePreviewPaneStore((s) => s.agentDiffBases[key])
 
   // The menu targets the file ON SCREEN (the address bar's old ruling).
-  const activeKind = activePath ? detectFileKind(activePath) : null
+  const activeKind = activePath ? resolveFileKind(activePath, loadedTexts?.[activePath]) : null
   const editableKind = activeKind === 'markdown' || activeKind === 'text' || activeKind === 'csv' || activeKind === 'html'
   const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   const mode = activePath ? effectivePreviewMode(previewModes[activePath], activeKind, immersiveDefaultEdit) : 'view'
@@ -37,8 +38,8 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   // Agent-change review diff toggle (2026-11-01 pivot): only meaningful when
   // a resolved base exists (an agent change is under review). ABSENT
   // diffVisible = on (auto-show), mirroring PreviewContent's read.
-  const diffOn = !!activePath && (diffVisible[activePath] ?? true)
-  const diffDisabled = !activePath || !agentDiffBases[activePath]
+  const diffOn = !!activePath && (diffVisible?.[activePath] ?? true)
+  const diffDisabled = !activePath || !agentDiffBases?.[activePath]
 
   const toggleSource = () => {
     if (!activePath || editDisabled) return
@@ -47,7 +48,7 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
 
   const toggleDiff = () => {
     if (!activePath || diffDisabled) return
-    usePreviewPaneStore.getState().setDiffVisible(activePath, !diffOn)
+    usePreviewPaneStore.getState().setDiffVisible(conversationId ?? null, activePath, !diffOn)
   }
 
   const toggleElement = () => {

@@ -136,20 +136,20 @@ function PanelLeftIcon({ size = 16, filled = false }: { size?: number; filled?: 
   )
 }
 
-export function PopoutApp({ convId, projectId }: { convId?: string; projectId?: string }): React.ReactElement {
+export function PopoutApp({ convId, projectId, initialConvId }: { convId?: string; projectId?: string; initialConvId?: string }): React.ReactElement {
   // The secondary-window entry renders PopoutApp directly (main.tsx), so the
   // providers the full App() supplies around its own AppContent must be
   // supplied here — useSettings/useTranslation both throw without them.
   return (
     <SettingsProvider>
       <TranslationProvider initialLocale="zh">
-        <PopoutContent fixedConvId={convId} projectId={projectId} />
+        <PopoutContent fixedConvId={convId} projectId={projectId} initialConvId={initialConvId} />
       </TranslationProvider>
     </SettingsProvider>
   )
 }
 
-function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; projectId?: string }): React.ReactElement {
+function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?: string; projectId?: string; initialConvId?: string }): React.ReactElement {
   const { settings, loading, hasApiKey, activeProfile } = useSettings()
   const { t, locale, setLocale } = useTranslation()
 
@@ -370,7 +370,12 @@ function PopoutContent({ fixedConvId, projectId }: { fixedConvId?: string; proje
         .filter((c) => c.projectId === projectId)
         .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
       if (mine.length > 0) {
-        setConvId(mine[0].id)
+        // A conversation-row entry can name the conversation to boot on; fall
+        // back to the project's most recent when it is absent/stale.
+        const preferred = initialConvId && mine.some((c) => c.id === initialConvId)
+          ? initialConvId
+          : mine[0].id
+        setConvId(preferred)
       } else {
         startProjectDraft()
         setBooted(true)

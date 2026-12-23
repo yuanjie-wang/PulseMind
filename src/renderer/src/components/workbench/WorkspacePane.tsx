@@ -49,6 +49,7 @@ import { WorkspaceAddressBar } from './WorkspaceAddressBar'
 import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import { WorkspaceTree } from './WorkspaceTree'
 import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../common/column-divider'
+import { MOTION } from '../../theme/tokens'
 
 /** 沉浸卡的公共盒（圆角 = shared 的 IMMERSIVE_CARD_RADIUS）：border-box
  *  （width 含边框，clamp 数学不被 +2 打破）+ 圆角边框 + 裁切 + 实底（浮在
@@ -59,6 +60,30 @@ const IMMERSIVE_CARD: React.CSSProperties = {
   border: '1px solid var(--pm-separator-faint)',
   borderRadius: IMMERSIVE_CARD_RADIUS,
   overflow: 'hidden',
+}
+
+// ── 沉浸左卡开合平移（2026-12-22，user「沉浸模式下，关闭打开左右侧边栏需要
+// 平移过渡动画」）──
+// 左卡整块用 margin-left 平移到 explorer 列的左缘外（0 ↔ -(width + gap)），
+// 空间随 margin 一起缩回，预览列自然填满——整张卡保持原宽平移，不做宽度收缩。
+// 手柄的 left 同频跟随。节奏与主窗 dock / 沉浸右卡一致（MOTION.base ease）；
+// 拖拽树宽、窗口 resize 时 margin 恒 0/不参与动画，1:1 跟手。工作台形态保持
+// 旧收合（display:none）。reduced-motion 收掉。
+const TREE_SLIDE_CLASS = 'pm-immersive-tree-slide'
+const TREE_SLIDE_CSS = `
+.${TREE_SLIDE_CLASS} [data-pm-tree-column] { transition: margin-left ${MOTION.base} ease; }
+.${TREE_SLIDE_CLASS} [data-pm-tree-drag-handle] { transition: left ${MOTION.base} ease; }
+@media (prefers-reduced-motion: reduce) {
+  .${TREE_SLIDE_CLASS} [data-pm-tree-column],
+  .${TREE_SLIDE_CLASS} [data-pm-tree-drag-handle] { transition: none; }
+}
+`
+let treeSlideCssInjected = false
+if (typeof document !== 'undefined' && !treeSlideCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = TREE_SLIDE_CSS
+  document.head.appendChild(el)
+  treeSlideCssInjected = true
 }
 
 interface Props {
@@ -135,6 +160,7 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
       <div
         ref={rowRef}
         data-pm-workspace-row
+        className={immersive ? TREE_SLIDE_CLASS : undefined}
         style={{
           flex: 1,
           minHeight: 0,
@@ -149,14 +175,22 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
         <div
           data-pm-tree-column
           style={{
-            width: treeCollapsed ? 0 : effTreeWidth,
+            // 沉浸形态整卡圆角（border-box：width 含边框，clamp 数学不被 +2
+            // 打破）；工作台形态保持 2026-10-30 的右边框分隔。
+            ...(immersive ? IMMERSIVE_CARD : { borderRight: '1px solid var(--pm-separator-faint)' }),
+            // 沉浸形态保持整卡宽度，折叠时由 margin-left 把整张卡拉出左缘；
+            // 工作台形态保持旧的宽度 0 + display:none 收合。
+            width: immersive ? effTreeWidth : treeCollapsed ? 0 : effTreeWidth,
             flexShrink: 0,
             overflow: 'hidden',
-            display: treeCollapsed ? 'none' : 'flex',
+            display: immersive ? 'flex' : treeCollapsed ? 'none' : 'flex',
             flexDirection: 'column',
-            // 工作台形态保持 2026-10-30 的右边框分隔；沉浸形态整卡圆角
-            // （border-box：width 含边框，clamp 数学不被 +2 打破）。
-            ...(immersive ? IMMERSIVE_CARD : { borderRight: '1px solid var(--pm-separator-faint)' }),
+            ...(immersive
+              ? {
+                  marginLeft: treeCollapsed ? -(effTreeWidth + IMMERSIVE_CARD_GAP) : 0,
+                  pointerEvents: treeCollapsed ? 'none' : undefined,
+                }
+              : {}),
           }}
         >
           {/* 左卡面板切换器（2026-10-31 用户裁定「目录树 | 全文检索」）：

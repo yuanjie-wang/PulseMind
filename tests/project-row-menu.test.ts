@@ -101,7 +101,7 @@ describe('project row ⋯ menu', () => {
 
   it('沉浸模式 is optional (absent prop → the item is not rendered)', () => {
     const src = list()
-    expect(src).toContain('onEnterImmersive?: (project: Project) => void')
+    expect(src).toContain('onEnterImmersive?: (project: Project, conversationId?: string) => void')
     expect(src).toContain('...(onEnterImmersive')
   })
 
@@ -120,7 +120,7 @@ describe('project row ⋯ menu', () => {
 
   it('the wiring hands the callback down through AppLayout', () => {
     expect(read('renderer/src/components/layout/AppLayout.tsx')).toContain(
-      'onEnterImmersive={(project) => onEnterProjectWindow?.(project.id, project.name)}',
+      'onEnterImmersive={(project, conversationId) => onEnterProjectWindow?.(project.id, project.name, conversationId)}',
     )
   })
 })

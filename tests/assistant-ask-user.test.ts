@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import { setHost } from '../src/renderer/src/agent/host'
-import { AgentEngine } from '../src/renderer/src/agent/AgentEngine'
+import { AgentEngine, type AgentEngineCallbacks } from '../src/renderer/src/agent/AgentEngine'
 import { ToolManager } from '../src/renderer/src/tools/ToolManager'
 import { SkillManager } from '../src/renderer/src/skills/SkillManager'
 import type { ToolUseBlock } from '../src/renderer/src/types/agent'
@@ -81,7 +81,7 @@ function makeMockHost(): PulseHost {
 /** 助手形状：pinned override 占着 spawnSystemPrompt（AgentEngine:348 的既有
  *  映射）——这正是修复前被误判成子代理的那个形状。空 apiKey 让批末
  *  continueLoop 落在 no-key 守卫上，可断言、无 LLM 调用。 */
-function makeAssistantEngine(): AgentEngine {
+function makeAssistantEngine(callbacks?: AgentEngineCallbacks): AgentEngine {
   return new AgentEngine({
     apiKey: '',
     baseURL: 'https://example.invalid',
@@ -95,7 +95,7 @@ function makeAssistantEngine(): AgentEngine {
     skillManager: new SkillManager(),
     conversationId: 'routine_assist_demo',
     systemPromptOverride: '你是「日常任务」编辑器的表单助手。',
-  })
+  }, callbacks)
 }
 
 const makeAskUser = (id: string): ToolUseBlock =>
@@ -165,6 +165,28 @@ describe('ask_user: hosted sessions park, spawned agents refuse', () => {
     expect(results[0].is_error).toBe(false)
     expect(results[0].content).toBe('cron 表达式')
     expect(engine.agentStatus).toEqual({ status: 'error', error: 'API key not configured' })
+  })
+
+  it('answering ask_user flips out of awaiting_user_input before continuing (thinking placeholder)', async () => {
+    // 2026-12-22 user report: 答完 ask_user 后要和新消息一样立刻显示「正在思考中，
+    // 请稍候...」。prepareLoopRequest 的 streaming 写入在压缩之后才发生，所以
+    // addToolResult 的续跑尾巴必须在 continueLoop 之前就把等待态翻成 streaming
+    // 并 notify——否则这段空窗里 UI 仍按「被用户按住」处理，占位行不出现。
+    const statuses: string[] = []
+    const engine = makeAssistantEngine({ onStatusChanged: (s) => statuses.push(s.status) })
+    const ask = makeAskUser('tu_thinking')
+    await engine.handleToolUseResponse([ask])
+    expect(engine.agentStatus).toMatchObject({ status: 'awaiting_user_input' })
+    statuses.length = 0
+    let statusAtContinue: string | undefined
+    let streamingNotifiedBeforeContinue = false
+    engine.continueLoop = async (): Promise<void> => {
+      statusAtContinue = engine.agentStatus.status
+      streamingNotifiedBeforeContinue = statuses.includes('streaming')
+    }
+    engine.respondToTool('tu_thinking', 'cron 表达式')
+    expect(statusAtContinue).toBe('streaming')
+    expect(streamingNotifiedBeforeContinue).toBe(true)
   })
 
   it('answering a RESTORED ask_user card continues the loop (app exited mid-park)', async () => {

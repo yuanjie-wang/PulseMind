@@ -14,6 +14,21 @@ export interface SessionFileChangeDelta {
   removed: number
 }
 
+/** Persisted wire shape of a whole ledger (2026-12-22): the renderer tree used
+ *  to lose every session change mark on restart because the ledger only lived
+ *  in the main-hosted engine's memory, while the preview diff survived through
+ *  its own on-disk baselines. The main side writes this snapshot per
+ *  conversation and hydrates a freshly created engine from it. */
+export const SESSION_FILE_CHANGES_SCHEMA_VERSION = 1
+export interface SessionFileChangesSnapshot {
+  version: number
+  entries: SessionFileChange[]
+  /** Exact keys marked sticky-uncountable in the ledger (caller spelling). */
+  uncountable: string[]
+  /** Normalized path → unified-diff segments, in touch order. */
+  segments: Array<[string, string[]]>
+}
+
 /**
  * Path → kind at FIRST touch, plus a running line delta when the write shape
  * made it measurable.
@@ -108,6 +123,52 @@ export class SessionFileLedger {
 
   list(): SessionFileChange[] {
     return [...this.entries.values()]
+  }
+
+  /** Deep copy of the whole ledger (entries + sticky set + diff segments) for
+   *  restart persistence. `list()` stays counts-only by protocol ruling. */
+  snapshot(): SessionFileChangesSnapshot {
+    return {
+      version: SESSION_FILE_CHANGES_SCHEMA_VERSION,
+      entries: [...this.entries.values()].map((e) => ({ ...e })),
+      uncountable: [...this.uncountable],
+      segments: [...this.segments.entries()].map(([key, segs]) => [key, [...segs]]),
+    }
+  }
+
+  /** Replace the ledger with a persisted snapshot (restart hydration). Silent:
+   *  no onChange — this is restoring state, not a new mutation. Defensive
+   *  against malformed disk data so one corrupt file cannot break session
+   *  creation. */
+  hydrate(snapshot: SessionFileChangesSnapshot | null | undefined): void {
+    this.entries.clear()
+    this.uncountable.clear()
+    this.segments.clear()
+    if (!snapshot) return
+    for (const raw of Array.isArray(snapshot.entries) ? snapshot.entries : []) {
+      if (!raw || typeof raw.path !== 'string' || raw.path === '') continue
+      if (raw.kind !== 'created' && raw.kind !== 'modified') continue
+      const entry: SessionFileChange = { path: raw.path, kind: raw.kind }
+      if (
+        typeof raw.added === 'number' && Number.isFinite(raw.added) &&
+        typeof raw.removed === 'number' && Number.isFinite(raw.removed)
+      ) {
+        entry.added = raw.added
+        entry.removed = raw.removed
+      }
+      this.entries.set(raw.path, entry)
+    }
+    for (const path of Array.isArray(snapshot.uncountable) ? snapshot.uncountable : []) {
+      if (typeof path === 'string' && path !== '') this.uncountable.add(path)
+    }
+    for (const pair of Array.isArray(snapshot.segments) ? snapshot.segments : []) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue
+      const [rawKey, segs] = pair
+      if (typeof rawKey !== 'string' || rawKey === '' || !Array.isArray(segs)) continue
+      const clean = segs.filter((seg): seg is string => typeof seg === 'string')
+      if (clean.length === 0) continue
+      this.segments.set(normalizeChangePath(rawKey), clean)
+    }
   }
 
   get size(): number {

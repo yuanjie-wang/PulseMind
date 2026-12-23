@@ -30,6 +30,7 @@ import { useThemeMode } from '../../theme/mode'
 import { PALETTE } from '../../theme/palette'
 import { FONT_SIZE, TABULAR_NUMS } from '../../theme/tokens'
 import CenteredPage from './CenteredPage'
+import { buildVolumeTooltipHtml } from './statistics-format'
 import { EmptyState } from '../common/EmptyState'
 import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton, SkeletonBar } from '../common/Skeleton'
@@ -264,6 +265,8 @@ function StatisticsPage(): React.ReactElement {
             outputLabel={t('statisticsDrawer.outputLabel')}
             cachedLabel={t('statisticsDrawer.cachedInputLabel')}
             uncachedLabel={t('statisticsDrawer.uncachedInputLabel')}
+            totalLabel={t('statisticsDrawer.tooltipTotalLabel')}
+            locale={locale}
             isDark={isDark}
           />
           <ChartSection
@@ -272,6 +275,8 @@ function StatisticsPage(): React.ReactElement {
             outputLabel={t('statisticsDrawer.outputLabel')}
             cachedLabel={t('statisticsDrawer.cachedInputLabel')}
             uncachedLabel={t('statisticsDrawer.uncachedInputLabel')}
+            totalLabel={t('statisticsDrawer.tooltipTotalLabel')}
+            locale={locale}
             isDark={isDark}
           />
           <ChartSection
@@ -280,6 +285,8 @@ function StatisticsPage(): React.ReactElement {
             outputLabel={t('statisticsDrawer.outputLabel')}
             cachedLabel={t('statisticsDrawer.cachedInputLabel')}
             uncachedLabel={t('statisticsDrawer.uncachedInputLabel')}
+            totalLabel={t('statisticsDrawer.tooltipTotalLabel')}
+            locale={locale}
             isDark={isDark}
           />
 
@@ -458,12 +465,14 @@ interface ChartSectionProps {
   outputLabel: string
   cachedLabel: string
   uncachedLabel: string
+  totalLabel: string
+  locale: string
   isDark: boolean
 }
 
 // React.memo：props 全是稳定引用（useMemo 数据 + 字符串 + 布尔）后，无关的
 // 上游重渲染在组件门口就停住——echarts 实例与 effect 完全不被打扰。
-const ChartSection = React.memo(function ChartSection({ title, data, outputLabel, cachedLabel, uncachedLabel, isDark }: ChartSectionProps): React.ReactElement {
+const ChartSection = React.memo(function ChartSection({ title, data, outputLabel, cachedLabel, uncachedLabel, totalLabel, locale, isDark }: ChartSectionProps): React.ReactElement {
   const chartRef = useRef<HTMLDivElement>(null)
   const instanceRef = useRef<echarts.EChartsType | null>(null)
 
@@ -485,7 +494,12 @@ const ChartSection = React.memo(function ChartSection({ title, data, outputLabel
         tooltip: {
           trigger: 'axis',
           axisPointer: { type: 'shadow' },
-          valueFormatter: (v: number) => v.toLocaleString(),
+          formatter: (params: unknown) =>
+            buildVolumeTooltipHtml(params, {
+              totalLabel,
+              locale,
+              dividerColor: chrome.tooltipBorder,
+            }),
           backgroundColor: chrome.tooltipBg,
           borderColor: chrome.tooltipBorder,
           borderWidth: 1,
@@ -530,7 +544,7 @@ const ChartSection = React.memo(function ChartSection({ title, data, outputLabel
     const handleResize = () => instanceRef.current?.resize()
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
-  }, [data, outputLabel, cachedLabel, uncachedLabel, isDark])
+  }, [data, outputLabel, cachedLabel, uncachedLabel, totalLabel, locale, isDark])
 
   // Cleanup on unmount
   useEffect(() => {

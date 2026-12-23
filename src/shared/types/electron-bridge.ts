@@ -598,6 +598,8 @@ export interface ElectronAPI {
   }) => Promise<{ filePaths: string[]; canceled: boolean }>
 
   readFile: (filePath: string) => Promise<string | null>
+  /** Fixed per-conversation task-start baseline for the preview review diff. */
+  getTaskBaseline: (conversationId: string, filePath: string) => Promise<import('../preview/task-baseline').TaskBaseline | null>
   readFileBinary: (filePath: string) => Promise<string | null>
   listDir: (dirPath: string) => Promise<{ entries: Array<{ name: string; path: string; isDir: boolean }> } | null>
   deletePath: (target: string) => Promise<{ success: boolean; error?: string }>
@@ -947,8 +949,9 @@ export interface ElectronAPI {
   // ── Project (immersive) window (2026-10-30) ──
   /** Open the immersive window for a project — a project-scoped secondary
    *  window carrying tree | preview | chat. Idempotent: an already-open window
-   *  is focused. Resolves once the request is handed to main. */
-  projectWindowOpen: (projectId: string, name?: string) => Promise<void>
+   *  is focused (and switched to `convId` when given). Resolves once the
+   *  request is handed to main. */
+  projectWindowOpen: (projectId: string, name?: string, convId?: string) => Promise<void>
   /** A project window reports the conversation it is currently driving (null
    *  when it has none yet). Main rebroadcasts it on POPOUT_EVENT, so the main
    *  window adopts/saves it exactly as it does a popped-out conversation. */

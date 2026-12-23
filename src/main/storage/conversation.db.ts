@@ -10,6 +10,8 @@ import { escapeLikePattern } from '../../shared/memory/like-pattern'
 import { getDb, isDbHealthy } from './database'
 import { invalidateUsageReport } from './usage-report'
 import { perfTime } from '../perf/perf-log'
+import { clearConversationTaskBaselines } from '../preview/task-baseline'
+import { clearSessionFileChanges } from '../agent/session-file-changes-store'
 
 /** Guard for the setters below.
  *
@@ -879,6 +881,11 @@ export function deleteConversation(id: string): void {
     database.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id)
     database.prepare('DELETE FROM conversations WHERE id = ?').run(id)
   })()
+  // Baseline files are preview-only and best-effort: hard-delete / purge drops
+  // them with the row; soft delete keeps them for the undo window. The
+  // persisted session file-change ledger follows the same lifecycle.
+  void clearConversationTaskBaselines(id)
+  void clearSessionFileChanges(id)
 }
 
 // ── 软删除（2026-12-12 Nielsen 审查 P0-2）──

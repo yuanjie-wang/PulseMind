@@ -667,6 +667,62 @@ function createTables(): void {
   // ON CONFLICT never updates type, so existing rows need this one-time sweep.
   try { database.exec("UPDATE conversations SET type='tool' WHERE id LIKE 'toolstudio_%'") } catch {}
 
+  // ── 统计页覆盖索引（2026-12-22 性能刀）──
+  // 统计页的聚合查询虽然窗口过滤已经 sargable，但非覆盖索引仍需回表读整行；
+  // 600MB 的 messages（content/content_blocks 占 320MB）与 tool_results
+  // （122MB）冷缓存下每次打开统计页/切 Range 都会扫大片表叶页，主进程同步
+  // SQLite 查询阻塞 Electron 主线程数秒 = 窗口短暂无响应。这批覆盖/部分索引
+  // 让统计查询只扫几 MB 的索引页，绕开大字段所在的表叶/溢出页：
+  //   - idx_messages_analytics：命中率日桶/按模型分组（覆盖 created_at/role/
+  //     input_tokens/cached_tokens/conversation_id；窗口与「全部」都走索引）。
+  //   - idx_messages_id_created：tool_results JOIN messages 只校验 id+时间时
+  //     不读 messages 主表行（工具榜/失败行/script ROI 三条 JOIN 共用）。
+  //   - idx_tool_results_message：工具榜窗口查询以 messages 时间窗为驱动侧，
+  //     按 message_id 走索引取 tool_name（覆盖，不回表）。
+  //   - idx_tool_results_errors：失败行只查 is_error=1；表达式部分索引直接
+  //     覆盖 tool_name 与 content 前 200 字符（拒绝锚文本只在开头），不再为
+  //     1,475 条失败行扫 46K 行 tool_results 的主页/溢出页。
+  //   - idx_token_usage_analytics：token 趋势三窗口（12h/7d/6mo）只读索引列。
+  // 必须在所有 ALTER 之后建（旧库的 tool_name/is_error/cached_tokens 由上面
+  // 的迁移臂补出；建表大脚本里对旧形状库是跳过的）。单条 catch：任一索引
+  // 建失败只降级速度，不能拖垮初始化。
+  const analyticsIndexes = [
+    'CREATE INDEX IF NOT EXISTS idx_messages_analytics ON messages(created_at, role, input_tokens, cached_tokens, conversation_id)',
+    'CREATE INDEX IF NOT EXISTS idx_messages_id_created ON messages(id, created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_tool_results_message ON tool_results(message_id, tool_name, is_error)',
+    'CREATE INDEX IF NOT EXISTS idx_tool_results_errors ON tool_results(tool_name, substr(content, 1, 200)) WHERE is_error = 1',
+    'CREATE INDEX IF NOT EXISTS idx_token_usage_analytics ON token_usage(created_at, input_tokens, output_tokens, cached_tokens)',
+  ]
+  for (const sql of analyticsIndexes) {
+    try { database.exec(sql) } catch (err) { console.warn('[DB] analytics index creation failed:', err) }
+  }
+
+  // ── 存储查询索引补齐（2026-12-22 索引审计）──
+  // 以下查询此前只有主键/无索引：记忆/浏览器/例程/流水线/知识库的按来源去重、
+  // 按时间排序和按活页过滤。知识库索引依赖 base_id（老库由 runKnowledgeSchemaMigrations
+  // 的 ALTER 补出），统一放在那里建；这里只放列已由上方迁移保证存在的索引。
+  // 部分索引直接贴合查询谓词（LIVE = superseded_by/retired_at 双空、只扫 running
+  // 行、只扫已软删会话），避免为极少量热行维护全表索引。
+  const storageIndexes = [
+    'CREATE INDEX IF NOT EXISTS idx_projects_created_at ON projects(created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_routine_runs_parent_started ON routine_runs(parent_run_id, started_at DESC)',
+    "CREATE INDEX IF NOT EXISTS idx_routine_runs_running_started ON routine_runs(started_at) WHERE status = 'running'",
+    'CREATE INDEX IF NOT EXISTS idx_pipeline_runs_workflow_status ON pipeline_runs(workflow_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_pipeline_runs_batch ON pipeline_runs(batch_id)',
+    'CREATE INDEX IF NOT EXISTS idx_browser_history_last_visit ON browser_history(last_visit_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_browser_favorites_created ON browser_favorites(created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_browser_favorites_updated ON browser_favorites(updated_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_memory_pages_content_hash ON memory_pages(content_hash)',
+    'CREATE INDEX IF NOT EXISTS idx_memory_pages_live_type ON memory_pages(type) WHERE superseded_by IS NULL AND retired_at IS NULL',
+    "CREATE INDEX IF NOT EXISTS idx_memory_pages_live_list ON memory_pages(updated_at DESC) WHERE superseded_by IS NULL AND retired_at IS NULL AND type <> 'experience'",
+    'CREATE INDEX IF NOT EXISTS idx_experience_uses_superseded_by ON experience_uses(superseded_by)',
+    'CREATE INDEX IF NOT EXISTS idx_conversations_deleted_at ON conversations(deleted_at) WHERE deleted_at IS NOT NULL',
+    'CREATE INDEX IF NOT EXISTS idx_conversations_origin_tab_updated ON conversations(origin, tab_key, updated_at DESC)',
+  ]
+  for (const sql of storageIndexes) {
+    try { database.exec(sql) } catch (err) { console.warn('[DB] storage index creation failed:', err) }
+  }
+
   // ── PLAN-settings-restructure P2: knowledge favorite source + favorites removal ──
   migrateKnowledgeFavoriteSource(database)
 }
@@ -866,6 +922,21 @@ function runKnowledgeSchemaMigrations(): void {
 
     if (kfCols.length > 0 || hasBaseId) {
       getDb().exec('CREATE INDEX IF NOT EXISTS idx_knowledge_base ON knowledge_files(base_id)')
+      // 知识库按来源/内容去重与按 base 列表排序（2026-12-22 索引审计）：此前
+      // source_path/source_url/content_hash 全是全表扫（导入 prepareImport 批量
+      // IN 500 个路径也扫全表）；列表查询带 base_id + created_at DESC 排序，旧
+      // idx_knowledge_list_query 的列序不含 base_id 会落 TEMP B-TREE。
+      const knowledgeIndexes = [
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_source_path ON knowledge_files(source_path, base_id)',
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_source_url ON knowledge_files(source_url, base_id)',
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_content_hash ON knowledge_files(content_hash, base_id)',
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_file_path_base ON knowledge_files(file_path, base_id)',
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_base_created ON knowledge_files(base_id, created_at DESC)',
+        'CREATE INDEX IF NOT EXISTS idx_knowledge_base_status_created ON knowledge_files(base_id, status, created_at DESC)',
+      ]
+      for (const sql of knowledgeIndexes) {
+        try { getDb().exec(sql) } catch (err) { console.warn('[DB] knowledge index creation failed:', err) }
+      }
     }
 
     // knowledge-bases physical migration (H1): pre-bases installs kept raw and

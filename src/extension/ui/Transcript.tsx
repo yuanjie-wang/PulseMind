@@ -310,20 +310,39 @@ export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClea
     return segs
   }, [session.messages, session.streamingBlocks, isStreaming])
 
-  // While the turn is running the tail's action row stays bare: the turn has
-  // not ended, and the row must not flicker onto an intermediate answer before
-  // the next step lands (the desktop's in-flight text lives in its live
-  // segment, which never shows one either).
-  let busyTailAssistantIdx = -1
-  if (busy) {
-    for (let i = segments.length - 1; i >= 0; i--) {
-      const seg = segments[i]
-      if (seg.type === 'single' && seg.msg.role === 'assistant') {
-        busyTailAssistantIdx = i
-        break
-      }
-    }
+  // While the turn is running the transcript's tail assistant text stays bare:
+  // the turn has not ended, and the row must not flicker onto an intermediate
+  // answer before the next step lands (the desktop's in-flight text lives in
+  // its live segment, which never shows one either). Only the LAST segment can
+  // be that in-flight tail — scanning past a trailing user message used to hide
+  // the PREVIOUS turn's final answer row as soon as a new message was sent,
+  // collapsing its 16px marginBottom and gluing the user bubble to the answer
+  // above (user report 2026-12-22). A settled assistant followed by the user's
+  // new message is the previous turn's final answer and keeps its row.
+  //
+  // The transition itself is guarded too (user report 2026-12-22: during
+  // thinking the previous row hid and later returned): on idle → busy the
+  // trailing settled assistant was there BEFORE the new turn started, so it is
+  // the previous turn's final answer even if the new user message has not
+  // landed in the mirror yet (status `streaming` can overtake `messages_append`
+  // through the async tab delivery, and a snapshot seed can lag). Remember it
+  // for the duration of the turn and never suppress its row; only an assistant
+  // text that appears DURING this turn is the in-flight tail.
+  const lastSeg = segments.length > 0 ? segments[segments.length - 1] : undefined
+  const lastAssistantMsg =
+    lastSeg?.type === 'single' && lastSeg.msg.role === 'assistant' ? lastSeg.msg : undefined
+  const busyGuardRef = useRef<{ busy: boolean; protectedId: string | null }>({ busy, protectedId: null })
+  if (busy && !busyGuardRef.current.busy) {
+    busyGuardRef.current.protectedId = lastAssistantMsg ? stripMessageIdSuffix(lastAssistantMsg.id) : null
+  } else if (!busy) {
+    busyGuardRef.current.protectedId = null
   }
+  busyGuardRef.current.busy = busy
+  const tailIsPreviousAnswer =
+    lastAssistantMsg !== undefined &&
+    stripMessageIdSuffix(lastAssistantMsg.id) === busyGuardRef.current.protectedId
+  const busyTailAssistantIdx =
+    busy && lastAssistantMsg !== undefined && !tailIsPreviousAnswer ? segments.length - 1 : -1
 
   return (
     <div className="pm-transcript" ref={scrollRef}>
@@ -334,7 +353,7 @@ export function Transcript({ session, busy, onApprovalResponse, onAnswer, onClea
               <Logo width={64} />
             </div>
             <div className="pm-empty-title">有什么可以帮您？</div>
-            <div className="pm-empty-hint">试试下面这些，或直接输入你的问题。</div>
+            <div className="pm-empty-hint">试试下面的示例，或直接输入。</div>
             <div className="pm-empty-suggestions">
               {EMPTY_SUGGESTIONS.map((s) => (
                 <button key={s} className="pm-empty-suggestion" onClick={() => onAsk?.(s)}>

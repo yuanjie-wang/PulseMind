@@ -143,6 +143,32 @@ describe('TurnDeliverablesCard', () => {
     }
   })
 
+  it('row hover actions: 预览 opens the preview pane, 打开 hands the file to the OS', async () => {
+    const openFolder = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('electronAPI', { openFolder })
+    const mounted = await mount(
+      React.createElement(TurnDeliverablesCard, {
+        deliverable: collectDeliverables(msgs), conversationId: 'conv_1', workspaceDir: '/ws'
+      })
+    )
+    try {
+      const row = mounted.container.querySelector('[data-testid="turn-deliverables-row"]')!
+      const openBtn = row.querySelector('.pm-dl-open') as HTMLButtonElement
+      expect(openBtn.textContent).toBe('打开')
+      await act(async () => { openBtn.click(); await flush() })
+      expect(openFolder).toHaveBeenCalledWith('/ws/report.md')
+      // 打开 is its own action: the row's preview click must not fire alongside it
+      expect(usePreviewPaneStore.getState().tabsByConversation['conv_1'] ?? []).toHaveLength(0)
+      const previewBtn = row.querySelector('.pm-dl-preview') as HTMLButtonElement
+      expect(previewBtn.textContent).toBe('预览')
+      await act(async () => { previewBtn.click(); await flush() })
+      expect(usePreviewPaneStore.getState().tabsByConversation['conv_1']?.map((t) => t.path)).toContain('/ws/report.md')
+    } finally {
+      await mounted.unmount()
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI
+    }
+  })
+
   it('row click calls the REAL openFile — tab registered, workbench flips to 工作区', async () => {
     const mounted = await mount(
       React.createElement(TurnDeliverablesCard, {

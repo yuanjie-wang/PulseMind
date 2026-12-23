@@ -18,10 +18,38 @@ import { useSecondaryLayoutStore } from '../stores/secondaryLayoutStore'
 import { useColumnDrag } from '../hooks/useColumnDrag'
 import { WorkspacePane } from '../components/workbench/WorkspacePane'
 import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../components/common/column-divider'
+import { MOTION } from '../theme/tokens'
 
 /** clamp 的可用行宽扣减：getBoundingClientRect 含四周 padding（内容盒 = 矩形
  *  − 2×gap），explorer↔chat 之间还有一个 gap —— 共 3×IMMERSIVE_CARD_GAP。 */
 const CARD_ROW_INSET = IMMERSIVE_CARD_GAP * 3
+
+// ── 沉浸窗口侧栏开合平移（2026-12-22，user「沉浸模式下，关闭打开左右侧边栏
+// 需要平移过渡动画」）──
+// 右卡（四列中的对话/浏览器/工作计划）整块用 transform 平移出窗口右缘，打开
+// 反向滑入——与主窗工作台 dock 同一套运动语言（WorkbenchPane 的 mp-workbench
+// 平移动画）：0.16s ease，只做平移，不做宽度收缩/裁切。右卡占的空间由 explorer
+// 的 width tween 在翻转那一拍同步让出（同 0.16s ease）；拖拽、窗口 resize、
+// 切会话换宽都保持 1:1 瞬时，不能被子过渡拖住。左卡的平移在 WorkspacePane
+// （margin-left tween），两侧同一节奏。
+const IMMERSIVE_SIDEBAR_EXIT_MS = Number.parseFloat(MOTION.base) * 1000 + 60
+const EXPLORER_WIDTH_TWEEN_CLASS = 'pm-explorer-width-tween'
+const CHAT_SLIDE_CLASS = 'pm-immersive-chat-slide'
+const IMMERSIVE_SIDEBAR_CSS = `
+.${EXPLORER_WIDTH_TWEEN_CLASS} { transition: width ${MOTION.base} ease; }
+.${CHAT_SLIDE_CLASS} { transition: transform ${MOTION.base} ease; }
+@media (prefers-reduced-motion: reduce) {
+  .${EXPLORER_WIDTH_TWEEN_CLASS} { transition: none; }
+  .${CHAT_SLIDE_CLASS} { transition: none; }
+}
+`
+let immersiveSidebarCssInjected = false
+if (typeof document !== 'undefined' && !immersiveSidebarCssInjected) {
+  const el = document.createElement('style')
+  el.textContent = IMMERSIVE_SIDEBAR_CSS
+  document.head.appendChild(el)
+  immersiveSidebarCssInjected = true
+}
 
 interface Props {
   conversationId: string | undefined
@@ -43,9 +71,32 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
 
   const rawExplorerWidth = useSecondaryLayoutStore((s) => s.explorerWidth)
   const setExplorerWidth = useSecondaryLayoutStore((s) => s.setExplorerWidth)
-  // 右卡折叠（沉浸窗口）：explorer 区（含树/预览）占满整行；对话列保持挂载
-  // 仅 display:none（ChatView 流式/草稿/滚动保活），explorer↔chat 手柄退场。
+  // 右卡折叠（沉浸窗口）：explorer 区（含树/预览）占满整行；对话列保持挂载，
+  // 只是移到窗口右缘外（ChatView 流式/草稿/滚动保活），explorer↔chat 手柄退场。
   const rightCollapsed = useSecondaryLayoutStore((s) => s.rightCollapsed)
+  const chatColRef = useRef<HTMLDivElement | null>(null)
+  // 折叠态把对话列标记 inert：它仍在 DOM 里（保活 + 可做 transform 过渡），
+  // 但不能被 Tab 聚焦或被读屏当作可见内容。
+  useEffect(() => {
+    const el = chatColRef.current
+    if (!el) return
+    if (rightCollapsed) el.setAttribute('inert', '')
+    else el.removeAttribute('inert')
+  }, [rightCollapsed])
+  // explorer 宽度让位的翻转窗口：渲染期调整翻转（同 ChatView 的 reserveTween /
+  // WorkbenchPane 的留场翻转），计数当 nonce，唯一 effect 是摘类计时器（setState
+  // 只在回调里）。拖拽/resize 时类不在，宽度仍 1:1 跟手。
+  const [rightTween, setRightTween] = useState(0)
+  const [tweenCollapsed, setTweenCollapsed] = useState(rightCollapsed)
+  if (rightCollapsed !== tweenCollapsed) {
+    setTweenCollapsed(rightCollapsed)
+    setRightTween((n) => n + 1)
+  }
+  useEffect(() => {
+    if (rightTween === 0) return
+    const timer = window.setTimeout(() => setRightTween(0), IMMERSIVE_SIDEBAR_EXIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [rightTween])
   // 卡片化的行宽口径（2026-10-31）：两处调用同扣 3×gap——手柄拖拽与渲染 clamp
   // 必须同一把尺，否则拖拽起点和渲染终值会打架。
   const clampRow = (w: number): number =>
@@ -94,8 +145,11 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
         [data-pm-chat-column] [data-welcome-shake='composer'] { box-sizing: border-box; max-width: min(1048px, 100%); }`}</style>
       <div
         data-pm-explorer-column
+        className={rightTween > 0 ? EXPLORER_WIDTH_TWEEN_CLASS : undefined}
         style={{
-          ...(rightCollapsed ? { flex: 1, minWidth: 0 } : { width: effExplorerWidth, flexShrink: 0 }),
+          ...(rightCollapsed
+            ? { width: rowWidth > 0 ? rowWidth : '100%', flexShrink: 0, minWidth: 0 }
+            : { width: effExplorerWidth, flexShrink: 0 }),
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -109,17 +163,27 @@ export function ProjectExplorer({ conversationId, children }: Props): React.Reac
       {/* 对话卡（2026-10-31 用户裁定「三列各用圆角矩形包裹」）：border-box 让
           flex 分配的宽度含边框；裁切防内容溢出圆角。 */}
       <div
+        ref={chatColRef}
         data-pm-chat-column
+        className={CHAT_SLIDE_CLASS}
+        aria-hidden={rightCollapsed || undefined}
         style={{
-          flex: 1,
-          minWidth: 0,
-          display: rightCollapsed ? 'none' : 'flex',
+          position: 'absolute',
+          top: IMMERSIVE_CARD_GAP,
+          bottom: IMMERSIVE_CARD_GAP,
+          left: IMMERSIVE_CARD_GAP * 2 + effExplorerWidth,
+          right: IMMERSIVE_CARD_GAP,
+          display: 'flex',
           flexDirection: 'column',
           boxSizing: 'border-box',
           background: 'var(--pm-bg)',
           border: '1px solid var(--pm-separator-faint)',
           borderRadius: IMMERSIVE_CARD_RADIUS,
           overflow: 'hidden',
+          // 只在折叠态写 transform——常驻 translateX(0) 会让本列成为 fixed
+          // 后代的包含块（选择工具条/图片查看器会被封进卡片而不是整窗）。
+          transform: rightCollapsed ? `translateX(calc(100% + ${IMMERSIVE_CARD_GAP}px))` : undefined,
+          pointerEvents: rightCollapsed ? 'none' : undefined,
         }}
       >
         {children}

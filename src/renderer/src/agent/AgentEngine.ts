@@ -48,6 +48,7 @@ import { promoteForegroundExec } from './executors/foreground-exec'
 import { RepeatCallGuard, formatRepeatHint, toolCallSignature } from './engine/loop-guard'
 import { TurnToolSteer } from './engine/script-steering'
 import type { CompactionEvent, SessionFileChange } from '../../../shared/agent-protocol/payloads'
+import type { SessionFileChangesSnapshot } from '../../../shared/agent-session/file-changes'
 import { cumulativeCompactionStats } from '../../../shared/agent-session/compaction-stats'
 import type { EngineCore } from './engine/engine-core'
 import type { LazyCandidateSet } from './engine/lazy-candidates'
@@ -1000,6 +1001,19 @@ export class AgentEngine implements EngineCore {
    *  `file_changes` event. */
   getFileChanges(): SessionFileChange[] {
     return this.toolExecutor.fileChanges.list()
+  }
+
+  /** Full ledger snapshot (entries + sticky uncountable + diff segments) for
+   *  main-side restart persistence. */
+  getFileChangesSnapshot(): SessionFileChangesSnapshot {
+    return this.toolExecutor.fileChanges.snapshot()
+  }
+
+  /** Restore a persisted ledger into a freshly created engine. Silent — no
+   *  file_changes event is emitted; clients read the ledger via snapshot /
+   *  getFileChanges when they attach. */
+  hydrateFileChanges(snapshot: SessionFileChangesSnapshot | null | undefined): void {
+    this.toolExecutor.fileChanges.hydrate(snapshot)
   }
 
   /** One file's session diff (0.5.3 阶段 C 另一半): the ledger keeps per-write
@@ -2561,8 +2575,19 @@ export class AgentEngine implements EngineCore {
     if (this.pendingToolIds.size === 0 && !this.isAutoExecuting && this.consumeStageFinishTurnEnd()) {
       this.agentStatus = { status: 'completed' }
       this.resolveCompletionIfSpawned('completed')
-    } else if (this.pendingToolIds.size === 0 && !this.isAutoExecuting && !this.planScheduler.kick()) this.continueLoop()
-    else {
+    } else if (this.pendingToolIds.size === 0 && !this.isAutoExecuting && !this.planScheduler.kick()) {
+      // Answering an ask_user card drives the next LLM round through this same
+      // tail — but the engine was parked on `awaiting_user_input` (frozen turn
+      // clock, no placeholder). Flip to `streaming` + notify BEFORE continueLoop,
+      // same timing as prepareTurn's fresh send: prepareLoopRequest may await a
+      // slow compaction before its own streaming write, and until this notify
+      // the UI thinks the turn is still waiting on the user.
+      if (isWaitingOnUserStatus(this.agentStatus.status)) {
+        this.agentStatus = { status: 'streaming' }
+        this.notify()
+      }
+      this.continueLoop()
+    } else {
       // Mid-drain chaining (2026-09-30, 「不应该浪费槽」): a spawn result that
       // lands while its batch-mates still run settles immediately and its
       // ready dependents chain into the freed slots, instead of idling behind

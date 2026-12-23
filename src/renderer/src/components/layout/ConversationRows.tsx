@@ -24,6 +24,7 @@ import {
   EllipsisOutlined,
   ExportOutlined,
   FolderOpenOutlined,
+  FullscreenOutlined,
   PushpinOutlined
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -107,6 +108,10 @@ interface ConversationRowsProps {
    *  Optional: absent = the menu item is hidden (surfaces that predate the
    *  feature keep their three-item menu). */
   onPopout?: (key: string, label: string) => void
+  /** Open the owning project's immersive window on this conversation. Only
+   *  rendered for project conversations (projectId present); absent hides the
+   *  item (the chats tab has no project rows to open). */
+  onEnterImmersive?: (conv: ConversationListItem) => void
 }
 
 /** Pinned first, then most recently updated — the order both history tabs share
@@ -367,7 +372,8 @@ function ConversationRows({
   onDelete,
   onRename,
   onTogglePin,
-  onPopout
+  onPopout,
+  onEnterImmersive
 }: ConversationRowsProps): React.ReactElement {
   const { t } = useTranslation()
   // Destructive action guard: deleting is irreversible from the UI, so the row
@@ -488,6 +494,12 @@ function ConversationRows({
 
   const menuFor = (conv: ConversationListItem): MenuProps => ({
     items: [
+      ...(onEnterImmersive && conv.projectId ? [{
+        label: t('appLayout.enterImmersive'),
+        icon: <FullscreenOutlined />,
+        key: 'immersive',
+        onClick: () => { setOpenMenuKey(null); onEnterImmersive(conv) }
+      }] : []),
       ...(onPopout ? [{
         label: t('conversationSidebar.popOut'),
         icon: <ExportOutlined />,

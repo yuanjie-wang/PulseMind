@@ -45,8 +45,8 @@ export function registerPopoutHandlers(): void {
   // side-window open state — workbench tab + preview file tabs. In-memory
   // registry in popout-window.ts; null when there is nothing to carry.
   ipcMain.handle(IPC_CHANNELS.POPOUT_SEED, (_event, convId: string) => getPopoutSeed(convId))
-  ipcMain.handle(IPC_CHANNELS.PROJECT_WINDOW_OPEN, (_event, projectId: string, name?: string) => {
-    void openProjectWindow(projectId, name)
+  ipcMain.handle(IPC_CHANNELS.PROJECT_WINDOW_OPEN, (_event, projectId: string, name?: string, convId?: string) => {
+    void openProjectWindow(projectId, name, convId)
   })
   // Main owns the broadcast: the renderer reports which session it drives, and
   // main turns that into the popout lifecycle event every other window already

@@ -23,6 +23,11 @@
  *  truncated with a notice. */
 export const MAX_PREVIEW_CHARS = 2_000_000
 
+/** Byte gate for the unknown-extension text sniff (file-kind.ts): above it the
+ *  pane never reads the file to sniff — a UTF-8 byte is at least one UTF-16
+ *  code unit, so this also keeps a sniffed file within the view cap below. */
+export const MAX_TEXT_SNIFF_BYTES = 2_000_000
+
 export interface CappedText {
   text: string
   truncated: boolean

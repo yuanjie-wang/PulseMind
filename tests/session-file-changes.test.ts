@@ -13,7 +13,7 @@
  * 以及各连接处的 wiring。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -27,6 +27,7 @@ const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 const { setHost } = await import('../src/renderer/src/agent/host')
 import { SessionFileLedger, fileChangeMarks, normalizeChangePath, sessionChangeTotals } from '../src/shared/agent-session/file-changes'
+const { saveSessionFileChanges, loadSessionFileChanges, clearSessionFileChanges, sessionFileChangesFilePath } = await import('../src/main/agent/session-file-changes-store')
 import { applySessionEvent, freshSessionState, seedSessionState } from '../src/shared/agent-session/mirror'
 import { loadedAncestor, parentDir } from '../src/renderer/src/stores/workspace-tree'
 import type { SessionFileChange } from '../src/shared/agent-protocol'
@@ -129,6 +130,47 @@ describe('SessionFileLedger', () => {
     expect(ledger.diffFor('/ws/a.ts')).toBe('+x')
     ledger.clear()
     expect(ledger.diffFor('/ws/a.ts')).toBeNull()
+  })
+
+  it('snapshot + hydrate round-trips counts, sticky unknown and diff segments without firing onChange', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.ts', 'modified', { added: 2, removed: 1 }, '-a\n+b')
+    ledger.note('/ws/b.md', 'created')
+    // a.md was born countable; b.md is sticky unknown and rejects later counts
+    expect(ledger.note('/ws/b.md', 'created', { added: 9, removed: 0 })).toBe(false)
+    const snap = ledger.snapshot()
+
+    const restored = new SessionFileLedger()
+    const fired: SessionFileChange[][] = []
+    restored.onChange = (c) => fired.push(c)
+    restored.hydrate(snap)
+    expect(fired).toEqual([])
+    expect(restored.list()).toEqual(ledger.list())
+    expect(restored.diffFor('/ws/a.ts')).toBe('-a\n+b')
+    expect(restored.diffFor('/ws/b.md')).toBeNull()
+    // Sticky unknown survives: later countable writes remain ignored.
+    expect(restored.note('/ws/b.md', 'modified', { added: 1, removed: 0 })).toBe(false)
+    restored.clear()
+    expect(restored.list()).toEqual([])
+    expect(restored.diffFor('/ws/a.ts')).toBeNull()
+    expect(fired).toEqual([[]])
+  })
+
+  it('hydrate tolerates malformed disk data without throwing', () => {
+    const ledger = new SessionFileLedger()
+    ledger.hydrate({
+      version: 1,
+      entries: [
+        { path: '/ws/ok.md', kind: 'created' },
+        { path: '', kind: 'modified' },
+        { path: '/ws/bad.md', kind: 'deleted' as never },
+      ],
+      uncountable: ['/ws/ok.md', 42 as never],
+      segments: [['/ws/ok.md', ['+ok']], ['', ['x']], ['/ws/empty.md', []]],
+    } as never)
+    expect(ledger.list()).toEqual([{ path: '/ws/ok.md', kind: 'created' }])
+    expect(ledger.diffFor('/ws/ok.md')).toBe('+ok')
+    expect(ledger.diffFor('/ws/empty.md')).toBeNull()
   })
 })
 
@@ -428,11 +470,90 @@ describe('AgentEngine: ledger → onFileChangesChanged', () => {
     engine.toolExecutor.fileChanges.note('/ws/b.md', 'modified', { added: 1, removed: 1 }, '-old\n+new')
     expect(engine.getFileDiff('/ws/b.md')).toBe('-old\n+new')
     expect(engine.getFileDiff('/ws/none.md')).toBeNull()
+    // A freshly constructed engine (simulated restart) gets the whole ledger
+    // back — counts, created/modified kinds and diff segments — silently.
+    const restartedFired: SessionFileChange[][] = []
+    const restarted = new AgentEngine({
+      apiKey: '', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 512,
+      myName: '', soul: '', yourName: '', adapter: {} as never,
+      toolManager: new ToolManager(), skillManager: new SkillManager(),
+      conversationId: 'conv_file_changes_restart',
+    }, { onFileChangesChanged: (c) => restartedFired.push(c) })
+    restarted.hydrateFileChanges(engine.getFileChangesSnapshot())
+    expect(restartedFired).toEqual([])
+    expect(restarted.getFileChanges()).toHaveLength(2)
+    expect(restarted.getFileChanges()).toEqual(engine.getFileChanges())
+    expect(restarted.getFileDiff('/ws/b.md')).toBe('-old\n+new')
+    restarted.dispose()
     engine.reset()
     expect(engine.getFileChanges()).toEqual([])
     expect(engine.getFileDiff('/ws/b.md')).toBeNull()
     expect(fired[fired.length - 1]).toEqual([])
     engine.dispose()
+  })
+})
+
+// ── persistence: snapshot survives restart, empty clears, hard delete cleans ──
+
+describe('session file-change persistence', () => {
+  it('writes, reads and clears one conversation snapshot under the data dir', async () => {
+    const snap = {
+      version: 1,
+      entries: [
+        { path: '/ws/a.ts', kind: 'modified' as const, added: 3, removed: 1 },
+        { path: '/ws/new.md', kind: 'created' as const },
+      ],
+      uncountable: ['/ws/new.md'],
+      segments: [['/ws/a.ts', ['-a', '+b']]] as Array<[string, string[]]>,
+    }
+    await saveSessionFileChanges('conv-persist', snap)
+    const file = sessionFileChangesFilePath('conv-persist')
+    expect(file.startsWith(join(process.env.HOME!, '.pulsemind', 'session-file-changes'))).toBe(true)
+    expect(existsSync(file)).toBe(true)
+    expect(await loadSessionFileChanges('conv-persist')).toEqual(snap)
+    // Different conversation has its own file; blank id never writes.
+    expect(await loadSessionFileChanges('conv-other')).toBeNull()
+    await saveSessionFileChanges('   ', snap)
+    expect(await loadSessionFileChanges('   ')).toBeNull()
+    await clearSessionFileChanges('conv-persist')
+    expect(existsSync(file)).toBe(false)
+    expect(await loadSessionFileChanges('conv-persist')).toBeNull()
+  })
+
+  it('serializes writes per session so the latest snapshot wins', async () => {
+    const first = {
+      version: 1,
+      entries: [{ path: '/ws/a.ts', kind: 'created' as const }],
+      uncountable: [],
+      segments: [],
+    }
+    const second = {
+      version: 1,
+      entries: [{ path: '/ws/a.ts', kind: 'created' as const }, { path: '/ws/b.ts', kind: 'modified' as const, added: 1, removed: 2 }],
+      uncountable: [],
+      segments: [['/ws/b.ts', ['-x', '+y']]] as Array<[string, string[]]>,
+    }
+    await Promise.all([saveSessionFileChanges('conv-order', first), saveSessionFileChanges('conv-order', second)])
+    expect(await loadSessionFileChanges('conv-order')).toEqual(second)
+    // An empty snapshot removes the file (session reset).
+    await saveSessionFileChanges('conv-order', { version: 1, entries: [], uncountable: [], segments: [] })
+    expect(existsSync(sessionFileChangesFilePath('conv-order'))).toBe(false)
+    await clearSessionFileChanges('conv-order')
+  })
+
+  it('rejects corrupt, wrong-version and wrong-session files instead of hydrating junk', async () => {
+    const file = sessionFileChangesFilePath('conv-corrupt')
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    mkdirSync(join(process.env.HOME!, '.pulsemind', 'session-file-changes'), { recursive: true })
+    writeFileSync(file, '{not json', 'utf-8')
+    expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
+    writeFileSync(file, JSON.stringify({ version: 2, sessionId: 'conv-corrupt', entries: [], uncountable: [], segments: [] }), 'utf-8')
+    expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
+    writeFileSync(file, JSON.stringify({ version: 1, sessionId: 'conv-other', entries: [], uncountable: [], segments: [] }), 'utf-8')
+    expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
+    writeFileSync(file, JSON.stringify({ version: 1, sessionId: 'conv-corrupt', entries: [{ path: '/ws/a', kind: 'bogus' }], uncountable: [], segments: [] }), 'utf-8')
+    expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
+    rmSync(file, { force: true })
   })
 })
 
@@ -455,13 +576,23 @@ describe('session file-change wiring', () => {
 
   it('main: the callback becomes the event, the snapshot and engineCall expose the ledger', () => {
     const sm = read('main/agent/session-manager.ts')
-    expect(sm).toContain("onFileChangesChanged: (changes: SessionFileChange[]) => this.emit(sessionId, { type: 'file_changes', changes })")
+    expect(sm).toContain("this.emit(sessionId, { type: 'file_changes', changes })")
+    expect(sm).toContain('void saveSessionFileChanges(sessionId, live.engine.getFileChangesSnapshot())')
+    expect(sm).toContain('engine.hydrateFileChanges(await loadSessionFileChanges(sessionId))')
     expect(sm).toContain('fileChanges: entry.engine.getFileChanges()')
     expect(sm).toContain("case 'getFileChanges': return entry.engine.getFileChanges()")
     expect(sm).toContain("case 'getFileDiff': return entry.engine.getFileDiff(args[0] as string)")
     expect(read('renderer/src/agent/AgentEngine.ts')).toContain('getFileDiff(path: string): string | null')
+    expect(read('renderer/src/agent/AgentEngine.ts')).toContain('getFileChangesSnapshot(): SessionFileChangesSnapshot')
+    expect(read('renderer/src/agent/AgentEngine.ts')).toContain('hydrateFileChanges(snapshot: SessionFileChangesSnapshot | null | undefined)')
     expect(read('shared/types/electron-bridge.ts')).toContain('fileChanges: unknown[] } | null>')
     expect(read('preload/index.ts')).toContain('fileChanges: unknown[] } | null> =>')
+  })
+
+  it('hard delete clears the persisted ledger alongside task baselines', () => {
+    const db = read('main/storage/conversation.db.ts')
+    expect(db).toContain('void clearSessionFileChanges(id)')
+    expect(db).toContain('void clearConversationTaskBaselines(id)')
   })
 
   it('renderer: the fold mirrors the event into the store; eviction and reset drop it', () => {

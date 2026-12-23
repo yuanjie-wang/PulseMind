@@ -117,4 +117,40 @@ describe('handoffCookieDetails', () => {
     const plain = handoffCookieDetails('https://www.example.com/', sanitizeHandoffCookies([['c', 'v', 'api.example.com', '/', false, false]])[0])
     expect(plain.url).toBe('http://api.example.com/')
   })
+
+  it('兄弟子域的域 cookie：url 钉到 domain 自己的 host（2026-12-22 invalid Domain attribute 回归）', () => {
+    // 注册域扩采（cmbchina.com）会带回兄弟子域的域 cookie（.sso.example.com）。
+    // 用页面 URL（oa.example.com）set 时 Chromium 拒绝 valid domain mismatch
+    // -> 「Failed to set cookie - invalid Domain attribute」，整次移交报错。
+    const sibling = handoffCookieDetails(
+      'https://oa.example.com/enterprise/portal',
+      sanitizeHandoffCookies([['sid', 'v', '.sso.example.com', '/', true, true, 'lax']])[0],
+    )
+    expect(sibling.url).toBe('https://sso.example.com/')
+    expect(sibling.domain).toBe('.sso.example.com')
+    expect(sibling.path).toBe('/')
+
+    // 同页 host 的域 cookie 也按 domain 定 URL（host 匹配即可）。
+    const own = handoffCookieDetails(
+      'https://www.example.com/article',
+      sanitizeHandoffCookies([['sid', 'v', '.example.com', '/', false, false]])[0],
+    )
+    expect(own.url).toBe('http://example.com/')
+    expect(own.domain).toBe('.example.com')
+  })
+
+  it('secure cookie 走 https（页面是 http 时也抬 scheme）；IPv6 host-only 补方括号', () => {
+    const secureOnHttp = handoffCookieDetails(
+      'http://oa.example.com/page',
+      sanitizeHandoffCookies([['sid', 'v', '', '/', true, true, 'strict']])[0],
+    )
+    expect(secureOnHttp.url).toBe('https://oa.example.com/page')
+    expect('domain' in secureOnHttp).toBe(false)
+
+    const ipv6 = handoffCookieDetails(
+      'https://[::1]/',
+      sanitizeHandoffCookies([['sid', 'v', '::1', '/', true, false]])[0],
+    )
+    expect(ipv6.url).toBe('https://[::1]/')
+  })
 })

@@ -20,11 +20,13 @@
  * turn was still producing. Earlier turns are settled history and always
  * render.
  *
- * Renders the CARD BOX only (the caller owns any column padding): the margins
- * are the spacing contract — 8 above, 16 inside the column, 12 below, because
- * assistant messages and execution segments carry no bottom margin of their
- * own and the next turn's user bubble has no top margin: without the 12 the
- * card's border sits flush against the next bubble.
+ * Renders the CARD BOX only (the caller owns any column padding): the vertical
+ * margins are the spacing contract — 8 above, 12 below, because assistant
+ * messages and execution segments carry no bottom margin of their own and the
+ * next turn's user bubble has no top margin: without the 12 the card's border
+ * sits flush against the next bubble. Horizontally the card is full-bleed
+ * inside the message column (2026-12-22 user ruling「左右不用留小边距，和正文
+ * 宽度一致」): no side margins, so its edges line up with the message body.
  */
 import React from 'react'
 import type { Deliverable } from './deliverables'
@@ -51,17 +53,14 @@ export function TurnDeliverablesCard({
     <div
       data-testid="turn-deliverables"
       title={t('deliverables.honestBoundary')}
-      // calc(100% - 32px), never '100%': the 16px side margins ride OUTSIDE a
-      // percentage width in BOTH mounts (the slot's flex column with
-      // alignItems flex-start, and the sibling block wrapper), so width:100%
-      // + margins rendered the card full-column but pushed 16px right — left
-      // edge inset 16 from the bubble while the right edge stuck 16px past
-      // it, off the composer's centerline (user report: 产物框和消息输入框
-      // 没有垂直居中对齐). Subtracting the margins keeps the documented 16px
-      // inset and both mounts on one centered footprint. align-items
-      // flex-start still rules out plain 'auto': it would shrink the slotted
-      // card to its content.
-      style={{ width: 'calc(100% - 32px)', margin: '8px 16px 12px', border: '1px solid var(--pm-tile-border)', borderRadius: 10, background: 'var(--pm-tile-bg)' }}
+      // Full message-column width, no side margins (2026-12-22 user ruling
+      // 「左右不用留小边距，和正文宽度一致就行」). boxSizing: border-box keeps
+      // the 1px border inside the 100% width in BOTH mounts (the slot's flex
+      // column with alignItems flex-start, and the sibling block wrapper), so
+      // the card's edges land exactly on the message bubble's — never 2px past.
+      // align-items flex-start still rules out plain 'auto': it would shrink
+      // the slotted card to its content.
+      style={{ width: '100%', boxSizing: 'border-box', margin: '8px 0 12px', border: '1px solid var(--pm-tile-border)', borderRadius: 10, background: 'var(--pm-tile-bg)' }}
     >
       <div
         style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 14px', userSelect: 'none' }}
