@@ -203,15 +203,12 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     const theme = cm.slice(cm.indexOf('const mergeTheme'), cm.indexOf('function buildMergeExt'))
     // 两侧一律走 token：行底 + 行内 token + gutter 条
     expect(theme).toContain('--pm-success')
-    expect(theme).toContain('--pm-gold-solid')
     expect(theme).toContain('--pm-error')
-    // 行内修改行底走黄色 token：与整行新增的绿、删除片的红都不同色相。
-    expect(theme).toContain('color-mix(in srgb, var(--pm-gold-solid) 11%, transparent)')
-    expect(theme).not.toContain('.cm-changedLine, &.cm-merge-b.cm-editor .cm-inlineChangedLine')
+    // 2026-12-27 业界两行形态：合并黄行（cm-inlineChangedLine / 其 gutter）退役
+    // ——旧行走 cm-deletedChunk、新行走 cm-changedLine，黄色 token 随之退场。
+    expect(theme).not.toContain('.cm-inlineChangedLine')
     for (const sel of [
       '.cm-changedLine',
-      '.cm-inlineChangedLine',
-      '.cm-inlineChangedLineGutter',
       '.cm-changedText',
       '.cm-changedLineGutter',
       '.cm-deletedChunk',
@@ -242,8 +239,10 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     expect(content).toContain('window.electronAPI.getTaskBaseline(conversationId, path)')
     expect(content).toContain('const epochBefore = usePreviewPaneStore.getState().agentDiffEpochs[convKey] ?? 0')
     expect(content).toContain('if ((st.agentDiffEpochs[convKey] ?? 0) !== epochBefore) return')
-    // 编辑态不传 diff：props 面只有 text 查看态与 markdown 只读差异态两处
-    expect(content.split('viewDiffBase={viewDiffBase}').length - 1).toBe(2)
+    // 编辑态不传 diff：props 面只有 text 查看态与 RenderedDiffPane 只读差异态
+    // （markdown + html 同用一处，2026-12-27 html 接入渲染/差异双模式）
+    expect(content.split('viewDiffBase={viewDiffBase}').length - 1).toBe(3)
+    expect(content).toContain('const htmlDiffAvailable = !editMode && agentBase != null')
   })
 
   it('PreviewContent：markdown 查看态有 AI 改动时提供 渲染/差异 切换，差异走只读 merge 视图', () => {

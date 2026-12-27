@@ -20,11 +20,21 @@
  *
  * Class names match the previous unifiedMergeView DOM/theme so the probe
  * (`scripts/probe-preview-edit.mjs`) and the mergeTheme keep working:
- *   cm-merge-b, cm-changedLine, cm-inlineChangedLine,
- *   cm-inlineChangedLineGutter, cm-changedLineGutter, cm-changedText,
+ *   cm-merge-b, cm-changedLine, cm-changedLineGutter, cm-changedText,
  *   cm-deletedChunk, cm-deletedLine, cm-deletedText,
  *   cm-deletedLineGutter, cm-changeGutter.
  * No accept/reject buttons are ever emitted (user ruling: read-only review).
+ *
+ * 2026-12-27 业界两行形态 (user「同行部分变更反而不符合业界习惯」): a paired
+ * (1:1 replaced) line no longer renders as ONE merged yellow line with the
+ * deleted fragments struck through inline — that shape is VS Code's opt-in
+ * inline view, not the mainstream. GitHub/GitLab/JetBrains keep the −/+ ROWS
+ * separate and highlight the changed fragments WITHIN each row: the old line
+ * now renders as a cm-deletedChunk block above (whole old text, changed
+ * fragments darkened via the DeletionWidget's fragment ranges) and the new
+ * line renders as a cm-changedLine with cm-changedText fragment marks.
+ * Pairing itself (alignHunkLines) is unchanged — it still decides WHICH lines
+ * pair and computes the fragment changes; only the render shape moved.
  */
 import { Extension, Range, RangeSet, RangeSetBuilder, StateField, Text } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type DecorationSet } from '@codemirror/view'
@@ -441,21 +451,6 @@ export function planReviewDiff(original: string, after: string): { aDoc: Text; b
   return { aDoc, bDoc, chunks }
 }
 
-class InlineDeletion extends WidgetType {
-  constructor(readonly text: string) {
-    super()
-  }
-  eq(other: InlineDeletion): boolean {
-    return other.text === this.text
-  }
-  toDOM(): HTMLElement {
-    const elt = document.createElement('del')
-    elt.className = 'cm-deletedText'
-    elt.textContent = this.text
-    return elt
-  }
-}
-
 /** Highlights ranges inside one deleted line using absolute offsets in aDoc. */
 function appendHighlightedLine(del: HTMLElement, lineText: string, lineStart: number, ranges: ReadonlyArray<readonly [number, number]>): void {
   let pos = 0
@@ -505,21 +500,16 @@ class DeletionWidget extends WidgetType {
   }
 }
 
-const inlineChangedLine = Decoration.line({ class: 'cm-inlineChangedLine' })
 const changedLine = Decoration.line({ class: 'cm-changedLine' })
 const changedText = Decoration.mark({ class: 'cm-changedText' })
 
 class ChangedLineGutter extends GutterMarker {
   elementClass = 'cm-changedLineGutter'
 }
-class InlineChangedLineGutter extends GutterMarker {
-  elementClass = 'cm-inlineChangedLineGutter'
-}
 class DeletedLineGutter extends GutterMarker {
   elementClass = 'cm-deletedLineGutter'
 }
 const changedLineGutterMarker = new ChangedLineGutter()
-const inlineChangedLineGutterMarker = new InlineChangedLineGutter()
 const deletedChunkGutterMarker = new DeletedLineGutter()
 
 interface ReviewDecorations {
@@ -543,17 +533,29 @@ function addPerLineMark(doc: Text, from: number, toExclusive: number, out: Range
   }
 }
 
+/** Explicit empty per-line fragment set: pure deletions stay PALE (no
+ *  cm-deletedText mark across the line) — the industry tier scheme. */
+const NO_FRAGMENTS: ReadonlyArray<readonly [number, number]> = []
+
 function buildDecorations(original: string, doc: Text): ReviewDecorations {
   const { chunks } = planReviewDiff(original, doc.toString())
   const decoRanges: Range<Decoration>[] = []
   const gutterBuilder = new RangeSetBuilder<GutterMarker>()
 
-  const pushDeletionWidget = (lines: string[], pos: number): void => {
+  const pushDeletionWidget = (lines: string[], pos: number, fragmentRanges?: ReadonlyArray<ReadonlyArray<readonly [number, number]>>): void => {
     if (!lines.length) return
     const ranges: Array<readonly [number, number]> = []
     let offset = 0
-    for (const text of lines) {
-      ranges.push([offset, offset + text.length])
+    for (let i = 0; i < lines.length; i++) {
+      const text = lines[i]
+      // Default (no per-line entry): whole-line ranges — a pure deletion
+      // darkens everything it removed. A replaced line's old version passes
+      // its own CHANGED-fragment ranges (possibly EMPTY: a pure-insertion
+      // pair highlights nothing on the old side — the untouched parts stay
+      // plain either way, the GitHub row style).
+      const frags = fragmentRanges?.[i]
+      if (frags) ranges.push(...frags)
+      else ranges.push([offset, offset + text.length])
       offset += text.length + 1
     }
     decoRanges.push(
@@ -579,35 +581,48 @@ function buildDecorations(original: string, doc: Text): ReviewDecorations {
       if (pendingDeletes.length) {
         // Deletions preceding this B line belong above it (keeps the order
         // readable when a modified line is followed by a deleted line).
-        pushDeletionWidget(pendingDeletes, line.from)
+        // 纯删除行不铺深色片段（业界约定：整行删就是整行浅红，深色只给配对行
+        // 里真正变化的片段）——显式传每行空片段集。
+        pushDeletionWidget(pendingDeletes, line.from, pendingDeletes.map(() => NO_FRAGMENTS))
         pendingDeletes = []
       }
       lastBLineTo = line.to
       if (op.kind === 'inline') {
+        // ── 业界两行形态（2026-12-27）：−/+ 各占一行，行内只加深变更片段 ──
+        // 旧行整行进上方删除块（DeletionWidget 的片段高亮），新行整行绿底 +
+        // 片段 mark。合并黄行（cm-inlineChangedLine）退役。
         const changes = op.changes ?? []
         if (!changes.some((ch) => ch.toA > ch.fromA || ch.toB > ch.fromB)) continue
-        decoRanges.push(inlineChangedLine.range(line.from))
-        gutterBuilder.add(line.from, line.from, inlineChangedLineGutterMarker)
+        const aText = op.aText ?? ''
+        // Single line → fragment offsets are line-relative (no cross-line
+        // accumulation like the multi-line widget path below).
+        const fragRanges: Array<readonly [number, number]> = []
         for (const ch of changes) {
-          const absFromB = line.from + ch.fromB
-          const absToB = line.from + ch.toB
           if (ch.toA > ch.fromA) {
-            const deleted = (op.aText ?? '').slice(Math.max(0, ch.fromA), Math.max(0, Math.min((op.aText ?? '').length, ch.toA)))
-            if (deleted) {
-              decoRanges.push(Decoration.widget({ widget: new InlineDeletion(deleted), side: -1 }).range(Math.min(Math.max(absFromB, 0), doc.length)))
-            }
+            const s = Math.max(0, Math.min(ch.fromA, aText.length))
+            const e = Math.max(s, Math.min(ch.toA, aText.length))
+            if (e > s) fragRanges.push([s, e])
           }
-          if (absToB > absFromB) addPerLineMark(doc, absFromB, absToB, decoRanges)
         }
-      } else {
+        // Insertion order preserves the visual order at the same anchor:
+        // pending deletes first, then the replaced line's old version.
+        pushDeletionWidget([aText], line.from, [fragRanges])
         decoRanges.push(changedLine.range(line.from))
         gutterBuilder.add(line.from, line.from, changedLineGutterMarker)
-        if (line.to > line.from) decoRanges.push(changedText.range(line.from, line.to))
+        for (const ch of changes) {
+          if (ch.toB > ch.fromB) addPerLineMark(doc, line.from + ch.fromB, line.from + ch.toB, decoRanges)
+        }
+      } else {
+        // 纯新增行（业界约定）：只给浅色行底 + gutter 条，不铺深色片段——
+        // 深色强调只属于「修改行里真正变化的片段」，整行铺深会把层级读反
+        // （纯新增行比修改行的未变部分更显眼）。
+        decoRanges.push(changedLine.range(line.from))
+        gutterBuilder.add(line.from, line.from, changedLineGutterMarker)
       }
     }
     if (pendingDeletes.length) {
       const afterLast = lastBLineTo == null ? chunk.fromB : Math.min(doc.length, lastBLineTo + 1)
-      pushDeletionWidget(pendingDeletes, afterLast)
+      pushDeletionWidget(pendingDeletes, afterLast, pendingDeletes.map(() => NO_FRAGMENTS))
     }
   }
 

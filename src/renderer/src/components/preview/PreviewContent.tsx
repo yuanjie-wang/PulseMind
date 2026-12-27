@@ -284,6 +284,81 @@ function OfficePreview({ path, kind }: { path: string; kind: FileKind }): React.
   )
 }
 
+/** 渲染/差异 双模式视图（markdown 2026-12-22 先例；2026-12-27 user「html 文件
+ *  也需要和 md 文件一样，分【渲染】、【差异】」）：顶条「AI 改动」+ 右侧分段
+ *  钮；差异半边复用只读 FileEditor + 审阅基线（viewDiffBase），渲染半边由
+ *  各类型自带。仅在「有审阅基线且文件相对它有变化」时挂载。 */
+function RenderedDiffPane({
+  path,
+  conversationId,
+  diffOn,
+  rendered,
+  diff,
+}: {
+  path: string
+  conversationId: string | null
+  diffOn: boolean
+  rendered: React.ReactElement
+  diff: React.ReactElement
+}): React.ReactElement {
+  const { t } = useTranslation()
+  const segmentStyle = (active: boolean): React.CSSProperties => ({
+    border: 'none',
+    cursor: 'pointer',
+    height: 20,
+    padding: '0 8px',
+    borderRadius: 4,
+    fontSize: 11,
+    lineHeight: '20px',
+    background: active ? 'var(--pm-bg)' : 'transparent',
+    color: active ? 'var(--pm-text-strong)' : 'var(--pm-text-muted)',
+  })
+  return (
+    <div data-pm-md-diff style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <div
+        data-pm-md-diff-bar
+        style={{
+          height: 30,
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '0 10px',
+          borderBottom: '1px solid var(--pm-separator-faint)',
+          background: 'var(--pm-bg)',
+        }}
+      >
+        <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>{t('previewPane.mdDiffLabel')}</span>
+        <div
+          role="group"
+          data-pm-md-diff-toggle
+          style={{ marginLeft: 'auto', display: 'inline-flex', padding: 2, borderRadius: 6, background: 'var(--pm-code-bg)' }}
+        >
+          <button
+            type="button"
+            data-pm-md-diff-rendered
+            aria-pressed={!diffOn}
+            style={segmentStyle(!diffOn)}
+            onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, false)}
+          >
+            {t('previewPane.mdDiffRendered')}
+          </button>
+          <button
+            type="button"
+            data-pm-md-diff-source
+            aria-pressed={diffOn}
+            style={segmentStyle(diffOn)}
+            onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, true)}
+          >
+            {t('previewPane.mdDiffSource')}
+          </button>
+        </div>
+      </div>
+      <div style={{ flex: 1, minHeight: 0 }}>{diffOn ? diff : rendered}</div>
+    </div>
+  )
+}
+
 export function PreviewContent({
   path,
   reloadTick,
@@ -607,69 +682,33 @@ export function PreviewContent({
     // read-only FileEditor merge view, the rendered side keeps MarkdownPreview.
     const markdownDiffAvailable = !editMode && agentBase != null && state.status === 'ready' && state.text !== agentBase
     if (!markdownDiffAvailable) return <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
-    const segmentStyle = (active: boolean): React.CSSProperties => ({
-      border: 'none',
-      cursor: 'pointer',
-      height: 20,
-      padding: '0 8px',
-      borderRadius: 4,
-      fontSize: 11,
-      lineHeight: '20px',
-      background: active ? 'var(--pm-bg)' : 'transparent',
-      color: active ? 'var(--pm-text-strong)' : 'var(--pm-text-muted)',
-    })
     return (
-      <div data-pm-md-diff style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        <div
-          data-pm-md-diff-bar
-          style={{
-            height: 30,
-            flexShrink: 0,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '0 10px',
-            borderBottom: '1px solid var(--pm-separator-faint)',
-            background: 'var(--pm-bg)',
-          }}
-        >
-          <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>{t('previewPane.mdDiffLabel')}</span>
-          <div
-            role="group"
-            data-pm-md-diff-toggle
-            style={{ marginLeft: 'auto', display: 'inline-flex', padding: 2, borderRadius: 6, background: 'var(--pm-code-bg)' }}
-          >
-            <button
-              type="button"
-              data-pm-md-diff-rendered
-              aria-pressed={!diffOn}
-              style={segmentStyle(!diffOn)}
-              onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, false)}
-            >
-              {t('previewPane.mdDiffRendered')}
-            </button>
-            <button
-              type="button"
-              data-pm-md-diff-source
-              aria-pressed={diffOn}
-              style={segmentStyle(diffOn)}
-              onClick={() => usePreviewPaneStore.getState().setDiffVisible(conversationId, path, true)}
-            >
-              {t('previewPane.mdDiffSource')}
-            </button>
-          </div>
-        </div>
-        <div style={{ flex: 1, minHeight: 0 }}>
-          {diffOn ? (
-            <FileEditor value={state.text} path={path} readOnly viewDiffBase={viewDiffBase} />
-          ) : (
-            <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
-          )}
-        </div>
-      </div>
+      <RenderedDiffPane
+        path={path}
+        conversationId={conversationId}
+        diffOn={diffOn}
+        rendered={<TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>}
+        diff={<FileEditor value={state.text} path={path} readOnly viewDiffBase={viewDiffBase} />}
+      />
     )
   }
   if (kind === 'csv') return <TruncationNotice show={state.truncated}><CsvPreview text={state.text} path={path} /></TruncationNotice>
-  if (kind === 'html') return <HtmlPreview path={path} reloadTick={reloadTick} />
+  if (kind === 'html') {
+    // html 与 markdown 同款双模式（2026-12-27 user）：渲染半边保持沙箱 iframe
+    // （现状不变），差异半边复用只读 FileEditor + 审阅基线——html 本就是
+    // isEditableKind（文本加载 / loadedTexts 上报 / getTaskBaseline 恢复 /
+    // agentDiffCaptures 解析四条审阅通路全部现成，只需把视图出口接进来）。
+    const htmlDiffAvailable = !editMode && agentBase != null && state.status === 'ready' && state.text !== agentBase
+    if (!htmlDiffAvailable) return <HtmlPreview path={path} reloadTick={reloadTick} />
+    return (
+      <RenderedDiffPane
+        path={path}
+        conversationId={conversationId}
+        diffOn={diffOn}
+        rendered={<HtmlPreview path={path} reloadTick={reloadTick} />}
+        diff={<FileEditor value={state.text} path={path} readOnly viewDiffBase={viewDiffBase} />}
+      />
+    )
+  }
   return <FallbackCard path={path} kind={kind} />
 }

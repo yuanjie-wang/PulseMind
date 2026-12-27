@@ -1858,7 +1858,13 @@ export class ToolExecutor implements ToolExecContext {
       const parts: string[] = []
       if (r.error) parts.push(`Error: ${r.error}`)
       parts.push(r.result.includes('\n') ? `Result:\n${r.result}` : `Result: ${r.result}`)
-      if (r.console.length > 0) parts.push(`Console:\n${r.console.slice(0, 20).join('\n')}`)
+      if (r.console.length > 0) {
+        // 诚实帽（2026-12-27，script/browser 两 kernel 同刀）：旧形态第 21 行起
+        // 静默蒸发——脚本若用 console.log 吐大输出，模型看到的是「全部」。
+        const shown = r.console.slice(0, 20)
+        const dropped = r.console.length - shown.length
+        parts.push(`Console:\n${shown.join('\n')}${dropped > 0 ? `\n…[console: 还有 ${dropped} 行未显示]` : ''}`)
+      }
       if (r.writes.length > 0) {
         parts.push(`Writes (${r.writes.length}):\n${r.writes.map((w) => `- [${w.kind}] ${w.path}`).join('\n')}`)
         // 台账：与 write/edit 同款记账（首触定 kind 在台账侧 no-op），着色树
@@ -1895,7 +1901,13 @@ export class ToolExecutor implements ToolExecContext {
       // its own line — `Result: ── 交互元素编号 [N] ──` reads as a heading glued to
       // a label. Single values (`clicked`, `42`) keep the one-line form.
       parts.push(r.result.includes('\n') ? `Result:\n${r.result}` : `Result: ${r.result}`)
-      if (r.console.length > 0) parts.push(`Console:\n${r.console.slice(0, 20).join('\n')}`)
+      if (r.console.length > 0) {
+        // 诚实帽（2026-12-27，script/browser 两 kernel 同刀）：旧形态第 21 行起
+        // 静默蒸发——脚本若用 console.log 吐大输出，模型看到的是「全部」。
+        const shown = r.console.slice(0, 20)
+        const dropped = r.console.length - shown.length
+        parts.push(`Console:\n${shown.join('\n')}${dropped > 0 ? `\n…[console: 还有 ${dropped} 行未显示]` : ''}`)
+      }
       // imageData 通道一次只载一张（audit 2026-10-10 #7）：旧文案谎报 N 张已
       // 附加，第 2+ 张其实静默丢弃——如实说，并把取回方式指出来。
       if (r.images.length === 1) parts.push('[1 张截图已附加]')

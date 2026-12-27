@@ -1577,7 +1577,7 @@ export class AgentSessionManagerImpl {
 
   /** UI snapshot for (re)activating a session. */
   async snapshot(sessionId: string): Promise<{
-    messages: AgentMessage[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: PlanSnapshot | null; fileChanges: SessionFileChange[]; lastCompaction: CompactionEvent | null
+    messages: AgentMessage[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: PlanSnapshot | null; fileChanges: SessionFileChange[]; fileTurnStart?: SessionFileChange[]; lastCompaction: CompactionEvent | null
     approvalMode?: SandboxApprovalMode
   } | null> {
     if (!this.sessions.has(sessionId) && !this.pendingCreates.has(sessionId)) return null
@@ -1613,6 +1613,9 @@ export class AgentSessionManagerImpl {
       streamingBlocks: entry.engine.streamingBlocks as unknown[],
       plan: entry.engine.plan ?? null,
       fileChanges: entry.engine.getFileChanges(),
+      // 桩引擎（测试/探针注入的 duck-typed entry.engine）没有这个新面——缺席
+      // 就省略，快照的其余部分照常（SessionSnapshot.fileTurnStart 本就可选）。
+      fileTurnStart: typeof entry.engine.getFileTurnStart === 'function' ? entry.engine.getFileTurnStart() : undefined,
       lastCompaction: entry.engine.lastCompaction,
       // The conversation's STORED 授权 choice (the column the composer/panel
       // write) — the same value session.list used to carry per row. Not the
@@ -1687,6 +1690,10 @@ export class AgentSessionManagerImpl {
       // mirror from events alone and never snapshots, so a tree mounted after
       // the writes happened (tab switch, window reload) reads the ledger here.
       case 'getFileChanges': return entry.engine.getFileChanges()
+      // The tree's 「只看本轮」 baseline pull (2026-12-27 回合分桶): pairs with
+      // getFileChanges the same way the initial pull does — the desktop client
+      // builds its store from events alone and never snapshots.
+      case 'getFileTurnStart': return entry.engine.getFileTurnStart()
       // The 改动 tree's per-file diff pull (0.5.3 阶段 C 另一半): the ledger's
       // diff segments live in engine memory only — the `file_changes` event and
       // the snapshot stay counts-only — so the strip reads one file's session
@@ -1957,6 +1964,9 @@ export class AgentSessionManagerImpl {
       },
       onStreamingBlocksChanged: (blocks: ContentBlock[]) => this.emit(sessionId, { type: 'streaming_blocks', blocks: blocks as unknown[] }),
       onPlanChanged: (plan: Plan | null) => this.emit(sessionId, { type: 'plan_update', plan }),
+      onFileChangesTurnStart: (turnStart: SessionFileChange[]) => {
+        this.emit(sessionId, { type: 'file_turn_start', turnStart })
+      },
       onFileChangesChanged: (changes: SessionFileChange[]) => {
         this.emit(sessionId, { type: 'file_changes', changes })
         // Persist the full ledger (counts + sticky set + diff segments) for

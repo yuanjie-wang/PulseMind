@@ -37,6 +37,12 @@ import { Icon } from './icons'
 const CARD_MIN_HEIGHT = 48
 const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
+/** Width-hug floor + shrink damping + stale-viewport gate — hand-mirrored
+ *  from the desktop card (WIDTH_SHRINK_HYSTERESIS_PX / WIDTH_STALE_VW_SLACK_PX
+ *  there have the runaway and stale-layout stories). */
+const CARD_MIN_WIDTH = 120
+const WIDTH_SHRINK_HYSTERESIS_PX = 24
+const WIDTH_STALE_VW_SLACK_PX = 40
 const STREAM_PREVIEW_MIN_INTERVAL = 1000
 const CHROME_LEAVE_GRACE_MS = 150
 const CHROME_FLIP_HEADROOM_PX = 48
@@ -67,6 +73,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
 export function HtmlArtifactCard({ code, streaming }: { code: string; streaming: boolean }): React.JSX.Element {
   const [view, setView] = useState<'preview' | 'code'>('preview')
   const [bodyHeight, setBodyHeight] = useState<number | null>(null)
+  const [bodyWidth, setBodyWidth] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
@@ -172,15 +179,31 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   }, [code, streaming])
   const doc = useMemo(() => buildCardDocument(shown), [shown])
 
-  // Height reporting. The content script listens on the page's window — the
-  // frame posts to `parent` — and the source check keeps a hostile page (or a
-  // hostile fragment elsewhere on it) from moving this card.
+  // Height + width reporting. The content script listens on the page's window
+  // — the frame posts to `parent` — and the source check keeps a hostile page
+  // (or a hostile fragment elsewhere on it) from moving this card.
   useEffect(() => {
     function onMessage(e: MessageEvent): void {
       if (e.source !== iframeRef.current?.contentWindow) return
-      const data = e.data as { type?: string; height?: number } | null
+      const data = e.data as { type?: string; height?: number; width?: number; vw?: number } | null
       if (data?.type === 'pm-html-card-height' && typeof data.height === 'number') {
         setBodyHeight(Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, data.height)))
+        const rawWidth = data.width
+        if (typeof rawWidth === 'number' && Number.isFinite(rawWidth)) {
+          setBodyWidth((prev) => {
+            const next = Math.max(CARD_MIN_WIDTH, Math.ceil(rawWidth))
+            if (prev === null) {
+              // Ink reaching/exceeding the viewport is full-bleed or overflow,
+              // not a hug — keep the full panel width (see the desktop card).
+              if (typeof data.vw === 'number' && Math.ceil(rawWidth) >= data.vw) return null
+              return next
+            }
+            const rendered = rootRef.current?.getBoundingClientRect().width ?? 0
+            if (typeof data.vw === 'number' && rendered > 0 && Math.abs(data.vw - rendered) > WIDTH_STALE_VW_SLACK_PX) return prev
+            if (next > prev) return next
+            return prev - next >= WIDTH_SHRINK_HYSTERESIS_PX ? next : prev
+          })
+        }
       }
     }
     window.addEventListener('message', onMessage)
@@ -217,6 +240,13 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
       className={`pm-html-card${chromeOn ? ' pm-html-card-on' : ''}${chromeFlipped ? ' pm-html-card-flip' : ''}`}
       onMouseEnter={chromeEnter}
       onMouseLeave={chromeLeave}
+      style={{
+        // The width hug (same shape as the desktop card): px from the frame's
+        // ink report, never past the panel width; the source tab keeps the
+        // full panel regardless of the preview's hug.
+        width: view === 'preview' ? (bodyWidth ?? undefined) : undefined,
+        maxWidth: '100%',
+      }}
       onFocusCapture={() => {
         // 聚焦延迟到下一帧再测量/显示：点击聚焦会触发 mousedown→focus→mouseup，
         // 在 focus 里同步改变 flip 会把工具栏从点击点挪走、吞掉随后那次 click

@@ -92,6 +92,24 @@ describe('serialize', () => {
     expect(text.startsWith('── 交互元素编号 [N] ──')).toBe(true)
     expect(text).toContain('[1] link "新闻" (a)')
   })
+  it('jsonSafe arrays over 500 items get an honest trailing note (the one silent slice)', () => {
+    // 600 项在字节帽内：文本原样 + 文末诚实行；前 500 项都在
+    const { text, truncated } = serializeResult({ items: Array.from({ length: 600 }, (_, i) => i) })
+    expect(truncated).toBe(false)
+    expect(text).toContain('"items"')
+    expect(text.endsWith('…[序列化截断：数组只保留前 500 项]')).toBe(true)
+    expect(text).toContain('499')
+    expect(text).not.toContain('599')
+    // <500 项：无说明（不过度声明）
+    expect(serializeResult([1, 2, 3]).text).toBe('[\n  1,\n  2,\n  3\n]')
+    // 截断 + 丢弃并发：两行都在
+    const both = serializeResult({ big: 'x'.repeat(300_000), items: Array.from({ length: 600 }, (_, i) => i) }, 1024)
+    expect(both.truncated).toBe(true)
+    expect(both.text).toContain('返回值超限被截断')
+    expect(both.text).toContain('数组只保留前 500 项')
+    // 顶层裸数组的丢弃同样被统计
+    expect(serializeResult(Array.from({ length: 501 }, (_, i) => i)).text).toContain('数组只保留前 500 项')
+  })
 })
 
 describe('protocol url policy', () => {

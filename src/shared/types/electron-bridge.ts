@@ -890,7 +890,7 @@ export interface ElectronAPI {
   agentSessionHydrate: (sessionId: string, messages: unknown[], historySummary?: { text: string; firstKeptId: string } | null, resume?: { fromCount: number; lastId: string }) => Promise<{ accepted: number; needFull?: boolean }>
   agentSessionSnapshot: (
     sessionId: string,
-  ) => Promise<{ messages: unknown[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: unknown; fileChanges: unknown[] } | null>
+  ) => Promise<{ messages: unknown[]; status: StatusSnapshot; streamingBlocks: unknown[]; plan: unknown; fileChanges: unknown[]; fileTurnStart?: unknown[] } | null>
   agentSessionEngineCall: (sessionId: string, method: string, args?: unknown[]) => Promise<unknown>
   agentSessionRefreshOptions: (sessionId: string) => Promise<void>
   /** PLAN-background-tasks B: fire the background-complete OS notification.

@@ -460,3 +460,26 @@ function sleepPromise(ms: number): Promise<void> {
   const budget = Math.min(Math.max(Math.round(ms), 0), SCRIPT_MAX_SLEEP_MS)
   return new Promise((resolve) => setTimeout(resolve, budget))
 }
+
+// ── shell.exec 结果组装（2026-12-27 cwd 回显）──
+// service.ts 的收集器调它；纯函数放这里（facade.ts）是为了 vitest 直驱——
+// service.ts 拖 SQLite 不可导入。cwdAfter 是命令执行后持久 shell 的目录
+// （PLAN-lazy-tool-call §13-A 的 exec 工具 `Cwd:` 头同源信号）：`cd x; cmd`
+// 用 `;` 连接时 cd 失败后 cmd 会在旧目录照跑报成功，没有这行回显模型无从
+// 发现。host 不报 cwd（崩溃前无记录、旧桥）时整行缺席——同 formatExecResult
+// 的「absent when the host does not report it」约定。
+export interface ScriptShellOutcome {
+  code: number | null
+  signal: string | null
+  errMsg: string | null
+  /** 命令执行后的 shell cwd（terminal exit sink 第 4 参）；缺席 = 不显示。 */
+  cwdAfter?: string
+}
+
+export function formatScriptShellOutput(out: string, r: ScriptShellOutcome): string {
+  let suffix = ''
+  if (r.code !== null && r.code !== 0) suffix += `\n[exit code ${r.code}${r.signal ? ` (${r.signal})` : ''}]`
+  if (r.errMsg) suffix += `\n[error] ${r.errMsg}`
+  if (r.cwdAfter) suffix += `\n[cwd: ${r.cwdAfter}]`
+  return out + suffix
+}

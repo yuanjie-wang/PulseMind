@@ -708,12 +708,15 @@ export function BrowserPaneChrome({ pane, onAction }: Props) {
           // The favourite star wears --pm-gold-accent — the palette's own
           // "favourite marker" rung. It used to read a ghost token (--pm-accent,
           // never in the sheet) and fell through to a foreign blue that ignored
-          // dark mode.
+          // dark mode. The UNstarred branch must spell the ink out: `undefined`
+          // here would delete the key after the spread and drop the button on
+          // the UA's `buttontext` (black) — an invisible outline on the dark
+          // toolbar (user 2026-12-27「未收藏状态下是深色，看不清」).
           <Tooltip title={starred ? t('browserPane.favoriteRemove') : t('browserPane.favoriteAdd')}>
             <button
               type="button"
               className={`${ICON_BTN_CLASS} ${PRESS_CLASS}`}
-              style={{ ...ICON_BUTTON, color: starred ? 'var(--pm-gold-accent)' : undefined }}
+              style={{ ...ICON_BUTTON, color: starred ? 'var(--pm-gold-accent)' : 'var(--pm-text-secondary)' }}
               aria-label={starred ? t('browserPane.favoriteRemove') : t('browserPane.favoriteAdd')}
               onClick={toggleStar}
             >

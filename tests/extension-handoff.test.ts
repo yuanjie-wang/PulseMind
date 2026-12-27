@@ -111,3 +111,34 @@ describe('handoff cookie 注册域扩采（姊妹子域登录态）', () => {
     expect(domainSlotOf(cookie({}), undefined)).toBe('www.example.com')
   })
 })
+
+describe('移交回桌面时浏览器缩放落到 100% 档（2026-12-24 用户裁定）', () => {
+  const app = read('src/renderer/src/App.tsx')
+
+  it('移交监听给 pending 带上 zoom: 1（welcome 浏览器任务仍不带 zoom，保持自适应）', () => {
+    expect(app).toContain('const pendingBrowserUrl = useRef<{ convId: string; url: string; zoom?: number | null } | null>(null)')
+    expect(app).toContain('pendingBrowserUrl.current = { convId: sessionId, url: target, zoom: 1 }')
+    expect(app).toContain('pendingBrowserUrl.current = { convId, url }')
+  })
+
+  it('zoom 带的 pending 在 navigate 之前先调 browserPaneSetDisplay（失败也继续导航）', () => {
+    const effectStart = app.indexOf('const pending = pendingBrowserUrl.current')
+    expect(effectStart).toBeGreaterThan(-1)
+    const effectEnd = app.indexOf('}, [browserPaneConversationId])', effectStart)
+    const body = app.slice(effectStart, effectEnd)
+    const setDisplay = body.indexOf('browserPaneSetDisplay({ zoom: pending.zoom })')
+    const navigate = body.indexOf("browserPaneAction({ op: 'navigate', url: pending.url })")
+    expect(setDisplay).toBeGreaterThan(-1)
+    expect(navigate).toBeGreaterThan(-1)
+    expect(body.indexOf('pending.zoom !== undefined')).toBeGreaterThan(-1)
+    // 先落缩放档再开页签：否则新 guest 首帧按旧档盖章。
+    expect(setDisplay).toBeLessThan(navigate)
+    expect(body).toContain('.catch(() => {})')
+    expect(body).toContain('void displayReady.then(() =>')
+  })
+
+  it('preload/bridge 已有 browserPaneSetDisplay 通道（既有接线，无新 IPC）', () => {
+    expect(read('src/preload/index.ts')).toContain('browserPaneSetDisplay: (display: PaneDisplayInput) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PANE_DISPLAY, display)')
+    expect(read('src/shared/types/electron-bridge.ts')).toContain('browserPaneSetDisplay: (display: PaneDisplayInput) => Promise<void>')
+  })
+})

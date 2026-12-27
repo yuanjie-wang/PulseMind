@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createScriptFacade, type ScriptFacade, type ScriptServices } from '../src/main/script/facade'
+import { createScriptFacade, formatScriptShellOutput, type ScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { runScriptCode } from '../src/main/script/kernel'
 import { SCRIPT_SIGNATURES } from '../src/main/script/signatures'
 
@@ -507,6 +507,37 @@ describe('签名表漂移钉（PLAN-code-mode A4-r 同款：表跟对象走）',
     const body = await doc.get('recipes')
     expect(body).toContain('## agent.recipes (lookup)')
     expect(body).toContain('batchReplace')
+  })
+})
+
+// ── shell.exec 结果组装（2026-12-27 cwd 回显）：service 收集器调它，纯函数
+// 直驱。cwd 尾行是 `cd x; cmd` 失败可见性的承重信号；host 不报 cwd 时整行缺席
+// （同 formatExecResult 的约定）。 ──────────────────────────────────────────
+
+describe('formatScriptShellOutput', () => {
+  const ok = { code: 0, signal: null, errMsg: null }
+
+  it('成功：只加 [cwd: …] 尾行；cwd 缺席 = 原样返回', () => {
+    expect(formatScriptShellOutput('out', { ...ok, cwdAfter: '/ws/build' })).toBe('out\n[cwd: /ws/build]')
+    expect(formatScriptShellOutput('out', { ...ok })).toBe('out')
+    expect(formatScriptShellOutput('out', { ...ok, cwdAfter: undefined })).toBe('out')
+  })
+
+  it('非零退出与信号、error 消息按旧形态拼装（行为与旧 service 内联版逐字节一致）', () => {
+    expect(formatScriptShellOutput('out', { code: 2, signal: null, errMsg: null, cwdAfter: '/ws' }))
+      .toBe('out\n[exit code 2]\n[cwd: /ws]')
+    expect(formatScriptShellOutput('out', { code: null, signal: 'SIGKILL', errMsg: null }))
+      .toBe('out')
+    expect(formatScriptShellOutput('out', { code: 137, signal: 'SIGKILL', errMsg: null, cwdAfter: '/x' }))
+      .toBe('out\n[exit code 137 (SIGKILL)]\n[cwd: /x]')
+    expect(formatScriptShellOutput('out', { code: 1, signal: null, errMsg: 'spawn failed' }))
+      .toBe('out\n[exit code 1]\n[error] spawn failed')
+  })
+
+  it('cd 失败场景的语义：命令成功（code 0）但 cwd 停在旧目录——回显让模型看得见', () => {
+    // `cd /nonexistent; pwd` 的真实形态：exit code 0，cwd = 旧目录
+    const out = formatScriptShellOutput('/old/dir\n', { code: 0, signal: null, errMsg: null, cwdAfter: '/old/dir' })
+    expect(out).toBe('/old/dir\n\n[cwd: /old/dir]')
   })
 })
 

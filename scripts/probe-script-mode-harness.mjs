@@ -4,7 +4,7 @@
 // isProjectInstructionsPath），对临时工作区跑真脚本，把 checks 写进
 // PM_REPORT。PM_WS = 探针工作区；PM_HOME = 临时 HOME（deny-root 阴性靶）。
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runScript } from '../src/main/script/service.ts'
 import { sessionSandbox } from '../src/main/sandbox/session-context.ts'
@@ -128,6 +128,25 @@ async function main2() {
   {
     const r = await run('const d = await agent.documentation(); return { overview: d.includes("## Script sandbox overview"), lookup: (await agent.documentation.get("patterns")).includes("Batch transform"), list: Array.isArray(await agent.documentation.list()) }')
     check('documentation.tiers', /"overview":\s*true/.test(r.result) && /"lookup":\s*true/.test(r.result) && /"list":\s*true/.test(r.result), r.result.slice(0, 160))
+  }
+
+  // ⑪ cwd 回显（2026-12-27）：shell.exec 结果尾部带 [cwd: …]。PM_PERSISTENT_SHELL=0
+  // 的逐命令路径 exit 传 effectiveCwd = 工作区根——cd 失败可见性的端到端证据。
+  {
+    const r = await run("return await agent.shell.exec('echo probe-cwd-check')")
+    check('shell.cwdEcho', r.result.includes('probe-cwd-check') && r.result.includes(`[cwd: ${WS}]`), r.result.slice(-160))
+  }
+
+  // ⑫ 返回值超限自动落盘（2026-12-27）：marker 带 scratch 路径，盘上文件=全量
+  // （kernel 级 offload 才保得住真尾部——renderer 护栏只能救回被砍过的残本）。
+  {
+    const r = await run(`return 'x'.repeat(300 * 1024)`)
+    const m = r.result.match(/完整内容已存 (\S+?)（用 read 分页读回）/)
+    check('offload.markerWithPath', r.truncated === true && !!m, r.result.slice(-200))
+    if (m) {
+      const saved = readFileSync(m[1], 'utf-8')
+      check('offload.fullOnDisk', saved.length === 300 * 1024, `len=${saved.length}`)
+    }
   }
 
   mkdirSync(join(HOME, 'out'), { recursive: true })

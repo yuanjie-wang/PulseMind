@@ -23,6 +23,8 @@ interface StoredSessionFileChanges {
   entries: SessionFileChange[]
   uncountable: string[]
   segments: Array<[string, string[]]>
+  /** v2 (2026-12-27 回合分桶): the entries as of the last real user turn. */
+  turnStart?: SessionFileChange[]
 }
 
 const queues = new Map<string, Promise<void>>()
@@ -78,7 +80,28 @@ function parseSnapshot(value: unknown, expectedSessionId: string): SessionFileCh
     if (!segs.every((seg): seg is string => typeof seg === 'string')) return null
     segments.push([key, [...segs]])
   }
-  return { version: SESSION_FILE_CHANGES_SCHEMA_VERSION, entries, uncountable, segments }
+  // v2 turn baseline (2026-12-27 回合分桶): optional on disk — an absent field
+  // hydrates as "baseline = entries" on the ledger side, so a v2 file written
+  // by a build that predated the field still loads.
+  let turnStart: SessionFileChange[] | undefined
+  if (v.turnStart !== undefined) {
+    if (!Array.isArray(v.turnStart)) return null
+    turnStart = []
+    for (const raw of v.turnStart) {
+      if (!raw || typeof raw !== 'object') return null
+      const e = raw as Record<string, unknown>
+      if (typeof e.path !== 'string' || e.path === '' || !isKind(e.kind)) return null
+      const entry: SessionFileChange = { path: e.path, kind: e.kind }
+      if (e.added !== undefined || e.removed !== undefined) {
+        if (typeof e.added !== 'number' || !Number.isFinite(e.added)) return null
+        if (typeof e.removed !== 'number' || !Number.isFinite(e.removed)) return null
+        entry.added = e.added
+        entry.removed = e.removed
+      }
+      turnStart.push(entry)
+    }
+  }
+  return { version: SESSION_FILE_CHANGES_SCHEMA_VERSION, entries, uncountable, segments, ...(turnStart ? { turnStart } : {}) }
 }
 
 function enqueue(sessionId: string, work: () => Promise<void>): Promise<void> {
@@ -102,6 +125,9 @@ export function saveSessionFileChanges(sessionId: string, snapshot: SessionFileC
         entries: snapshot.entries,
         uncountable: snapshot.uncountable,
         segments: snapshot.segments,
+        // v2 (2026-12-27 回合分桶)：回合起点基线随快照走，重启后「只看本轮」
+        // 才能接着用；缺席（旧调用方）落 undefined，读侧按缺省初始化。
+        turnStart: snapshot.turnStart,
       }
     : null
   return enqueue(id, async () => {

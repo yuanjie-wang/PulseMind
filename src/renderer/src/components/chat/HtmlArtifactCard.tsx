@@ -51,6 +51,19 @@
  * documents for simple cards constantly, so the card showed 280px of a much
  * taller page (user report 2026-10-08: 高度展示不完整).
  *
+ * Width (2026-12-27, the same report): the frame also reports its INK width —
+ * text rects plus boxes that actually paint, because a bare <p>/<div> spans
+ * the viewport invisibly — and the card HUGS it instead of filling the
+ * transcript column (user report: 内容没这么宽，外层组件却撑满转写区). Ink at
+ * or over the viewport is full-bleed/overflow, NOT a hug: the card stays
+ * width:100% (max-width clamps overflow display) and keeps tracking the
+ * column on resize. Genuine hugs clamp to [CARD_MIN_WIDTH, the column] and
+ * shrink through WIDTH_SHRINK_HYSTERESIS_PX + a rendered-width staleness gate
+ * (WIDTH_STALE_VW_SLACK_PX) — the width loop is self-referential (the frame
+ * measures at whatever width the card applied), so damping and staleness
+ * checks are what stand between a hug and a runaway/freeze; both were
+ * reproduced in real Chromium before the guards.
+ *
  * Both shapes get their meta CSP stripped on the served copy: local-file has
  * no response headers, so meta is the only CSP vector, and a strict one would
  * kill the model's own inline scripts AND the measure script — height back to
@@ -88,6 +101,31 @@ export { buildCardDocument }
 const CARD_MIN_HEIGHT = 48
 const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
+/** The width-hug floor: a fragment that paints almost nothing ("hi" in a
+ *  bold tag measures ~20px) must not collapse into an unreadable sliver, and
+ *  an empty/before-paint report of 0 needs a resting width. */
+const CARD_MIN_WIDTH = 120
+/** Shrink damping for the width hug. The frame's report at viewport V can
+ *  legitimately read a little under the card's current width — V-2 (the
+ *  root's 1px transparent border on both sides) or V-15 (a transient frame
+ *  scrollbar eating layout width) — and applying those verbatim feeds a
+ *  runaway: report < width → narrower viewport → report < width again,
+ *  walking the card down to the minimum one resize tick at a time. So a
+ *  shrink only applies when it clears this margin; genuine hugs (800→300)
+ *  clear it at once, sub-margin drift stays. Growth is un-damped: on the
+ *  other axis report > viewport only happens for genuinely overflowing
+ *  content, exactly the signal to widen. */
+const WIDTH_SHRINK_HYSTERESIS_PX = 24
+/** Shrink reports measured at a viewport far from the card's RENDERED width
+ *  are stale — the width measurement depends on the width the card applies,
+ *  so such a report describes a layout the card already moved off (a leftover
+ *  from before an application took effect; the pre-layout floor clamp used to
+ *  trap full-bleed cards this way). Adopting it would re-cramp the frame and
+ *  freeze the hug at the cramped width — every later report then measures the
+ *  cramped layout and agrees with it. Within the slack, a vw off the rendered
+ *  width is just the frame's scrollbar (~15px) — those reports still vote
+ *  (and the hysteresis above damps their dip). */
+const WIDTH_STALE_VW_SLACK_PX = 40
 const STREAM_PREVIEW_MIN_INTERVAL = 1000
 /** How long the toolbar survives the pointer fully leaving the card — the
  *  dropdown exit-intent grace that makes the outside toolbar reachable by a
@@ -215,6 +253,7 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   const { t } = useTranslation()
   const [view, setView] = useState<'preview' | 'code'>('preview')
   const [bodyHeight, setBodyHeight] = useState<number | null>(null)
+  const [bodyWidth, setBodyWidth] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
   const [exporting, setExporting] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
@@ -359,9 +398,32 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   useEffect(() => {
     function onMessage(e: MessageEvent): void {
       if (e.source !== iframeRef.current?.contentWindow) return
-      const data = e.data as { type?: string; height?: number } | null
+      const data = e.data as { type?: string; height?: number; width?: number; vw?: number } | null
       if (data?.type === 'pm-html-card-height' && typeof data.height === 'number') {
         setBodyHeight(Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, data.height)))
+        // Narrowed into a local: TS drops `typeof` narrowing inside the
+        // setState callback below.
+        const rawWidth = data.width
+        if (typeof rawWidth === 'number' && Number.isFinite(rawWidth)) {
+          setBodyWidth((prev) => {
+            const next = Math.max(CARD_MIN_WIDTH, Math.ceil(rawWidth))
+            if (prev === null) {
+              // Ink reaching/exceeding the viewport is full-bleed or overflow,
+              // not a hug: the full column IS the right width (null keeps
+              // width:100%, max-width clamps overflow display) — and the card
+              // keeps tracking the column on window resize, which a stored px
+              // width would freeze.
+              if (typeof data.vw === 'number' && Math.ceil(rawWidth) >= data.vw) return null
+              return next
+            }
+            // A shrink measured at a viewport far from the rendered one is a
+            // leftover layout (WIDTH_STALE_VW_SLACK_PX has the trap story).
+            const rendered = rootRef.current?.getBoundingClientRect().width ?? 0
+            if (typeof data.vw === 'number' && rendered > 0 && Math.abs(data.vw - rendered) > WIDTH_STALE_VW_SLACK_PX) return prev
+            if (next > prev) return next
+            return prev - next >= WIDTH_SHRINK_HYSTERESIS_PX ? next : prev
+          })
+        }
       }
     }
     window.addEventListener('message', onMessage)
@@ -456,6 +518,12 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
         margin: '8px 0',
         border: '1px solid transparent',
         borderRadius: 10,
+        // The width hug (see the header comment): px from the frame's ink
+        // report, never past the column (max-width does the upper clamp — the
+        // px value itself may be an overflow report beyond the viewport). The
+        // source tab keeps the full column regardless of the preview's hug.
+        width: view === 'preview' ? (bodyWidth ?? undefined) : undefined,
+        maxWidth: '100%',
       }}
     >
       {streaming && (

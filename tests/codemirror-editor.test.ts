@@ -171,19 +171,16 @@ describe('wiring: the view half rides the same instance (PLAN-codemirror-view)',
     expect(cm).toContain('modeComp.reconfigure(modeGroup(')
   })
 
-  it('view group: not editable + read-only state + card theme on --pm-code-bg + soft wrap', () => {
+  it('view group: not editable + read-only state + card theme on --pm-code-bg; NO soft wrap (2026-12-27 user)', () => {
     expect(cm).toContain('EditorView.editable.of(false)')
     expect(cm).toContain('EditorState.readOnly.of(true)')
     // 2026-12-22 user: the view wash is the lighter preview-only token.
     expect(cm).toContain("'var(--pm-preview-code-bg)'")
     expect(cm).toContain("'var(--pm-code-bg)'")
-    expect(cm).toContain('EditorView.lineWrapping')
-  })
-
-  it('lineWrapping lives only in the view branch of modeGroup (the editor half scrolls)', () => {
-    expect(cm.split('EditorView.lineWrapping').length - 1).toBe(1)
-    const fn = cm.slice(cm.indexOf('function modeGroup'), cm.indexOf('const setRevealEffect'))
-    expect(fn).toContain('EditorView.lineWrapping')
+    // 2026-12-27 user「不要自动换行」：view 态与编辑态同规则，长行横向滚动。
+    // 删除块内也必须是 pre（pre-wrap 会让块内长行各自折行、破坏 −/+ 行对齐）。
+    expect(cm).not.toContain('EditorView.lineWrapping')
+    expect(cm).toMatch(/cm-deletedLine[\s\S]{0,200}whiteSpace: 'pre'/)
   })
 
   it('reveal: StateEffect + line decoration + scrollIntoView center + clamp against EOF races', () => {

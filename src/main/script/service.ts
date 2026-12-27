@@ -6,9 +6,13 @@
 // wires them into the pure facade — facade.ts itself stays vitest-importable.
 
 import { auditStore } from '../storage/audit-store'
+import { joinDataPath } from '../storage'
 import { currentSessionSandbox } from '../sandbox/session-context'
 import { detectShellFileWrite } from '../../renderer/src/agent/command-builder'
 import { isProjectInstructionsPath } from '../../renderer/src/agent/system-prompt-builder'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { BrowserCommand } from '../../shared/browser-client/protocol'
 import {
   svcEditFile,
@@ -30,7 +34,7 @@ import { invokeGitAction } from '../git/git.service'
 import { browserService } from '../browser/BrowserService'
 import { serverManager } from '../mcp/MCPServerManager'
 import { runScriptCode, type ScriptRunOutput } from './kernel'
-import { createScriptFacade } from './facade'
+import { createScriptFacade, formatScriptShellOutput } from './facade'
 
 export interface ScriptRunPayload {
   code: string
@@ -57,6 +61,22 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
     decision: 'allowed',
   })
   return runScriptCode(payload, {
+    // 返回值超限的 scratch 落盘（2026-12-27）：kernel 级全量 offload——renderer
+    // 护栏的 tmp/trunc offload 只能救回被 kernel 256KB 砍过的文本，真尾部在这
+    // 里才保得住。dumpLlmRequest 同款直写：不走 svcWriteFile（审计行/路径锁/
+    // captureTaskBaseline 都不适合 scratch dump，尤其不许污染回合预览基线）。
+    // 目录已由 ensureDataDir 创建、tmp-cleanup 按 7 天 TTL 清扫、对模型 read
+    // 豁免（guard.ts truncRoot sanctioned root）。
+    offload: async (content) => {
+      try {
+        const file = joinDataPath('tmp', 'trunc', `script_${Date.now()}_${randomUUID().slice(0, 8)}.txt`)
+        await mkdir(dirname(file), { recursive: true })
+        await writeFile(file, content, 'utf-8')
+        return file
+      } catch {
+        return null
+      }
+    },
     create: (ctx) =>
       createScriptFacade({
         scopeId,
@@ -80,17 +100,20 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
             let code: number | null = null
             let signal: string | null = null
             let errMsg: string | null = null
+            let cwdAfter: string | undefined
             const exited = new Promise<void>((resolve) => {
               const r = svcExecuteCommand(command, cwd, timeoutMs, {
                 output: (_pid, _type, data) => { out += data },
-                exit: (_pid, c, s) => { code = c; signal = s; resolve() },
+                exit: (_pid, c, s, cwdEnd) => { code = c; signal = s; cwdAfter = cwdEnd; resolve() },
                 error: (_pid, message) => { errMsg = message },
               }, shellKey)
               void r.catch(() => resolve())
             })
             await exited
-            const suffix = (code !== null && code !== 0 ? `\n[exit code ${code}${signal ? ` (${signal})` : ''}]` : '') + (errMsg ? `\n[error] ${errMsg}` : '')
-            return out + suffix
+            // cwd 尾行（2026-12-27）：`cd x; cmd` 用 `;` 连接时 cd 失败后 cmd 会
+            // 在旧目录照跑报成功——每条结果回显执行后的目录，模型才看得到自己
+            // 站在哪（持久 shell 的 cwd 带续语义不变）。
+            return formatScriptShellOutput(out, { code, signal, errMsg, cwdAfter })
           },
           executeBackground: (command, cwd, name, timeoutMs) => svcExecuteBackground(command, cwd, shellKey, name, timeoutMs),
           execLogs: async (pid, tailBytes) => svcExecLogs(pid, tailBytes),

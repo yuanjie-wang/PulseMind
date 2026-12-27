@@ -631,7 +631,7 @@ function AppContent(): React.ReactElement {
   // 主视图绑定），等 pane 快照报到「提交目标」会话名下（绑定推送 →
   // BrowserService 回推）再开页签——navigate 不带 tabId 的契约是「无页签时
   // 开新页签直达」。
-  const pendingBrowserUrl = useRef<{ convId: string; url: string } | null>(null)
+  const pendingBrowserUrl = useRef<{ convId: string; url: string; zoom?: number | null } | null>(null)
   const handleBrowserTaskStart = useCallback(
     (url: string) => {
       // 三期裁定：URL 提交零消息——createBrowserTask 只铸容器会话（乐观列
@@ -649,7 +649,17 @@ function AppContent(): React.ReactElement {
     // 导航的悬空容器。
     if (browserPaneConversationId !== pending.convId) return
     pendingBrowserUrl.current = null
-    window.electronAPI.browserPaneAction({ op: 'navigate', url: pending.url }).catch((err: unknown) => reportSilentFailure('browser-task-tab', err))
+    // 移交（PLAN-extension-handoff，2026-12-24 用户裁定）：扩展端页面按浏览器
+    // 原尺寸显示，回桌面后浏览器面板的缩放也落到 100% 档，而不是自适应把页面
+    // 按面板宽缩小。welcome 浏览器任务不带 zoom，保持缺省自适应。先落档再开
+    // 页签（setDisplay 失败也继续导航）。
+    const displayReady =
+      pending.zoom !== undefined && typeof window.electronAPI.browserPaneSetDisplay === 'function'
+        ? window.electronAPI.browserPaneSetDisplay({ zoom: pending.zoom }).catch(() => {})
+        : Promise.resolve()
+    void displayReady.then(() =>
+      window.electronAPI.browserPaneAction({ op: 'navigate', url: pending.url }).catch((err: unknown) => reportSilentFailure('browser-task-tab', err)),
+    )
   }, [browserPaneConversationId])
   // ── 扩展会话移交（PLAN-extension-handoff）──
   // 主窗是唯一消费者（次级窗口用 PopoutApp，不注册本监听）：收养 + 两半激活
@@ -665,7 +675,7 @@ function AppContent(): React.ReactElement {
       const target = url || title
       if (!sessionId || !target) return
       adoptHandoffTask(sessionId, title || url)
-      pendingBrowserUrl.current = { convId: sessionId, url: target }
+      pendingBrowserUrl.current = { convId: sessionId, url: target, zoom: 1 }
     })
     return unsub
   }, [adoptHandoffTask])

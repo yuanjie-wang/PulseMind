@@ -18,8 +18,13 @@ export interface SessionFileChangeDelta {
  *  to lose every session change mark on restart because the ledger only lived
  *  in the main-hosted engine's memory, while the preview diff survived through
  *  its own on-disk baselines. The main side writes this snapshot per
- *  conversation and hydrates a freshly created engine from it. */
-export const SESSION_FILE_CHANGES_SCHEMA_VERSION = 1
+ *  conversation and hydrates a freshly created engine from it.
+ *
+ *  v2 (2026-12-27 回合分桶) adds `turnStart` — the entry list as of the last
+ *  REAL user turn's start. `hydrate` tolerates v1 files (field absent → the
+ *  turn baseline initializes to the restored entries, so 「只看本轮」 shows
+ *  nothing until the next turn begins instead of inventing a delta). */
+export const SESSION_FILE_CHANGES_SCHEMA_VERSION = 2
 export interface SessionFileChangesSnapshot {
   version: number
   entries: SessionFileChange[]
@@ -27,6 +32,9 @@ export interface SessionFileChangesSnapshot {
   uncountable: string[]
   /** Normalized path → unified-diff segments, in touch order. */
   segments: Array<[string, string[]]>
+  /** Entries as of the last real user turn's start (v2). The 「只看本轮」
+   *  delta is `entries − turnStart`; absent (v1) = initialize to `entries`. */
+  turnStart?: SessionFileChange[]
 }
 
 /**
@@ -60,6 +68,12 @@ export class SessionFileLedger {
    *  diff on demand via engineCall `getFileDiff`. Keys are normalizeChangePath
    *  spellings — the tree's row keys — while entries keep the caller's. */
   private readonly segments = new Map<string, string[]>()
+  /** Entries as of the last real user turn's start (2026-12-27 回合分桶).
+   *  Marked by the ROOT engine's prepareTurn only — sub-engines share this
+   *  instance and their own turns are not the user's turns. Null until the
+   *  first mark (fresh engine) / initialized to the restored entries by
+   *  hydrate (restart). The 「只看本轮」 delta derives from it. */
+  private turnStartEntries: SessionFileChange[] | null = null
   /** Fires after the ledger ACTUALLY changed, with the full list (small, and
    *  the consumer wants the set). Owned by the engine that hosts the session;
    *  sub-engines share the instance and never set their own. */
@@ -125,6 +139,20 @@ export class SessionFileLedger {
     return [...this.entries.values()]
   }
 
+  /** Open a new review round: snapshot the current entries as this turn's
+   *  baseline and return the copy. Called by the ROOT engine's prepareTurn
+   *  (see the field comment for why sub-engines must not call it). */
+  markTurnStart(): SessionFileChange[] {
+    this.turnStartEntries = this.list()
+    return this.turnStartEntries
+  }
+
+  /** The last turn-start baseline (or the restored/current entries when no
+   *  mark has happened yet — the 「只看本轮」 delta is then honestly empty). */
+  turnStart(): SessionFileChange[] {
+    return this.turnStartEntries ?? this.list()
+  }
+
   /** Deep copy of the whole ledger (entries + sticky set + diff segments) for
    *  restart persistence. `list()` stays counts-only by protocol ruling. */
   snapshot(): SessionFileChangesSnapshot {
@@ -133,6 +161,7 @@ export class SessionFileLedger {
       entries: [...this.entries.values()].map((e) => ({ ...e })),
       uncountable: [...this.uncountable],
       segments: [...this.segments.entries()].map(([key, segs]) => [key, [...segs]]),
+      turnStart: this.turnStart(),
     }
   }
 
@@ -144,7 +173,9 @@ export class SessionFileLedger {
     this.entries.clear()
     this.uncountable.clear()
     this.segments.clear()
+    this.turnStartEntries = null
     if (!snapshot) return
+    const restored: SessionFileChange[] = []
     for (const raw of Array.isArray(snapshot.entries) ? snapshot.entries : []) {
       if (!raw || typeof raw.path !== 'string' || raw.path === '') continue
       if (raw.kind !== 'created' && raw.kind !== 'modified') continue
@@ -157,6 +188,30 @@ export class SessionFileLedger {
         entry.removed = raw.removed
       }
       this.entries.set(raw.path, entry)
+      restored.push(entry)
+    }
+    // v2 snapshots carry the turn baseline; a v1 file (or a malformed one)
+    // initializes it to the restored entries — 「只看本轮」then shows nothing
+    // until the next real turn starts, instead of inventing a whole-session
+    // delta on restart.
+    if (Array.isArray(snapshot.turnStart)) {
+      const clean: SessionFileChange[] = []
+      for (const raw of snapshot.turnStart) {
+        if (!raw || typeof raw.path !== 'string' || raw.path === '') continue
+        if (raw.kind !== 'created' && raw.kind !== 'modified') continue
+        const entry: SessionFileChange = { path: raw.path, kind: raw.kind }
+        if (
+          typeof raw.added === 'number' && Number.isFinite(raw.added) &&
+          typeof raw.removed === 'number' && Number.isFinite(raw.removed)
+        ) {
+          entry.added = raw.added
+          entry.removed = raw.removed
+        }
+        clean.push(entry)
+      }
+      this.turnStartEntries = clean
+    } else {
+      this.turnStartEntries = restored
     }
     for (const path of Array.isArray(snapshot.uncountable) ? snapshot.uncountable : []) {
       if (typeof path === 'string' && path !== '') this.uncountable.add(path)
@@ -177,6 +232,7 @@ export class SessionFileLedger {
 
   clear(): void {
     this.segments.clear()
+    this.turnStartEntries = null
     if (this.entries.size === 0) return
     this.entries.clear()
     this.uncountable.clear()
@@ -353,4 +409,39 @@ export function buildChangedFilesTree(
     return nodes
   }
   return { nodes: convert(top), expanded }
+}
+
+/**
+ * 「只看本轮」的派生（2026-12-27 回合分桶）：`entries − turnStart`。每个路径
+ * 的 ± 取当前累计减回合起点累计——与台账同一条「可计形态的逐次求和」口径；
+ * 起点里没有的路径 = 本轮新出现（kind 原样保留）；起点有而当前计数消失 =
+ * 本轮发生了不可计写（整文件覆盖/导出/脚本），行保留但如实不带数字。
+ *
+ * turnStart 缺席（引擎未打标 / 无活跃会话）返回空——宁可让「本轮」视图空着，
+ * 也不把整个会话的累计谎报成本轮。
+ */
+export function turnChangeDelta(
+  current: readonly SessionFileChange[],
+  turnStart: readonly SessionFileChange[] | null | undefined,
+): SessionFileChange[] {
+  if (!turnStart) return []
+  const base = new Map(turnStart.map((c) => [c.path, c]))
+  const out: SessionFileChange[] = []
+  for (const cur of current) {
+    const start = base.get(cur.path)
+    if (!start) {
+      out.push({ ...cur })
+      continue
+    }
+    if (cur.added === undefined || cur.removed === undefined || start.added === undefined || start.removed === undefined) {
+      // 计数丢了 = 本轮落了一次不可计写（粘性语义把它从可计打成不可计）。
+      if (start.added !== undefined && start.removed !== undefined) out.push({ path: cur.path, kind: 'modified' })
+      continue
+    }
+    const added = cur.added - start.added
+    const removed = cur.removed - start.removed
+    if (added === 0 && removed === 0) continue
+    out.push({ path: cur.path, kind: 'modified', added, removed })
+  }
+  return out
 }

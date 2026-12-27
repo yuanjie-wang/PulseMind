@@ -134,6 +134,40 @@ describe('height reporter measures content, not the viewport floor', () => {
     expect(HTML_CARD_MEASURE_SCRIPT).toContain("compatMode==='CSS1Compat'")
     expect(HTML_CARD_MEASURE_SCRIPT).toContain('contentBottom')
   })
+
+  it('reports an INK-aware width in the same message — never the viewport-floored scrollWidth', () => {
+    // One postMessage carries both axes plus the viewport it measured at; the
+    // type name is historical.
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('width:Math.ceil(contentRight()),vw:v')
+    // Ink-aware: text rects plus boxes that actually paint (background /
+    // border / shadow / replaced & form controls). A bare <p>/<div> spans the
+    // viewport but paints nothing — counting bare element rects would pin
+    // every card at the column width again (the bug this fixes).
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('contentRight')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain("t==='IMG'||t==='SVG'||t==='VIDEO'||t==='CANVAS'")
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('borderTopWidth')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('backgroundColor')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('backgroundImage')
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('boxShadow')
+    // scrollWidth is viewport-floored exactly like scrollHeight was for
+    // height — width must stay rect-measured (the negative pin that keeps
+    // the "obvious" one-liner from coming back).
+    expect(HTML_CARD_MEASURE_SCRIPT).not.toContain('scrollWidth')
+    // The body itself is not walked: its background fills whatever viewport
+    // the card gives the frame, so it must not vote on the width.
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingRight)||0)}')
+  })
+
+  it('stays silent before the first real layout and names its viewport (width-loop honesty)', () => {
+    // The parse-time report fires before ANY layout — all rects are 0 — and
+    // it used to hit the card's width floor, re-cramping the frame before the
+    // accurate load report landed (full-bleed cards froze at the floor).
+    // clientWidth is 0 exactly in that window.
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain('var v=document.documentElement.clientWidth;if(!v)return;')
+    // vw lets the card drop shrink reports measured at a viewport it already
+    // moved off (WIDTH_STALE_VW_SLACK_PX over there).
+    expect(HTML_CARD_MEASURE_SCRIPT).toContain(',vw:v}')
+  })
 })
 
 describe('hashText', () => {
@@ -175,6 +209,18 @@ describe('HtmlArtifactCard rendering', () => {
   it('labels the stream while the fence is unterminated', () => {
     expect(renderCard('<h1>hi', true)).toContain('htmlCard.streaming')
     expect(renderCard('<h1>hi</h1>', false)).not.toContain('htmlCard.streaming')
+  })
+
+  it('carries the width-hug plumbing: column clamp always, no px width before the first report', () => {
+    const html = renderCard('<h1>hi</h1>')
+    // Root's own style only — the toolbar elsewhere in the markup has
+    // unrelated width/height inline styles.
+    const rootStyle = html.match(/<div data-html-artifact-card=""[^>]*style="([^"]*)"/)?.[1] ?? ''
+    // max-width:100% is the upper clamp (the stored px may be an overflow
+    // report beyond the viewport — the column still decides what displays).
+    expect(rootStyle).toContain('max-width:100%')
+    // Before the frame reports, the card keeps the full column (no px width).
+    expect(rootStyle).not.toMatch(/(^|;)width:/)
   })
 })
 

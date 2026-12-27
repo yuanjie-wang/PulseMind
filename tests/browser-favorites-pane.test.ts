@@ -106,4 +106,13 @@ describe('wiring scans (M1 + M3)', () => {
     expect(pane).toContain('StarOutlined')
     // 收藏态是实心星（StarFilled），未收藏是描边星（StarOutlined）。
   })
+
+  it('the unstarred star spells its ink — undefined would drop the button on the UA black', () => {
+    // 用户 2026-12-27「未收藏状态下是深色，看不清」：`color: starred ? gold : undefined`
+    // 的 undefined 会在展开后抹掉同名键，React 跳过不设 → 按钮落到 UA 的
+    // buttontext（黑），描边星在深色工具条上隐形。未收藏必须显式写图标墨色。
+    const pane = read('src/renderer/src/components/browser/BrowserPaneChrome.tsx')
+    expect(pane).toContain("color: starred ? 'var(--pm-gold-accent)' : 'var(--pm-text-secondary)'")
+    expect(pane).not.toContain("starred ? 'var(--pm-gold-accent)' : undefined")
+  })
 })

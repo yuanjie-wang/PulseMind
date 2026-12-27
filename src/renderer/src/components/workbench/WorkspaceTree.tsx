@@ -47,6 +47,7 @@ import {
   EditOutlined,
   FileOutlined,
   FilterOutlined,
+  FieldTimeOutlined,
   FolderOpenOutlined,
   FolderOutlined,
   PlusOutlined,
@@ -59,7 +60,7 @@ import { isDirty } from '../../stores/preview-edit'
 import { useWorkspaceTreeStore, NO_EXPANDED_KEYS } from '../../stores/workspaceTreeStore'
 import { loadedAncestor, parentDir, removeNode } from '../../stores/workspace-tree'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
-import { buildChangedFilesTree, fileChangeMarks, normalizeChangePath, sessionChangeTotals, type ChangedFileNode } from '../../../../shared/agent-session/file-changes'
+import { buildChangedFilesTree, fileChangeMarks, normalizeChangePath, sessionChangeTotals, turnChangeDelta, type ChangedFileNode } from '../../../../shared/agent-session/file-changes'
 import { MAX_MATCHES, walkTreeSearch, type TreeSearchResult } from '../../../../shared/workspace-tree-search'
 import type { SessionFileChange, SessionFileChangeKind } from '../../../../shared/agent-protocol'
 import { VerifyPanel } from './VerifyPanel'
@@ -502,13 +503,32 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   const searchReqKey = `${workspaceDir ?? ''}#${debounced}#${searchTick}`
   const searchCurrent = search && search.key === searchReqKey ? search.result : null
 
+  // ── 只看本会话改动 (PLAN-ide-linkage 刀二) / 只看本轮改动 (2026-12-27 回合分桶) ──
+  // A toggle, not a live-tree filter: the tree is lazy, so after a restart or
+  // tab switch a changed file's ancestors may not be listed at all — filtering
+  // loaded levels would silently miss rows. The synthetic tree is built from
+  // the ledger alone (self-contained at any moment) and re-derives live as the
+  // ledger grows.
+  // 「只看本轮改动」用同一套合成树机制，数据源即着色用的 turnDelta
+  // （`entries − turnStart`，引擎 prepareTurn 打标，file_turn_start 事件 /
+  // getFileTurnStart 拉取 / 快照 fileTurnStart 三条路进 store）。两个过滤
+  // 互斥——一次只看一个范围。基线缺席（无活跃引擎已上报）时 delta 为空，
+  // 视图如实显示空，而不是把会话累计谎报成本轮。
+  // 状态声明放在搜索 effect 之前：过滤态命中的是改动集内的子串过滤（见
+  // visibleChanges），live 树 IPC 搜索要短路，effect 需要读 filterActive。
+  const [onlyChanges, setOnlyChanges] = useState(false)
+  const [onlyTurn, setOnlyTurn] = useState(false)
+  const filterActive = onlyChanges || onlyTurn
+
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [query])
 
   useEffect(() => {
-    if (!workspaceDir || !debounced) {
+    // 过滤视图的搜索框只做改动集内的子串过滤（上面 visibleChanges），不走
+    // live 树的 IPC 全文搜索——同一 query 两条通路各管各的视图。
+    if (!workspaceDir || filterActive || !debounced) {
       setSearch(null)
       return
     }
@@ -520,7 +540,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     return () => {
       cancelled = true
     }
-  }, [workspaceDir, debounced, searchReqKey])
+  }, [workspaceDir, debounced, searchReqKey, filterActive])
 
   useEffect(() => {
     if (!workspaceDir) return
@@ -558,37 +578,44 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     [reqKey],
   )
 
-  // ── Session-change paint (2026-10-28) ──
+  // ── Turn-change paint (2026-12-27, user「树是会话级而预览 diff 是轮次级，
+  // 不一致」) ──
   // The ledger copy for THIS conversation; the paint map derives every row's
-  // ink from it (files exact, folders by subtree). NO_FILE_CHANGES keeps an
+  // ink from the TURN delta (entries − turnStart) so the tree and the preview
+  // review diff tell ONE story: last turn's created file no longer paints
+  // green this turn, exactly as its preview shows no diff. Session-wide marks
+  // remain one toggle away (只看本会话改动). NO_FILE_CHANGES keeps an
   // untouched conversation's memo input stable.
   const changes = useSessionFileChangesStore((s) => (conversationId ? s.byConversation[conversationId] : undefined)) ?? NO_FILE_CHANGES
-  const marks = useMemo(() => fileChangeMarks(changes, workspaceDir), [changes, workspaceDir])
+  const turnStartRaw = useSessionFileChangesStore((s) => (conversationId ? s.turnStartByConversation[conversationId] : undefined))
+  const turnDelta = useMemo(() => turnChangeDelta(changes, turnStartRaw ?? null), [changes, turnStartRaw])
+  const marks = useMemo(() => fileChangeMarks(turnDelta, workspaceDir), [turnDelta, workspaceDir])
 
-  // ── 只看本会话改动 (PLAN-ide-linkage 刀二) ──
-  // A toggle, not a live-tree filter: the tree is lazy, so after a restart or
-  // tab switch a changed file's ancestors may not be listed at all — filtering
-  // loaded levels would silently miss rows. The synthetic tree is built from
-  // the ledger alone (self-contained at any moment) and re-derives live as the
-  // ledger grows. Enabling it clears the search: one view at a time, and the
-  // search box is hidden in this mode (nothing left to search — the view IS
-  // the filter).
-  const [onlyChanges, setOnlyChanges] = useState(false)
-  const changed = useMemo(() => buildChangedFilesTree(changes, workspaceDir), [changes, workspaceDir])
+  const activeChanges = onlyTurn ? turnDelta : changes
+  // 过滤视图内的搜索框真实生效（2026-12-27 user「不用把搜索按钮隐藏」）：
+  // 按规范化路径子串过滤，命中行的祖先目录由 buildChangedFilesTree 自带；
+  // 汇总（totals）仍按 activeChanges 全集计（按视图取集，不随搜索词变——
+  // 它是这个改动集的摘要，不是当前列表的行数）。
+  const queryLower = query.trim().toLowerCase()
+  const visibleChanges = useMemo(
+    () => (filterActive && queryLower ? activeChanges.filter((c) => normalizeChangePath(c.path).toLowerCase().includes(queryLower)) : activeChanges),
+    [filterActive, queryLower, activeChanges],
+  )
+  const changed = useMemo(() => buildChangedFilesTree(visibleChanges, workspaceDir), [visibleChanges, workspaceDir])
   const [filterExpanded, setFilterExpanded] = useState<string[] | null>(null)
   const changedNodes = useMemo(() => changed.nodes.map(changedNode), [changed])
   // 顶部那条汇总（0.5.3 阶段 C 半刀）：文件数 + 可计文件的 +/- 合计。
   // 旧形态用的是 `changed.nodes.length`，那是合成树的**顶层节点数**——有
   // 目录时一堆文件数成 1 个，与「N 个文件」的文案不符，这里顺手改准。
-  const totals = useMemo(() => sessionChangeTotals(changes, workspaceDir), [changes, workspaceDir])
+  const totals = useMemo(() => sessionChangeTotals(activeChanges, workspaceDir), [activeChanges, workspaceDir])
   // Rows whose ledger entry carries counts (0.5.3 阶段 C 另一半): the diff
   // button shows on exactly these — every countable write also recorded a
   // diff segment, so the button never opens a strip with nothing to render.
   const diffablePaths = useMemo(() => {
     const set = new Set<string>()
-    for (const c of changes) if (c.added !== undefined || c.removed !== undefined) set.add(normalizeChangePath(c.path))
+    for (const c of activeChanges) if (c.added !== undefined || c.removed !== undefined) set.add(normalizeChangePath(c.path))
     return set
-  }, [changes])
+  }, [activeChanges])
 
   // ── 改动 diff (PLAN-ide-linkage 刀三；0.5.3 阶段 C 另一半起会话优先) ──
   // A row's 「查看 diff」 pulls the ledger's session segment first (getFileDiff,
@@ -671,6 +698,17 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       })
       .catch(() => {
         /* no live session — nothing to paint */
+      })
+    // 回合基线同拍拉取（2026-12-27 回合分桶）：与 file_changes 的初始拉取同一
+    // 理由——store 靠事件积累，树晚挂载时事件早过去了。引擎侧 hydrate 已把
+    // 基线初始化为 entries，所以重启后的会话这里拿到的是「本轮为空」的诚实值。
+    window.electronAPI
+      .agentSessionEngineCall(conversationId, 'getFileTurnStart', [])
+      .then((v) => {
+        if (!cancelled && Array.isArray(v)) useSessionFileChangesStore.getState().setTurnStart(conversationId, v as SessionFileChange[])
+      })
+      .catch(() => {
+        /* no live session — the turn view stays empty */
       })
     return () => {
       cancelled = true
@@ -931,7 +969,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         onDelete={requestDelete}
         onOpenOs={openInOs}
         onRename={requestRename}
-        onDiff={onlyChanges ? showDiff : undefined}
+        onDiff={filterActive ? showDiff : undefined}
         diffable={diffablePaths.has(entry.path)}
       />
     )
@@ -947,10 +985,12 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <style>{FILE_TREE_BASE_CSS}{TREE_CSS}</style>
-      {/* Tree header: search + 只看改动 + (沉浸形态)新建 + 刷新. The root
-          path lives in the address bar. In 改动 mode the search box is hidden
-          — the view is already the filter. 全文搜索按钮已退场（2026-11-01
-          用户裁定，两形态都去；能力走沉浸左卡切换器），新建只在沉浸形态
+      {/* Tree header: search + 过滤钮 + (沉浸形态)新建 + 刷新.
+          The root path lives in the address bar. 过滤态搜索框常驻且真实生效
+          （2026-12-27 user「不用把搜索按钮隐藏，然后展示统计信息」：在改动
+          集里按名过滤）。统计信息**另起一行**（不占工具条宽度——user 实报
+          放在搜索框旁会把搜索框挤扁），指向未过滤全集。全文搜索按钮已退场
+          （2026-11-01 用户裁定，能力走沉浸左卡切换器），新建只在沉浸形态
           渲染（普通模式保持简洁）。 */}
       <div
         style={{
@@ -962,34 +1002,17 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
           borderBottom: '1px solid var(--pm-separator-faint)',
         }}
       >
-        {!onlyChanges && (
-          <Input
-            size="small"
-            aria-label={t('workspaceTree.searchAria')}
-            placeholder={t('workspaceTree.searchPlaceholder')}
-            prefix={<SearchOutlined style={{ fontSize: 11, color: 'var(--pm-text-quiet)' }} />}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            allowClear
-            disabled={!workspaceDir}
-            style={{ flex: 1, minWidth: 0 }}
-          />
-        )}
-        {onlyChanges && (
-          <div
-            style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--pm-text-muted)', paddingLeft: 2 }}
-          >
-            <Tooltip
-              title={
-                totals.unknown > 0
-                  ? t('workspaceTree.changesTotalsUnknown', { count: totals.unknown, counted: totals.counted })
-                  : undefined
-              }
-            >
-              <span data-pm-change-totals>{`${t('workspaceTree.changesTotals', { files: totals.files })}${totals.counted > 0 ? ` · +${totals.added} −${totals.removed}` : ''}${totals.unknown > 0 ? ' *' : ''}`}</span>
-            </Tooltip>
-          </div>
-        )}
+        <Input
+          size="small"
+          aria-label={t('workspaceTree.searchAria')}
+          placeholder={t('workspaceTree.searchPlaceholder')}
+          prefix={<SearchOutlined style={{ fontSize: 11, color: 'var(--pm-text-quiet)' }} />}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          allowClear
+          disabled={!workspaceDir}
+          style={{ flex: 1, minWidth: 0 }}
+        />
         <Tooltip title={changes.length > 0 ? t('workspaceTree.onlyChangesOn', { count: changes.length }) : t('workspaceTree.onlyChangesOff')}>
           <Button
             type="text"
@@ -1000,6 +1023,31 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
             onClick={() => {
               const next = !onlyChanges
               setOnlyChanges(next)
+              if (next) setOnlyTurn(false)
+              setFilterExpanded(null)
+              if (next) {
+                setQuery('')
+                setSearch(null)
+              } else {
+                setDiffTarget(null)
+                setDiffState(null)
+              }
+            }}
+            style={{ width: 22, height: 22, minWidth: 22, padding: 0 }}
+          />
+        </Tooltip>
+        <Tooltip title={turnDelta.length > 0 ? t('workspaceTree.onlyTurnOn', { count: turnDelta.length }) : t('workspaceTree.onlyTurnOff')}>
+          <Button
+            type="text"
+            size="small"
+            aria-label={t('workspaceTree.onlyTurnAria')}
+            data-pm-only-turn=""
+            icon={<FieldTimeOutlined style={{ fontSize: 12, color: onlyTurn ? 'var(--pm-link)' : 'var(--pm-text-quiet)' }} />}
+            disabled={!workspaceDir || turnDelta.length === 0}
+            onClick={() => {
+              const next = !onlyTurn
+              setOnlyTurn(next)
+              if (next) setOnlyChanges(false)
               setFilterExpanded(null)
               if (next) {
                 setQuery('')
@@ -1066,9 +1114,41 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         </Tooltip>
       </div>
 
+      {/* 过滤态统计行：独立一行（不挤搜索框），整行宽度可用；不可计行数带
+          悬停说明。按视图取标签（本轮/本会话）。 */}
+      {filterActive && (
+        <div
+          style={{
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '3px 10px',
+            borderBottom: '1px solid var(--pm-separator-faint)',
+            fontSize: 11,
+            lineHeight: '15px',
+            color: 'var(--pm-text-muted)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+          }}
+        >
+          <Tooltip
+            title={
+              totals.unknown > 0
+                ? t('workspaceTree.changesTotalsUnknown', { count: totals.unknown, counted: totals.counted })
+                : undefined
+            }
+          >
+            <span data-pm-change-totals style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {`${t(onlyTurn ? 'workspaceTree.changesTotalsTurn' : 'workspaceTree.changesTotals', { files: totals.files })}${totals.counted > 0 ? ` · +${totals.added} −${totals.removed}` : ''}${totals.unknown > 0 ? ' *' : ''}`}
+            </span>
+          </Tooltip>
+        </div>
+      )}
+
       {!workspaceDir ? (
         <Hint text={t('workspaceTree.emptyNoWorkspace')} />
-      ) : onlyChanges ? (
+      ) : filterActive ? (
         changed.nodes.length === 0 ? (
           <Hint text={t('workspaceTree.emptyNoChanges')} />
         ) : (

@@ -33,9 +33,9 @@ const msgs: AgentMessage[] = [
   {
     id: 'm-a', role: 'assistant', createdAt: AT,
     contentBlocks: [
-      { type: 'tool_use', id: 'u1', name: 'write', input: { file_path: 'report.md' } },
-      { type: 'tool_use', id: 'u2', name: 'write', input: { file_path: 'report.md' } },
-      { type: 'tool_use', id: 'u3', name: 'edit', input: { file_path: 'report.md' } },
+      { type: 'tool_use', id: 'u1', name: 'write', input: { file_path: 'report.md', content: '# 报告\n' } },
+      { type: 'tool_use', id: 'u2', name: 'write', input: { file_path: 'report.md', content: '' } },
+      { type: 'tool_use', id: 'u3', name: 'edit', input: { file_path: 'report.md', old_str: 'a', new_str: 'b' } },
       { type: 'tool_use', id: 'u4', name: 'docx_edit', input: { file_path: '交付.docx' } }
     ]
   },
@@ -115,8 +115,9 @@ describe('TurnDeliverablesCard', () => {
         ...base.rows,
         { path: '/ws/child-only.md', ops: [{ tool: 'write', at: AT, ok: true }], lastAt: AT, fromConvIds: ['sub_9'] },
         // export-only: the row exists (the file WAS delivered) but carries no
-        // count badge — 导出不计数 (user ruling 2026-09-26)
-        { path: '/ws/报告.pdf', ops: [{ tool: 'office_export', at: AT, ok: true }], lastAt: AT, fromConvIds: [] }
+        // count badge — 导出不计数 (user ruling 2026-09-26)；shape 由
+        // collectDeliverables 赋值，手拼行需自带
+        { path: '/ws/报告.pdf', ops: [{ tool: 'office_export', at: AT, ok: true }], lastAt: AT, fromConvIds: [], shape: 'exported' as const }
       ],
       sources: [...base.sources, { convId: 'sub_9', title: '调研专家' }]
     }
@@ -127,17 +128,68 @@ describe('TurnDeliverablesCard', () => {
       const rows = mounted.container.querySelectorAll('[data-testid="turn-deliverables-row"]')
       expect(rows).toHaveLength(4)
       expect(rows[0].textContent).toContain('report.md')
-      expect(rows[0].textContent).toContain('新增 ×2')
-      expect(rows[0].textContent).toContain('编辑 ×1')
+      expect(rows[0].textContent).toContain('新建')
       expect(rows[1].textContent).toContain('Word')
+      expect(rows[1].textContent).toContain('文档编辑')
       expect(rows[2].textContent).toContain('来自：调研专家')
       expect(rows[3].textContent).toContain('报告.pdf')
-      expect(rows[3].textContent).not.toContain('×')
-      expect(mounted.container.textContent).toContain('本轮产物')
+      expect(rows[3].textContent).toContain('导出')
+      // 动词计数退役（2026-12-27 user「不关心编辑几次，关心增删多少行」）：任何
+      // 行都不再有 ×N 徽章。可计与不可计同屏：report.md = 新建写(+1) + 空写(0)
+      // + 编辑(+1 −1) → +2 −1；交付.docx（文档编辑）/child-only（无 input 手拼
+      // 行）/报告.pdf（导出）不可计 → 头部 +2 −1 与「另 3 个未计行数」并列，
+      // 且未计行悬停带原因说明。
+      for (const row of rows) expect(row.textContent).not.toContain('×')
+      expect(rows[0].textContent).toContain('+2')
+      expect(rows[0].textContent).toContain('−1')
+      expect(mounted.container.textContent).toContain('本轮改动')
+      expect(mounted.container.textContent).toContain('另 3 个未计行数')
+      expect(mounted.container.querySelector('[data-testid="turn-deliverables"] [title*="行数无法精确统计"]'))
+        .not.toBeNull()
+      // 未计行本身的 title 也带原因（悬停即知是哪个文件、为什么）
+      expect(rows[1].getAttribute('title')).toContain('行数无法精确统计')
       // the honesty boundary rides the head's tooltip — the footnote itself
       // went away with the aggregate panel
       expect(mounted.container.querySelector('[data-testid="turn-deliverables"]')!.getAttribute('title'))
         .toContain('命令行间接产物不在此列')
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  it('countable rows carry ± badges and the header sums them; 看改动 expands per-call diffs', async () => {
+    const deliverable = collectDeliverables([
+      {
+        id: 'm-a', role: 'assistant', createdAt: AT,
+        contentBlocks: [
+          { type: 'tool_use', id: 'e1', name: 'edit', input: { file_path: 'code.ts', old_str: 'a\nb\n', new_str: 'a\nx\ny\n' } }
+        ]
+      },
+      {
+        id: 'm-r', role: 'user', createdAt: AT,
+        contentBlocks: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }]
+      }
+    ])
+    const mounted = await mount(
+      React.createElement(TurnDeliverablesCard, { deliverable, conversationId: 'conv_1', workspaceDir: '/ws' })
+    )
+    try {
+      const row = mounted.container.querySelector('[data-testid="turn-deliverables-row"]')!
+      // a\nb → a\nx\ny 的 unified diff：−1 +2
+      expect(row.textContent).toContain('+2')
+      expect(row.textContent).toContain('−1')
+      const card = mounted.container.querySelector('[data-testid="turn-deliverables"]')!
+      expect(card.textContent).toContain('+2')
+      expect(card.textContent).toContain('−1')
+      expect(card.textContent).not.toContain('未计行数')
+      // 展开：per-call diff 复用 EditDiffView（删 b / 增 x、y 都在面板里）
+      const chevron = mounted.container.querySelector('[data-testid="turn-deliverables-expand"]')!
+      await act(async () => {
+        chevron.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        await flush()
+      })
+      expect(mounted.container.querySelector('.pm-selectable')?.textContent).toContain('x')
+      expect(mounted.container.querySelector('.pm-selectable')?.textContent).toContain('y')
     } finally {
       await mounted.unmount()
     }

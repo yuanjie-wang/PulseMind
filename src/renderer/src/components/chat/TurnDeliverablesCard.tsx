@@ -28,9 +28,10 @@
  * inside the message column (2026-12-22 user ruling「左右不用留小边距，和正文
  * 宽度一致」): no side margins, so its edges line up with the message body.
  */
-import React from 'react'
+import React, { useMemo } from 'react'
 import type { Deliverable } from './deliverables'
-import { DeliverableRows } from './DeliverableRows'
+import { rowLineDelta } from './deliverables'
+import { DeliverableRows, LineDeltaBadge } from './DeliverableRows'
 import { useTranslation } from '../../i18n/useTranslation'
 
 /** A turn rarely writes more than a handful of files; past four the card
@@ -47,6 +48,23 @@ export function TurnDeliverablesCard({
   workspaceDir?: string
 }): React.ReactElement | null {
   const { t } = useTranslation()
+  // 回合 ± 合计（2026-12-27 回合改动报告）：可计行求和、不可计行如实报数——
+  // 与台账同一条粘性规则，头部与树不会对同一文件各说各话。
+  const totals = useMemo(() => {
+    let added = 0
+    let removed = 0
+    let unknown = 0
+    for (const row of deliverable.rows) {
+      const delta = rowLineDelta(row)
+      if (!delta) {
+        unknown++
+        continue
+      }
+      added += delta.added
+      removed += delta.removed
+    }
+    return { added, removed, unknown }
+  }, [deliverable])
   if (deliverable.rows.length === 0) return null
 
   return (
@@ -90,6 +108,15 @@ export function TurnDeliverablesCard({
           {deliverable.rows.length}
         </span>
         <span style={{ flex: 1 }} />
+        {(totals.added > 0 || totals.removed > 0) && <LineDeltaBadge delta={totals} />}
+        {totals.unknown > 0 && (
+          <span
+            style={{ flexShrink: 0, color: 'var(--pm-text-muted)', fontSize: 11 }}
+            title={t('deliverables.turnUnknownTip')}
+          >
+            {t('deliverables.turnUnknown', { count: totals.unknown })}
+          </span>
+        )}
       </div>
       <DeliverableRows
         deliverable={deliverable}

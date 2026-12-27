@@ -117,10 +117,11 @@ export function injectCardCsp(html: string): string {
 }
 
 /** The script a FRAGMENT gets wrapped with: reports the document's CONTENT
- *  height to the card (message type is namespaced and source-checked card-side,
- *  so a hostile fragment can only move the card it lives in). Shared verbatim
- *  by the desktop card and the extension panel — the frame must report height
- *  the same way on both surfaces.
+ *  size — height AND width — to the card (the message type is namespaced and
+ *  source-checked card-side, so a hostile frame can only move the card it
+ *  lives in; "height" in the type is historical, the payload carries both).
+ *  Shared verbatim by the desktop card and the extension panel — the frame
+ *  must report size the same way on both surfaces.
  *
  *  Why not `document.documentElement.scrollHeight` (the original expression):
  *  the scrolling element's scrollHeight is floored by the iframe's CURRENT
@@ -131,8 +132,30 @@ export function injectCardCsp(html: string): string {
  *  (root auto height = content, margins included, NOT viewport-floored) plus
  *  `body.scrollHeight` (catches absolutely-positioned overflow); quirks-mode
  *  no-doctype documents floor the root rect the same way, so when their scroll
- *  size fits the viewport we measure the rendered content bottom directly. */
-export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var contentBottom=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].bottom+window.pageYOffset)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.bottom+window.pageYOffset)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingBottom)||0)};var measure=function(){var de=document.documentElement,b=document.body;if(!b)return 0;var h=0;if(document.compatMode==='CSS1Compat'){h=Math.max(de.getBoundingClientRect().height,b.scrollHeight)}else{var vp=de.clientHeight||window.innerHeight||0;var sc=Math.max(de.scrollHeight,b.scrollHeight||0);h=sc>vp?sc:contentBottom()}return Math.ceil(h)};var s=function(){try{parent.postMessage({type:'pm-html-card-height',height:measure()},'*')}catch(e){}};window.addEventListener('load',s);document.addEventListener('DOMContentLoaded',s);window.addEventListener('resize',s);if('ResizeObserver' in window){new ResizeObserver(s).observe(document.documentElement)}s()})()</script>`
+ *  size fits the viewport we measure the rendered content bottom directly.
+ *
+ *  The width is the INK-aware right edge (`contentRight`): text rects plus
+ *  boxes that actually PAINT (non-transparent background/border/shadow,
+ *  replaced and form-control elements). Why not `scrollWidth` — the same
+ *  viewport-floor trap as scrollHeight, a narrow fragment inside the
+ *  full-width column would report the column and the card could never hug;
+ *  and why not every element rect — a bare <p>/<div> stretches to the
+ *  viewport but paints nothing, so counting bare blocks would pin every card
+ *  at full width again. Overflowing ink reports MORE than the viewport,
+ *  which is how the card learns to grow (display still clamps at the
+ *  column's max-width). The body itself is not walked (like contentBottom):
+ *  its background fills whatever viewport the card gives the frame, so it
+ *  must not vote on the width.
+ *
+ *  Two frame-side guards keep the width loop honest (the width measurement
+ *  DEPENDS on the width the card applies — a report can describe an outdated
+ *  layout, height never can): s() posts nothing before the first real layout
+ *  (`clientWidth > 0` — the parse-time 0-report used to hit the card's width
+ *  floor and re-cramp the frame before the accurate load report landed), and
+ *  every payload carries `vw`, the viewport the measurement was taken at, so
+ *  the card can drop shrink reports describing a viewport it already moved
+ *  off (WIDTH_STALE_VW_SLACK_PX over there). */
+export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var contentBottom=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].bottom+window.pageYOffset)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.bottom+window.pageYOffset)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingBottom)||0)};var contentRight=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var inked=function(n){var t=n.tagName;if(t==='IMG'||t==='SVG'||t==='VIDEO'||t==='CANVAS'||t==='EMBED'||t==='OBJECT'||t==='IFRAME'||t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||t==='BUTTON')return true;var cs;try{cs=getComputedStyle(n)}catch(e){return false}if(!cs)return false;if((parseFloat(cs.borderTopWidth)||0)>0||(parseFloat(cs.borderRightWidth)||0)>0||(parseFloat(cs.borderBottomWidth)||0)>0||(parseFloat(cs.borderLeftWidth)||0)>0)return true;var bc=cs.backgroundColor;if(bc){if(bc.lastIndexOf('rgba',0)===0){if(parseFloat(bc.split(',')[3])>0)return true}else if(bc!=='transparent')return true}if(cs.backgroundImage&&cs.backgroundImage!=='none')return true;if(cs.boxShadow&&cs.boxShadow!=='none')return true;return false};var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].right)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){if(inked(n)){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.right)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingRight)||0)};var measure=function(){var de=document.documentElement,b=document.body;if(!b)return 0;var h=0;if(document.compatMode==='CSS1Compat'){h=Math.max(de.getBoundingClientRect().height,b.scrollHeight)}else{var vp=de.clientHeight||window.innerHeight||0;var sc=Math.max(de.scrollHeight,b.scrollHeight||0);h=sc>vp?sc:contentBottom()}return Math.ceil(h)};var s=function(){var v=document.documentElement.clientWidth;if(!v)return;try{parent.postMessage({type:'pm-html-card-height',height:measure(),width:Math.ceil(contentRight()),vw:v},'*')}catch(e){}};window.addEventListener('load',s);document.addEventListener('DOMContentLoaded',s);window.addEventListener('resize',s);if('ResizeObserver' in window){new ResizeObserver(s).observe(document.documentElement)}s()})()</script>`
 
 /** Build the frame's document. Both shapes report height: fragments get a
  *  zero-margin shell carrying the measure script; full documents keep their

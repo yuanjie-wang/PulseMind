@@ -126,14 +126,16 @@ describe('useDeliverables — sub-conversation aggregation', () => {
       expect(probe.rows[0].fromConvIds).toEqual(['d1_sub'])
       expect(probe.sources).toEqual([{ convId: 'd1_sub', title: '调研专家' }])
       // The per-turn attribution view rides the same scan: one settled child
-      // part, keyed by subConvId, carrying the same rows.
-      expect(probe.childParts).toEqual([
-        {
-          convId: 'd1_sub',
-          rows: [{ path: '/ws/kid.md', ops: [{ tool: 'write', at: AT, ok: true }], lastAt: AT, fromConvIds: ['d1_sub'] }],
-          sources: [{ convId: 'd1_sub', title: '调研专家' }]
-        }
-      ])
+      // part, keyed by subConvId, carrying the same rows. (Row fields checked
+      // member-wise: the 2026-12-27 ± derivation adds an `input` reference and
+      // a `shape` badge to every row, which a strict deep-equal would chase.)
+      expect(probe.childParts).toHaveLength(1)
+      expect(probe.childParts[0].convId).toBe('d1_sub')
+      expect(probe.childParts[0].rows).toHaveLength(1)
+      expect(probe.childParts[0].rows[0].path).toBe('/ws/kid.md')
+      expect(probe.childParts[0].rows[0].ops.map((o: { tool: string }) => o.tool)).toEqual(['write'])
+      expect(probe.childParts[0].rows[0].fromConvIds).toEqual(['d1_sub'])
+      expect(probe.childParts[0].sources).toEqual([{ convId: 'd1_sub', title: '调研专家' }])
     } finally {
       await mounted.unmount()
     }

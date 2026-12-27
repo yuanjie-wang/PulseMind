@@ -4,8 +4,9 @@ import {
   collectDeliverables,
   collectTurnDeliverables,
   mergeDeliverables,
-  segmentTurnPlacement,
-  verbCounts
+  opLineDelta,
+  rowLineDelta,
+  segmentTurnPlacement
 } from '../src/renderer/src/components/chat/deliverables'
 import { groupMessages } from '../src/renderer/src/components/chat/message-segments'
 import type { AgentMessage, ContentBlock } from '../src/renderer/src/types/agent'
@@ -48,42 +49,138 @@ describe('FILE_WRITER_TOOLS', () => {
   })
 })
 
-describe('verbCounts', () => {
-  // The badge counts 新增/编辑 only (user ruling 2026-09-26): export ops ride
-  // the row but are never counted, and every other writer tool owns a bucket.
-  it('counts export_document ops as NOTHING — the conv_20260925211304 badge shape', () => {
-    const ops = [
-      ...Array.from({ length: 2 }, (_, i) => ({ tool: 'office_export', at: `t${i}`, ok: true })),
-      ...Array.from({ length: 7 }, (_, i) => ({ tool: 'docx_edit', at: `e${i}`, ok: true }))
-    ]
-    expect(verbCounts(ops)).toEqual([{ verb: 'edit', count: 7 }])
+describe('rowLineDelta / opLineDelta — ±行数（台账同口径，2026-12-27 user「不关心编辑几次，关心增删多少行」）', () => {
+  it('edit old_str/new_str 走 unified diff 计数（与台账 replaceSegment 同一 buildUnifiedDiff）', () => {
+    const op = { tool: 'edit', at: 't', ok: true, input: { file_path: '/ws/a.md', old_str: 'a\nb\nc', new_str: 'a\nx\nc\nd' } }
+    expect(opLineDelta(op)).toEqual({ added: 2, removed: 1 })
+    expect(rowLineDelta({ path: '/ws/a.md', ops: [op], lastAt: 't', fromConvIds: [] })).toEqual({ added: 2, removed: 1 })
   })
 
-  it('buckets write as 新增 and the edit family as 编辑, in that order, zeros dropped', () => {
-    expect(verbCounts([{ tool: 'write', at: 't', ok: true }])).toEqual([{ verb: 'create', count: 1 }])
+  it('write append 计全加行（尾换行不算一行，countTextLines 同口径）；裸整文件写不可计', () => {
+    expect(opLineDelta({ tool: 'write', at: 't', ok: true, input: { file_path: '/ws/a.md', content: 'l1\nl2\n', append: true } })).toEqual({ added: 2, removed: 0 })
+    expect(opLineDelta({ tool: 'write', at: 't', ok: true, input: { file_path: '/ws/a.md', content: 'l1\nl2' } })).toBeNull()
+  })
+
+  it('整文件写 + createdLines（派生层证明的新建）计 +N——与台账对 create 的计数一致', () => {
+    // conv_20261227214847：hello.js 整文件新建曾被误报「另 1 个未计行数」，
+    // 而台账精确计数——渲染端比台账更保守是没有理由的。
+    expect(opLineDelta({ tool: 'write', at: 't', ok: true, input: { file_path: '/ws/hello.js', content: 'l1\nl2\nl3' }, createdLines: 3 }))
+      .toEqual({ added: 3, removed: 0 })
+    // 空内容的新建 = {0,0}（可计但徽章隐藏）
+    expect(opLineDelta({ tool: 'write', at: 't', ok: true, input: { file_path: '/ws/e.md', content: '' }, createdLines: 0 }))
+      .toEqual({ added: 0, removed: 0 })
+  })
+
+  it('office/导出/script 无 input 即不可计；一个不可计 op 使整行不可计（粘性）', () => {
+    expect(opLineDelta({ tool: 'office_export', at: 't', ok: true })).toBeNull()
+    expect(opLineDelta({ tool: 'office_edit', at: 't', ok: true })).toBeNull()
+    expect(opLineDelta({ tool: 'script', at: 't', ok: true })).toBeNull()
     expect(
-      verbCounts([
-        { tool: 'edit', at: 't', ok: true },
-        { tool: 'docx_edit', at: 't', ok: true },
-        { tool: 'xlsx_edit', at: 't', ok: true },
-        { tool: 'pptx_edit', at: 't', ok: true },
-        { tool: 'office_edit', at: 't', ok: true }
-      ])
-    ).toEqual([{ verb: 'edit', count: 5 }])
-    expect(verbCounts([{ tool: 'write', at: 't', ok: true }, { tool: 'edit', at: 't', ok: true }])).toEqual([
-      { verb: 'create', count: 1 },
-      { verb: 'edit', count: 1 }
-    ])
-    // export-only row: the badge shows nothing at all
-    expect(verbCounts([{ tool: 'office_export', at: 't', ok: true }])).toEqual([])
+      rowLineDelta({
+        path: '/ws/a.md',
+        ops: [
+          { tool: 'edit', at: 't1', ok: true, input: { old_str: 'a', new_str: 'b' } },
+          { tool: 'office_export', at: 't2', ok: true }
+        ],
+        lastAt: 't2',
+        fromConvIds: []
+      })
+    ).toBeNull()
   })
 
-  it('covers every FILE_WRITER_TOOLS member — a new writer must pick a bucket', () => {
-    for (const tool of FILE_WRITER_TOOLS) {
-      const counts = verbCounts([{ tool, at: 't', ok: true }])
-      if (tool === 'office_export' || tool === 'export_document') expect(counts).toEqual([])
-      else expect(counts).toHaveLength(1)
-    }
+  it('input 对象身份缓存：同一 input 只算一次，换新对象重算', () => {
+    const input = { old_str: 'a\nb', new_str: 'a\nc\nd' }
+    const op = { tool: 'edit', at: 't', ok: true, input }
+    expect(opLineDelta(op)).toEqual({ added: 2, removed: 1 })
+    // 同一 input 引用（渲染期重建 op 对象的常态）走缓存
+    expect(opLineDelta({ ...op })).toEqual({ added: 2, removed: 1 })
+    // 换 input 对象 → 重算
+    expect(opLineDelta({ tool: 'edit', at: 't', ok: true, input: { old_str: 'a', new_str: 'b' } })).toEqual({ added: 1, removed: 1 })
+  })
+})
+
+describe('row shape — 新建/写入/追加/导出/脚本（首 op 定徽章）', () => {
+  it('非追加 write 且此前无成功 read = 新建；此前有成功 read = 写入（read-before-write 门与转写同源）', () => {
+    // 无 read：新建
+    const fresh = collectDeliverables([
+      msg('a1', 'assistant', T0, [use('u1', 'write', { file_path: '/ws/new.md', content: 'x' })]),
+      msg('u1', 'user', T1, [result('u1')])
+    ])
+    expect(fresh.rows[0].shape).toBe('created')
+    // 同一文件先 read 后整写：写入
+    const rewritten = collectDeliverables([
+      msg('a1', 'assistant', T0, [use('r1', 'read', { file_path: '/ws/a.md' })]),
+      msg('u1', 'user', T1, [result('r1')]),
+      msg('a2', 'assistant', T2, [use('u2', 'write', { file_path: '/ws/a.md', content: 'y' })]),
+      msg('u2', 'user', T2, [result('u2')])
+    ])
+    expect(rewritten.rows[0].shape).toBe('written')
+  })
+
+  it('位置化读取证据：turn1 新建 + turn3 读后重写 → turn1 保持 新建/+N、turn3 才是 重写/不可计', () => {
+    // 全局 read 集会把 turn3 的 read 追溯到 turn1 的写上，把「新建」错读成
+    // 「重写」——判据必须是 read 落在该写**之前**（op.at 对比）。
+    const messages = [
+      msg('u0', 'user', T0, [text('一')]),
+      msg('a1', 'assistant', T0, [use('w1', 'write', { file_path: '/ws/a.md', content: 'l1\nl2' })]),
+      msg('r1', 'user', T1, [result('w1')]),
+      msg('u1b', 'user', T2, [text('二')]),
+      msg('a2', 'assistant', T2, [
+        use('rd1', 'read', { file_path: '/ws/a.md' }),
+        use('w2', 'write', { file_path: '/ws/a.md', content: 'x\ny\nz' })
+      ]),
+      msg('r2', 'user', '2026-09-18T10:03:00.000Z', [result('rd1'), result('w2')])
+    ]
+    const turns = collectTurnDeliverables(messages)
+    expect(turns[0].rows[0].shape).toBe('created')
+    expect(rowLineDelta(turns[0].rows[0])).toEqual({ added: 2, removed: 0 })
+    expect(turns[1].rows[0].shape).toBe('written')
+    expect(rowLineDelta(turns[1].rows[0])).toBeNull()
+  })
+
+  it('回合切片下，先前回合的 read 也算数（collectTurnDeliverables 传全篇 read 证据）', () => {
+    const messages = [
+      msg('u0', 'user', T0, [text('一')]),
+      msg('a1', 'assistant', T0, [use('r1', 'read', { file_path: '/ws/a.md' })]),
+      msg('r1m', 'user', T1, [result('r1')]),
+      msg('u1b', 'user', T1, [text('二')]),
+      msg('a2', 'assistant', T2, [use('u2', 'write', { file_path: '/ws/a.md', content: 'z' })]),
+      msg('r2', 'user', T2, [result('u2')])
+    ]
+    const turns = collectTurnDeliverables(messages)
+    expect(turns[1].rows[0].shape).toBe('written')
+  })
+
+  it('append = 追加、edit-only 无徽章、导出 = 导出', () => {
+    const mk = (name: string, input: Record<string, unknown>, content = 'ok') =>
+      collectDeliverables([
+        msg('a1', 'assistant', T0, [use('u1', name, input)]),
+        msg('u1', 'user', T1, [{ type: 'tool_result', tool_use_id: 'u1', content }])
+      ])
+    expect(mk('write', { file_path: '/ws/a.md', content: 'x', append: true }).rows[0].shape).toBe('appended')
+    expect(mk('edit', { file_path: '/ws/a.md', old_str: 'a', new_str: 'b' }).rows[0].shape).toBeUndefined()
+    expect(mk('office_export', { file_path: '/ws/a.docx' }, 'Exported /ws/a.pdf (1 KB)').rows[0].shape).toBe('exported')
+    expect(mk('office_edit', { file_path: '/ws/a.docx', ops: [] }).rows[0].shape).toBe('docEdited')
+  })
+
+  it('script 批量写进产物行（Writes (N) 段解析），shape=script，不可计', () => {
+    const messages = [
+      msg('a1', 'assistant', T0, [
+        use('s1', 'script', { code: '…' }),
+        use('u1', 'write', { file_path: '/ws/plain.md', content: 'x', append: true })
+      ]),
+      msg('u1', 'user', T1, [
+        { type: 'tool_result', tool_use_id: 's1', content: 'Result: done\n\nWrites (2):\n- [created] /ws/gen/a.json\n- [modified] notes/b.md' },
+        result('u1')
+      ])
+    ]
+    const d = collectDeliverables(messages, { workspaceDir: '/ws' })
+    const paths = d.rows.map((r) => r.path).sort()
+    expect(paths).toEqual(['/ws/gen/a.json', '/ws/notes/b.md', '/ws/plain.md'])
+    const scriptRow = d.rows.find((r) => r.path === '/ws/gen/a.json')!
+    expect(scriptRow.ops.map((o) => o.tool)).toEqual(['script'])
+    expect(scriptRow.shape).toBe('script')
+    expect(rowLineDelta(scriptRow)).toBeNull()
   })
 })
 
@@ -97,8 +194,11 @@ describe('collectDeliverables', () => {
     expect(d.rows).toHaveLength(1)
     expect(d.rows[0].path).toBe('/ws/report.md')
     // op time = when the paired tool_result landed (the write completed), not
-    // when the call was minted
-    expect(d.rows[0].ops).toEqual([{ tool: 'write', at: T1, ok: true }])
+    // when the call was minted; the input rides by reference for the ±
+    // derivation, and a no-prior-read whole-file write is a PROVEN create
+    // (createdLines minted → +1 exact, same as the ledger).
+    expect(d.rows[0].ops).toEqual([{ tool: 'write', at: T1, ok: true, input: { file_path: '/ws/report.md', content: 'x' }, createdLines: 1 }])
+    expect(rowLineDelta(d.rows[0])).toEqual({ added: 1, removed: 0 })
     expect(d.rows[0].lastAt).toBe(T1)
     expect(d.rows[0].fromConvIds).toEqual([])
     expect(d.sources).toEqual([])

@@ -116,7 +116,8 @@ const outputStyle: React.CSSProperties = {
 }
 
 const sectionLabelStyle: React.CSSProperties = {
-  color: '#8a8a8a',
+  // 主题灰（暗色 token 同为 #999，亮色 #6a6a6a 比写死的 #8a8a8a 更可读）。
+  color: 'var(--pm-text-quiet)',
   fontSize: 11,
   fontWeight: 600,
   letterSpacing: 0.5,
@@ -473,7 +474,7 @@ export function AskUserBatchCard({ blocks, onToolResponse }: {
 // hunks with context and line numbers, both input modes (diff / search-replace) —
 // and never silently truncates: long diffs fold behind an explicit
 // 「共 N 行变更 (+a / −d)」 header that expands to the full text. Colors reuse
-// the card's existing palette (#f44747 / #4ec9b0) — no new skin. The extension
+// the card's theme tokens (--pm-success / --pm-error) — no new skin. The extension
 // panel consumes the SAME shared model (ui/MessageBlocks.tsx); only styling
 // differs there.
 
@@ -492,7 +493,10 @@ const EditDiffCard = React.memo(function EditDiffCard({ input }: { input: Record
   return <EditDiffView model={model} />
 })
 
-function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
+/** Exported for the 回合改动报告's row expansion (DeliverableRows): the same
+ *  model renderer the tool cards use, so a turn's inline diffs can never
+ *  drift from what the call cards show. */
+export function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const { added, removed } = countChangedLines(model.lines)
@@ -500,7 +504,7 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
     return (
       <div style={{ marginBottom: 8 }}>
         <div style={sectionLabelStyle}>Diff</div>
-        <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12, color: '#c8a04a' }}>
+        <div className="pm-selectable" style={{ background: 'var(--pm-code-bg)', border: '1px solid var(--pm-tile-border)', borderRadius: 4, padding: '6px 8px', fontSize: 12, color: 'var(--pm-warn)' }}>
           {model.error}
         </div>
       </div>
@@ -514,12 +518,12 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
       <div style={sectionLabelStyle}>
         Diff{total > 0 && t('commandCard.diffStat', { added, removed })}
       </div>
-      <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
+      <div className="pm-selectable" style={{ background: 'var(--pm-code-bg)', border: '1px solid var(--pm-tile-border)', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {visible.map((line, i) => (
           <EditDiffRow key={i} line={line} />
         ))}
         {total === 0 && (
-          <div style={{ color: '#8a8a8a', fontSize: 11 }}>{t('commandCard.noChanges')}</div>
+          <div style={{ color: 'var(--pm-text-quiet)', fontSize: 11 }}>{t('commandCard.noChanges')}</div>
         )}
       </div>
       {foldable && (
@@ -527,7 +531,7 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
           type="text"
           size="small"
           onClick={() => setExpanded(!expanded)}
-          style={{ color: '#8a8a8a', fontSize: 11, padding: '0 4px' }}
+          style={{ color: 'var(--pm-text-quiet)', fontSize: 11, padding: '0 4px' }}
         >
           {expanded
             ? t('commandCard.collapse')
@@ -541,7 +545,7 @@ function EditDiffView({ model }: { model: EditDiffModel }): React.ReactElement {
 function EditDiffRow({ line }: { line: EditDiffLine }): React.ReactElement {
   const rowStyle: React.CSSProperties = { display: 'flex', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }
   if (line.type === 'meta') {
-    return <div style={{ ...rowStyle, color: '#c8a04a' }}>{line.text}</div>
+    return <div style={{ ...rowStyle, color: 'var(--pm-warn)' }}>{line.text}</div>
   }
   const gutter: React.CSSProperties = {
     flexShrink: 0,
@@ -555,7 +559,7 @@ function EditDiffRow({ line }: { line: EditDiffLine }): React.ReactElement {
   }
   if (line.type === 'ctx') {
     return (
-      <div style={{ ...rowStyle, color: '#9e9e9e' }}>
+      <div style={{ ...rowStyle, color: 'var(--pm-text-muted)' }}>
         <span style={gutter}>{line.oldNo != null ? `${line.oldNo}\u2002${line.newNo ?? ''}` : ''}</span>
         <span>{line.text}</span>
       </div>
@@ -565,8 +569,13 @@ function EditDiffRow({ line }: { line: EditDiffLine }): React.ReactElement {
   return (
     <div style={{
       ...rowStyle,
-      color: isAdd ? '#4ec9b0' : '#f44747',
-      background: isAdd ? 'rgba(78,201,176,0.08)' : 'rgba(244,71,71,0.08)'
+      // 主题 token（2026-12-27 user「回合卡 diff 的绿色是蓝绿色，和其它地方
+      // 不一致」）：#4ec9b0 是 VS Code 暗色 teal，与应用绿 --pm-success 不同
+      // 色相；行底浓度对齐审阅 diff 的 8%。
+      color: isAdd ? 'var(--pm-success)' : 'var(--pm-error)',
+      background: isAdd
+        ? 'color-mix(in srgb, var(--pm-success) 8%, transparent)'
+        : 'color-mix(in srgb, var(--pm-error) 8%, transparent)'
     }}>
       <span style={gutter}>{isAdd ? line.newNo : line.oldNo}</span>
       <span style={{ whiteSpace: 'pre-wrap' }}>{`${isAdd ? '+' : '-'} ${line.text}`}</span>
@@ -583,15 +592,15 @@ function WritePreview({ content }: { content: string }): React.ReactElement {
   const lines = content.split('\n')
   return (
     <div style={{ marginBottom: 8 }}>
-      <div style={{ ...sectionLabelStyle, color: '#4ec9b0' }}>{t('commandCard.addedLines', { count: lines.length })}</div>
-      <div className="pm-selectable" style={{ background: '#252526', border: '1px solid #333', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
+      <div style={{ ...sectionLabelStyle, color: 'var(--pm-success)' }}>{t('commandCard.addedLines', { count: lines.length })}</div>
+      <div className="pm-selectable" style={{ background: 'var(--pm-code-bg)', border: '1px solid var(--pm-tile-border)', borderRadius: 4, padding: '6px 8px', fontSize: 12 }}>
         {lines.slice(0, MAX_WRITE_PREVIEW_LINES).map((l, i) => (
-          <div key={i} style={{ color: '#4ec9b0', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          <div key={i} style={{ color: 'var(--pm-success)', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
             {`+ ${l}`}
           </div>
         ))}
         {lines.length > MAX_WRITE_PREVIEW_LINES && (
-          <div style={{ color: '#8a8a8a', fontSize: 11 }}>… {lines.length - MAX_WRITE_PREVIEW_LINES} more</div>
+          <div style={{ color: 'var(--pm-text-quiet)', fontSize: 11 }}>… {lines.length - MAX_WRITE_PREVIEW_LINES} more</div>
         )}
       </div>
     </div>

@@ -11,6 +11,7 @@ import type { PlatformInfo } from '../types/electron'
 import type { HooksConfig } from '../types/hooks'
 import { applySessionEvent, freshSessionState, seedSessionState, type SessionState } from '../../../shared/agent-session/mirror'
 import { useSessionFileChangesStore } from '../stores/sessionFileChangesStore'
+import type { SessionFileChange } from '../../../shared/agent-protocol'
 import { useBackgroundTasksStore, backgroundTaskLabel } from '../stores/backgroundTasksStore'
 import { usePopoutWatchStore, isPoppedOut } from '../stores/popoutWatchStore'
 import { useConvLightsStore, statusToLight } from '../stores/convLightsStore'
@@ -500,6 +501,14 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
         usePreviewPaneStore.getState().resetAgentDiffBases(sessionId)
         return
       }
+      // ── new user turn → the ledger's turn baseline (2026-12-27 回合分桶) ──
+      // Same pre-gate placement: every window's tree store needs the baseline
+      // even when THIS window holds no mirror for the session (popout drove
+      // the ask, the main window shows the 工作区 tree).
+      if (data.type === 'file_turn_start') {
+        useSessionFileChangesStore.getState().setTurnStart(sessionId, data.turnStart ?? [])
+        return
+      }
       const st = statesRef.current.get(sessionId)
       if (!st) return
       // Terminal-turn detection (OS notification): compare against the status
@@ -711,11 +720,15 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     streamingBlocks: unknown[]
     plan: unknown
     fileChanges?: unknown
+    fileTurnStart?: unknown
     lastCompaction?: unknown
   }) => {
     const st = ensureSession(key)
     seedSessionState(st, snapshot)
     useSessionFileChangesStore.getState().set(key, st.fileChanges)
+    if (Array.isArray(snapshot.fileTurnStart)) {
+      useSessionFileChangesStore.getState().setTurnStart(key, snapshot.fileTurnStart as SessionFileChange[])
+    }
   }, [ensureSession])
 
   /** Seed a mirror from DB rows (the snapshot came back empty — no live

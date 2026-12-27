@@ -26,7 +26,7 @@ const { AgentEngine } = await import('../src/renderer/src/agent/AgentEngine')
 const { ToolManager } = await import('../src/renderer/src/tools/ToolManager')
 const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 const { setHost } = await import('../src/renderer/src/agent/host')
-import { SessionFileLedger, fileChangeMarks, normalizeChangePath, sessionChangeTotals } from '../src/shared/agent-session/file-changes'
+import { SessionFileLedger, fileChangeMarks, normalizeChangePath, sessionChangeTotals, turnChangeDelta, SESSION_FILE_CHANGES_SCHEMA_VERSION } from '../src/shared/agent-session/file-changes'
 const { saveSessionFileChanges, loadSessionFileChanges, clearSessionFileChanges, sessionFileChangesFilePath } = await import('../src/main/agent/session-file-changes-store')
 import { applySessionEvent, freshSessionState, seedSessionState } from '../src/shared/agent-session/mirror'
 import { loadedAncestor, parentDir } from '../src/renderer/src/stores/workspace-tree'
@@ -171,6 +171,80 @@ describe('SessionFileLedger', () => {
     expect(ledger.list()).toEqual([{ path: '/ws/ok.md', kind: 'created' }])
     expect(ledger.diffFor('/ws/ok.md')).toBe('+ok')
     expect(ledger.diffFor('/ws/empty.md')).toBeNull()
+  })
+})
+
+// ── 回合分桶（2026-12-27）：markTurnStart / snapshot v2 / turnChangeDelta ──
+
+describe('SessionFileLedger 回合起点', () => {
+  it('markTurnStart 快照当前 entries；turnStart() 在未打标时回落当前 entries', () => {
+    const ledger = new SessionFileLedger()
+    // 未打标（新引擎）：回落 entries（空）
+    expect(ledger.turnStart()).toEqual([])
+    ledger.note('/ws/a.ts', 'modified', { added: 3, removed: 1 })
+    expect(ledger.turnStart()).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+    const baseline = ledger.markTurnStart()
+    expect(baseline).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+    // 打标后的新写入不改变基线
+    ledger.note('/ws/b.md', 'created', { added: 9, removed: 0 })
+    expect(ledger.turnStart()).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+    expect(baseline).not.toBe(ledger.list())
+  })
+
+  it('snapshot v2 带 turnStart；hydrate v1（无 turnStart）把基线初始化为 entries', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.ts', 'modified', { added: 3, removed: 1 })
+    ledger.markTurnStart()
+    ledger.note('/ws/b.md', 'created', { added: 9, removed: 0 })
+    const snap = ledger.snapshot()
+    expect(snap.version).toBe(SESSION_FILE_CHANGES_SCHEMA_VERSION)
+    expect(SESSION_FILE_CHANGES_SCHEMA_VERSION).toBe(2)
+    expect(snap.turnStart).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+    // 往返：v2 快照 hydrate 后基线保留
+    const restored = new SessionFileLedger()
+    restored.hydrate(snap)
+    expect(restored.turnStart()).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+    // v1 文件（无 turnStart）：基线 = entries → 本轮 delta 为空（不谎报）
+    const legacy = new SessionFileLedger()
+    legacy.hydrate({ version: 1, entries: [{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }], uncountable: [], segments: [] } as never)
+    expect(legacy.turnStart()).toEqual([{ path: '/ws/a.ts', kind: 'modified', added: 3, removed: 1 }])
+  })
+
+  it('clear 连基线一起清（会话重置后未打标前回落空 entries）', () => {
+    const ledger = new SessionFileLedger()
+    ledger.note('/ws/a.ts', 'created', { added: 1, removed: 0 })
+    ledger.markTurnStart()
+    ledger.clear()
+    expect(ledger.turnStart()).toEqual([])
+    expect(ledger.snapshot().turnStart).toEqual([])
+  })
+})
+
+describe('turnChangeDelta', () => {
+  it('起点缺席（null/undefined）→ 空：宁可空着也不把会话累计谎报成本轮', () => {
+    expect(turnChangeDelta([{ path: '/ws/a.ts', kind: 'created', added: 5, removed: 0 }], null)).toEqual([])
+    expect(turnChangeDelta([{ path: '/ws/a.ts', kind: 'created' }], undefined)).toEqual([])
+  })
+
+  it('起点没有的路径 = 本轮新出现（kind 原样）；有起点的按计数差派生', () => {
+    const turnStart = [{ path: '/ws/a.ts', kind: 'created', added: 10, removed: 2 }]
+    const current = [
+      { path: '/ws/a.ts', kind: 'created', added: 15, removed: 3 },
+      { path: '/ws/new.md', kind: 'created', added: 4, removed: 0 },
+    ]
+    expect(turnChangeDelta(current, turnStart)).toEqual([
+      { path: '/ws/a.ts', kind: 'modified', added: 5, removed: 1 },
+      { path: '/ws/new.md', kind: 'created', added: 4, removed: 0 },
+    ])
+  })
+
+  it('计数归零（本轮没动）不出现；本轮发生不可计写（计数消失）保留行且不带数字', () => {
+    const turnStart = [{ path: '/ws/a.ts', kind: 'modified', added: 10, removed: 2 }]
+    expect(turnChangeDelta([{ path: '/ws/a.ts', kind: 'modified', added: 10, removed: 2 }], turnStart)).toEqual([])
+    expect(turnChangeDelta([{ path: '/ws/a.ts', kind: 'modified' }], turnStart)).toEqual([{ path: '/ws/a.ts', kind: 'modified' }])
+    // 起点本来就不可计：本轮仍不可计 → 无从谈起，跳过
+    const startUnknown = [{ path: '/ws/b.ts', kind: 'modified' }]
+    expect(turnChangeDelta([{ path: '/ws/b.ts', kind: 'modified' }], startUnknown)).toEqual([])
   })
 })
 
@@ -498,13 +572,15 @@ describe('AgentEngine: ledger → onFileChangesChanged', () => {
 describe('session file-change persistence', () => {
   it('writes, reads and clears one conversation snapshot under the data dir', async () => {
     const snap = {
-      version: 1,
+      version: 2,
       entries: [
         { path: '/ws/a.ts', kind: 'modified' as const, added: 3, removed: 1 },
         { path: '/ws/new.md', kind: 'created' as const },
       ],
       uncountable: ['/ws/new.md'],
       segments: [['/ws/a.ts', ['-a', '+b']]] as Array<[string, string[]]>,
+      // v2 (2026-12-27 回合分桶)：回合基线随快照往返
+      turnStart: [{ path: '/ws/a.ts', kind: 'modified' as const, added: 3, removed: 1 }],
     }
     await saveSessionFileChanges('conv-persist', snap)
     const file = sessionFileChangesFilePath('conv-persist')
@@ -522,13 +598,13 @@ describe('session file-change persistence', () => {
 
   it('serializes writes per session so the latest snapshot wins', async () => {
     const first = {
-      version: 1,
+      version: 2,
       entries: [{ path: '/ws/a.ts', kind: 'created' as const }],
       uncountable: [],
       segments: [],
     }
     const second = {
-      version: 1,
+      version: 2,
       entries: [{ path: '/ws/a.ts', kind: 'created' as const }, { path: '/ws/b.ts', kind: 'modified' as const, added: 1, removed: 2 }],
       uncountable: [],
       segments: [['/ws/b.ts', ['-x', '+y']]] as Array<[string, string[]]>,
@@ -536,7 +612,7 @@ describe('session file-change persistence', () => {
     await Promise.all([saveSessionFileChanges('conv-order', first), saveSessionFileChanges('conv-order', second)])
     expect(await loadSessionFileChanges('conv-order')).toEqual(second)
     // An empty snapshot removes the file (session reset).
-    await saveSessionFileChanges('conv-order', { version: 1, entries: [], uncountable: [], segments: [] })
+    await saveSessionFileChanges('conv-order', { version: 2, entries: [], uncountable: [], segments: [] })
     expect(existsSync(sessionFileChangesFilePath('conv-order'))).toBe(false)
     await clearSessionFileChanges('conv-order')
   })
@@ -547,7 +623,7 @@ describe('session file-change persistence', () => {
     mkdirSync(join(process.env.HOME!, '.pulsemind', 'session-file-changes'), { recursive: true })
     writeFileSync(file, '{not json', 'utf-8')
     expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
-    writeFileSync(file, JSON.stringify({ version: 2, sessionId: 'conv-corrupt', entries: [], uncountable: [], segments: [] }), 'utf-8')
+    writeFileSync(file, JSON.stringify({ version: 999, sessionId: 'conv-corrupt', entries: [], uncountable: [], segments: [] }), 'utf-8')
     expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
     writeFileSync(file, JSON.stringify({ version: 1, sessionId: 'conv-other', entries: [], uncountable: [], segments: [] }), 'utf-8')
     expect(await loadSessionFileChanges('conv-corrupt')).toBeNull()
@@ -585,8 +661,12 @@ describe('session file-change wiring', () => {
     expect(read('renderer/src/agent/AgentEngine.ts')).toContain('getFileDiff(path: string): string | null')
     expect(read('renderer/src/agent/AgentEngine.ts')).toContain('getFileChangesSnapshot(): SessionFileChangesSnapshot')
     expect(read('renderer/src/agent/AgentEngine.ts')).toContain('hydrateFileChanges(snapshot: SessionFileChangesSnapshot | null | undefined)')
-    expect(read('shared/types/electron-bridge.ts')).toContain('fileChanges: unknown[] } | null>')
-    expect(read('preload/index.ts')).toContain('fileChanges: unknown[] } | null> =>')
+    expect(read('shared/types/electron-bridge.ts')).toContain('fileChanges: unknown[]; fileTurnStart?: unknown[] } | null>')
+    expect(read('preload/index.ts')).toContain('fileChanges: unknown[]; fileTurnStart?: unknown[] } | null> =>')
+    // 回合基线（2026-12-27 回合分桶）：事件、engineCall、快照三条路都有接线
+    expect(read('shared/agent-protocol/payloads.ts')).toContain("type: 'file_turn_start'")
+    expect(read('main/agent/session-manager.ts')).toContain("case 'getFileTurnStart':")
+    expect(read('renderer/src/agent/AgentEngine.ts')).toContain('onFileChangesTurnStart?.(this.toolExecutor.fileChanges.markTurnStart())')
   })
 
   it('hard delete clears the persisted ledger alongside task baselines', () => {
@@ -599,11 +679,17 @@ describe('session file-change wiring', () => {
     const hook = read('renderer/src/hooks/useConversationEngine.ts')
     expect(hook).toContain("if (data.type === 'file_changes') useSessionFileChangesStore.getState().set(sessionId, st.fileChanges)")
     expect(hook.match(/useSessionFileChangesStore\.getState\(\)\.drop\(convId\)/g)?.length).toBe(2)
+    // 回合基线（2026-12-27）：file_turn_start 预门（镜像门前）+ 快照种子消费
+    expect(hook).toContain("if (data.type === 'file_turn_start') {")
+    expect(hook).toContain('useSessionFileChangesStore.getState().setTurnStart(sessionId, data.turnStart ?? [])')
+    expect(hook).toContain('useSessionFileChangesStore.getState().setTurnStart(key, snapshot.fileTurnStart as SessionFileChange[])')
   })
 
   it('tree: paints from fileChangeMarks, pulls the ledger on mount, re-lists the loaded ancestor', () => {
     const tree = read('renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('fileChangeMarks(changes, workspaceDir)')
+    // 默认着色 = 本轮 delta（2026-12-27，user「树是会话级而预览 diff 是轮次级，
+    // 不一致」）：树与预览审阅同一轮次口径；会话累计只活在「只看本会话改动」。
+    expect(tree).toContain('fileChangeMarks(turnDelta, workspaceDir)')
     expect(tree).toContain('mark={marks.get(entry.path)}')
     expect(tree).toContain('.pm-ws-name.pm-ws-created { color: var(--pm-ws-created); }')
     expect(tree).toContain('.pm-ws-name.pm-ws-modified { color: var(--pm-ws-modified); }')
@@ -615,7 +701,10 @@ describe('session file-change wiring', () => {
 
   it('panel: the change header derives from the ledger totals, not the top-level node count', () => {
     const tree = read('renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('sessionChangeTotals(changes, workspaceDir)')
+    expect(tree).toContain('sessionChangeTotals(activeChanges, workspaceDir)')
+    // 只看本轮（2026-12-27 回合分桶）：与只看本会话同一套合成树，互斥切换
+    expect(tree).toContain('turnChangeDelta(changes, turnStartRaw ?? null)')
+    expect(tree).toContain("agentSessionEngineCall(conversationId, 'getFileTurnStart', [])")
     expect(tree).toContain('data-pm-change-totals')
     // The old header printed the synthetic tree's TOP-LEVEL node count under a
     // 「N 个文件」 label — a directory collapsed a whole subtree into 1.

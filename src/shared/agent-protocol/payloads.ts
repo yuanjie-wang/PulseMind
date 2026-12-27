@@ -266,6 +266,10 @@ export interface AgentSnapshotResult {
   streamingBlocks: unknown[]
   plan: PlanSnapshot | null
   fileChanges: SessionFileChange[]
+  /** The ledger's turn-start baseline (2026-12-27 回合分桶): the entries as of
+   *  the last real user turn. Absent on older services — 「只看本轮」 degrades
+   *  to empty rather than inventing a delta. */
+  fileTurnStart?: SessionFileChange[]
   lastCompaction: CompactionEvent | null
   /** The session's stored 授权 level (`conversations.approval_mode`), the
    *  value the desktop composer shows for it (2026-11-02). It used to be read
@@ -423,6 +427,12 @@ export type AgentEventData =
    *  writes ride the PARENT session's event: the ledger is shared down the
    *  spawn tree. */
   | { type: 'file_changes'; changes: SessionFileChange[] }
+  /** A new user turn started and the ledger snapshotted its entries as this
+   *  turn's baseline (2026-12-27 回合分桶). Carries the baseline list itself —
+   *  the 「只看本轮」 tree filter derives `entries − turnStart` from the pair,
+   *  and every window's store must hold both halves even when the mirror lives
+   *  in another window (popout drove the ask). */
+  | { type: 'file_turn_start'; turnStart: SessionFileChange[] }
   | { type: 'spawn_progress'; message: string }
   /** A background process of this session exited (PLAN-background-tasks B):
    *  the completion event face — the mirror is blind to background state

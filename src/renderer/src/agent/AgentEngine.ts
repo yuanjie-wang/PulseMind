@@ -255,6 +255,12 @@ export interface AgentEngineCallbacks {
    *  reset() cleared the ledger. Transport maps it onto the `file_changes`
    *  session event; the payload is the full list. */
   onFileChangesChanged?: (changes: SessionFileChange[]) => void
+  /** A real user turn started and the ledger snapshotted its entries as the
+   *  turn baseline (2026-12-27 回合分桶). Transport maps it onto the
+   *  `file_turn_start` session event; the payload is the baseline list. Fired
+   *  by the ROOT engine only (see prepareTurn) — sub-engine turns are not the
+   *  user's turns. */
+  onFileChangesTurnStart?: (turnStart: SessionFileChange[]) => void
   /** A compaction pass ran (request-time drop, post-turn prewarm or explicit
    *  /compact). Transport maps it onto the `compaction` session event so the
    *  UI can show what happened instead of leaving the user to infer it from a
@@ -1003,6 +1009,12 @@ export class AgentEngine implements EngineCore {
     return this.toolExecutor.fileChanges.list()
   }
 
+  /** The turn-start baseline of the ledger (2026-12-27 回合分桶): engineCall
+   *  `getFileTurnStart` — the tree's 「只看本轮」 derives `list − baseline`. */
+  getFileTurnStart(): SessionFileChange[] {
+    return this.toolExecutor.fileChanges.turnStart()
+  }
+
   /** Full ledger snapshot (entries + sticky uncountable + diff segments) for
    *  main-side restart persistence. */
   getFileChangesSnapshot(): SessionFileChangesSnapshot {
@@ -1200,6 +1212,13 @@ export class AgentEngine implements EngineCore {
     // 所以这两个值天然「重试期间不变」。
     this.currentTurnId = mintTurnId()
     this.currentTurnIndex = countUserTurns(this.messages)
+    // 台账回合起点（2026-12-27 回合分桶）：与 turnId 同拍打标——这里和
+    // prepareTurn 一样是所有真实回合的唯一入口，steer/重试绕行所以天然不会
+    // 中途重置「本轮」。只有根引擎打标：子引擎共享同一份台账实例，子代理自己
+    // 的回合若也打标，会把树上「本轮」的基线整个抹掉。
+    if (!this.opts.spawnedToolset) {
+      this.callbacks.onFileChangesTurnStart?.(this.toolExecutor.fileChanges.markTurnStart())
+    }
     this.loopCount = 0
     this.maxLoopCount = getLoopIterationLimit()
     // 输入了新消息 = 旧回合终止（user ruling 2026-09-29）：停在 awaiting_continue

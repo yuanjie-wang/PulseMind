@@ -16,6 +16,8 @@
 import type { AgentMessage, ToolResultBlock, ToolUseBlock } from '../../types/agent'
 import type { Segment } from './message-segments'
 import { resolvePreviewPath } from '../../../../shared/preview/file-kind'
+import { normalizeChangePath } from '../../../../shared/agent-session/file-changes'
+import { buildEditDiffModel, countChangedLines } from '../../../../shared/tool-display/edit-diff'
 
 /** Tools whose success writes/edits a file at an input path we can name.
  *  Deliberately NOT `exec` — shell redirections and scripts leave no
@@ -37,12 +39,38 @@ export const FILE_WRITER_TOOLS: ReadonlySet<string> = new Set([
 
 /** One completed operation on a file. `ok` is true by construction — failed
  *  ops never enter the list (is_error exclusion) — kept so the shape states
- *  the contract the collection enforces. */
+ *  the contract the collection enforces. `input` is a REFERENCE to the
+ *  tool_use's own input object (no copy): the ± derivation (`opLineDelta`)
+ *  lazily diffs it, and the WeakMap cache keys on this identity — the mirror
+ *  reuses the block objects across derivations, so one diff per call per
+ *  session, not per render. Script/export ops carry none (their ± is
+ *  unknowable — the ledger records them uncountable for the same reason).
+ *
+ *  `createdLines` — minted at derivation time for a non-append write the
+ *  transcript PROVES is a creation: no successful read of the path ever
+ *  preceded it, and the read-before-write gate makes a successful overwrite
+ *  impossible without one (conv_20261227214847: the card used to report
+ *  「另 1 个未计行数」 for a brand-new hello.js while the ledger counted it
+ *  precisely — the renderer was MORE conservative than the ledger for no
+ *  reason). +N for a create is exact and the ledger counts it too. */
 export interface DeliverableOp {
   tool: string
   at: string
   ok: boolean
+  input?: Record<string, unknown>
+  createdLines?: number
 }
+
+/** What the row's FIRST op of this turn did to the file — the badge word.
+ *  `created` = non-append write with no successful read of the path before it
+ *  (the read-before-write gate makes this exact for engine writes: an
+ *  overwrite cannot succeed unless the model read the file first). `written` =
+ *  non-append write on a previously-read path (重写; deletions unknowable).
+ *  `docEdited` = an office_edit-family call (in-place document edit — not a
+ *  rewrite, but still no line counts). `appended` / `exported` / `script`
+ *  likewise carry no − number. An edit-only row has no shape — its ± badge IS
+ *  the story. */
+export type DeliverableShape = 'created' | 'appended' | 'written' | 'docEdited' | 'exported' | 'script'
 
 export interface DeliverableRow {
   /** The path as the model named it, canonicalized: a workspace-relative
@@ -56,6 +84,10 @@ export interface DeliverableRow {
   /** Conversations whose calls landed on this path, main session first.
    *  Empty = this session wrote it (no attribution shown). */
   fromConvIds: string[]
+  /** This turn's first-op shape badge (see DeliverableShape). Absent for
+   *  edit-only rows and when the caller did not supply conversation-wide
+   *  read facts (standalone child derivations compute their own). */
+  shape?: DeliverableShape
 }
 
 export interface Deliverable {
@@ -65,37 +97,100 @@ export interface Deliverable {
   sources: Array<{ convId: string; title?: string }>
 }
 
-/** The count badge's verb buckets (user ruling 2026-09-26: the card counts
- *  新增/编辑, never 导出次数). Every FILE_WRITER_TOOLS member names its verb
- *  here EXCEPT office_export (and its retired name), whose ops still ride the row (they establish
- *  an export-only file's existence and its lastAt) but are deliberately
- *  uncounted — a new writer tool joining FILE_WRITER_TOOLS must pick a bucket
- *  or its ops silently vanish from the badge (pinned by verbCounts tests). */
-const OP_VERB: Partial<Record<string, 'create' | 'edit'>> = {
-  write: 'create',
-  edit: 'edit',
-  docx_edit: 'edit',
-  xlsx_edit: 'edit',
-  pptx_edit: 'edit',
-  office_edit: 'edit',
+/** The engine's own line-count rule (tool-executors `countTextLines`): a
+ *  trailing newline does not open a new line. Kept in lockstep so the card's
+ *  ± for a write equals what the ledger recorded for the same call. */
+function countContentLines(text: string): number {
+  if (text === '') return 0
+  const n = text.split('\n').length
+  return text.endsWith('\n') ? n - 1 : n
 }
 
-export interface DeliverableVerbCount {
-  verb: 'create' | 'edit'
-  count: number
+export interface DeliverableLineDelta {
+  added: number
+  removed: number
 }
 
-/** One row's badge counts in display order (新增 first), zero counts dropped —
- *  an export-only row therefore shows no count at all. */
-export function verbCounts(ops: DeliverableOp[]): DeliverableVerbCount[] {
-  const counts = new Map<DeliverableVerbCount['verb'], number>()
-  for (const op of ops) {
-    const verb = OP_VERB[op.tool]
-    if (!verb) continue
-    counts.set(verb, (counts.get(verb) ?? 0) + 1)
+/** Per-op ± cache keyed on the tool_use input object identity (see
+ *  DeliverableOp.input). Value null = this op's line count is unknowable. */
+const opDeltaCache = new WeakMap<object, DeliverableLineDelta | null>()
+
+/** One op's line delta, by the ledger's own counting semantics: write append
+ *  = all-add; edit (old_str/new_str, or a LEGACY diff input) = unified diff
+ *  counts via the card's own model builder; everything else — non-append
+ *  whole-file writes, office edits/exports, script writes — is uncountable
+ *  (payloads.ts SessionFileChange's ruling: a fabricated +N is worse than
+ *  saying nothing). */
+export function opLineDelta(op: DeliverableOp): DeliverableLineDelta | null {
+  const input = op.input
+  if (!input) return null
+  const cached = opDeltaCache.get(input)
+  if (cached !== undefined) return cached
+  let delta: DeliverableLineDelta | null = null
+  if (op.tool === 'write') {
+    if (input.append === true) delta = { added: countContentLines(String(input.content ?? '')), removed: 0 }
+    // 整文件写：仅当派生层证明了「新建」（createdLines 在场，见 DeliverableOp）
+    // 才计 +N——与台账对 create 的计数一致；真覆盖（此前有过成功 read）依旧
+    // 不可计，旧行数无处可查。
+    else if (typeof op.createdLines === 'number') delta = { added: op.createdLines, removed: 0 }
+  } else if (op.tool === 'edit') {
+    const model = buildEditDiffModel(input as { file_path?: unknown; diff?: unknown; old_str?: unknown; new_str?: unknown })
+    delta = model.error ? null : countChangedLines(model.lines)
   }
-  const ordered: DeliverableVerbCount['verb'][] = ['create', 'edit']
-  return ordered.flatMap((verb) => (counts.has(verb) ? [{ verb, count: counts.get(verb)! }] : []))
+  opDeltaCache.set(input, delta)
+  return delta
+}
+
+/** One row's turn total: the ops' deltas summed IN THE LEDGER'S OWN ORDER.
+ *  Null when ANY op is uncountable — the sticky rule (one unknowable write
+ *  poisons the row's total, payloads.ts SessionFileChange) so the card and
+ *  the tree never disagree about the same file. */
+export function rowLineDelta(row: DeliverableRow): DeliverableLineDelta | null {
+  let added = 0
+  let removed = 0
+  for (const op of row.ops) {
+    const delta = opLineDelta(op)
+    if (!delta) return null
+    added += delta.added
+    removed += delta.removed
+  }
+  return { added, removed }
+}
+
+export interface ReadEvidence {
+  /** Normalized path → EARLIEST successful read's result time. Positional:
+   *  a read that lands after a write must not retroactively turn that write
+   *  into a 「重写」 (create in turn 1, read + rewrite in turn 3 keeps turn 1's
+   *  row 新建/+N). */
+  firstReadAt: Map<string, string>
+}
+
+/** Earliest successful `read` per path across the transcript — the
+ *  `created` vs `written` shape evidence AND the create-write counting
+ *  evidence (see DeliverableOp.createdLines). */
+function firstSuccessfulReadAt(messages: AgentMessage[]): ReadEvidence {
+  const firstReadAt = new Map<string, string>()
+  const resultMap = new Map<string, ToolResultBlock>()
+  for (const message of messages) {
+    for (const block of message.contentBlocks ?? []) {
+      if (block.type === 'tool_result') resultMap.set(block.tool_use_id, block)
+    }
+  }
+  for (const message of messages) {
+    for (const block of message.contentBlocks ?? []) {
+      if (block.type !== 'tool_use') continue
+      const use = block as ToolUseBlock
+      if (use.name !== 'read') continue
+      const paired = resultMap.get(use.id)
+      if (!paired || paired.is_error) continue
+      const filePath = typeof use.input?.file_path === 'string' ? use.input.file_path.trim() : ''
+      if (!filePath) continue
+      const key = normalizeChangePath(filePath)
+      const prev = firstReadAt.get(key)
+      if (prev === undefined || message.createdAt < prev) firstReadAt.set(key, message.createdAt)
+    }
+  }
+  return { firstReadAt }
 }
 
 function extractFilePath(input: unknown): string | null {
@@ -120,6 +215,50 @@ function extractExportedPath(result: ToolResultBlock): string | null {
   return m ? m[1] : null
 }
 
+/** script result text → its batch writes (the executor's `Writes (N):` head,
+ *  one `- [kind] path` line per write). Script-side writes carry no line
+ *  counts anywhere (the main-side facade doesn't measure them), so these rows
+ *  are existence + attribution only. */
+function extractScriptWrites(result: ToolResultBlock): Array<{ path: string }> {
+  // content 的静态类型是 string，但运行时可能带数组形态（extractExportedPath
+  // 的同一处理）；走 unknown 中转，别让收窄把这条分支标成 never。
+  const raw = result.content as unknown
+  const text =
+    typeof raw === 'string'
+      ? raw
+      : Array.isArray(raw)
+        ? raw.map((c) => (typeof c === 'string' ? c : '')).join('\n')
+        : ''
+  const section = /Writes \(\d+\):\n((?:- \[[^\]\n]+\] [^\n]+\n?)+)/.exec(text)
+  if (!section) return []
+  const out: Array<{ path: string }> = []
+  for (const m of section[1].matchAll(/^- \[[^\]]+\] (.+)$/gm)) {
+    const path = m[1].trim()
+    if (path) out.push({ path })
+  }
+  return out
+}
+
+/** The row's badge word: its FIRST op of the turn decides (ops are in completion
+ *  order) — an edit-first row that later appends still reads 追加, a
+ *  write-first row that later edits keeps its write shape. Edit-only rows get
+ *  no badge (the ± IS the story). The created/written split is POSITIONAL: a
+ *  read counts only when it landed at-or-before this write's completion. */
+function shapeOfRow(ops: DeliverableOp[], readEvidence: ReadEvidence): DeliverableShape | undefined {
+  for (const op of ops) {
+    if (op.tool === 'office_export' || op.tool === 'export_document') return 'exported'
+    if (op.tool === 'script') return 'script'
+    if (op.tool === 'write') {
+      if (op.input?.append === true) return 'appended'
+      const key = typeof op.input?.file_path === 'string' ? normalizeChangePath(op.input.file_path) : ''
+      const readAt = readEvidence.firstReadAt.get(key)
+      return readAt !== undefined && readAt <= op.at ? 'written' : 'created'
+    }
+    if (op.tool === 'office_edit' || op.tool === 'docx_edit' || op.tool === 'xlsx_edit' || op.tool === 'pptx_edit') return 'docEdited'
+  }
+  return undefined
+}
+
 /** Walk the messages once, pairing every writer tool_use with its tool_result
  *  regardless of which message carries the result (the engine folds a whole
  *  round's results into ONE later user message, and hydration replays the
@@ -130,10 +269,15 @@ function extractExportedPath(result: ToolResultBlock): string | null {
  *  relative file inputs main-side (resolvePreviewPath's own contract), so the
  *  collector resolves them the same way — otherwise export_document's row
  *  (keyed on the result's ABSOLUTE path) and docx_edit's row (keyed on the
- *  RELATIVE input) are two spellings of one file and the card shows it twice. */
+ *  RELATIVE input) are two spellings of one file and the card shows it twice.
+ *
+ *  `opts.readPaths` — the WHOLE conversation's successful reads — feeds the
+ *  新建/写入 shape evidence. Callers slicing a transcript MUST pass it (a
+ *  slice cannot see earlier turns' reads); a standalone full-transcript call
+ *  (child conversations) omits it and lets the collector derive it. */
 export function collectDeliverables(
   messages: AgentMessage[],
-  opts?: { convId?: string; workspaceDir?: string }
+  opts?: { convId?: string; workspaceDir?: string; readEvidence?: ReadEvidence }
 ): Deliverable {
   const resultMap = new Map<string, { result: ToolResultBlock; at: string }>()
   for (const message of messages) {
@@ -141,16 +285,40 @@ export function collectDeliverables(
       if (block.type === 'tool_result') resultMap.set(block.tool_use_id, { result: block, at: message.createdAt })
     }
   }
+  const readEvidence = opts?.readEvidence ?? firstSuccessfulReadAt(messages)
 
   const byPath = new Map<string, DeliverableRow>()
+  const record = (path: string, op: DeliverableOp): void => {
+    const existing = byPath.get(path)
+    if (existing) {
+      existing.ops.push(op)
+      existing.ops.sort((a, b) => a.at.localeCompare(b.at))
+      existing.lastAt = existing.ops[existing.ops.length - 1].at
+    } else {
+      byPath.set(path, {
+        path,
+        ops: [op],
+        lastAt: op.at,
+        fromConvIds: opts?.convId ? [opts.convId] : []
+      })
+    }
+  }
   for (const message of messages) {
     for (const block of message.contentBlocks ?? []) {
       if (block.type !== 'tool_use') continue
       const use = block as ToolUseBlock
-      if (!FILE_WRITER_TOOLS.has(use.name)) continue
-      let path = extractFilePath(use.input)
       const paired = resultMap.get(use.id)
       if (!paired || paired.result.is_error) continue
+      // script: the batch writes live in the RESULT TEXT, one row per named
+      // path — the ledger records them uncountable, so the card does too.
+      if (use.name === 'script') {
+        for (const w of extractScriptWrites(paired.result)) {
+          record(resolvePreviewPath(w.path, opts?.workspaceDir), { tool: 'script', at: paired.at, ok: true })
+        }
+        continue
+      }
+      if (!FILE_WRITER_TOOLS.has(use.name)) continue
+      let path = extractFilePath(use.input)
       // export_document: the result names where the bytes actually are —
       // the default name when file_path was omitted, and the suffixed name
       // after a D6 collision (M18).
@@ -159,24 +327,32 @@ export function collectDeliverables(
       }
       if (!path) continue
       path = resolvePreviewPath(path, opts?.workspaceDir)
-      const op: DeliverableOp = { tool: use.name, at: paired.at, ok: true }
-      const existing = byPath.get(path)
-      if (existing) {
-        existing.ops.push(op)
-        existing.ops.sort((a, b) => a.at.localeCompare(b.at))
-        existing.lastAt = existing.ops[existing.ops.length - 1].at
-      } else {
-        byPath.set(path, {
-          path,
-          ops: [op],
-          lastAt: op.at,
-          fromConvIds: opts?.convId ? [opts.convId] : []
-        })
+      // write/edit carry their input by reference — the ± derivation diffs it
+      // lazily, cached on this object's identity (see opLineDelta).
+      const measurable = use.name === 'write' || use.name === 'edit'
+      // 整文件写的「新建」证明（与 shapeOfRow 同一条位置化判据）：此前无成功
+      // read ⇒ 门保证文件不存在 ⇒ +N 精确。op.at 是完成时刻，早于它的 read
+      // 才算「此前」。
+      let createdLines: number | undefined
+      if (use.name === 'write' && use.input?.append !== true) {
+        const key = normalizeChangePath(String(use.input?.file_path ?? ''))
+        const readAt = readEvidence.firstReadAt.get(key)
+        if (readAt === undefined || readAt > paired.at) {
+          createdLines = countContentLines(String(use.input?.content ?? ''))
+        }
       }
+      record(path, {
+        tool: use.name,
+        at: paired.at,
+        ok: true,
+        ...(measurable ? { input: use.input } : {}),
+        ...(createdLines !== undefined ? { createdLines } : {})
+      })
     }
   }
 
   const rows = [...byPath.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt))
+  for (const row of rows) row.shape = shapeOfRow(row.ops, readEvidence)
   const sources = opts?.convId ? [{ convId: opts.convId }] : []
   return { rows, sources }
 }
@@ -203,12 +379,14 @@ export function mergeDeliverables(parts: Deliverable[]): Deliverable {
           path: row.path,
           ops: [...row.ops],
           lastAt: row.lastAt,
-          fromConvIds: [...row.fromConvIds]
+          fromConvIds: [...row.fromConvIds],
+          ...(row.shape ? { shape: row.shape } : {})
         })
         continue
       }
       existing.ops = [...existing.ops, ...row.ops].sort((a, b) => a.at.localeCompare(b.at))
       existing.lastAt = existing.ops[existing.ops.length - 1].at
+      existing.shape = existing.shape ?? row.shape
       for (const convId of row.fromConvIds) {
         if (!existing.fromConvIds.includes(convId)) existing.fromConvIds.push(convId)
       }
@@ -272,8 +450,13 @@ export function collectTurnDeliverables(
     if (slices.length === 0 || isTurnStart(message)) slices.push([message])
     else slices[slices.length - 1].push(message)
   }
+  // Conversation-wide read evidence, computed ONCE: the 新建/写入 shape and
+  // the create-write counting need every successful read BEFORE it, including
+  // ones in earlier turns (the read-before-write gate spans the whole engine
+  // session, not the turn). Positional: op.at vs the read's result time.
+  const readEvidence = firstSuccessfulReadAt(messages)
   return slices.map((slice) => {
-    const parts: Deliverable[] = [collectDeliverables(slice, { workspaceDir: opts?.workspaceDir })]
+    const parts: Deliverable[] = [collectDeliverables(slice, { workspaceDir: opts?.workspaceDir, readEvidence })]
     const seen = new Set<string>()
     for (const subConvId of spawnTargets(slice)) {
       if (seen.has(subConvId)) continue

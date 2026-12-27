@@ -10,7 +10,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runScriptCode, describeScriptCapabilities, SCRIPT_MAX_SLEEP_MS, roiFooter } from '../src/main/script/kernel'
+import { runScriptCode, describeScriptCapabilities, SCRIPT_MAX_SLEEP_MS, SCRIPT_RESULT_HEAD_TOKENS, clipToTokenBudget, roiFooter } from '../src/main/script/kernel'
+import { estimateTextTokens } from '../src/renderer/src/agent/engine/context-estimate'
 import { createScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { tierOfTool } from '../src/renderer/src/agent/engine/tool-tiers'
 import { SCRIPT_SKILL_PROMPT } from '../src/renderer/src/skills/built-in/script'
@@ -53,10 +54,19 @@ describe('script kernel：真 vm 驱动', () => {
     expect(r.console).toEqual(['before'])
   }, 10_000)
 
-  it('serialize 截断：超大返回值保留头部并标记 truncated', async () => {
+  it('serialize 截断：超大返回值保留头部并标记 truncated，无 offload dep 时如实说落盘失败', async () => {
     const r = await runScriptCode({ code: `return 'x'.repeat(300 * 1024)` }, facade(() => ({})))
     expect(r.truncated).toBe(true)
     expect(r.result.length).toBeLessThan(300 * 1024)
+    // 2026-12-27 offload 刀：marker 诚实（无 deps.offload 的旧桩形态 = 无法恢复，明说）
+    expect(r.result).toContain('script 返回值超限截断')
+    expect(r.result).toContain('scratch 落盘失败')
+  })
+
+  it('console 诚实帽：kernel 原样带全量 console，截断帽在渲染端 execScript（源扫描见 wiring 节）', async () => {
+    const r = await runScriptCode({ code: `for (let i = 0; i < 25; i++) console.log('line ' + i); return 'done'` }, facade(() => ({})))
+    expect(r.console).toHaveLength(25)
+    expect(r.console[24]).toBe('line 24')
   })
 
   it('writes[] 与 emitImage 侧信道（facade 经 ctx 上报，kernel 收集）', async () => {
@@ -190,6 +200,68 @@ describe('script kernel：真 vm 驱动', () => {
     )
     expect(r.error).toContain('boom')
     expect(r.writes).toHaveLength(1)
+  })
+})
+
+// ── 返回值超限自动落盘（2026-12-27）：全量序列化 → deps.offload 落 scratch →
+// 在窗部分只留 token 预算内的头部 + 带路径的诚实 marker。 ────────────────────
+
+describe('script kernel：超限返回值自动落盘', () => {
+  const oversized = `return 'x'.repeat(300 * 1024)`
+
+  it('offload dep 收到全量文本（非被砍残本），marker 带路径与 shown/total', async () => {
+    let saved: string | null = null
+    const r = await runScriptCode(
+      { code: oversized },
+      { create: () => ({ agent: {} }), offload: async (content) => { saved = content; return '/tmp/scratch/script_1.txt' } },
+    )
+    expect(r.truncated).toBe(true)
+    expect(saved).toBe('x'.repeat(300 * 1024))
+    expect(r.result).toContain('完整内容已存 /tmp/scratch/script_1.txt')
+    expect(r.result).toContain('用 read 分页读回')
+    // shown/total 诚实：total = 全量字符数
+    expect(r.result).toContain(`字符 — 完整内容已存`)
+  })
+
+  it('在窗头部守 SCRIPT_RESULT_HEAD_TOKENS 预算（ASCII perChar=0.25 → 4×token 数）', async () => {
+    const r = await runScriptCode(
+      { code: oversized },
+      { create: () => ({ agent: {} }), offload: async () => '/s.txt' },
+    )
+    const cutAt = r.result.indexOf('\n\n…[script 返回值超限截断')
+    expect(cutAt).toBeGreaterThan(0)
+    const head = r.result.slice(0, cutAt)
+    expect(head.length).toBe(Math.floor(SCRIPT_RESULT_HEAD_TOKENS / 0.25))
+  })
+
+  it('offload 返 null → marker 如实降级（不给假路径）', async () => {
+    const r = await runScriptCode(
+      { code: oversized },
+      { create: () => ({ agent: {} }), offload: async () => null },
+    )
+    expect(r.truncated).toBe(true)
+    expect(r.result).toContain('scratch 落盘失败')
+    expect(r.result).not.toContain('完整内容已存')
+  })
+
+  it('小额返回不调 offload、truncated false、结果原样', async () => {
+    let calls = 0
+    const r = await runScriptCode(
+      { code: `return 'small'` },
+      { create: () => ({ agent: {} }), offload: async () => { calls++; return '/s.txt' } },
+    )
+    expect(r.truncated).toBe(false)
+    expect(r.result).toBe('small')
+    expect(calls).toBe(0)
+  })
+
+  it('clipToTokenBudget：CJK perChar=1 → 头部字符数=token 预算；预算内原样返回', () => {
+    const ascii = 'a'.repeat(10_000) // 2500 tokens < 2800 → 原样
+    expect(clipToTokenBudget(ascii, SCRIPT_RESULT_HEAD_TOKENS)).toBe(ascii)
+    const cjk = '你'.repeat(10_000) // 10000 tokens
+    const clipped = clipToTokenBudget(cjk, 2800)
+    expect(clipped).toHaveLength(2800)
+    expect(estimateTextTokens(clipped)).toBeLessThanOrEqual(2800)
   })
 })
 
@@ -328,10 +400,38 @@ describe('script wiring contract (source scans)', () => {
     expect(read('src/renderer/src/agent/host/types.ts')).toContain("'scriptRunCode',")
   })
 
-  it('shell.exec 是流式 API 的收集包装（svcExecuteCommand 回 processId，输出走 sink）', () => {
+  it('shell.exec 是流式 API 的收集包装（svcExecuteCommand 回 processId，输出走 sink）；cwd 尾行走 facade 纯函数', () => {
     const service = read('src/main/script/service.ts')
     expect(service).toContain('output: (_pid, _type, data) => { out += data }')
-    expect(service).toContain('exit: (_pid, c, s) => { code = c; signal = s; resolve() }')
+    // 2026-12-27 cwd 回显：exit sink 第 4 参不再丢弃，组装走 facade 的纯 formatter
+    expect(service).toContain('exit: (_pid, c, s, cwdEnd) => { code = c; signal = s; cwdAfter = cwdEnd; resolve() }')
+    expect(service).toContain('return formatScriptShellOutput(out, { code, signal, errMsg, cwdAfter })')
+    const facadeSrc = read('src/main/script/facade.ts')
+    expect(facadeSrc).toContain('export function formatScriptShellOutput')
+    expect(facadeSrc).toContain('`\\n[cwd: ${r.cwdAfter}]`')
+  })
+
+  it('超限落盘在生产装配接线：service 直写 joinDataPath(tmp/trunc)，不走 svcWriteFile', () => {
+    const service = read('src/main/script/service.ts')
+    expect(service).toContain('offload: async (content) => {')
+    expect(service).toContain("joinDataPath('tmp', 'trunc'")
+    expect(service).toContain('script_${Date.now()}_${randomUUID().slice(0, 8)}.txt')
+    expect(service).toContain('await mkdir(dirname(file), { recursive: true })')
+    // scratch dump 的纪律：svcWriteFile 会记审计行、抢路径锁、经 captureTaskBaseline
+    // 污染回合预览基线——offload 臂内不许出现它
+    const offloadBlock = service.slice(service.indexOf('offload: async'), service.indexOf('create: (ctx) =>'))
+    expect(offloadBlock).not.toContain('svcWriteFile')
+  })
+
+  it('console 诚实帽：execScript 20 行截断带丢弃计数（script/browser 两 kernel 同刀）', () => {
+    const exec = read('src/renderer/src/agent/tool-executors.ts')
+    expect(exec).toContain('…[console: 还有 ${dropped} 行未显示]')
+  })
+
+  it('documentation：cwd 回显与超限自动落盘两处新语义进手册', () => {
+    const docs = read('src/main/script/documentation.ts')
+    expect(docs).toContain('[cwd: <dir>]')
+    expect(docs).toContain('auto-saved to a scratch file')
   })
 
   it('ScriptCard：源码折叠（CommandCard 分支）+ i18n 标签', () => {

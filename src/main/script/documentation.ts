@@ -17,7 +17,7 @@ const OVERVIEW_BODY = `## Script sandbox overview
 
 - Your JS runs in a fresh, stateless sandbox per call: serial dependencies chain with await, INDEPENDENT calls fan out with Promise.all, loops/filters/retries are plain JavaScript — intermediate data stays in YOUR variables and never enters the conversation. Return (or console.log) only what the next decision actually needs.
 - Sandbox globals: agent (the facade), console, emitImage(base64, mime?), plus a few PURE-DATA builtins — TextEncoder, TextDecoder, atob, btoa, structuredClone (UTF-8 byte counts go through new TextEncoder().encode(s).length; there is NO Buffer). NO require/process/fs/net and NO timers — wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
-- The return value is serialized to JSON (bare strings stay bare) and capped (~256KB — keep it distilled; write big payloads to a file and return the path).
+- The return value is serialized to JSON (bare strings stay bare) and capped (~256KB). Over the cap the FULL value is auto-saved to a scratch file and the result carries its path — read it back (paging) instead of re-running the script. Keep returns distilled anyway.
 - An unknown member never gives a bare TypeError: the error lists what that object actually has. Read the menu; do not guess twice.
 - Signatures on demand: await agent.help('workspace.write') prints that method's signature + one example (help('workspace') for a whole domain, help() for everything). Common orchestrations ship as fill-in recipes — agent.recipes.batchReplace / readAll / pollUntil (help('recipes')).
 - Workspace-relative paths and default cwd resolve to THIS conversation's workspace. Absolute paths work anywhere the sandbox allows reads.`
@@ -27,7 +27,7 @@ const SAFETY_BODY = `## Safety boundaries
 - The whole script runs as ONE exec-tier operation: depending on the conversation's 授权档 it may ask the user once before running (「运行脚本」). Inside the script there are no further prompts — MCP calls (agent.mcp) ride this same card, including servers configured with requireApproval (the card names them before you run). Do not design around asking.
 - File writes go through the same path jail as the write tool: outside the workspace they are refused. Reads are allowed everywhere except deny-roots (~/.ssh, ~/.aws, ~/.gnupg, ~/.pulsemind, keychains).
 - shell.exec rejects file-writing redirects (>, >>, heredoc, tee) — write files with agent.workspace.write. This is the same rule the exec tool enforces.
-- shell commands run in the session's persistent shell (cwd carries over within one script call chain only if you pass cwd explicitly — prefer explicit cwd). Everything is audited.
+- shell commands run in the session's persistent shell (cwd carries over; every exec result ends with a [cwd: <dir>] line showing the directory AFTER the command — a failed cd (e.g. "cd x; cmd") is visible there; prefer explicit cwd). Everything is audited.
 - Browser tabs belong to this conversation; every state-changing browser command is audited.`
 
 const WORKSPACE_BODY = `## agent.workspace (lookup)
@@ -43,7 +43,7 @@ Patterns: batch transform = listDir → read each → transform in JS → write 
 
 const SHELL_BODY = `## agent.shell (lookup)
 
-- exec(command, { cwd?, timeoutMs? }) → stdout+stderr string. Runs in the session's persistent shell. File-writing redirects are REFUSED — use agent.workspace.write.
+- exec(command, { cwd?, timeoutMs? }) → stdout+stderr string, ending with a [cwd: <dir>] line (the persistent shell's directory AFTER the command — a failed "cd x; cmd" shows the old dir there). File-writing redirects are REFUSED — use agent.workspace.write.
 - background(command, { cwd?, name?, timeoutMs? }) → { pid, processId } — returns immediately; poll with logs(pid), stop with kill(pid), list with list(). Optional timeoutMs is a wall-clock kill limit (absent = unlimited).
 - logs(pid, tailBytes?) → recent output (null when unknown). kill(pid) → boolean. list() → this conversation's background tasks.
 

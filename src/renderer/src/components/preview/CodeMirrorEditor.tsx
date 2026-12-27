@@ -253,9 +253,9 @@ const chromeTheme = EditorView.theme({
 /** View-half chrome: the retired CodeHighlight card look — the
  *  `--pm-preview-code-bg` wash (2026-12-22: lighter than `--pm-code-bg`, the
  *  user found the gray too deep for text-file previews), the view font stack,
- *  the 12px padding — with no active-line pair and no cursor. Soft wrapping
- *  rides this group too (the view pre was pre-wrap); the editor half keeps
- *  no-wrap with horizontal scroll. */
+ *  the 12px padding — with no active-line pair and no cursor. No soft wrap on
+ *  either half (2026-12-27 user「不要自动换行」): both halves horizontal-scroll,
+ *  like an IDE / GitHub code view. */
 const viewTheme = EditorView.theme({
   '&': {
     height: '100%',
@@ -493,26 +493,25 @@ const mergeTheme = EditorView.baseTheme({
   '&.cm-merge-b.cm-editor .cm-changedLine': {
     backgroundColor: 'color-mix(in srgb, var(--pm-success) 9%, transparent)',
   },
-  // 行内修改（改了一行里的片段，而不是整行替换）用浅黄底：与整行新增的
-  // 绿色、行内删除片的红色都拉开色相，同时保留行内删除片段红 / 新增片段绿
-  // 的字面高亮。
-  '&.cm-merge-b.cm-editor .cm-inlineChangedLine': {
-    backgroundColor: 'color-mix(in srgb, var(--pm-gold-solid) 11%, transparent)',
-  },
-  '&.cm-merge-b.cm-editor .cm-inlineChangedLineGutter': {
-    background: 'var(--pm-gold-solid)',
-  },
+  // 行内修改自 2026-12-27 起按业界两行形态渲染（−/+ 各一行、行内片段高亮，
+  // review-diff.ts）——合并黄行（cm-inlineChangedLine）与其 gutter 随退役，
+  // 旧行走 cm-deletedChunk、新行走 cm-changedLine。
   '&.cm-merge-b.cm-editor .cm-changedText': {
     background: 'color-mix(in srgb, var(--pm-success) 20%, transparent)',
     borderRadius: '2px',
   },
   '&.cm-merge-b.cm-editor .cm-deletedChunk': {
     backgroundColor: 'color-mix(in srgb, var(--pm-error) 8%, transparent)',
-    paddingLeft: '6px',
+    // 无水平内边距：两行形态（2026-12-27）下删除块与配对的 cm-changedLine 是
+    // 上下邻行，文本必须同基线对齐（GitHub unified 形态）——6px 内缩会把每处
+    // 修改的红行推右、读成错位。
+    paddingLeft: '0',
   },
   '&.cm-merge-b.cm-editor .cm-insertedLine, &.cm-merge-b.cm-editor .cm-deletedLine, &.cm-merge-b.cm-editor .cm-deletedLine del': {
     textDecoration: 'none',
-    whiteSpace: 'pre-wrap',
+    // pre 而非 pre-wrap：view 态不换行（2026-12-27 user），删除块内的长行
+    // 必须与编辑行一样横向溢出，各自折行会破坏 −/+ 两行的行对齐。
+    whiteSpace: 'pre',
   },
   '&.cm-merge-b.cm-editor .cm-deletedChunk .cm-deletedText, &.cm-merge-b.cm-editor .cm-deletedText': {
     background: 'color-mix(in srgb, var(--pm-error) 20%, transparent)',
@@ -528,18 +527,19 @@ function buildMergeExt(original: string): Extension[] {
   return [
     // Read-only review surface (user ruling 「不用接受和拒绝按钮」): changed
     // lines tinted, deleted chunks shown as widgets, nothing clickable.
-    // review-diff.ts makes same-line replacements deterministically inline
-    // (old fragment struck via <del class="cm-deletedText">, new fragment
-    // marked with cm-changedText) instead of relying on upstream's delete
-    // ratio cutoff, which fell back to full red/green lines for short lines.
+    // review-diff.ts (2026-12-27 业界两行形态) renders each modified line as a
+    // −/+ ROW PAIR — the old line as a cm-deletedChunk widget above (changed
+    // fragments darkened via cm-deletedText), the new line as cm-changedLine
+    // with cm-changedText fragment marks — instead of relying on upstream's
+    // delete-ratio cutoff or the retired merged yellow line.
     reviewDiffExtension(original),
     mergeTheme,
   ]
 }
 
 /** One Compartment, one extension group per mode: editable flag, chrome
- *  theme, active-line pair, edit keymap, completion and lineWrapping flip
- *  together. lineNumbers/bracketMatching/history/defaultKeymap/search stay
+ *  theme, active-line pair, edit keymap and completion flip together.
+ *  lineNumbers/bracketMatching/history/defaultKeymap/search stay
  *  global. The view content is NOT editable but IS focusable (tabindex, so
  *  ⌘F reaches the keymap — searching while reading is the main use); the
  *  read-only state refuses every doc change, and without contenteditable no
@@ -552,7 +552,8 @@ function modeGroup(isView: boolean, onSave: () => void): Extension[] {
       EditorState.readOnly.of(true),
       EditorView.contentAttributes.of({ tabindex: '0' }),
       viewTheme,
-      EditorView.lineWrapping,
+      // 不换行（2026-12-27 user）：view 与编辑态同规则，长行横向滚动——diff
+      // 两行形态尤其依赖这点，块内折行会把 −/+ 行各自折得参差。
     ]
   }
   return [

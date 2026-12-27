@@ -78,7 +78,7 @@ describe('WorkspaceTree 过滤开关 wiring', () => {
 
   it('合成树从台账自建（不从 current.entries 过滤——懒加载漏行是它存在的理由）', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('buildChangedFilesTree(changes, workspaceDir)')
+    expect(tree).toContain('buildChangedFilesTree(visibleChanges, workspaceDir)')
     expect(tree).not.toMatch(/buildChangedFilesTree\(current/)
   })
 
@@ -90,17 +90,26 @@ describe('WorkspaceTree 过滤开关 wiring', () => {
     // 0.5.3 阶段 C：徽标 = 「文件数 + 可计文件的 +/- 合计」，数字来自会话台账
     // （sessionChangeTotals），不再是合成树的顶层节点数——后者在有目录时会把
     // 一整棵子树数成 1 个文件，与「N 个文件」的文案自相矛盾。
-    expect(tree).toContain("t('workspaceTree.changesTotals', { files: totals.files })")
+    // 统计 chip 按视图取标签（本轮/本会话），user 2026-12-27。
+    expect(tree).toContain("t(onlyTurn ? 'workspaceTree.changesTotalsTurn' : 'workspaceTree.changesTotals', { files: totals.files })")
     expect(tree).toContain('data-pm-change-totals')
+    // 统计行独立于工具条（2026-12-27 user 实报「放在搜索框旁把搜索框挤扁」）：
+    // 源码顺序上在刷新钮（工具条末项）之后、独立一行渲染。
+    expect(tree.indexOf('data-pm-change-totals')).toBeGreaterThan(tree.indexOf('workspaceTree.refresh'))
   })
 
   it('过滤态渲染合成树：隐藏搜索框 + 全开 expanded + 行点击走同一 onSelect', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('!onlyChanges && (')
+    // 搜索框常驻（2026-12-27 user「点击过滤钮后不用隐藏搜索，展示统计信息」）：
+    // 统计 chip 在左、搜索框不再被条件卸载，且过滤视图内搜索按名过滤改动集。
+    expect(tree).not.toContain('!filterActive && (')
+    expect(tree).toContain("{filterActive && (")
+    expect(tree).toContain("t(onlyTurn ? 'workspaceTree.changesTotalsTurn' : 'workspaceTree.changesTotals'")
+    expect(tree).toContain('visibleChanges')
     expect(tree).toContain('treeData={changedNodes}')
     expect(tree).toContain('expandedKeys={filterExpanded ?? changed.expanded}')
     // 过滤分支在搜索分支之前（过滤态下不落入搜索渲染）
-    expect(tree.indexOf('onlyChanges ? (')).toBeGreaterThan(-1)
-    expect(tree.indexOf('onlyChanges ? (')).toBeLessThan(tree.indexOf('searching ? ('))
+    expect(tree.indexOf('filterActive ? (')).toBeGreaterThan(-1)
+    expect(tree.indexOf('filterActive ? (')).toBeLessThan(tree.indexOf('searching ? ('))
   })
 })

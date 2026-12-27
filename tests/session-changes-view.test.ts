@@ -75,7 +75,7 @@ describe('wiring 扫描', () => {
     expect(tree).toContain("t('workspaceTree.diffNoRepo')")
     expect(tree).toContain("t('workspaceTree.diffEmpty')")
     expect(tree).toContain("t('workspaceTree.diffNoSession')")
-    expect(tree).toContain('onDiff={onlyChanges ? showDiff : undefined}')
+    expect(tree).toContain('onDiff={filterActive ? showDiff : undefined}')
     // 按钮挂在有计数的行（= 台账必有段）：created 带计数也有按钮，uncountable 无。
     expect(tree).toContain('onDiff && diffable')
     // created 拿不到段时不落 git（git 对它没有历史），如实告知。

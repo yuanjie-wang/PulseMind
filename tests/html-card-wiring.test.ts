@@ -47,6 +47,31 @@ describe('html artifact card wiring', () => {
     expect(SHARED).toContain('injectBeforeBodyClose')
   })
 
+  it('both cards hug the reported width with the same damping (2026-12-27, desktop ⇄ panel)', () => {
+    // The width hug is hand-mirrored (the panel may not import the desktop
+    // file) — the mirror must keep the handler shape, the damping constant
+    // and the preview-only gating on the same line, or the two surfaces
+    // drift (the exact parity drift the shared measure script exists to
+    // prevent on the frame side).
+    const ext = read('src/extension/ui/HtmlArtifactCard.tsx')
+    for (const [name, src] of [
+      ['desktop', card],
+      ['extension', ext],
+    ] as const) {
+      expect(src, name).toContain('CARD_MIN_WIDTH')
+      expect(src, name).toContain('WIDTH_SHRINK_HYSTERESIS_PX')
+      expect(src, name).toContain("typeof rawWidth === 'number' && Number.isFinite(rawWidth)")
+      // Full-bleed/overflow ink keeps the full column (never a stored px hug).
+      expect(src, name).toContain('if (typeof data.vw === \'number\' && Math.ceil(rawWidth) >= data.vw) return null')
+      expect(src, name).toContain("typeof data.vw === 'number' && rendered > 0 && Math.abs(data.vw - rendered) > WIDTH_STALE_VW_SLACK_PX")
+      expect(src, name).toContain('const next = Math.max(CARD_MIN_WIDTH, Math.ceil(rawWidth))')
+      expect(src, name).toContain('if (next > prev) return next')
+      expect(src, name).toContain('return prev - next >= WIDTH_SHRINK_HYSTERESIS_PX ? next : prev')
+      // The hug applies to the preview only — the source tab keeps the column.
+      expect(src, name).toContain("view === 'preview' ? (bodyWidth ?? undefined) : undefined")
+    }
+  })
+
   it('the frame carries the APP CSP — 「no external resources」 is enforced, not taught (2026-10-27)', () => {
     // The policy constant + its injector live beside buildCardDocument so both
     // surfaces (chat card, extension panel) inherit the enforcement for free.

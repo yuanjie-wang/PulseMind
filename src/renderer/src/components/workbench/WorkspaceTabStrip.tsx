@@ -40,7 +40,7 @@ import { CloseOutlined, DownOutlined, EllipsisOutlined, FileTextOutlined } from 
 import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { isDirty } from '../../stores/preview-edit'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
-import { fileChangeMarks, normalizeChangePath } from '../../../../shared/agent-session/file-changes'
+import { fileChangeMarks, normalizeChangePath, turnChangeDelta } from '../../../../shared/agent-session/file-changes'
 import { StripEdgeFades, useStripFades } from '../common/StripEdgeFades'
 import { usePreviewFileActions } from './preview-file-actions'
 import { useTranslation } from '../../i18n/useTranslation'
@@ -61,6 +61,10 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
   const drafts = usePreviewPaneStore((s) => s.drafts)
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
   const changes = useSessionFileChangesStore((s) => (conversationId ? s.byConversation[conversationId] : undefined)) ?? NO_FILE_CHANGES
+  // 着色与树同源同语义（2026-12-27）：本轮 delta，而非会话累计——预览 diff
+  // 是轮次级，页签角标跟着它走。
+  const turnStartRaw = useSessionFileChangesStore((s) => (conversationId ? s.turnStartByConversation[conversationId] : undefined))
+  const turnDelta = useMemo(() => turnChangeDelta(changes, turnStartRaw ?? null), [changes, turnStartRaw])
   // The shared preview actions (edit/element/save/refresh). Built whether or
   // not this strip hosts the ⋯ — hooks cannot be conditional, and the items'
   // own disabled states already speak for an empty screen.
@@ -68,7 +72,7 @@ export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): R
 
   // One ledger read for the whole strip — the same paint map the tree rows and
   // the address bar build (keyed by the same normalizeChangePath spelling).
-  const marks = useMemo(() => (workspaceDir ? fileChangeMarks(changes, workspaceDir) : new Map()), [changes, workspaceDir])
+  const marks = useMemo(() => (workspaceDir ? fileChangeMarks(turnDelta, workspaceDir) : new Map()), [turnDelta, workspaceDir])
 
   // ── Overflow (mirrors BrowserPaneChrome) ──
   // Tabs shrink to a floor (minWidth 64) before the strip scrolls, and both

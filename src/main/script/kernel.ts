@@ -15,6 +15,8 @@
 import vm from 'node:vm'
 import { hintForAwaitOutsideAsync, hintForMissingGlobal, pureDataGlobals } from '../sandbox/vm-globals'
 import { serializeResult } from '../../shared/browser-client/serialize'
+import { BROWSER_MAX_RETURN_BYTES } from '../../shared/browser-client/protocol'
+import { estimateTextTokens } from '../../renderer/src/agent/engine/context-estimate'
 import type { FacadeImage } from '../../shared/browser-client/facade'
 
 export interface ScriptRunInput {
@@ -62,6 +64,10 @@ export interface ScriptKernelDeps {
     noteRead: (path: string) => void
     emitImage: (image: FacadeImage) => void
   }) => { agent: object; opCount?: () => number }
+  /** 返回值超限（BROWSER_MAX_RETURN_BYTES）时的 scratch 落盘（2026-12-27）：
+   *  收全量序列化文本，返回可 read 回读的绝对路径；失败返 null（marker 如实
+   *  降级为「落盘失败」）。缺席 = 只裁头不留恢复路径（测试桩的旧形态）。 */
+  offload?: (content: string) => Promise<string | null>
 }
 
 /** The live capability manifest — derived by walking an ACTUAL facade instance
@@ -101,6 +107,26 @@ export function roiFooter(ops: number): string {
   if (ops >= 2) return `\n\n[script] 1 次调用完成 ${ops} 个操作（省 ${ops - 1} 次独立工具往返）——同类批量/编排任务继续用 script。`
   if (ops === 1) return '\n\n[script] 本次只执行了 1 个操作——单步任务直接用原子工具（read/write/exec 等）更省。'
   return ''
+}
+
+// ── 返回值超限自动落盘（2026-12-27）──
+// 旧形态：serializeResult 在 256KB 处砍尾，marker 只劝「把大输出写到文件」——
+// return 之后已不可执行，且 renderer 护栏的 tmp/trunc offload 装的是被砍过的
+// 文本，真尾部永久丢。现在超限时全量序列化文本交给 deps.offload 落 scratch，
+// 在窗部分只留 token 预算内的头部 + 带路径的诚实 marker（renderer 护栏 4K 线
+// 因此对 script 超限返回通常不再二段触发）。
+/** 在窗头部的 token 预算：给同一条工具结果里的 Console（≤20 行）/ Writes 清单
+ *  / ROI 脚注留 renderer 护栏（MAX_TOOL_RESULT_TOKENS 4000）的余量。 */
+export const SCRIPT_RESULT_HEAD_TOKENS = 2_800
+
+/** CJK-aware 的头部裁剪——applyToolResultBudget 的 perChar 数学
+ *  （renderer/src/agent/engine/result-ingestion.ts）：估出每字符 token 密度后
+ *  按预算换算字符数，中文头部因此自动比英文短。est ≤ 预算时原样返回。 */
+export function clipToTokenBudget(text: string, maxTokens: number): string {
+  const est = estimateTextTokens(text)
+  if (est <= maxTokens) return text
+  const perChar = est / text.length
+  return text.slice(0, Math.max(1, Math.floor(maxTokens / perChar)))
 }
 
 export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDeps): Promise<ScriptRunOutput> {
@@ -165,7 +191,17 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
     }
   }
 
-  const { text, truncated } = serializeResult(value)
+  // 先全量序列化（不设字节帽），超限才裁——offload 文件因此装的是完整值，
+  // 而不是旧形态里被 256KB 砍过的残本。
+  const full = serializeResult(value, Number.MAX_SAFE_INTEGER)
+  let text = full.text
+  let truncated = false
+  if (text.length > BROWSER_MAX_RETURN_BYTES) {
+    truncated = true
+    const scratchPath = deps.offload ? await deps.offload(text) : null
+    const shown = clipToTokenBudget(text, SCRIPT_RESULT_HEAD_TOKENS)
+    text = `${shown}\n\n…[script 返回值超限截断：显示前 ${shown.length.toLocaleString()} / ${text.length.toLocaleString()} 字符${scratchPath ? ` — 完整内容已存 ${scratchPath}（用 read 分页读回）` : ' — scratch 落盘失败（仅此摘要）'}]`
+  }
   return { result: text + roiFooter(facade.opCount?.() ?? 0), truncated, images, console: consoleLines, writes, reads }
 }
 
