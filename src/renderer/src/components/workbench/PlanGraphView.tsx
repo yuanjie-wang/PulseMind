@@ -15,7 +15,7 @@
 // (workbench tab labels); hierarchy rides weight and the ink ladder, not size.
 // Clip constants below are recomputed for 12px CJK (= 12px advance).
 
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AimOutlined } from '@ant-design/icons'
 import { EmptyState } from '../common/EmptyState'
 import { FONT_SIZE } from '../../theme/tokens'
@@ -23,8 +23,6 @@ import type { Plan, PlanNodeStatus } from '../../types/agent'
 import { layoutPlanGraph, type LayoutNode } from '../../../../shared/plan/layout'
 import { blockedNodes, isTodoPlan, planNodeDeclaredLabel, planNodeExecutionLabel } from '../../../../shared/plan/graph'
 import { DRAG_THRESHOLD_PX, planTopologySignature, viewScale } from '../../../../shared/plan/view'
-import { expertLabel } from '../../../../shared/expert-context'
-import { getCachedExpertProfiles, subscribeCache } from '../../agent/mcp-cache'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useAnimatedNumber } from '../../hooks/useAnimatedNumber'
 
@@ -207,10 +205,6 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const [availWidth, setAvailWidth] = useState(0)
   const [availHeight, setAvailHeight] = useState(0)
-  // Expert ID → name. The cache fetch lands after the first paint, so this has
-  // to be a subscription: without it the cards would keep showing raw ids.
-  const experts = useSyncExternalStore(subscribeCache, getCachedExpertProfiles)
-
   // ── Canvas pan state (PLAN-plan-graph-canvas D2/D3/D4) ──
   // Drag-to-scroll writes scrollLeft/scrollTop straight through a ref — zero
   // re-renders, native scrolling keeps text crisp. The pan offset is NOT
@@ -342,8 +336,7 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
       : !node.execution && isBlocked ? BLOCKED_CARD : CARD.pending
     const lines = wrapDescription(n.description)
     const statusWord = planNodeExecutionLabel(node)
-    // The plan stores the expert ID, a person reads the name (expertLabel).
-    const who = n.assignee ? expertLabel(experts, n.assignee) : t('planGraph.genericAssignee')
+    const who = t('planGraph.genericAssignee')
     // 声明状态可对照（PLAN-plan-exchange 表达面）：declaredStatus 是子代理自己
     // 申报的结果，row 1 右侧的词是主对话的验收裁定——两者可以不一致，卡片只
     // 在这段落差读得出来的地方补一个词：completed/delivered 卡上 partial →
@@ -420,9 +413,9 @@ export function PlanGraphView({ plan, onJumpToStep, onOpenPlanNode, canOpenNode,
             the tooltip. */}
         <text
           x={n.x + 10} y={n.y + ROW_ASSIGNEE} fontSize={12}
-          fill={n.assignee ? 'var(--pm-graph-ink-blocked)' : 'var(--pm-graph-ink-hollow)'}
+          fill="var(--pm-graph-ink-hollow)"
         >
-          {clip(n.assignee ? `@${who}` : who, reportOpenable ? 8 : 13)}
+          {clip(who, reportOpenable ? 8 : 13)}
         </text>
         {reportOpenable && (
           <text

@@ -69,7 +69,7 @@ describe('no-sandbox — the live session context mirror', () => {
   const mgr = source('src/main/agent/session-manager.ts')
 
   it('seeds the level when the context is created', () => {
-    expect(mgr).toContain('{ sessionId, workspaceDir, approvalMode, execAllowlist')
+    expect(mgr).toContain('{ sessionId, workspaceDir, workspaceDirs, approvalMode, execAllowlist')
   })
 
   it('re-mirrors on option refresh, 授权 switch, and pin release', () => {

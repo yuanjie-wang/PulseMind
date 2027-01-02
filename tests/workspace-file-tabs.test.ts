@@ -67,7 +67,9 @@ describe('WorkspaceTabStrip：接线', () => {
     expect(strip).toContain('s.activeByConversation[key] ?? null')
     expect(strip).toContain('usePreviewPaneStore.getState().setActive(convArg, tab.path)')
     expect(strip).toContain('usePreviewPaneStore.getState().closeTab(convArg, path)')
-    expect(strip).toContain('DRAFT_CONVERSATION_KEY')
+    // 页签键走 previewTabKey（2027-01-02 沉浸窗口解绑会话）：默认仍是会话键
+    // 或草稿键，沉浸项目窗口里统一落到项目作用域。
+    expect(strip).toContain('previewTabKey(conversationId)')
   })
 
   it('关闭脏页签先问（D10：编辑不得静默丢弃），干净页签直接关', () => {
@@ -86,7 +88,8 @@ describe('WorkspaceTabStrip：接线', () => {
     const strip = src(STRIP)
     // 台账与拼写不变（树行同款），变的只是表达：ink 从点搬到文字色。
     expect(strip).toContain('useSessionFileChangesStore')
-    expect(strip).toContain('fileChangeMarks(changes, workspaceDir)')
+    // 2026-12-27 起页签着色跟本轮 delta（与树同源），不再吃会话累计 changes。
+    expect(strip).toContain('fileChangeMarks(turnDelta, workspaceDir)')
     expect(strip).toContain('normalizeChangePath(tab.path)')
     expect(strip).toContain('var(--pm-ws-${mark})')
     // 圆点确已移除（data-ws-tab-dot 是旧表达，残留即回归）。
@@ -171,16 +174,13 @@ describe('地址栏：说当前预览的文件，不再说树选中', () => {
 })
 
 describe('树行：在系统中打开（文件夹的 Finder 出口）', () => {
-  it('第三个 hover 动作接了 openFolder，且不抢选择/展开', () => {
+  it('右键菜单接了 openFolder；悬停钮已撤（2027-01-01 用户裁定，三个功能由右键覆盖）', () => {
     const tree = src(TREE)
-    expect(tree).toContain("t('workspaceTree.openOs')")
+    expect(tree).toContain("{ key: 'openOs', label: t('workspaceTree.openOs'), icon: <ExportOutlined")
     expect(tree).toContain('onOpenOs={openInOs}')
     expect(tree).toContain('window.electronAPI.openFolder(entry.path)')
-    // 锚该标签的「最后」出现处（2026-12-16 P0 右键四刀）：TreeRow 的行右键
-    // 菜单 rowMenu 复用同标签且先于悬停钮出现，indexOf 会切到菜单。
-    const btn = tree.slice(tree.lastIndexOf("t('workspaceTree.openOs')"))
-    expect(btn.slice(0, 600)).toContain('e.stopPropagation()')
-    // 与 diff 按钮不同：这一颗对每个条目都渲染（文件夹也要有出口）。
+    // 悬停钮连同 aria-label 一起退场；动作仍对每个条目可用（文件夹也要有出口）。
+    expect(tree).not.toContain('workspaceTree.openOsAria')
     expect(tree).not.toMatch(/onOpenOs\s*&&/)
   })
 })

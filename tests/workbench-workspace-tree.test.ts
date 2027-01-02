@@ -275,7 +275,7 @@ describe('WorkspaceTree wiring (source scan — the renderer half is probed, not
     expect(src).toContain("from '../../stores/workspaceTreeStore'")
     expect(src).toContain('expandedKeys={expandedKeys}')
     expect(src).toContain('onExpand={onExpand}')
-    expect(src).toContain('setWorkspaceExpanded(workspaceDir, keys.map(String))')
+    expect(src).toContain('setWorkspaceExpanded(workspaceDir ?? roots[0], keys.map(String))')
   })
 
   it('re-reads the cached levels on mount (rc-tree only loads a node the user expands)', () => {
@@ -284,7 +284,7 @@ describe('WorkspaceTree wiring (source scan — the renderer half is probed, not
     // restoring the keys without re-reading the levels reopens EMPTY folders;
     // scripts/probe-workspace-tree.mjs fails on exactly that (its negative
     // control: with `restore` forced to [], the deep row never comes back).
-    expect(src).toContain('useWorkspaceTreeStore.getState().expandedByDir[workspaceDir]')
+    expect(src).toContain('useWorkspaceTreeStore.getState().expandedByDir[workspaceDir ?? roots[0]]')
     expect(src).toMatch(/\]\.sort\(\)/)
     expect(src).toContain('const level = await window.electronAPI.listDir(key)')
     expect(src).toContain('entries = withChildren(entries, key, level.entries.map(entryToNode))')
@@ -301,7 +301,13 @@ describe('WorkspaceTree wiring (source scan — the renderer half is probed, not
     // DirectoryTree's expandAction is 'click', so a button without
     // stopPropagation would also expand/select the row it sits on.
     expect(src).toContain('className="pm-ws-actions"')
-    expect((src.match(/e\.stopPropagation\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2)
+    // 2027-01-01 用户裁定：三个行钮（在系统中打开/重命名/删除）撤掉，悬停簇
+    // 只剩改动模式下的 diff 钮——整段随 onDiff && diffable 条件渲染。
+    expect(src).toMatch(/\{onDiff && diffable && \(\s*<span className="pm-ws-actions">/)
+    expect((src.match(/e\.stopPropagation\(\)/g) ?? []).length).toBeGreaterThanOrEqual(1)
+    expect(src).not.toContain('workspaceTree.openOsAria')
+    expect(src).not.toContain('workspaceTree.renameAria')
+    expect(src).not.toContain('workspaceTree.deleteAria')
     expect(src).toContain('visibility: hidden')
     expect(src).toContain('.ant-tree-treenode:hover .pm-ws-actions')
   })
@@ -312,7 +318,7 @@ describe('WorkspaceTree wiring (source scan — the renderer half is probed, not
     // 2026-12-16 P0 右键四刀把「复制路径」作为行右键菜单项请回来（i18n key
     // previewPane.copyPath，与文件页签右键同源）；2026-10-31 移除的是悬停钮
     // ——那个裁定仍然成立：按钮层不得复辟剪贴板动作，label 不得硬编码。
-    expect(src).toContain("key: 'copyPath', label: t('previewPane.copyPath')")
+    expect(src).toContain("key: 'copyPath', label: t('previewPane.copyPath'), icon:")
     expect(src).not.toMatch(/label: ['"`]复制路径/)
     const hoverIdx = src.indexOf('className="pm-ws-actions"')
     expect(src.slice(hoverIdx, hoverIdx + 1500)).not.toContain('copyPath')

@@ -78,7 +78,7 @@ describe('WorkspaceTree 过滤开关 wiring', () => {
 
   it('合成树从台账自建（不从 current.entries 过滤——懒加载漏行是它存在的理由）', () => {
     const tree = src('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('buildChangedFilesTree(visibleChanges, workspaceDir)')
+    expect(tree).toContain('buildChangedFilesTree(visibleChanges, root)')
     expect(tree).not.toMatch(/buildChangedFilesTree\(current/)
   })
 

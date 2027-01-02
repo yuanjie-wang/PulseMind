@@ -351,12 +351,14 @@ describe('foreground promotion — the persistent-shell path (PLAN-background-ta
   it('both exec dispatch sites register a promotion handle; the auto path settles with the background envelope', () => {
     const domain = src('src/renderer/src/agent/executors/domain-tools.ts')
     expect(domain).toContain('registerForegroundExec(t.id, {')
-    expect(domain).toContain("resolve('promoted')")
+    // 加速三刀 A（2027-01-01）：promote 句柄收 reason——auto 场景解析为
+    // 'auto'（note 措辞区分于手动），手动缺省仍解析 'promoted'。
+    expect(domain).toContain("resolve(reason === 'auto' ? 'auto' : 'promoted')")
     expect(domain).toContain('getHost().promoteToBackground(claimedPid)')
     const flow = src('src/renderer/src/agent/engine/execution-flow.ts')
     expect(flow).toContain('registerForegroundExec(toolUseId, {')
     // 签名带 command?（转后台时把命令行带进后台信封）——超集兼容，钉住形态不回退成无参
-    expect(flow).toContain('promoteReleasedTool = (toolUseId: string, command?: string): boolean')
+    expect(flow).toContain("promoteReleasedTool = (toolUseId: string, command?: string, reason: 'user' | 'auto' = 'user'): boolean")
   })
 })
 

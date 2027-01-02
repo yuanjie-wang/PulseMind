@@ -81,11 +81,20 @@ const CARD_MIN_HEIGHT = 72
 /** The card's hidden second line — folder icon + full workspace path — shown on
  *  hover. antd portals it, so the reveal neither reflows the grid nor covers
  *  the meta row's own click target (an in-card overlay would do both). */
-function WorkspacePath({ path }: { path: string }): React.ReactElement {
+function WorkspacePath({ path, extra }: { path: string; extra?: string[] }): React.ReactElement {
+  const extras = (extra ?? []).filter((dir) => typeof dir === 'string' && dir.trim())
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
-      <FolderOutlined style={{ fontSize: 12, lineHeight: '18px', opacity: 0.7 }} />
-      <code style={{ fontSize: 12, lineHeight: '18px', wordBreak: 'break-all' }}>{path}</code>
+    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 4 }}>
+      <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
+        <FolderOutlined style={{ fontSize: 12, lineHeight: '18px', opacity: 0.7 }} />
+        <code style={{ fontSize: 12, lineHeight: '18px', wordBreak: 'break-all' }}>{path}</code>
+      </span>
+      {extras.map((dir) => (
+        <span key={dir} style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
+          <FolderOutlined style={{ fontSize: 12, lineHeight: '18px', opacity: 0.45 }} />
+          <code style={{ fontSize: 12, lineHeight: '18px', wordBreak: 'break-all', opacity: 0.8 }}>{dir}</code>
+        </span>
+      ))}
     </span>
   )
 }
@@ -673,7 +682,7 @@ function ProjectCard({
 
   return (
     <Tooltip
-      title={onMeta ? null : <WorkspacePath path={project.workspaceDir} />}
+      title={onMeta ? null : <WorkspacePath path={project.workspaceDir} extra={project.extraWorkspaceDirs} />}
       placement="bottom"
       mouseEnterDelay={0.25}
       styles={{ root: { maxWidth: 420 } }}

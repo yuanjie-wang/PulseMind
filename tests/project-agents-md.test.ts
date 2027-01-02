@@ -251,14 +251,12 @@ describe('root AGENTS.md fallback', () => {
     expect(plain.sessionContext ?? '').not.toContain('## Project Instructions')
   })
 
-  it('the spawn pass-through carries the root body too (content only)', async () => {
+  it('the shared sub-agent session context carries the root body too (content only)', async () => {
     installHost({ [`${WS}/AGENTS.md`]: '- 共享约定，子代理也要守' })
-    const { ex, getConfig } = makeContext({ workspaceDir: WS })
-    await execSpawnAgent(ex, tool({ task: '写周报' }))
-    const sp = getConfig()!.systemPrompt
-    expect(sp).toContain('# Project Instructions')
-    expect(sp).toContain('- 共享约定，子代理也要守')
-    expect(sp).not.toContain('read-only context') // no teaching — content only
+    const { sessionContext } = await prompt({ workspaceDir: WS, sessionRole: 'subagent' })
+    expect(sessionContext).toContain('# Project Instructions')
+    expect(sessionContext).toContain('- 共享约定，子代理也要守')
+    expect(sessionContext).not.toContain('read-only context') // no teaching — content only
   })
 })
 
@@ -296,37 +294,34 @@ function makeContext(opts: Record<string, unknown>): {
 const tool = (input: Record<string, unknown>): ToolUseBlock =>
   ({ id: 't1', type: 'tool_use', name: 'spawn_agent', input, status: 'pending' }) as ToolUseBlock
 
-describe('# Project Instructions — the spawn pass-through', () => {
-  it('the file rides the spawn prompt: after the env block, before the workflow', async () => {
+describe('# Project Instructions — shared sub-agent session context', () => {
+  it('the file rides the child session-context: content-only, before workspace', async () => {
     installHost({ [agentsPath()]: '- 报告用中文，正式语气' })
     const { ex, getConfig } = makeContext({ workspaceDir: WS })
     await execSpawnAgent(ex, tool({ task: '写周报' }))
+    expect(getConfig()!.systemPrompt).toBeUndefined()
 
-    const sp = getConfig()!.systemPrompt
-    expect(sp).toContain('# Project Instructions')
-    expect(sp).toContain('- 报告用中文，正式语气')
-    expect(sp.indexOf('# Running Environment')).toBeLessThan(sp.indexOf('# Project Instructions'))
-    expect(sp.indexOf('# Project Instructions')).toBeLessThan(sp.indexOf('## Engineering Workflow'))
-    // Content only — ephemeral workers get no write path.
-    expect(sp).not.toContain('confirm before the first write')
-    expect(sp).not.toContain('no .pulsemind/AGENTS.md yet')
+    const { systemPrompt, sessionContext } = await prompt({ workspaceDir: WS, sessionRole: 'subagent' })
+    expect(sessionContext).toContain('# Project Instructions')
+    expect(sessionContext).toContain('- 报告用中文，正式语气')
+    expect(sessionContext!.indexOf('# Project Instructions')).toBeLessThan(sessionContext!.indexOf('## Workspace'))
+    expect(systemPrompt).toContain('# Running Environment')
+    expect(systemPrompt).toContain('## Engineering Workflow')
+    // Content only. Ephemeral workers get no write path and no empty state.
+    expect(sessionContext).not.toContain('confirm before the first write')
+    expect(sessionContext).not.toContain('no .pulsemind/AGENTS.md yet')
   })
 
-  it('absent file → no section, no pointer, env block intact, no throw', async () => {
+  it('absent file → no section, no pointer, workspace context intact, no throw', async () => {
     installHost({})
-    const { ex, getConfig } = makeContext({ workspaceDir: WS })
-    await execSpawnAgent(ex, tool({ task: 'task' }))
-
-    const sp = getConfig()!.systemPrompt
-    expect(sp).not.toContain('# Project Instructions')
-    expect(sp).toContain(`- Workspace: ${WS}`)
+    const { sessionContext } = await prompt({ workspaceDir: WS, sessionRole: 'subagent' })
+    expect(sessionContext).not.toContain('# Project Instructions')
+    expect(sessionContext).toContain(`- Workspace: ${WS}`)
   })
 
   it('no workspaceDir → nothing to pass through', async () => {
     installHost({})
-    const { ex, getConfig } = makeContext({ workspaceDir: undefined })
-    await execSpawnAgent(ex, tool({ task: 'task' }))
-
-    expect(getConfig()!.systemPrompt).not.toContain('# Project Instructions')
+    const { sessionContext } = await prompt({ workspaceDir: undefined, sessionRole: 'subagent' })
+    expect(sessionContext ?? '').not.toContain('# Project Instructions')
   })
 })

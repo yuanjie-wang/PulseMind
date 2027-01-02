@@ -863,7 +863,7 @@ describe('walkTreeSearch (tree filename filter — the 2026-10-31 「漏」 fixe
 
   it('the component hands the host listDir bridge to the shared walk', () => {
     const tree = read('src/renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('walkTreeSearch(workspaceDir, debounced')
+    expect(tree).toContain('walkTreeSearch(root, debounced')
     expect(tree).toContain('window.electronAPI.listDir(dir)')
     expect(tree).not.toContain('function walkMatches')
   })
@@ -985,21 +985,23 @@ describe('wiring: WorkspaceTree entry surface', () => {
     expect(tree).toMatch(/const closeStrips = [\s\S]{0,120}setDiffTarget\(null\)[\s\S]{0,160}setVerifyOpen\(false\)/)
   })
 
-  it('新建 dropdown renders in the immersive form only; 重命名 row action is wired', () => {
+  it('新建 dropdown renders in the immersive form only; 重命名 row action is wired via the context menu', () => {
     // 2026-11-01 用户裁定：只有沉浸模式提供全量的编辑和操作能力，普通模式
     // 保持简洁——新建按钮随 WorkspaceTree 的 immersive prop 门控。
     expect(tree).toMatch(/\{immersive && \(\s*<Dropdown/)
     expect(tree).toContain("label: t('workspaceTree.newFile')")
     expect(tree).toContain("label: t('workspaceTree.newFolder')")
     expect(tree).toContain('onRename={requestRename}')
-    expect(tree).toContain("aria-label={t('workspaceTree.renameAria', { name: entry.name })}")
+    // 2027-01-01：悬停钮撤掉，重命名在行右键菜单里（带图标）。
+    expect(tree).toContain("{ key: 'rename', label: t('workspaceTree.rename'), icon: <EditOutlined")
+    expect(tree).not.toContain('workspaceTree.renameAria')
     expect(tree).toContain('window.electronAPI.createDir(target)')
     expect(tree).toContain("window.electronAPI.writeFile({ filePath: target, content: '' })")
     expect(tree).toContain('window.electronAPI.renamePath(entry.path, name)')
   })
 
   it('after create/rename the affected level re-lists in place (replaceLevel, no remount)', () => {
-    expect(tree).toMatch(/const relistDir = async[\s\S]{0,400}replaceLevel\(prev\.entries, workspaceDir, dir, res\.entries\)/)
+    expect(tree).toMatch(/const relistDir = async[\s\S]{0,400}replaceLevel\(prev\.entries, roots, dir, res\.entries\)/)
     expect(tree).not.toMatch(/const relistDir = async[\s\S]{0,400}setTick/)
   })
 })
@@ -1010,7 +1012,7 @@ describe('wiring: SearchPanel run-summarize-jump chain', () => {
   it('debounced input, min length, bridge call, line reveal on click', () => {
     expect(panel).toContain('SEARCH_DEBOUNCE_MS = 400')
     expect(panel).toContain('MIN_QUERY_LEN = 2')
-    expect(panel).toContain('.searchWorkspace({ query: debounced, dir: workspaceDir, caseSensitive, maxResults: DEFAULT_MAX_RESULTS })')
+    expect(panel).toContain('.searchWorkspace({ query: debounced, dir, caseSensitive, maxResults: DEFAULT_MAX_RESULTS })')
     expect(panel).toContain("openInPreviewPane(r.path, { mode: 'line', line: r.line })")
     expect(panel).toContain("import { parseSearchLine, type WorkspaceSearchRow } from '../../../../shared/workspace-search'")
   })

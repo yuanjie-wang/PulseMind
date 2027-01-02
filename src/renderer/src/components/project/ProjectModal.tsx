@@ -14,11 +14,11 @@
 // + workspace top-level names) is gathered fresh per click.
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Button, Input, Modal, Space, Switch } from 'antd'
+import { Button, Input, Modal, Space, Switch, Tooltip } from 'antd'
 import { notify, notifyFailure } from '../../utils/notify'
-import { FolderOpenOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { CloseOutlined, FolderOpenOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { Project, ProjectCreateInput, ProjectUpdateInput } from '../../../../shared/types/project'
-import { PROJECT_OVERVIEW_MAX_LENGTH } from '../../../../shared/types/project'
+import { PROJECT_OVERVIEW_MAX_LENGTH, projectWorkspaceDirs } from '../../../../shared/types/project'
 import { basenameOfPath, checkWorkspacePathFormat } from '../../../../shared/workspace-path'
 import { defaultWorktreePath } from '../../../../shared/worktree-base'
 import { useSettings } from '../../hooks/SettingsContext'
@@ -51,6 +51,14 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   const [overview, setOverview] = useState('')
   const [workspaceDir, setWorkspaceDir] = useState('')
   const [dirError, setDirError] = useState<string | null>(null)
+  // Additional workspaces: optional extra directories belonging to this
+  // project. Each row keeps its own probe error; duplicates/format errors are
+  // derived from the live list so deleting a row clears a stale duplicate mark.
+  const [extraDirs, setExtraDirs] = useState<Array<{ key: string; value: string }>>([])
+  const [extraProbeErrors, setExtraProbeErrors] = useState<Record<string, string | null>>({})
+  const extraSeqRef = useRef(0)
+  const extraTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const extraLatestRef = useRef<Map<string, string>>(new Map())
   const [saving, setSaving] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
   // Worktree-as-workspace (worktree capability, create mode only): the project
@@ -78,7 +86,15 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       probeTimer.current = null
     }
   }
-  useEffect(() => clearProbe, [])
+  const clearExtraProbes = (): void => {
+    for (const timer of extraTimersRef.current.values()) clearTimeout(timer)
+    extraTimersRef.current.clear()
+    extraLatestRef.current.clear()
+  }
+  useEffect(() => {
+    clearProbe()
+    clearExtraProbes()
+  }, [])
 
   // Form fields repopulate from `editing` when the modal finishes opening —
   // an event callback rather than a state-resetting effect.
@@ -95,7 +111,10 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
       setWtBranch('')
       setWtRoot(null)
       setWtProbing(false)
+      setExtraDirs((editing?.extraWorkspaceDirs ?? []).map((value) => ({ key: `extra-${++extraSeqRef.current}`, value })))
+      setExtraProbeErrors({})
       clearProbe()
+      clearExtraProbes()
     }
   }
 
@@ -150,6 +169,61 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   const pickDir = async (): Promise<void> => {
     const res = await window.electronAPI.showOpenDialog({ properties: ['openDirectory'] })
     if (!res.canceled && res.filePaths[0]) updateWorkspaceDir(res.filePaths[0])
+  }
+
+  const primaryDirValue = (editing ? editing.workspaceDir : workspaceDir).trim()
+
+  const extraErrorFor = (row: { key: string; value: string }, all: Array<{ key: string; value: string }>): string | null => {
+    const dir = row.value.trim()
+    if (!dir) return null
+    if (dir === primaryDirValue) return t('projectModal.duplicateWorkspace')
+    if (all.some((other) => other.key !== row.key && other.value.trim() === dir)) return t('projectModal.duplicateWorkspace')
+    const formatError = checkWorkspacePathFormat(dir)
+    if (formatError) return formatError
+    return extraProbeErrors[row.key] ?? null
+  }
+
+  const scheduleExtraProbe = (key: string, dir: string): void => {
+    const existing = extraTimersRef.current.get(key)
+    if (existing) clearTimeout(existing)
+    extraLatestRef.current.set(key, dir)
+    if (!dir) return
+    const timer = setTimeout(async () => {
+      const res = await window.electronAPI.projectValidateDir(dir)
+      if (extraLatestRef.current.get(key) === dir) {
+        setExtraProbeErrors((prev) => ({ ...prev, [key]: res.ok ? null : res.error ?? t('projectModal.invalidDir') }))
+      }
+    }, DIR_PROBE_DELAY_MS)
+    extraTimersRef.current.set(key, timer)
+  }
+
+  const updateExtraDir = (key: string, value: string): void => {
+    setExtraDirs((rows) => rows.map((row) => (row.key === key ? { ...row, value } : row)))
+    const trimmed = value.trim()
+    setExtraProbeErrors((prev) => ({ ...prev, [key]: null }))
+    scheduleExtraProbe(key, trimmed)
+  }
+
+  const addExtraDir = (): void => {
+    setExtraDirs((rows) => [...rows, { key: `extra-${++extraSeqRef.current}`, value: '' }])
+  }
+
+  const removeExtraDir = (key: string): void => {
+    const timer = extraTimersRef.current.get(key)
+    if (timer) clearTimeout(timer)
+    extraTimersRef.current.delete(key)
+    extraLatestRef.current.delete(key)
+    setExtraDirs((rows) => rows.filter((row) => row.key !== key))
+    setExtraProbeErrors((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  const pickExtraDir = async (key: string): Promise<void> => {
+    const res = await window.electronAPI.showOpenDialog({ properties: ['openDirectory'] })
+    if (!res.canceled && res.filePaths[0]) updateExtraDir(key, res.filePaths[0])
   }
 
   /** 自动总结 (edit mode only, per the feature's ruling): gather the project's
@@ -211,6 +285,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
 
   const save = async (): Promise<void> => {
     if (!name.trim() || (!editing && !workspaceDir.trim())) return
+    const extraValues = extraDirs.map((row) => row.value.trim()).filter(Boolean)
     setSaving(true)
     let effectiveDir = workspaceDir
     try {
@@ -226,26 +301,45 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
         notify.success(t('projectModal.wtCreated', { branch }))
         effectiveDir = treePath
       }
+      const projects = await window.electronAPI.projectList()
       if (editing) {
-        // workspaceDir is fixed at creation — name/overview only. The overview
-        // always rides the patch so clearing it (empty string) clears the
-        // stored value instead of being read as "not in this patch".
-        const patch: ProjectUpdateInput = { name, overview: overview.trim() }
+        // Primary workspace is fixed at creation; name/overview/additional
+        // workspaces ride the patch. The overview always rides the patch so
+        // clearing it (empty string) clears the stored value instead of being
+        // read as "not in this patch". extraWorkspaceDirs always rides too so
+        // deleting the last extra persists as an empty list.
+        for (const p of projects) {
+          if (p.id === 'default' || p.id === editing.id) continue
+          const owned = projectWorkspaceDirs(p)
+          const clash = extraValues.find((dir) => owned.includes(dir))
+          if (clash) throw new Error(t('projectModal.workspaceUsedByOther', { name: p.name }))
+        }
+        const patch: ProjectUpdateInput = { name, overview: overview.trim(), extraWorkspaceDirs: extraValues }
         await window.electronAPI.projectUpdate(editing.id, patch)
         onSaved()
       } else {
         // 目录即身份 (M8.4): one directory backs at most one project. Creating
         // against an occupied directory would silently fork its conversations,
         // so adopt the existing project instead.
-        const projects = await window.electronAPI.projectList()
-        const existing = projects.find((p) => p.id !== 'default' && p.workspaceDir === effectiveDir)
+        const existing = projects.find((p) => p.id !== 'default' && projectWorkspaceDirs(p).includes(effectiveDir))
         if (existing) {
           notify.info(t('projectModal.dirTaken', { name: existing.name }))
           onSaved(existing)
           onClose()
           return
         }
-        const input: ProjectCreateInput = { name, workspaceDir: effectiveDir, overview: overview.trim() || undefined }
+        for (const p of projects) {
+          if (p.id === 'default') continue
+          const owned = projectWorkspaceDirs(p)
+          const clash = extraValues.find((dir) => owned.includes(dir))
+          if (clash) throw new Error(t('projectModal.workspaceUsedByOther', { name: p.name }))
+        }
+        const input: ProjectCreateInput = {
+          name,
+          workspaceDir: effectiveDir,
+          extraWorkspaceDirs: extraValues,
+          overview: overview.trim() || undefined,
+        }
         const project = await window.electronAPI.projectCreate(input)
         onSaved(project)
       }
@@ -259,8 +353,39 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
   }
 
   const wtPreviewPath = !editing && asWorktree && wtRoot ? defaultWorktreePath(wtRoot, wtBranch.trim() || 'worktree') : null
+  const extraDirsInvalid = extraDirs.some((row) => extraErrorFor(row, extraDirs) !== null)
   const canSubmit = Boolean(
-    name.trim() && (editing || (workspaceDir.trim() && !dirError && (!asWorktree || (wtRoot !== null && wtBranch.trim() !== '')))),
+    name.trim() && !extraDirsInvalid && (editing || (workspaceDir.trim() && !dirError && (!asWorktree || (wtRoot !== null && wtBranch.trim() !== '')))),
+  )
+
+  const additionalWorkspacesSection = (
+    <div>
+      <div style={{ marginBottom: 6, fontSize: 13 }}>{t('projectModal.additionalWorkspacesLabel')}</div>
+      <div style={{ fontSize: 12, color: 'var(--pm-text-muted)', marginBottom: 8 }}>{t('projectModal.additionalWorkspacesHint')}</div>
+      {extraDirs.map((row) => {
+        const error = extraErrorFor(row, extraDirs)
+        return (
+          <div key={row.key} style={{ marginBottom: 8 }}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Input
+                value={row.value}
+                onChange={(e) => updateExtraDir(row.key, e.target.value)}
+                placeholder="/path/to/another-workspace"
+                status={error ? 'error' : undefined}
+              />
+              <Button icon={<FolderOpenOutlined />} onClick={() => { void pickExtraDir(row.key) }} />
+              <Tooltip title={t('projectModal.removeWorkspace')}>
+                <Button icon={<CloseOutlined />} aria-label={t('projectModal.removeWorkspace')} onClick={() => removeExtraDir(row.key)} />
+              </Tooltip>
+            </Space.Compact>
+            {error && <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pm-error-status)' }}>{error}</div>}
+          </div>
+        )
+      })}
+      <Button size="small" icon={<PlusOutlined />} onClick={addExtraDir}>
+        {t('projectModal.addWorkspace')}
+      </Button>
+    </div>
   )
 
   return (
@@ -297,6 +422,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
             {dirError && <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pm-error-status)' }}>{dirError}</div>}
           </div>
         )}
+        {!editing && additionalWorkspacesSection}
         {!editing && (
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <Switch size="small" checked={asWorktree} onChange={setAsWorktree} />
@@ -366,6 +492,7 @@ export function ProjectModal({ open, editing, onClose, onSaved }: {
             <code style={{ fontSize: 12, color: 'var(--pm-text-secondary)', wordBreak: 'break-all' }}>{editing.workspaceDir}</code>
           </div>
         )}
+        {editing && additionalWorkspacesSection}
       </div>
     </Modal>
   )

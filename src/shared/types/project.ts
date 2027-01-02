@@ -12,9 +12,15 @@
 export interface Project {
   id: string
   name: string
-  /** Fixed workspace directory — every conversation in the project resolves
-   *  relative paths against this, and writes are jailed to it. */
+  /** Primary workspace directory — a conversation bound to the project defaults
+   *  its working directory to this. Additional workspaces ride
+   *  `extraWorkspaceDirs` (see `projectWorkspaceDirs` for the ordered full list). */
   workspaceDir: string
+  /** Additional workspaces bound to the same project, in display order. The
+   *  project's conversations still resolve their active workspace against one
+   *  directory at a time (default: primary), while the agent's write jail, the
+   *  workbench tree and code search cover EVERY workspace in this list. */
+  extraWorkspaceDirs?: string[]
   /** ≤50 字的项目概述。可空：创建时允许留空，编辑时也可清空。落在会话提示词的
    *  `## Project` 小节（leading `<session-context>` message，会话期稳定值，
    *  不进系统提示词）——没有它整个小节就不出现。 */
@@ -57,6 +63,7 @@ export type ProjectSortMode = 'created' | 'name' | 'activity' | 'manual'
 export interface ProjectCreateInput {
   name: string
   workspaceDir: string
+  extraWorkspaceDirs?: string[]
   overview?: string
   icon?: string
 }
@@ -68,6 +75,9 @@ export interface ProjectUpdateInput {
   name?: string
   overview?: string
   icon?: string
+  /** Replace the project's additional workspace list. Absent = untouched;
+   *  an empty array clears them. The primary `workspaceDir` stays fixed. */
+  extraWorkspaceDirs?: string[]
 }
 
 /** Cap of the project overview, counted in JS `.length` (one CJK char = 1).
@@ -83,4 +93,36 @@ export function normalizeProjectOverview(raw: string | null | undefined): string
   const trimmed = raw.trim()
   if (!trimmed) return undefined
   return trimmed.slice(0, PROJECT_OVERVIEW_MAX_LENGTH)
+}
+
+/** The full ordered workspace list of a project: primary first, then the
+ *  additional workspaces, de-duplicated. Every consumer that means "all
+ *  workspaces of this project" goes through this helper instead of reading
+ *  the two fields by hand. */
+export function projectWorkspaceDirs(project: Pick<Project, 'workspaceDir' | 'extraWorkspaceDirs'>): string[] {
+  const out: string[] = []
+  const push = (raw: string | undefined): void => {
+    const dir = typeof raw === 'string' ? raw.trim() : ''
+    if (!dir || out.includes(dir)) return
+    out.push(dir)
+  }
+  push(project.workspaceDir)
+  for (const dir of project.extraWorkspaceDirs ?? []) push(dir)
+  return out
+}
+
+/** Normalize an extra-workspace list: trim, drop blanks/duplicates and drop
+ *  any entry equal to the primary. Shared by store create/update and the
+ *  project modal so both sides agree on what a valid list is. */
+export function normalizeExtraWorkspaceDirs(primary: string, raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const primaryTrimmed = typeof primary === 'string' ? primary.trim() : ''
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const dir = item.trim()
+    if (!dir || dir === primaryTrimmed || out.includes(dir)) continue
+    out.push(dir)
+  }
+  return out
 }

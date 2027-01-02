@@ -46,6 +46,7 @@ import type { ConversationListItem } from '../../types/conversation'
 function ProjectInfoTitle({
   name,
   workspaceDir,
+  extraWorkspaceDirs,
   conversationCount,
   messageCount,
   firstActiveText,
@@ -54,6 +55,7 @@ function ProjectInfoTitle({
 }: {
   name: string
   workspaceDir: string
+  extraWorkspaceDirs?: string[]
   conversationCount: number
   messageCount: number
   firstActiveText: string | null
@@ -76,6 +78,7 @@ function ProjectInfoTitle({
     <ProjectInfoPanel
       name={name}
       workspaceDir={workspaceDir}
+      extraWorkspaceDirs={extraWorkspaceDirs}
       conversationCount={conversationCount}
       messageCount={messageCount}
       firstActiveText={firstActiveText}
@@ -394,6 +397,7 @@ function ProjectSidebarList({
                   <ProjectInfoTitle
                     name={project.name}
                     workspaceDir={project.workspaceDir}
+                    extraWorkspaceDirs={project.extraWorkspaceDirs}
                     conversationCount={convs.length}
                     messageCount={messageTotal}
                     firstActiveText={firstActiveText}

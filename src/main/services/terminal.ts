@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, createWriteStream, openSync, readSync, statSync,
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { ensureLaunchHooks, getHookEnv } from '../hooks-runner'
+import { logMain } from '../main-log'
 import { currentSessionSandbox, notifySessionBackgroundExit, type SessionSandboxContext } from '../sandbox/session-context'
 import { isSubpath } from '../../shared/sandbox/path-jail'
 import { formatBackgroundDuration, normalizeBackgroundTimeoutMs } from '../../shared/background-timeout'
@@ -199,7 +200,8 @@ function getHomeDir(): string | undefined {
 function ensureWorkspaceCwd(cwd: string | undefined): void {
   if (!cwd) return
   const ctx = currentSessionSandbox()
-  if (!ctx?.workspaceDir || !isSubpath(ctx.workspaceDir, cwd)) return
+  const roots = [ctx?.workspaceDir, ...(ctx?.workspaceDirs ?? [])].filter((r): r is string => typeof r === 'string' && r.length > 0)
+  if (roots.length === 0 || !roots.some((root) => isSubpath(root, cwd))) return
   if (existsSync(cwd)) return
   try {
     mkdirSync(cwd, { recursive: true })
@@ -1206,6 +1208,10 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
   }
   const log = openProcLog(pid)
   log.write(`$ ${command}\n`)
+  // main.log 诊断行（2026-12-29 Windows 实报「后台任务无悬浮条」取证）：
+  // GUI 启动无终端，spawn 与 exit 的 pid/壳/命令落 logs/main.log——被追踪
+  // 的包装壳是否先于负载退出，只有这里能看见。
+  logMain('INFO', 'background-exec', `spawn pid=${pid} shell=${shell} cwd=${effectiveCwd} cmd=${command.slice(0, 160)}`)
 
   const wallLimitMs = normalizeBackgroundTimeoutMs(timeoutMs)
   if (wallLimitMs !== undefined) {
@@ -1229,6 +1235,7 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
   })
   child.on('error', (err) => {
     if (entry.backgroundTimer) { clearTimeout(entry.backgroundTimer); entry.backgroundTimer = null }
+    logMain('WARN', 'background-exec', `spawn error pid=${pid}: ${err.message}`)
     log.write(`\n[spawn error: ${err.message}]`)
     log.writeExitLine(null)
     processes.delete(processId)
@@ -1237,6 +1244,7 @@ export async function svcExecuteBackground(command: string, cwd?: string, shellK
   })
   child.on('exit', (code) => {
     if (entry.backgroundTimer) { clearTimeout(entry.backgroundTimer); entry.backgroundTimer = null }
+    logMain('INFO', 'background-exec', `exit pid=${pid} code=${code} elapsedMs=${Date.now() - entry.createdAt}`)
     log.write(errDecoder.flush())
     if (stderrBytes > 0) log.write(`\n[stderr ${stderrBytes} bytes were written — the exit code is the LAST command's; a trailing echo/cleanup can whitewash a real failure. Verify against the output above.]`)
     log.writeExitLine(code)

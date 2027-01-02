@@ -9,10 +9,15 @@
 //   * the expansion state is cached per workspace dir in workspaceTreeStore —
 //     WorkbenchPane unmounts this component on every tab switch, so anything
 //     held in component state is gone by the time the user comes back;
-//   * every row reveals 在系统中打开 / 删除 on hover. Those clicks
-//     must not also select or expand the row (DirectoryTree's expandAction is
-//     'click'), hence the stopPropagation on every button — and 删除 asks
-//     first, being the one action here that clicking again cannot undo.
+//   * every row opens a context menu (2026-12-16 P0 右键四刀) carrying
+//     查看 diff / 在系统中打开 / 打开文件位置 / 复制路径 / 重命名 / 删除.
+//     The hover cluster now keeps only the diff button (filter mode) — the
+//     three row buttons 在系统中打开 / 重命名 / 删除 were removed 2027-01-01
+//     (user ruling: the context menu already covers them, and adding icons to
+//     it makes the menu the single affordance). 删除 still asks first, being
+//     the one action here that clicking again cannot undo. Clicks on the
+//     remaining hover button must not also select or expand the row
+//     (DirectoryTree's expandAction is 'click'), hence stopPropagation;
 //     「在系统中打开」 is the folder's Finder entry point, added 2026-10-30: the
 //     address bar now speaks for the previewed file only, so a folder that is
 //     merely selected would otherwise have no way out of the app;
@@ -42,9 +47,11 @@ import type { DataNode, EventDataNode } from 'antd/es/tree'
 import {
   CheckCircleOutlined,
   CloseOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DiffOutlined,
   EditOutlined,
+  ExportOutlined,
   FileOutlined,
   FilterOutlined,
   FieldTimeOutlined,
@@ -54,9 +61,10 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
-import { usePreviewPaneStore, openInPreviewPane, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
+import { usePreviewPaneStore, openInPreviewPane, previewTabKey } from '../../stores/previewPaneStore'
 import { useTranslation } from '../../i18n/useTranslation'
 import { isDirty } from '../../stores/preview-edit'
+import { basenameOfPath } from '../../../../shared/workspace-path'
 import { useWorkspaceTreeStore, NO_EXPANDED_KEYS } from '../../stores/workspaceTreeStore'
 import { loadedAncestor, parentDir, removeNode } from '../../stores/workspace-tree'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
@@ -103,15 +111,17 @@ const TREE_CSS = `
 .pm-ws-tree .ant-tree-treenode:hover .pm-ws-actions,
 .pm-ws-tree .ant-tree-treenode:focus-within .pm-ws-actions { visibility: visible; }
 /* The fade mirrors the visibility toggle exactly (hover / focus-within): while
-   the buttons float, the name's tail dissolves before their left edge — worst
-   case a modified row carries 4 buttons (4×18px + 3×2px gaps = 78px), so the
-   gradient reaches full transparency at 78px and starts dissolving 34px
-   earlier, a soft slope rather than a hard cut. Paint-only: a mask changes no
-   geometry, so the no-reflow check keeps measuring identical boxes. */
-.pm-ws-tree .ant-tree-treenode:hover .pm-ws-name,
-.pm-ws-tree .ant-tree-treenode:focus-within .pm-ws-name {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 112px), transparent calc(100% - 78px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 112px), transparent calc(100% - 78px));
+   the button floats, the name's tail dissolves before its left edge — the
+   cluster now holds only the diff button (18px), so the gradient reaches full
+   transparency at 18px and starts dissolving 34px earlier, a soft slope rather
+   than a hard cut. Scoped through :has so a row with NO actions (the common
+   case since 2027-01-01 removed the three row buttons) never fades its name.
+   Paint-only: a mask changes no geometry, so the no-reflow check keeps
+   measuring identical boxes. */
+.pm-ws-tree .ant-tree-treenode:hover .pm-ws-row:has(.pm-ws-actions) .pm-ws-name,
+.pm-ws-tree .ant-tree-treenode:focus-within .pm-ws-row:has(.pm-ws-actions) .pm-ws-name {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 52px), transparent calc(100% - 18px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 52px), transparent calc(100% - 18px));
 }
 .pm-ws-btn {
   width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px;
@@ -146,7 +156,7 @@ interface WorkspaceEntry {
 
 /** A tree node keeps the listing entry it came from — the hover actions need
  *  the path and the kind, and rc-tree only hands `titleRender` the node. */
-type WorkspaceNode = DataNode & { entry: WorkspaceEntry }
+type WorkspaceNode = DataNode & { entry?: WorkspaceEntry }
 
 function entryToNode(entry: WorkspaceEntry): WorkspaceNode {
   return entry.isDir ? { title: entry.name, key: entry.path, entry } : { title: entry.name, key: entry.path, entry, isLeaf: true }
@@ -178,7 +188,7 @@ function withChildren(nodes: WorkspaceNode[], key: React.Key, children: Workspac
  *  null — the caller falls back to the path's parent. */
 function findEntry(nodes: WorkspaceNode[], target: string): WorkspaceEntry | null {
   for (const node of nodes) {
-    if (node.entry.path === target) return node.entry
+    if (node.entry?.path === target) return node.entry
     if (node.children) {
       const hit = findEntry(node.children as WorkspaceNode[], target)
       if (hit) return hit
@@ -197,11 +207,68 @@ function keepSubtrees(prev: WorkspaceNode[] | undefined, next: WorkspaceNode[]):
   })
 }
 
-/** One level re-read in place — the root (which has no node of its own) or a
- *  nested dir — keeping every deeper subtree the user has open. */
-function replaceLevel(entries: WorkspaceNode[], workspaceDir: string, dir: string, level: WorkspaceEntry[]): WorkspaceNode[] {
+/** Whether `path` lives inside (or is) `root`, understanding both separators
+ *  (tree keys are path.join output; Windows backslashes are real). */
+function isUnderRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`)
+}
+
+/** The workspace root a path belongs to (longest matching root wins, so a
+ *  nested workspace root is attributed to itself rather than its parent). */
+function rootForPath(roots: string[], path: string): string | null {
+  let hit: string | null = null
+  for (const root of roots) {
+    if (!isUnderRoot(path, root)) continue
+    if (!hit || root.length > hit.length) hit = root
+  }
+  return hit
+}
+
+/** One level re-read in place — a workspace root (which has no node of its
+ *  own; multi-workspace trees hold several roots' top levels side by side) or
+ *  a nested dir — keeping every deeper subtree the user has open. */
+function replaceLevel(entries: WorkspaceNode[], roots: string[], dir: string, level: WorkspaceEntry[]): WorkspaceNode[] {
   const children = level.map(entryToNode)
-  return dir === workspaceDir ? keepSubtrees(entries, children) : withChildren(entries, dir, children)
+  if (roots.includes(dir)) {
+    // Multi-root trees wrap each root in a synthetic node keyed by its path —
+    // relisting the root replaces that wrapper's children in place.
+    if (entries.some((n) => String(n.key) === dir)) return withChildren(entries, dir, children)
+    const isOwn = (n: WorkspaceNode): boolean => isUnderRoot(String(n.key), dir)
+    const replaced = keepSubtrees(entries.filter(isOwn), children)
+    const firstIdx = entries.findIndex(isOwn)
+    if (firstIdx < 0) return [...entries, ...replaced]
+    const before = entries.slice(0, firstIdx)
+    const after = entries.slice(firstIdx).filter((n) => !isOwn(n))
+    return [...before, ...replaced, ...after]
+  }
+  return withChildren(entries, dir, children)
+}
+
+/** Multi-workspace root heading: each workspace root is wrapped in a
+ *  non-interactive node (no row hover actions, so 删除/重命名 can never target
+ *  the root itself) carrying its basename and muted full path. */
+function RootTitle({ name, path }: { name: string; path: string }): React.ReactElement {
+  return (
+    <span
+      title={path}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%', fontWeight: 600 }}
+    >
+      <FolderOpenOutlined style={{ fontSize: 12, color: 'var(--pm-text-muted)', flexShrink: 0 }} />
+      <span style={{ flexShrink: 0 }}>{name}</span>
+      <span
+        style={{
+          fontSize: 11,
+          fontWeight: 400,
+          color: 'var(--pm-text-faint)',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {path}
+      </span>
+    </span>
+  )
 }
 
 /** The tree column's whole-body states (no workspace / unreadable / empty /
@@ -281,7 +348,7 @@ interface RowProps {
   onDelete: (entry: WorkspaceEntry) => void
   /** Shell-open the row's path — files in their default app, folders in
    *  Finder (2026-10-30: the address bar's 📂 speaks for the previewed file
-   *  alone, so this row button is a folder's way out of the app). */
+   *  alone, so this row context-menu entry is a folder's way out of the app). */
   onOpenOs: (entry: WorkspaceEntry) => void
   /** Rename-in-place (PLAN-project-ide 刀三): opens the name Modal. */
   onRename: (entry: WorkspaceEntry) => void
@@ -344,17 +411,27 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
   // 标配，措辞同走 previewPane.* 两键，同一动作全 app 一句话。revealItem 的
   // stat 门在主进程，条目已被删会 throw → toast（静默失败 = 用户以为点了
   // 没按到，同 openInOs 的既有纪律）。
+  // 2027-01-01 用户裁定：树行的 在系统中打开/重命名/删除 三个悬停钮撤掉，
+  // 这三个功能已由本菜单覆盖——菜单补上图标成为唯一入口（与全 app 其余
+  // 菜单同节奏），悬停簇只保留改动模式下的 diff 钮。
   const rowMenu: MenuProps = {
     items: [
-      ...(onDiff && diffable ? [{ key: 'diff', label: t('workspaceTree.diffRowTitle') }] : []),
-      { key: 'openOs', label: t('workspaceTree.openOs') },
-      { key: 'reveal', label: t('previewPane.openFileLocation') },
-      { key: 'copyPath', label: t('previewPane.copyPath') },
+      ...(onDiff && diffable
+        ? [{ key: 'diff', label: t('workspaceTree.diffRowTitle'), icon: <DiffOutlined style={{ fontSize: 13 }} /> }]
+        : []),
+      { key: 'openOs', label: t('workspaceTree.openOs'), icon: <ExportOutlined style={{ fontSize: 13 }} /> },
+      { key: 'reveal', label: t('previewPane.openFileLocation'), icon: <FolderOpenOutlined style={{ fontSize: 13 }} /> },
+      { key: 'copyPath', label: t('previewPane.copyPath'), icon: <CopyOutlined style={{ fontSize: 13 }} /> },
       { type: 'divider' },
-      { key: 'rename', label: t('workspaceTree.rename') },
-      { key: 'delete', label: t('workspaceTree.delete'), danger: true }
+      { key: 'rename', label: t('workspaceTree.rename'), icon: <EditOutlined style={{ fontSize: 13 }} /> },
+      { key: 'delete', label: t('workspaceTree.delete'), icon: <DeleteOutlined style={{ fontSize: 13 }} />, danger: true }
     ],
-    onClick: ({ key }) => {
+    onClick: ({ key, domEvent }) => {
+      // The menu portals out of the row, but React events still bubble back
+      // through the Dropdown wrapper to the tree node — without this guard a
+      // menu click also selects/expands the row it belongs to (openOs's
+      // openFolder must not listDir the folder it opened).
+      domEvent.stopPropagation()
       switch (key) {
         case 'diff':
           onDiff?.(entry)
@@ -387,8 +464,12 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
       <span className={mark ? `pm-ws-name pm-ws-${mark}` : 'pm-ws-name'} data-ws-mark={mark}>
         <HighlightedName name={entry.name} highlight={highlight} />
       </span>
-      <span className="pm-ws-actions">
-        {onDiff && diffable && (
+      {/* 2027-01-01 用户裁定：在系统中打开 / 重命名 / 删除 三个悬停钮撤掉，
+          功能已由行右键菜单覆盖。悬停簇只剩改动模式下的 diff 钮；整段条件
+          渲染（不在 DOM 就没有 .pm-ws-actions），CSS 的 :has 守卫才不会让
+          没有按钮的普通行白白淡出名字尾巴。 */}
+      {onDiff && diffable && (
+        <span className="pm-ws-actions">
           <Tooltip title={t('workspaceTree.diffRowTitle')}>
             <button
               type="button"
@@ -403,50 +484,8 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
               <DiffOutlined />
             </button>
           </Tooltip>
-        )}
-        <Tooltip title={t('workspaceTree.openOs')}>
-          <button
-            type="button"
-            className="pm-ws-btn"
-            aria-label={t('workspaceTree.openOsAria', { name: entry.name })}
-            onMouseDown={noFocusSteal}
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpenOs(entry)
-            }}
-          >
-            <FolderOpenOutlined />
-          </button>
-        </Tooltip>
-        <Tooltip title={t('workspaceTree.rename')}>
-          <button
-            type="button"
-            className="pm-ws-btn"
-            aria-label={t('workspaceTree.renameAria', { name: entry.name })}
-            onMouseDown={noFocusSteal}
-            onClick={(e) => {
-              e.stopPropagation()
-              onRename(entry)
-            }}
-          >
-            <EditOutlined />
-          </button>
-        </Tooltip>
-        <Tooltip title={t('workspaceTree.delete')}>
-          <button
-            type="button"
-            className="pm-ws-btn pm-ws-btn-danger"
-            aria-label={t('workspaceTree.deleteAria', { name: entry.name })}
-            onMouseDown={noFocusSteal}
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete(entry)
-            }}
-          >
-            <DeleteOutlined />
-          </button>
-        </Tooltip>
-      </span>
+        </span>
+      )}
     </span>
     </Dropdown>
   )
@@ -457,7 +496,7 @@ function TreeRow({ entry, highlight, mark, onDelete, onOpenOs, onRename, onDiff,
  *  edits are never discarded silently). */
 function dropPreviewTab(conversationId: string | undefined, path: string): void {
   const pv = usePreviewPaneStore.getState()
-  const open = pv.tabsByConversation[conversationId ?? DRAFT_CONVERSATION_KEY]?.some((t) => t.path === path)
+  const open = pv.tabsByConversation[previewTabKey(conversationId)]?.some((t) => t.path === path)
   const draft = pv.drafts[path]
   if (open && !(draft && isDirty(draft))) pv.closeTab(conversationId ?? null, path)
 }
@@ -479,6 +518,17 @@ const LIVE_RELIST_DEBOUNCE_MS = 300
 export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, immersive }: Props): React.ReactElement {
   const { t } = useTranslation()
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
+  const workspaceDirsStore = usePreviewPaneStore((s) => s.workspaceDirs)
+  // Every root the tree covers (active workspace first, then the project's
+  // other workspaces). Single-workspace projects collapse to [workspaceDir].
+  const roots = useMemo(() => {
+    const out: string[] = []
+    for (const dir of [workspaceDir, ...workspaceDirsStore]) {
+      if (dir && !out.includes(dir)) out.push(dir)
+    }
+    return out
+  }, [workspaceDir, workspaceDirsStore])
+  const rootsKey = roots.join('\u0000')
   const setWorkspaceExpanded = useWorkspaceTreeStore((s) => s.setExpanded)
   // Cached expansion for THIS root; NO_EXPANDED_KEYS is one shared array so the
   // prop's identity is stable (DirectoryTree re-syncs its internal state from
@@ -489,7 +539,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   // Root listing, tagged with the request it answers: a switch or refresh bumps
   // reqKey and the render reads the state as "loading" until the matching
   // result lands — no state reset inside the effect to flap through.
-  const reqKey = `${workspaceDir ?? ''}#${tick}`
+  const reqKey = `${rootsKey}#${tick}`
   const [root, setRoot] = useState<{ key: string; entries: WorkspaceNode[]; failed: boolean } | null>(null)
   const current = root && root.key === reqKey ? root : null
 
@@ -500,7 +550,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   const [debounced, setDebounced] = useState('')
   const searching = debounced !== ''
   const [search, setSearch] = useState<{ key: string; result: TreeSearchResult } | null>(null)
-  const searchReqKey = `${workspaceDir ?? ''}#${debounced}#${searchTick}`
+  const searchReqKey = `${rootsKey}#${debounced}#${searchTick}`
   const searchCurrent = search && search.key === searchReqKey ? search.result : null
 
   // ── 只看本会话改动 (PLAN-ide-linkage 刀二) / 只看本轮改动 (2026-12-27 回合分桶) ──
@@ -528,45 +578,92 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   useEffect(() => {
     // 过滤视图的搜索框只做改动集内的子串过滤（上面 visibleChanges），不走
     // live 树的 IPC 全文搜索——同一 query 两条通路各管各的视图。
-    if (!workspaceDir || filterActive || !debounced) {
+    if (roots.length === 0 || filterActive || !debounced) {
       setSearch(null)
       return
     }
     let cancelled = false
     void (async (): Promise<void> => {
-      const result = await walkTreeSearch(workspaceDir, debounced, (dir) => window.electronAPI.listDir(dir))
-      if (!cancelled) setSearch({ key: searchReqKey, result })
+      const results = await Promise.all(
+        roots.map((root) => walkTreeSearch(root, debounced, (dir) => window.electronAPI.listDir(dir))),
+      )
+      if (cancelled) return
+      const expanded = results.flatMap((r) => r.expanded)
+      let nodes: TreeSearchResult['nodes']
+      if (roots.length > 1) {
+        // Same root headings as the browsing tree, so hits from different
+        // workspaces stay attributable. Roots with no hits are omitted.
+        nodes = []
+        roots.forEach((root, i) => {
+          const part = results[i]
+          if (!part || part.nodes.length === 0) return
+          expanded.push(root)
+          nodes.push({
+            title: <RootTitle name={basenameOfPath(root) || root} path={root} />,
+            key: root,
+            isLeaf: false,
+            children: part.nodes,
+          } as unknown as TreeSearchResult['nodes'][number])
+        })
+      } else {
+        nodes = results.flatMap((r) => r.nodes)
+      }
+      const result: TreeSearchResult = {
+        nodes,
+        expanded,
+        truncated: results.some((r) => r.truncated),
+      }
+      setSearch({ key: searchReqKey, result })
     })()
     return () => {
       cancelled = true
     }
-  }, [workspaceDir, debounced, searchReqKey, filterActive])
+  }, [roots, debounced, searchReqKey, filterActive])
 
   useEffect(() => {
-    if (!workspaceDir) return
+    if (roots.length === 0) return
     let cancelled = false
     // Restore the cached expansion (see workspaceTreeStore). rc-tree only calls
     // `loadData` for a node the user expands in THIS mount, so handing it the
     // cached keys would reopen the folders EMPTY and never fetch them — the
     // levels have to be read here. Parents come first (`sort` puts a prefix
     // before its children, which is the order the walk below needs), and a
-    // level that vanished from disk is simply skipped.
-    const restore = [...(useWorkspaceTreeStore.getState().expandedByDir[workspaceDir] ?? [])].sort()
+    // level that vanished from disk is simply skipped. Multi-workspace roots
+    // list side by side: each root's top-level entries are merged into one
+    // keyed list (absolute paths are unique across roots).
+    const restore = [...(useWorkspaceTreeStore.getState().expandedByDir[workspaceDir ?? roots[0]] ?? [])].sort()
     void (async (): Promise<void> => {
-      const res = await window.electronAPI.listDir(workspaceDir)
+      const listed = await Promise.all(
+        roots.map(async (root) => ({ root, res: await window.electronAPI.listDir(root) })),
+      )
       if (cancelled) return
-      let entries = res ? res.entries.map(entryToNode) : []
+      let entries: WorkspaceNode[] = []
+      if (roots.length > 1) {
+        for (const item of listed) {
+          const name = basenameOfPath(item.root) || item.root
+          entries.push({
+            title: <RootTitle name={name} path={item.root} />,
+            key: item.root,
+            isLeaf: false,
+            children: item.res ? item.res.entries.map(entryToNode) : [],
+          })
+        }
+      } else {
+        for (const item of listed) {
+          if (item.res) entries.push(...item.res.entries.map(entryToNode))
+        }
+      }
       for (const key of restore) {
         const level = await window.electronAPI.listDir(key)
         if (cancelled) return
         if (level) entries = withChildren(entries, key, level.entries.map(entryToNode))
       }
-      setRoot({ key: reqKey, entries, failed: !res })
+      setRoot({ key: reqKey, entries, failed: listed.every((item) => !item.res) })
     })()
     return () => {
       cancelled = true
     }
-  }, [workspaceDir, tick, reqKey])
+  }, [roots, workspaceDir, tick, reqKey])
 
   const loadData = useCallback(
     async (node: EventDataNode<DataNode>): Promise<void> => {
@@ -589,7 +686,13 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   const changes = useSessionFileChangesStore((s) => (conversationId ? s.byConversation[conversationId] : undefined)) ?? NO_FILE_CHANGES
   const turnStartRaw = useSessionFileChangesStore((s) => (conversationId ? s.turnStartByConversation[conversationId] : undefined))
   const turnDelta = useMemo(() => turnChangeDelta(changes, turnStartRaw ?? null), [changes, turnStartRaw])
-  const marks = useMemo(() => fileChangeMarks(turnDelta, workspaceDir), [turnDelta, workspaceDir])
+  const marks = useMemo(() => {
+    const map = new Map<string, SessionFileChangeKind>()
+    for (const root of roots) {
+      for (const [path, kind] of fileChangeMarks(turnDelta, root)) map.set(path, kind)
+    }
+    return map
+  }, [turnDelta, roots])
 
   const activeChanges = onlyTurn ? turnDelta : changes
   // 过滤视图内的搜索框真实生效（2026-12-27 user「不用把搜索按钮隐藏」）：
@@ -601,13 +704,33 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     () => (filterActive && queryLower ? activeChanges.filter((c) => normalizeChangePath(c.path).toLowerCase().includes(queryLower)) : activeChanges),
     [filterActive, queryLower, activeChanges],
   )
-  const changed = useMemo(() => buildChangedFilesTree(visibleChanges, workspaceDir), [visibleChanges, workspaceDir])
+  const changed = useMemo(() => {
+    const nodes: ChangedFileNode[] = []
+    const expanded: string[] = []
+    for (const root of roots) {
+      const part = buildChangedFilesTree(visibleChanges, root)
+      nodes.push(...part.nodes)
+      expanded.push(...part.expanded)
+    }
+    return { nodes, expanded }
+  }, [visibleChanges, roots])
   const [filterExpanded, setFilterExpanded] = useState<string[] | null>(null)
   const changedNodes = useMemo(() => changed.nodes.map(changedNode), [changed])
   // 顶部那条汇总（0.5.3 阶段 C 半刀）：文件数 + 可计文件的 +/- 合计。
   // 旧形态用的是 `changed.nodes.length`，那是合成树的**顶层节点数**——有
   // 目录时一堆文件数成 1 个，与「N 个文件」的文案不符，这里顺手改准。
-  const totals = useMemo(() => sessionChangeTotals(activeChanges, workspaceDir), [activeChanges, workspaceDir])
+  const totals = useMemo(() => {
+    const total = { files: 0, added: 0, removed: 0, counted: 0, unknown: 0 }
+    for (const root of roots) {
+      const part = sessionChangeTotals(activeChanges, root)
+      total.files += part.files
+      total.added += part.added
+      total.removed += part.removed
+      total.counted += part.counted
+      total.unknown += part.unknown
+    }
+    return total
+  }, [activeChanges, roots])
   // Rows whose ledger entry carries counts (0.5.3 阶段 C 另一半): the diff
   // button shows on exactly these — every countable write also recorded a
   // diff segment, so the button never opens a strip with nothing to render.
@@ -642,7 +765,8 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
     setVerifyOpen(false)
   }
   const showDiff = async (entry: WorkspaceEntry): Promise<void> => {
-    if (!workspaceDir) return
+    if (roots.length === 0) return
+    const diffCwd = rootForPath(roots, entry.path) ?? workspaceDir ?? roots[0]
     setVerifyOpen(false)
     setDiffTarget(entry.path)
     setDiffState({ kind: 'loading', text: '' })
@@ -666,7 +790,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       }
     }
     try {
-      const res = await window.electronAPI.gitInvoke({ action: 'diff', cwd: workspaceDir, files: [entry.path] })
+      const res = await window.electronAPI.gitInvoke({ action: 'diff', cwd: diffCwd, files: [entry.path] })
       if (!res.ok) {
         setDiffState({ kind: 'error', text: res.error?.message ?? t('workspaceTree.diffFailed') })
         return
@@ -730,7 +854,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   }, [current])
   const relistedRef = useRef<{ key: string; seen: Set<string> }>({ key: '', seen: new Set() })
   useEffect(() => {
-    if (!workspaceDir || searching) return
+    if (roots.length === 0 || searching) return
     if (relistedRef.current.key !== reqKey) relistedRef.current = { key: reqKey, seen: new Set() }
     const seen = relistedRef.current.seen
     const fresh = changes.filter((c) => c.kind === 'created' && !seen.has(c.path))
@@ -747,20 +871,23 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
         seen.add(c.path)
         // Normalized like the paint map's keys: the ledger spells the model's
         // own segments (`./notes/a.md`), the tree's keys are path.join's.
-        const dir = loadedAncestor(cur.entries, workspaceDir, parentDir(normalizeChangePath(c.path)))
+        const normalized = normalizeChangePath(c.path)
+        const root = rootForPath(roots, normalized)
+        if (!root) continue
+        const dir = loadedAncestor(cur.entries, root, parentDir(normalized))
         if (dir) dirs.add(dir)
       }
       for (const dir of dirs) {
         const level = await window.electronAPI.listDir(dir)
         if (cancelled) return
-        if (level) setRoot((prev) => (prev && prev.key === reqKey ? { ...prev, entries: replaceLevel(prev.entries, workspaceDir, dir, level.entries) } : prev))
+        if (level) setRoot((prev) => (prev && prev.key === reqKey ? { ...prev, entries: replaceLevel(prev.entries, roots, dir, level.entries) } : prev))
       }
     }, LIVE_RELIST_DEBOUNCE_MS)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [changes, workspaceDir, searching, reqKey])
+  }, [changes, roots, searching, reqKey])
 
   // Click = selection, and a file click also previews beside the tree
   // (openFile brings the workbench up on 工作区, so a click still opens the
@@ -775,8 +902,8 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   const onExpand = (keys: React.Key[]): void => {
     // The search result owns its expansion (always fully open); a collapse
     // there must not write into the browsing cache.
-    if (searching || !workspaceDir) return
-    setWorkspaceExpanded(workspaceDir, keys.map(String))
+    if (searching || roots.length === 0) return
+    setWorkspaceExpanded(workspaceDir ?? roots[0], keys.map(String))
   }
 
   /** The same executable-gated IPC the address bar's 📂 rides. That button
@@ -809,7 +936,7 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
       // keep naming what is on screen. dropPreviewTab ran first, so a tab that
       // just closed is already reflected here.
       if (selectedPath === entry.path) {
-        const key = conversationId ?? DRAFT_CONVERSATION_KEY
+        const key = previewTabKey(conversationId)
         const activePath = usePreviewPaneStore.getState().activeByConversation[key] ?? null
         if (activePath !== entry.path) onSelectPath(null)
       }
@@ -850,13 +977,13 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
   /** The directory a 新建 lands in: the selected row's own dir, else the
    *  selected file's parent, else the workspace root. */
   const createTargetDir = (): string => {
-    if (!workspaceDir) return ''
+    if (roots.length === 0) return ''
     if (selectedPath) {
       const entry = current ? findEntry(current.entries, selectedPath) : null
       if (entry?.isDir) return entry.path
-      if (selectedPath.startsWith(workspaceDir + '/')) return parentDir(selectedPath)
+      if (rootForPath(roots, selectedPath)) return parentDir(selectedPath)
     }
-    return workspaceDir
+    return workspaceDir ?? roots[0]
   }
 
   /** Re-list ONE affected level in place through replaceLevel (root keeps
@@ -864,10 +991,10 @@ export function WorkspaceTree({ conversationId, selectedPath, onSelectPath, imme
    *  remount/spinner/lost scroll, the same discipline as the created-file
    *  re-list above. */
   const relistDir = async (dir: string): Promise<void> => {
-    if (!dir || !workspaceDir) return
+    if (!dir || roots.length === 0) return
     const res = await window.electronAPI.listDir(dir)
     if (!res) return
-    setRoot((prev) => (prev && prev.key === reqKey ? { ...prev, entries: replaceLevel(prev.entries, workspaceDir, dir, res.entries) } : prev))
+    setRoot((prev) => (prev && prev.key === reqKey ? { ...prev, entries: replaceLevel(prev.entries, roots, dir, res.entries) } : prev))
   }
 
   const confirmCreate = async (): Promise<void> => {

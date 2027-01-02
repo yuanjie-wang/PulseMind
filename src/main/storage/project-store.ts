@@ -10,7 +10,7 @@ import { getDb } from './database'
 import { settingsStore } from './settings-store'
 import { WORKSPACE_DIR } from './index'
 import { deleteConversation } from './conversation.db'
-import { DEFAULT_PROJECT_ID, normalizeProjectOverview, type Project, type ProjectCreateInput, type ProjectUpdateInput } from '../../shared/types/project'
+import { DEFAULT_PROJECT_ID, normalizeProjectOverview, normalizeExtraWorkspaceDirs, projectWorkspaceDirs, type Project, type ProjectCreateInput, type ProjectUpdateInput } from '../../shared/types/project'
 import { checkWorkspacePathFormat, windowsReservedNameError } from '../../shared/workspace-path'
 import { stringToHue } from '../../shared/hash-color'
 
@@ -88,10 +88,46 @@ async function validateWorkspaceDir(dir: string): Promise<void> {
   }
 }
 
+/** Every project row's full workspace list — used to keep one directory from
+ *  backing two different projects (目录即身份, extended to extra workspaces). */
+function allProjectWorkspaceRows(): Array<{ id: string; name: string; workspaceDir: string; extraWorkspaceDirs?: string[] }> {
+  const rows = getDb().prepare('SELECT id, name, workspace_dir, extra_workspace_dirs FROM projects').all() as Array<Pick<ProjectRow, 'id' | 'name' | 'workspace_dir' | 'extra_workspace_dirs'>>
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    workspaceDir: r.workspace_dir,
+    extraWorkspaceDirs: parseExtraWorkspaceDirs(r.extra_workspace_dirs),
+  }))
+}
+
+/** A directory may appear in only ONE project (primary or extra). Checked at
+ *  create and on every update that touches the workspace list. `excludeId` is
+ *  the project being updated (its own workspaces never collide with itself). */
+async function assertWorkspaceDirsFree(dirs: string[], excludeId?: string): Promise<void> {
+  if (dirs.length === 0) return
+  for (const row of allProjectWorkspaceRows()) {
+    if (row.id === excludeId) continue
+    const owned = projectWorkspaceDirs(row)
+    for (const dir of dirs) {
+      if (owned.includes(dir)) throw new Error(`工作区目录 ${dir} 已被项目「${row.name.trim()}」使用`)
+    }
+  }
+}
+
+/** Validate + materialize a project's extra workspaces. Same format gate and
+ *  mkdir/access contract as the primary directory at creation. */
+async function validateExtraDirs(dirs: string[]): Promise<void> {
+  for (const dir of dirs) {
+    await validateWorkspaceDir(dir)
+    await ensureWorkspaceDir(dir)
+  }
+}
+
 interface ProjectRow {
   id: string
   name: string
   workspace_dir: string
+  extra_workspace_dirs: string | null
   overview: string | null
   icon: string | null
   color_hue: number | null
@@ -100,11 +136,25 @@ interface ProjectRow {
   updated_at: string
 }
 
+/** Parse the JSON array column; anything malformed reads as "no extra
+ *  workspaces" rather than breaking the whole project list. */
+function parseExtraWorkspaceDirs(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((d): d is string => typeof d === 'string' && d.trim().length > 0) : []
+  } catch {
+    return []
+  }
+}
+
 function rowToProject(r: ProjectRow): Project {
+  const extraWorkspaceDirs = parseExtraWorkspaceDirs(r.extra_workspace_dirs)
   return {
     id: r.id,
     name: r.name,
     workspaceDir: r.workspace_dir,
+    ...(extraWorkspaceDirs.length ? { extraWorkspaceDirs } : {}),
     // null/空 = 用户没写：提示词的 `## Project` 小节整个不出现。
     overview: r.overview || undefined,
     icon: r.icon || undefined,
@@ -158,17 +208,22 @@ export const projectStore = {
 
   async create(input: ProjectCreateInput): Promise<Project> {
     const name = input.name.trim()
+    const primary = typeof input.workspaceDir === 'string' ? input.workspaceDir.trim() : ''
     // Same format gate the modal probes with: ensureWorkspaceDir would
     // otherwise literally mkdir a `C:\code`-named folder into the cwd.
-    const formatError = checkWorkspacePathFormat(input.workspaceDir)
+    const formatError = checkWorkspacePathFormat(primary)
     if (formatError) throw new Error(formatError)
+    const extraWorkspaceDirs = normalizeExtraWorkspaceDirs(primary, input.extraWorkspaceDirs)
     await assertNameAvailable(name)
-    await ensureWorkspaceDir(input.workspaceDir)
+    await assertWorkspaceDirsFree([primary, ...extraWorkspaceDirs])
+    await ensureWorkspaceDir(primary)
+    await validateExtraDirs(extraWorkspaceDirs)
     const now = new Date().toISOString()
     const project: Project = {
       id: prefixedId('proj'),
       name,
-      workspaceDir: input.workspaceDir,
+      workspaceDir: primary,
+      ...(extraWorkspaceDirs.length ? { extraWorkspaceDirs } : {}),
       overview: normalizeProjectOverview(input.overview),
       icon: input.icon,
       colorHue: hueForProjectName(name),
@@ -176,8 +231,8 @@ export const projectStore = {
       updatedAt: now,
     }
     getDb()
-      .prepare('INSERT INTO projects (id, name, workspace_dir, overview, icon, color_hue, sandbox_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(project.id, project.name, project.workspaceDir, project.overview ?? null, project.icon ?? null, project.colorHue, LEGACY_SANDBOX_JSON, project.createdAt, project.updatedAt)
+      .prepare('INSERT INTO projects (id, name, workspace_dir, extra_workspace_dirs, overview, icon, color_hue, sandbox_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(project.id, project.name, project.workspaceDir, extraWorkspaceDirs.length ? JSON.stringify(extraWorkspaceDirs) : null, project.overview ?? null, project.icon ?? null, project.colorHue, LEGACY_SANDBOX_JSON, project.createdAt, project.updatedAt)
     return project
   },
 
@@ -191,16 +246,35 @@ export const projectStore = {
     const existing = await this.get(id)
     if (!existing || id === DEFAULT_PROJECT_ID) return existing // default project is not editable
     if (patch.name !== undefined) await assertNameAvailable(patch.name.trim(), id)
+    const previousExtras = existing.extraWorkspaceDirs ?? []
+    const nextExtras = patch.extraWorkspaceDirs !== undefined
+      ? normalizeExtraWorkspaceDirs(existing.workspaceDir, patch.extraWorkspaceDirs)
+      : previousExtras
+    if (patch.extraWorkspaceDirs !== undefined) {
+      await assertWorkspaceDirsFree([existing.workspaceDir, ...nextExtras], id)
+      await validateExtraDirs(nextExtras)
+    }
     const next: Project = {
       ...existing,
       name: patch.name?.trim() || existing.name,
       overview: patch.overview !== undefined ? normalizeProjectOverview(patch.overview) : existing.overview,
       icon: patch.icon !== undefined ? patch.icon : existing.icon,
+      ...(nextExtras.length ? { extraWorkspaceDirs: nextExtras } : { extraWorkspaceDirs: undefined }),
       updatedAt: new Date().toISOString(),
     }
-    getDb()
-      .prepare('UPDATE projects SET name = ?, overview = ?, icon = ?, updated_at = ? WHERE id = ?')
-      .run(next.name, next.overview ?? null, next.icon ?? null, next.updatedAt, id)
+    const db = getDb()
+    const tx = db.transaction(() => {
+      db.prepare('UPDATE projects SET name = ?, extra_workspace_dirs = ?, overview = ?, icon = ?, updated_at = ? WHERE id = ?')
+        .run(next.name, nextExtras.length ? JSON.stringify(nextExtras) : null, next.overview ?? null, next.icon ?? null, next.updatedAt, id)
+      // A workspace that left the project must not keep conversations of that
+      // project pinned to a dir it no longer owns: fall back to the primary.
+      for (const removed of previousExtras) {
+        if (nextExtras.includes(removed)) continue
+        db.prepare('UPDATE conversations SET workspace_dir = ? WHERE project_id = ? AND workspace_dir = ?')
+          .run(existing.workspaceDir, id, removed)
+      }
+    })
+    tx()
     return next
   },
 

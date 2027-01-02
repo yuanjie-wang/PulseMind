@@ -11,6 +11,10 @@ import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
 export interface SessionSandboxContext {
   sessionId: string
   workspaceDir: string
+  /** All workspaces of the session's bound project (primary + extras). The
+   *  write jail widens to every dir here; relative paths still resolve against
+   *  the active `workspaceDir`. Absent/empty = single-workspace session. */
+  workspaceDirs?: string[]
   /** The session's effective approval level, mirrored from the engine here
    *  because the guard runs in the services layer (no access to engine opts).
    *  Only 'no-sandbox' changes a judgment: guardFsTarget lifts the workspace

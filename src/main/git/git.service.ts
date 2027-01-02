@@ -704,12 +704,18 @@ export async function invokeGitAction(action: GitAction): Promise<GitResult> {
     ) {
       const sandbox = currentSessionSandbox()
       if (sandbox) {
-        const [cwdReal, wsReal, ...wtReals] = await Promise.all([
+        // Every workspace of the bound project joins the git write gate the
+        // same way worktree grants do (multi-workspace project, 2026-12-31).
+        const lexicalRoots = [...new Set([
+          sandbox.workspaceDir,
+          ...(sandbox.workspaceDirs ?? []),
+          ...sandbox.worktreeDirs,
+        ].filter((r): r is string => typeof r === 'string' && r.length > 0))]
+        const [cwdReal, ...rootReals] = await Promise.all([
           realpath(action.cwd).catch(() => null),
-          realpath(sandbox.workspaceDir).catch(() => null),
-          ...sandbox.worktreeDirs.map((d) => realpath(d).catch(() => null)),
+          ...lexicalRoots.map((d) => realpath(d).catch(() => null)),
         ])
-        const roots = [sandbox.workspaceDir, wsReal, ...sandbox.worktreeDirs, ...wtReals].filter((r): r is string => !!r)
+        const roots = [...lexicalRoots, ...(rootReals.filter((r): r is string => !!r))].filter((r): r is string => !!r)
         const targets = [resolve(action.cwd), cwdReal].filter((t): t is string => !!t)
         const inside = targets.some((t) => roots.some((r) => isSubpath(r, t)))
         if (!inside) {

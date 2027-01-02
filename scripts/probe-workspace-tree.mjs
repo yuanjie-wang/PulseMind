@@ -195,8 +195,19 @@ await page.waitForFunction(() => window.__ready)
 const row = (p) => page.locator(`.pm-ws-row[data-ws-path="${p}"]`)
 const nameOf = (p) => row(p).locator('.pm-ws-name')
 const actionsOf = (p) => row(p).locator('.pm-ws-actions')
-const copyBtn = (p) => row(p).locator('button[title="复制路径"]')
-const delBtn = (p) => row(p).locator('button[aria-label^="删除 "]')
+/** The row's context menu (2027-01-01: 在系统中打开/重命名/删除 moved into it
+ *  with icons — the hover buttons were removed). antd icons carry their own
+ *  aria-labels, which pollute the accessible name, so match exact textContent. */
+const openRowMenu = async (p) => {
+  await row(p).click({ button: 'right' })
+  await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu').first().waitFor()
+}
+const rowMenuItem = (label) =>
+  page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item').filter({ hasText: new RegExp(`^${label}$`) })
+const closeRowMenu = async () => {
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(80)
+}
 const tab = (label) => page.getByText(label, { exact: true }).first()
 const cache = () => page.evaluate((d) => window.__stores.tree.getState().expandedByDir[d] ?? [], ROOT)
 const listed = () => page.evaluate(() => window.__listed.slice())
@@ -225,10 +236,10 @@ const hover = async (p) => {
  *  name is not the string the user reads. */
 const cancelBtn = () => page.locator('.ant-modal-confirm-btns .ant-btn:not(.ant-btn-primary)')
 const okBtn = () => page.locator('.ant-modal-confirm-btns .ant-btn-primary')
-/** Open the row's delete confirm and answer it. */
+/** Open the row's delete confirm through the context menu and answer it. */
 async function clickDelete(p, answer) {
-  await hover(p)
-  await delBtn(p).click()
+  await openRowMenu(p)
+  await rowMenuItem('删除').click()
   await (answer === 'ok' ? okBtn() : cancelBtn()).click()
   await page.waitForTimeout(180)
 }
@@ -297,27 +308,29 @@ check('刷新 remounts the tree (a fresh element)', true)
 check('…and the deep rows are open again after it', await row('/w/a/sub/deep.txt').isVisible())
 check('refresh re-reads the cached levels from disk', (await deepReads()) === readsBefore + 1, `${readsBefore} → ${await deepReads()}`)
 
-/* ── 5. Hover reveals 在系统中打开 / 删除 on folders AND files (复制路径 was
-          removed 2026-10-31, user: 去掉复制路径的按钮). ── */
-const visOf = (p) => actionsOf(p).evaluate((el) => getComputedStyle(el).visibility)
-check('the actions are invisible before the pointer arrives', (await visOf('/w/a')) === 'hidden')
+/* ── 5. 2027-01-01 用户裁定：树行的 在系统中打开/重命名/删除 三个悬停钮撤掉
+          （功能已被行右键菜单覆盖），右键菜单每项补图标。普通行悬停时没有
+          任何按钮、名字几何不变；右键浮窗是这三个动作的唯一入口。 ── */
+check('an ordinary row exposes no hover action buttons', (await actionsOf('/w/a').count()) === 0)
 const boxBefore = await nameOf('/w/a').boundingBox()
 await hover('/w/a')
-check('hovering a folder row reveals them', (await visOf('/w/a')) === 'visible')
 const boxAfter = await nameOf('/w/a').boundingBox()
 check(
-  'the row does not reflow on hover (the buttons float above the name — overlay, not reservation)',
+  'the row does not reflow on hover (no action cluster / no fade mask)',
   Math.abs(boxBefore.x - boxAfter.x) < 0.5 && Math.abs(boxBefore.width - boxAfter.width) < 0.5,
   `${JSON.stringify(boxBefore)} → ${JSON.stringify(boxAfter)}`,
 )
-await hover('/w/b.txt')
-check('a file row has them too', (await visOf('/w/b.txt')) === 'visible')
+await openRowMenu('/w/a')
+const menuTexts = await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item').allInnerTexts()
 check(
-  'exactly the two remaining buttons are on the row (打开 + 删除, no 复制路径)',
-  (await row('/w/c.md').locator('button[aria-label^="在系统中打开"]').count()) === 1 &&
-    (await delBtn('/w/c.md').count()) === 1 &&
-    (await copyBtn('/w/c.md').count()) === 0,
+  'right-click opens the row menu with 在系统中打开 / 打开文件位置 / 复制文件路径 / 重命名 / 删除',
+  ['在系统中打开', '打开文件位置', '复制文件路径', '重命名', '删除'].every((label) => menuTexts.map((s) => s.trim()).includes(label)) &&
+    menuTexts.length === 5,
+  JSON.stringify(menuTexts),
 )
+const menuIcons = await page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item .anticon').count()
+check('every row menu item carries an icon', menuIcons === 5, `${menuIcons} icons`)
+await closeRowMenu()
 
 /* ── 7. Clicking a file name previews it beside the tree (merged view). ── */
 const treeBoxFull = await page.locator('.pm-ws-tree').boundingBox()
@@ -350,16 +363,16 @@ check(
 await page.locator('[data-ws-more]').click()
 await page.getByRole('menuitem', { name: '刷新' }).waitFor()
 check(
-  'the 更多 menu holds 编辑/保存/刷新',
-  (await page.getByRole('menuitem', { name: '编辑', exact: true }).count()) === 1 &&
+  'the 更多 menu holds 保存/刷新 — text 预览即编辑（2027-01-01）不再有 编辑/预览 切换项',
+  (await page.getByRole('menuitem', { name: '编辑', exact: true }).count()) === 0 &&
     (await page.getByRole('menuitem', { name: '保存' }).count()) === 1 &&
     (await page.getByRole('menuitem', { name: '刷新' }).count()) === 1,
 )
 await page.keyboard.press('Escape')
 
-/* ── 8. 删除 asks first, and 取消 does nothing at all. ── */
-await hover('/w/e.txt')
-await delBtn('/w/e.txt').click()
+/* ── 8. 删除（经行右键菜单）asks first, and 取消 does nothing at all. ── */
+await openRowMenu('/w/e.txt')
+await rowMenuItem('删除').click()
 await page.getByText('文件「e.txt」将被删除。').waitFor()
 check('删除 asks before it acts, naming the file', true)
 await cancelBtn().click()
@@ -430,9 +443,9 @@ await page.waitForFunction(() => document.querySelectorAll('.pm-ws-hit').length 
 check('clearing the query restores the browsing tree', await row('/w/a/sub/deep.txt').isVisible())
 check('…with the expansion cache untouched', JSON.stringify(await cache()) === JSON.stringify(['/w/a', '/w/a/sub']), JSON.stringify(await cache()))
 
-/* ── 14. Deleting a folder takes its subtree and its cached keys. ── */
-await hover('/w/a')
-await delBtn('/w/a').click()
+/* ── 14. Deleting a folder (via the row context menu) takes its subtree and cached keys. ── */
+await openRowMenu('/w/a')
+await rowMenuItem('删除').click()
 await page.getByText('文件夹「a」及其中的全部内容将被删除。').waitFor()
 check('a folder delete says what it will take with it', true)
 await okBtn().click()
@@ -525,15 +538,16 @@ console.log('\n§16 目录树 ↔ 预览分隔条可拖拽')
 }
 
 /* ── 18. 在系统中打开：树行的 Finder 出口（2026-10-30 裁定——地址栏只认屏上
-          文件，被选中的文件夹就没了出口，出口搬到树行；同一颗按钮对文件也可
-          用）。点击不得选中/展开该行，也不得打扰正在预览的文件。 ── */
+          文件，被选中的文件夹就没了出口，出口在树行；2027-01-01 起由行右键
+          菜单承担，悬停钮已撤）。点击不得选中/展开该行，也不得打扰正在预览
+          的文件。 ── */
 await page.evaluate(() => {
   window.__openOsCalls = []
 })
 const listedBeforeOs = JSON.stringify(await listed())
 const addrBeforeOs = await addressPath()
-await hover('/w/d')
-await page.locator('.pm-ws-row[data-ws-path="/w/d"] button[aria-label^="在系统中打开"]').click()
+await openRowMenu('/w/d')
+await rowMenuItem('在系统中打开').click()
 await page.waitForTimeout(120)
 const osCalls = await page.evaluate(() => window.__openOsCalls.slice())
 check('在系统中打开 sends one openFolder for the folder’s path', JSON.stringify(osCalls) === '["/w/d"]', JSON.stringify(osCalls))
@@ -853,15 +867,14 @@ check(
 )
 const polish = await nameOf(longPath).evaluate((el) => {
   const rowEl = el.closest('.pm-ws-row')
-  const acts = rowEl.querySelector('.pm-ws-actions')
   return {
-    actionsPos: getComputedStyle(acts).position,
+    hasActions: rowEl.querySelector('.pm-ws-actions') !== null,
     nameRightAtRowRight: Math.abs(rowEl.getBoundingClientRect().right - el.getBoundingClientRect().right) < 2,
   }
 })
 check(
-  'the name rides the full row — the actions block reserves no width (absolute overlay)',
-  polish.actionsPos === 'absolute' && polish.nameRightAtRowRight,
+  'an ordinary row has no action cluster and the name rides the full row',
+  !polish.hasActions && polish.nameRightAtRowRight,
   JSON.stringify(polish),
 )
 // A ROOT row carries no indent units — measure the step on a nested one.
@@ -885,8 +898,8 @@ await page.mouse.move(5, 400)
 await page.waitForTimeout(120)
 const fadeAfter = await maskOf()
 check(
-  'the name tail fades only while the actions are up (mask mirrors visibility)',
-  fadeBefore === 'none' && fadeDuring.includes('linear-gradient') && fadeAfter === 'none',
+  'an ordinary row never fades its name tail on hover (no action cluster to make room for)',
+  fadeBefore === 'none' && fadeDuring === 'none' && fadeAfter === 'none',
   JSON.stringify({ before: fadeBefore, during: fadeDuring.slice(0, 40), after: fadeAfter }),
 )
 

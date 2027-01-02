@@ -141,6 +141,18 @@ export async function guardFsTarget(target: string, operation: GuardOperation): 
       real: await resolveRealTarget(dir).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null),
     })),
   )
+  // Project workspaces (multi-workspace project, 2026-12-31): every workspace
+  // bound to the session's project joins the write jail the same way worktree
+  // grants do — the model works across the project's folders while relative
+  // paths keep resolving against the active workspaceDir.
+  const projectWorkspaceRoots = await Promise.all(
+    (ctx?.workspaceDirs ?? [])
+      .filter((dir) => dir !== ctx?.workspaceDir)
+      .map(async (dir) => ({
+        dir,
+        real: await resolveRealTarget(dir).then((r) => (r.status === 'resolved' ? r.path : null)).catch(() => null),
+      })),
+  )
   // Browser downloads (2026-11-11, same audit as tmp): agent-origin page
   // downloads land in ~/.pulsemind/workspace/downloads/<conversationId>/ —
   // a SIBLING of the conversation's own timestamped workspace dir, and
@@ -174,6 +186,7 @@ export async function guardFsTarget(target: string, operation: GuardOperation): 
     workspaceReal,
     realTarget: real.path,
     extraWritableRoots: [
+      ...projectWorkspaceRoots,
       ...worktreeRoots,
       { dir: skillsRoot, real: skillsReal },
       { dir: truncRoot, real: truncReal },

@@ -246,8 +246,10 @@ describe('wiring — spawn_agent worktree 软隔离全链', () => {
     expect(agentUtils).toMatch(/worktreeNote\?: string/)
     expect(engine).toMatch(/spawnSubAgent = \(config: SpawnSubAgentConfig\): Promise<SubAgentHandle>/)
     expect(executors).toContain('SpawnSubAgentFn = (config: SpawnSubAgentConfig) => Promise<SubAgentHandle>')
-    expect(spawnTool).toContain('await ex.spawnSubAgent!(')
+    expect(spawnTool).toContain('runner.dispatch({')
     expect(spawnTool).toContain("...(t.input?.worktree === true ? { worktree: true } : {})")
+    const runner = read('src/renderer/src/agent/engine/subagent-runner.ts')
+    expect(runner).toContain('...(spec.worktree ? { worktree: true } : {})')
     // 降级注记必须落到工具卡（模型+用户可见），不得静默
     expect(spawnTool).toContain('handle.worktreeNote')
   })

@@ -19,8 +19,8 @@ import { getDb } from './database'
 import { WORKSPACE_DIR } from './index'
 import { settingsStore } from './settings-store'
 import { projectStore } from './project-store'
-import { setConversationWorkspaceDir, deleteConversation } from './conversation.db'
-import { DEFAULT_PROJECT_ID } from '../../shared/types/project'
+import { setConversationWorkspaceDir, deleteConversation, getConversationWorkspaceDir, getConversationProjectId } from './conversation.db'
+import { DEFAULT_PROJECT_ID, projectWorkspaceDirs } from '../../shared/types/project'
 import { conversationDirNameFor, formatConversationDirName, nextConversationDirName } from '../../shared/workspace-naming'
 import { mainErrorMessage } from '../i18n'
 
@@ -114,6 +114,28 @@ export async function resolveConversationWorkspace(convId: string, explicitProje
 
   setConversationWorkspaceDir(convId, dir)
   return dir
+}
+
+/** Every workspace directory this conversation may touch: its active
+ *  `workspace_dir` first, then the bound project's other workspaces. Used by
+ *  callers that need a multi-root allow-list (browser screenshot save /
+ *  file upload jail) rather than the single active directory. */
+export async function getConversationWorkspaceDirs(convId: string): Promise<string[]> {
+  const active = getConversationWorkspaceDir(convId)
+  let projectDirs: string[] = []
+  const projectId = getConversationProjectId(convId)
+  if (projectId && projectId !== DEFAULT_PROJECT_ID) {
+    const project = await projectStore.get(projectId).catch(() => null)
+    if (project) projectDirs = projectWorkspaceDirs(project)
+  }
+  const out: string[] = []
+  const push = (dir: string | null | undefined): void => {
+    const trimmed = typeof dir === 'string' ? dir.trim() : ''
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed)
+  }
+  push(active)
+  for (const dir of projectDirs) push(dir)
+  return out
 }
 
 /** PLAN-extension-handoff（user 2026-11-08 实机反馈「工作区不对，不是会话的

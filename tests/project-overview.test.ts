@@ -20,6 +20,7 @@ vi.mock('../src/main/storage/conversation.db', () => ({
   getConversationApprovalMode: () => undefined,
   setConversationApprovalMode: () => {},
   deriveConvType: () => 'normal',
+  getConversationWorkspaceDir: () => null,
 }))
 
 const { normalizeProjectOverview, PROJECT_OVERVIEW_MAX_LENGTH } = await import('../src/shared/types/project')

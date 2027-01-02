@@ -7,7 +7,8 @@ import { ipcMain } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { projectStore } from '../storage/project-store'
 import { agentSessionManager } from '../agent/session-manager'
-import { DEFAULT_PROJECT_ID, type ProjectCreateInput, type ProjectUpdateInput } from '../../shared/types/project'
+import { forgetProjectIndex } from '../code-index/service'
+import { DEFAULT_PROJECT_ID, projectWorkspaceDirs, type ProjectCreateInput, type ProjectUpdateInput } from '../../shared/types/project'
 
 export function registerProjectHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PROJECT_LIST, () => projectStore.list())
@@ -47,7 +48,22 @@ export function registerProjectHandlers(): void {
     return projectStore.validateWorkspaceDir(workspaceDir.trim())
   })
 
-  ipcMain.handle(IPC_CHANNELS.PROJECT_DELETE, async (_event, id: string) => projectStore.remove(id))
+  ipcMain.handle(IPC_CHANNELS.PROJECT_DELETE, async (_event, id: string) => {
+    // 先取工作区列表再删行：符号索引按项目根键控，删除项目即清它的全部
+    // 工作区索引（主工作区 + 每个附加工作区）。
+    const project = await projectStore.get(id)
+    const result = await projectStore.remove(id)
+    if (project) {
+      for (const dir of projectWorkspaceDirs(project)) {
+        try {
+          forgetProjectIndex(dir)
+        } catch (err) {
+          console.warn('[Project] forget project code index failed:', err)
+        }
+      }
+    }
+    return result
+  })
 
   // The sidebar's drag-to-reorder: the full display order of user projects.
   // Validation lives in projectStore.reorder (array-of-strings gate), same as

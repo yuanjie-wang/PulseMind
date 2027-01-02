@@ -112,6 +112,7 @@ export function ConversationInfoPanel({
 export function ProjectInfoPanel({
   name,
   workspaceDir,
+  extraWorkspaceDirs,
   conversationCount,
   messageCount,
   firstActiveText,
@@ -120,6 +121,9 @@ export function ProjectInfoPanel({
 }: {
   name: string
   workspaceDir: string
+  /** Additional workspaces of the project — rendered as extra rows under the
+   *  primary workspace when present. */
+  extraWorkspaceDirs?: string[]
   conversationCount: number
   messageCount: number
   /** Oldest conversation's creation stamp; the group's first activity. */
@@ -129,10 +133,23 @@ export function ProjectInfoPanel({
   statusText?: string | null
 }): React.ReactElement {
   const { t } = useTranslation()
+  const extras = (extraWorkspaceDirs ?? []).filter((dir) => typeof dir === 'string' && dir.trim())
   const rows: InfoRow[] = [
     // Shortened to its tail so a deep absolute path cannot widen the card;
     // it stays single-line (ellipsis is the last-resort safety net).
     { label: t('conversationSidebar.infoWorkspace'), value: shortenPathForDisplay(workspaceDir) },
+    ...(extras.length > 0
+      ? [{
+          label: t('conversationSidebar.infoExtraWorkspaces'),
+          value: (
+            <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 1 }}>
+              {extras.map((dir) => (
+                <span key={dir}>{shortenPathForDisplay(dir)}</span>
+              ))}
+            </span>
+          ),
+        }]
+      : []),
     {
       label: t('conversationSidebar.infoConversations'),
       value: t('conversationSidebar.conversationCount', { count: conversationCount })

@@ -37,7 +37,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Dropdown, Modal, Tooltip, message } from 'antd'
 import type { MenuProps } from 'antd'
 import { CloseOutlined, DownOutlined, EllipsisOutlined, FileTextOutlined } from '@ant-design/icons'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { previewTabKey, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { isDirty } from '../../stores/preview-edit'
 import { NO_FILE_CHANGES, useSessionFileChangesStore } from '../../stores/sessionFileChangesStore'
 import { fileChangeMarks, normalizeChangePath, turnChangeDelta } from '../../../../shared/agent-session/file-changes'
@@ -54,7 +54,7 @@ interface Props {
 
 export function WorkspaceTabStrip({ conversationId, withFileActions }: Props): React.ReactElement {
   const { t } = useTranslation()
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  const key = previewTabKey(conversationId)
   const convArg = conversationId ?? null
   const tabs = usePreviewPaneStore((s) => s.tabsByConversation[key])
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)

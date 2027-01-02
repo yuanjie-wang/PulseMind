@@ -18,7 +18,7 @@ const ROOT = resolve(__dirname, '..')
 const read = (p: string): string => readFileSync(join(ROOT, p), 'utf-8')
 
 describe('worktree 工具面 wiring', () => {
-  it('定义：两个工具默认常驻、branch 必填（2026-12-20 取消 gated）', () => {
+  it('定义：两个工具按需加载（gated，经 pick_tool 取用）、branch 必填', () => {
     const src = read('src/renderer/src/tools/built-in-tools.ts')
     expect(src).toContain("name: 'git_worktree_list'")
     expect(src).toContain("name: 'git_worktree_add'")
@@ -26,7 +26,7 @@ describe('worktree 工具面 wiring', () => {
     expect(src).toContain("instructions: toolInstructions.git_worktree_list")
     expect(src).toContain("instructions: toolInstructions.git_worktree_add")
     for (const name of ['git_worktree_list', 'git_worktree_add']) {
-      expect(BUILT_IN_TOOLS.find((t) => t.name === name)?.availability).not.toBe('gated')
+      expect(BUILT_IN_TOOLS.find((t) => t.name === name)?.availability).toBe('gated')
     }
   })
 
@@ -55,13 +55,12 @@ describe('worktree 工具面 wiring', () => {
     expect(src).toContain("case 'git_worktree_add': return firstLine(input.branch, 60)")
   })
 
-  it('steering 家族映射 + gate 分类文案（worktree 已常驻，不再进懒加载索引）', () => {
+  it('steering 家族映射 + gate 分类文案（worktree 按需加载，进懒加载索引）', () => {
     const steering = read('src/renderer/src/agent/engine/script-steering.ts')
     expect(steering).toContain("git_worktree_list: 'git'")
     expect(steering).toContain("git_worktree_add: 'git'")
     const gate = read('src/renderer/src/tools/builtin-gate.ts')
-    expect(gate).toContain('Git operations: status, diff, log, commit, restore')
-    expect(gate).not.toContain('worktrees (list/create)')
+    expect(gate).toContain('Git operations: status, diff, log, commit, restore, worktrees (list/create)')
   })
 
   it('i18n 工具标签两语言', () => {
@@ -148,7 +147,7 @@ describe('jail 接线', () => {
     expect(ctx).toContain('worktreeDirs: string[]')
     const guard = read('src/main/sandbox/guard.ts')
     expect(guard).toContain('ctx?.worktreeDirs')
-    expect(guard).toMatch(/extraWritableRoots: \[\s*\.\.\.worktreeRoots/s)
+    expect(guard).toMatch(/extraWritableRoots: \[[\s\S]*\.\.\.worktreeRoots/)
     const svc = read('src/main/git/git.service.ts')
     expect(svc).toContain("...sandbox.worktreeDirs")
     // doCreateSession 初始化

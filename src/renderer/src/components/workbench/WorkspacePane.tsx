@@ -37,7 +37,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Button, Tooltip } from 'antd'
 import { CloseOutlined } from '@ant-design/icons'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { previewTabKey, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useSecondaryLayoutStore } from '../../stores/secondaryLayoutStore'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useWorkbenchStore } from '../../stores/workbenchStore'
@@ -45,9 +45,11 @@ import { clampTreeWidth, COLUMN_DRAG_HANDLE_WIDTH, IMMERSIVE_CARD_GAP, IMMERSIVE
 import { useColumnDrag } from '../../hooks/useColumnDrag'
 import { PreviewPane } from '../preview/PreviewPane'
 import { SearchPanel } from './SearchPanel'
+import { OutlinePanel } from './OutlinePanel'
 import { WorkspaceAddressBar } from './WorkspaceAddressBar'
 import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import { WorkspaceTree } from './WorkspaceTree'
+import { TaskPanel } from './TaskPanel'
 import { COLUMN_DIVIDER_CLASS, COLUMN_DIVIDER_Z_INDEX } from '../common/column-divider'
 import { MOTION } from '../../theme/tokens'
 
@@ -95,7 +97,7 @@ interface Props {
 }
 
 export function WorkspacePane({ conversationId, immersive }: Props): React.ReactElement {
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  const key = previewTabKey(conversationId)
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   // 左卡面板（2026-10-31 三面板裁定）：目录树 | 全文检索。订阅对工作台形态
@@ -107,9 +109,26 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
   const { t } = useTranslation()
   const workspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
 
-  // Immersive windows default code/text files to edit mode; the workbench
-  // keeps the historical view default (user ruling: full editing lives in
-  // the immersive window, the ordinary workbench stays simple).
+  // 首次触及工作区即后台预热代码索引（fire-and-forget，不阻塞）：跳转/引用/
+  // 大纲之外，即便用户没开「符号」面板也把索引建起来（TTL 过期自动重扫）。
+  useEffect(() => {
+    if (!workspaceDir) return
+    void window.electronAPI.codeIndexEnsure(workspaceDir, 0).catch(() => {})
+  }, [workspaceDir])
+  // Multi-workspace: warm every additional workspace root too, so the project's
+  // code graph / outline / jump covers the whole project on first touch.
+  const workspaceDirs = usePreviewPaneStore((s) => s.workspaceDirs)
+  useEffect(() => {
+    for (const dir of workspaceDirs) {
+      if (dir === workspaceDir) continue
+      void window.electronAPI.codeIndexEnsure(dir, 0).catch(() => {})
+    }
+  }, [workspaceDirs, workspaceDir])
+
+  // Immersive windows still record the historical default-edit flag (kept for
+  // explicit-mode compatibility); since 2027-01-01 预览即编辑 the text preview
+  // itself is directly editable in BOTH windows, so view no longer means
+  // read-only for code/text files.
   useEffect(() => {
     const store = usePreviewPaneStore.getState()
     store.setImmersiveDefaultEdit(!!immersive)
@@ -213,6 +232,7 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
                 [
                   ['tree', '文件'],
                   ['search', '搜索'],
+                  ['outline', '符号'],
                 ] as const
               ).map(([id, label]) => {
                 const active = leftPanel === id
@@ -264,6 +284,14 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
                 当前会话暂无工作目录
               </div>
             )
+          ) : immersive && leftPanel === 'outline' ? (
+            workspaceDir ? (
+              <OutlinePanel workspaceDir={workspaceDir} />
+            ) : (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, fontSize: 12, color: 'var(--pm-text-muted)' }}>
+                当前会话暂无工作目录
+              </div>
+            )
           ) : (
             <WorkspaceTree conversationId={conversationId} selectedPath={selectedPath} onSelectPath={setSelectedPath} immersive={immersive} />
           )}
@@ -307,6 +335,7 @@ export function WorkspacePane({ conversationId, immersive }: Props): React.React
           }}
         />
       </div>
+      {workspaceDir && <TaskPanel workspaceDir={workspaceDir} />}
     </div>
   )
 }
