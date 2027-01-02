@@ -77,6 +77,17 @@ async function main() {
   })
   console.log('✓ ASR worker built → out/main/asr-worker.js')
 
+  // OCR inference worker (forked child process): ORT WASM inference blocks the
+  // calling thread for the whole recognize call (env.wasm.proxy is a no-op in
+  // the Node build — measured), so main-process callers go through ocr-host.ts
+  // → this entry instead of loading the models in the main event loop.
+  await build({
+    entryPoints: ['src/main/services/ocr-worker.ts'],
+    outdir: 'out/main',
+    ...nodeTarget(EXTERNAL)
+  })
+  console.log('✓ OCR worker built → out/main/ocr-worker.js')
+
   // Preload script
   await build({
     entryPoints: ['src/preload/index.ts'],

@@ -21,13 +21,15 @@ export async function runOcrSnapshot(
       `OCR 模型未安装：${ocr.resolveModelsDir()} 下缺少 det.onnx / rec.onnx / cls.onnx / keys.txt——无法识别页面截图中的文字`,
     )
   }
+  // 走独立子进程（ocr-host.ts）：推理在主线程同步跑会卡死整个应用
+  const { recognizeImageInWorker } = await import('../services/ocr-host')
   // recognizeImage takes a path (sharp decodes from disk); the screenshot is
   // already in memory, so hand it a private temp file and always clean up.
   const dir = await mkdtemp(join(tmpdir(), 'pulsemind-browser-ocr-'))
   try {
     const file = join(dir, 'viewport.png')
     await writeFile(file, png)
-    const result = await ocr.recognizeImage(file)
+    const result = await recognizeImageInWorker(file)
     return buildOcrSnapshot(
       result.lines,
       { width: result.originalWidth, height: result.originalHeight },

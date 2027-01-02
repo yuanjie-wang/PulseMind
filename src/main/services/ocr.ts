@@ -192,7 +192,7 @@ export const ORT_WEB_FILES = [
  * __dirname 在 bundle 后是 out/main（主进程）或 out/main/storage/extractors
  * （extract-worker），所以逐级向上找。
  */
-function resolveOrtWebDir (): string {
+export function resolveOrtWebDir (): string {
   const candidates: string[] = []
   const override = process.env.PULSEMIND_ORT_WEB
   if (override) candidates.push(override)
@@ -242,8 +242,10 @@ function loadOrtWeb (): OrtModule {
   const dir = resolveOrtWebDir()
   const ort = require(join(dir, 'ort.node.min.js')) as OrtModule
   ort.env.wasm.numThreads = Math.max(1, Math.min(4, cpus().length))
-  // proxy:true 会把推理塞进 worker 线程并复制张量，主进程反而不阻塞但多一层拷贝。
-  // 这里的并发闸已经保证单任务，保持直接调用。
+  // proxy:true 在 onnxruntime-web 的 Node 构建里不生效（2027-01-02 实测：proxy=true
+  // 仍阻塞调用线程，定时器漂移≈整个推理时长），不能指望它把推理挪出主线程。
+  // 「别卡死主进程」靠 ocr-host.ts 把整个识别搬进独立子进程；本模块只在该子进程
+  // （或 extract-worker 子进程、冒烟/探针）里跑，自身没有别的事件要防阻塞。
   ort.env.wasm.proxy = false
   ortModule = ort
   return ort

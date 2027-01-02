@@ -156,7 +156,10 @@ describe('ocr layout wiring', () => {
 
   it('svcOcrImage passes opts and the new fields through to IPC', () => {
     const s = src('src/main/services/file-ops.ts')
-    expect(s).toContain('recognizeImage(guard.resolved, opts)')
+    // 2027-01-02：推理改走独立子进程（ocr-host），主进程不再直接调 recognizeImage
+    expect(s).toContain("await import('./ocr-host')")
+    expect(s).toContain('recognizeImageInWorker(guard.resolved, opts)')
+    expect(s).not.toContain('ocr.recognizeImage(')
     for (const field of ['originalWidth', 'originalHeight', 'detWidth', 'detHeight']) {
       expect(s).toContain(`${field}: result.${field}`)
     }

@@ -182,7 +182,10 @@ describe('wiring — protocol, manifest, service and runner', () => {
     expect(runner).toContain("import('../services/ocr')")
     expect(runner).toContain('isOcrSupported()')
     expect(runner).toContain('resolveModelsDir()')
-    expect(runner).toContain('recognizeImage(file)')
+    // 2027-01-02：推理改走独立子进程（ocr-host），不再在主进程里直接跑 ORT WASM
+    expect(runner).toContain("import('../services/ocr-host')")
+    expect(runner).toContain('recognizeImageInWorker(file)')
+    expect(runner).not.toContain('ocr.recognizeImage(')
     expect(runner).toContain('buildOcrSnapshot(')
     expect(runner).toContain('rm(dir, { recursive: true, force: true })')
     expect(runner).toContain('finally')
