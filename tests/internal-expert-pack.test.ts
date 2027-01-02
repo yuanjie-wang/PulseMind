@@ -1,9 +1,6 @@
-// ── Internal expert packs for the three assistants (PLAN-form-assist-proposals T5) ──
-// 任务创建助手 / 专家创建助手 / 工具创建助手 are ExpertProfile-shaped CODE
-// CONSTANTS, not expertStore rows — 「隐藏」is constructive: the panel grid,
-// the summon roster, the session-binding dropdown and expertReset can only see
-// DB rows, so a constant is invisible there by construction. This file pins
-// the shape that keeps it that way:
+// ── Internal expert packs for the hidden assistants (PLAN-form-assist-proposals T5) ──
+// 任务创建助手 / 工具创建助手 are ExpertProfile-shaped CODE CONSTANTS. This
+// file pins the shape that keeps them hidden and cache-stable:
 //
 //   · the packs' capability whitelists are EXPLICIT (「缺省 = 不限制」is
 //     forbidden for internal packs — an accidental undefined would hand a
@@ -26,14 +23,12 @@ import { join } from 'node:path'
 const REPO = process.cwd()
 
 import { ROUTINE_ASSIST_SPEC, ROUTINE_ASSIST_ALLOWED_TOOLS, ROUTINE_ASSISTANT_PROFILE } from '../src/renderer/src/components/routine/routine-assist'
-import { EXPERT_ASSIST_SPEC, EXPERT_ASSIST_ALLOWED_TOOLS, EXPERT_ASSISTANT_PROFILE } from '../src/renderer/src/components/settings/expert/expert-assist'
 import { TOOL_STUDIO_ALLOWED_TOOLS, TOOL_STUDIO_PROFILE, TOOL_SYSTEM_PROMPT } from '../src/renderer/src/tool-studio/tool-prompt'
 import { composeExpertInstructions, type ExpertRefCatalogs } from '../src/shared/expert-context'
 import { BUILT_IN_TOOLS } from '../src/renderer/src/tools/built-in-tools'
 
 const PACKS = [
   { name: '任务创建助手', profile: ROUTINE_ASSISTANT_PROFILE, tools: ROUTINE_ASSIST_ALLOWED_TOOLS },
-  { name: '专家创建助手', profile: EXPERT_ASSISTANT_PROFILE, tools: EXPERT_ASSIST_ALLOWED_TOOLS },
   { name: '工具创建助手', profile: TOOL_STUDIO_PROFILE, tools: TOOL_STUDIO_ALLOWED_TOOLS },
 ] as const
 
@@ -65,9 +60,8 @@ describe('internal expert packs — shape (D15)', () => {
       expect('mcpServerIds' in profile, `${name}: mcpServerIds 必须显式声明`).toBe(true)
       if (profile.mcpServerIds !== undefined) expect(profile.mcpServerIds, name).toEqual([])
     }
-    // 任务/专家助手不需要任何技能（空数组 = 明确的一个都不许用）。
+    // 任务助手不需要任何技能（空数组 = 明确的一个都不许用）。
     expect(ROUTINE_ASSISTANT_PROFILE.skillNames).toEqual([])
-    expect(EXPERT_ASSISTANT_PROFILE.skillNames).toEqual([])
     // 工具创建助手保留查技能能力（pick_skill 在白名单里），显式不限制 —
     // undefined 让 composeExpertInstructions 不产出「无技能」的撒谎段落。
     expect(TOOL_STUDIO_PROFILE.skillNames).toBeUndefined()
@@ -94,9 +88,8 @@ describe('assistant tool whitelists (D13/D17, user ruling 2026-09-19)', () => {
     }
   })
 
-  it('任务/专家助手 = ask_user only; 工具助手 keeps its file tools + pick_skill', () => {
+  it('任务助手 = ask_user only; 工具助手 keeps its file tools + pick_skill', () => {
     expect(ROUTINE_ASSIST_ALLOWED_TOOLS).toEqual(['ask_user'])
-    expect(EXPERT_ASSIST_ALLOWED_TOOLS).toEqual(['ask_user'])
     expect(TOOL_STUDIO_ALLOWED_TOOLS).toContain('pick_skill')
     for (const forbidden of ['exec', 'spawn_agent', 'create_plan', 'pick_tool', 'webfetch']) {
       for (const { tools, name } of PACKS) {
@@ -105,11 +98,9 @@ describe('assistant tool whitelists (D13/D17, user ruling 2026-09-19)', () => {
     }
   })
 
-  it('the ask_user contract line is in both form-assist specs and the studio prompt', () => {
+  it('the ask_user contract line is in the form-assist spec and the studio prompt', () => {
     expect(ROUTINE_ASSIST_SPEC.rules.join('\n')).toContain('ask_user')
     expect(ROUTINE_ASSIST_SPEC.rulesEn?.join('\n')).toContain('ask_user')
-    expect(EXPERT_ASSIST_SPEC.rules.join('\n')).toContain('ask_user')
-    expect(EXPERT_ASSIST_SPEC.rulesEn?.join('\n')).toContain('ask_user')
     expect(TOOL_SYSTEM_PROMPT).toContain('ask_user')
   })
 })
@@ -153,14 +144,13 @@ describe('the main-side pinning path exists (D16 — source scans)', () => {
   const hostedHook = src('src', 'renderer', 'src', 'hooks', 'useHostedAgentSession.ts')
   const assistHook = src('src', 'renderer', 'src', 'components', 'form-assist', 'useFormAssistSession.ts')
   const routinePage = src('src', 'renderer', 'src', 'components', 'routine', 'TaskWizardPage.tsx')
-  const expertEditor = src('src', 'renderer', 'src', 'components', 'settings', 'expert', 'ExpertEditor.tsx')
   const studioSession = src('src', 'renderer', 'src', 'tool-studio', 'useStudioSession.ts')
 
   it('wire: AgentSessionCreateOptions carries expertProfile', () => {
     expectAnchor(payloads, 'expertProfile?: ExpertProfile', 'wire type')
   })
 
-  it('session-manager: compose once, pin, exempt from DB-bound experts, survive refresh', () => {
+  it('session-manager: compose once, pin, survive refresh', () => {
     expectAnchor(sessionManager, 'composeExpertInstructions(opts.expertProfile', 'create-time composition')
     expectAnchor(sessionManager, 'expertProfile: opts.expertProfile', 'pin recorded')
     // The whitelists pass through VERBATIM — all three states survive the
@@ -171,7 +161,6 @@ describe('the main-side pinning path exists (D16 — source scans)', () => {
     expectAnchor(sessionManager, 'allowedMcpServers: opts.expertProfile.mcpServerIds,', 'undefined stays undefined（透传，不 ?? 压扁）')
     expect(sessionManager.includes('skillNames ?? []') || sessionManager.includes('mcpServerIds ?? []'),
       'pinned-pack whitelists must not collapse states with ?? (review0920-H2)').toBe(false)
-    expectAnchor(sessionManager, 'if (entry.pinned.expertProfile)', 'refresh exemption BEFORE the DB lookup')
     expectAnchor(sessionManager, 'allowedSkills: entry.expertState?.allowedSkills', 'refresh re-attaches mirror fields')
     expectAnchor(sessionManager, 'allowedMcpServers: entry.expertState?.allowedMcpServers', 'refresh re-attaches mirror fields')
   })
@@ -184,24 +173,22 @@ describe('the main-side pinning path exists (D16 — source scans)', () => {
     expectAnchor(engine, 'opts.allowedMcpServers !== undefined', 'updateOptions set rebuild')
   })
 
-  it('renderer: all three assistants pass pack + whitelist through to create', () => {
+  it('renderer: the assistants pass pack + whitelist through to create', () => {
     expectAnchor(hostedHook, 'expertProfile?: ExpertProfile', 'HostedSessionCreateOptions')
     expectAnchor(hostedHook, 'allowedTools?: string[]', 'HostedSessionCreateOptions')
     expectAnchor(assistHook, 'allowedTools, expertProfile', 'useFormAssistSession passthrough')
     expectAnchor(routinePage, 'expertProfile: ROUTINE_ASSISTANT_PROFILE', 'routine host')
     expectAnchor(routinePage, 'allowedTools: ROUTINE_ASSIST_ALLOWED_TOOLS', 'routine host')
-    expectAnchor(expertEditor, 'expertProfile: EXPERT_ASSISTANT_PROFILE', 'expert host')
-    expectAnchor(expertEditor, 'allowedTools: EXPERT_ASSIST_ALLOWED_TOOLS', 'expert host')
     expectAnchor(studioSession, 'expertProfile: TOOL_STUDIO_PROFILE', 'tool studio host')
   })
 
   it('scans enough to be meaningful (a broken anchor must not pass)', () => {
     const anchors = [
-      payloads, sessionManager, builder, engine, hostedHook, assistHook, routinePage, expertEditor, studioSession,
+      payloads, sessionManager, builder, engine, hostedHook, assistHook, routinePage, studioSession,
     ]
     expect(anchors.every((s) => s.length > 1000)).toBe(true)
-    // The one anchor that would vanish first if the exemption is reverted.
-    expect(sessionManager.match(/entry\.pinned\.expertProfile/g)?.length).toBeGreaterThanOrEqual(1)
+    // The one anchor that would vanish first if refresh re-attachment is reverted.
+    expect(sessionManager.match(/entry\.expertState/g)?.length).toBeGreaterThanOrEqual(1)
   })
 })
 

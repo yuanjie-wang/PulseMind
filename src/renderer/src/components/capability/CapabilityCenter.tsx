@@ -1,6 +1,6 @@
 // ── Capability center ──
 // PLAN-0.4.0 M2.1: one first-class home for everything the agent can draw on —
-// MCP servers, skills and sub-agents. The panels are the exact components that
+// MCP servers, skills and tools. The panels are the exact components that
 // used to live in the settings modal, re-embedded below a pill tab row. Their
 // own section titles were dropped (the pills already name the tab) and their
 // title-row actions moved up beside the pills, exposed via the panels'
@@ -11,24 +11,20 @@ import { Button } from 'antd'
 import {
   ApiOutlined,
   ThunderboltOutlined,
-  ApartmentOutlined,
   ToolOutlined,
   PlusOutlined,
-  ReloadOutlined,
-  UndoOutlined
+  ReloadOutlined
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import MCPSettings from '../settings/MCPSettings'
 import SkillsSettings from '../settings/SkillSettings'
-import ExpertSettings from '../settings/ExpertSettings'
 import ToolsPanel from '../settings/ToolsPanel'
 import { CAPABILITY_PANE_PADDING } from '../common/CapabilityCard'
 import type { MCPSettingsHandle } from '../settings/MCPSettings'
-import type { ExpertSettingsHandle } from '../settings/ExpertSettings'
 import type { SkillState } from '../../skills/types'
 import type { ToolState } from '../../tools/types'
 
-export type CapabilityTab = 'mcp' | 'skills' | 'expert' | 'tools'
+export type CapabilityTab = 'mcp' | 'skills' | 'tools'
 
 export interface CapabilityCenterProps {
   /** Pre-select a tab (used by jump-to-capability entries, e.g. after `install`). */
@@ -55,16 +51,15 @@ export default function CapabilityCenter({
   onToggleTool
 }: CapabilityCenterProps): React.ReactElement {
   const { t } = useTranslation()
-  const [tab, setTab] = useState<CapabilityTab>(initialTab ?? 'expert')
+  const initial = initialTab ?? 'skills'
+  const [tab, setTab] = useState<CapabilityTab>(initial)
   // The old antd Tabs kept every visited pane mounted, so panel state (open
   // add/edit drawers, expanded tool lists) survives tab switches — the visited
   // set below reproduces that; unvisited panes stay lazily unmounted.
-  const [visited, setVisited] = useState<ReadonlySet<CapabilityTab>>(() => new Set([initialTab ?? 'expert']))
+  const [visited, setVisited] = useState<ReadonlySet<CapabilityTab>>(() => new Set([initial]))
   const mcpRef = useRef<MCPSettingsHandle>(null)
-  const expertRef = useRef<ExpertSettingsHandle>(null)
 
   const tabs: Array<{ key: CapabilityTab; icon: React.ReactNode; label: string }> = [
-    { key: 'expert', icon: <ApartmentOutlined />, label: t('expertCenter.tabLabel') },
     { key: 'skills', icon: <ThunderboltOutlined />, label: t('appLayout.skills') },
     { key: 'mcp', icon: <ApiOutlined />, label: t('appLayout.mcp') },
     { key: 'tools', icon: <ToolOutlined />, label: t('appLayout.tools') }
@@ -104,16 +99,6 @@ export default function CapabilityCenter({
         )}
       </>
     ),
-    expert: (
-      <>
-        <Button size="small" icon={<PlusOutlined />} onClick={() => expertRef.current?.openAddModal()}>
-          {t('expertCenter.newExpert')}
-        </Button>
-        <Button size="small" icon={<UndoOutlined />} onClick={() => expertRef.current?.resetToDefaults()}>
-          {t('expertCenter.resetDefaults')}
-        </Button>
-      </>
-    ),
     tools: <></>
   }
 
@@ -127,7 +112,6 @@ export default function CapabilityCenter({
         importError={importError}
       />
     ),
-    expert: <ExpertSettings ref={expertRef} />,
     // The settings page's ToolsPanel as-is, minus its ToolSettings title row —
     // the center's panels carry no titles of their own (the pills name the tab).
     tools: <ToolsPanel tools={tools ?? []} onToggleTool={onToggleTool ?? (() => {})} />

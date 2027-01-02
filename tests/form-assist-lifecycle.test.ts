@@ -121,7 +121,6 @@ describe('session lifecycle wiring (source scan)', () => {
   const hostedSrc = read('src', 'renderer', 'src', 'hooks', 'useHostedAgentSession.ts')
   const assistHookSrc = read('src', 'renderer', 'src', 'components', 'form-assist', 'useFormAssistSession.ts')
   const columnSrc = read('src', 'renderer', 'src', 'components', 'form-assist', 'FormAssistColumn.tsx')
-  const expertSrc = read('src', 'renderer', 'src', 'components', 'settings', 'expert', 'ExpertEditor.tsx')
   const routineSrc = read('src', 'renderer', 'src', 'components', 'routine', 'TaskWizardPage.tsx')
   const centerSrc = read('src', 'renderer', 'src', 'components', 'routine', 'RoutineCenter.tsx')
 
@@ -139,26 +138,6 @@ describe('session lifecycle wiring (source scan)', () => {
     expect(columnSrc).toContain('onNewSession?: () => void')
     expect(columnSrc).toContain('newSessionConfirmContent')
     expect(columnSrc).toMatch(/onNewSession && \(/)
-  })
-
-  it('ExpertEditor wires all four lifecycle points', () => {
-    expect(expertSrc).toContain('onNewSession={discardBoundSession}')
-    // Save promotes the bound thread into the expert's slot, then re-binds —
-    // the convId switch is what makes the hook re-restore from the new slot.
-    expect(expertSrc).toMatch(/await promoteAssistDraftToEntity\(/)
-    // …and the target is the SPEC's slot prefix, never the raw profile.id.
-    expect(expertSrc).toMatch(/promoteAssistDraftToEntity\(\s*assist\.messages,\s*EXPERT_ASSIST_SPEC\.conversationPrefix,/)
-    const promote = expertSrc.indexOf('promoteAssistDraftToEntity(')
-    const rebind = expertSrc.indexOf('setBoundId(profile.id)')
-    expect(promote).toBeGreaterThan(-1)
-    expect(rebind).toBeGreaterThan(promote)
-    // Entering create mode discards the DRAFT slot explicitly (it runs before
-    // the re-bind, when assistConvId still points at the old expert's slot).
-    expect(expertSrc).toContain('discardBoundSession(formAssistConversationId(EXPERT_ASSIST_SPEC.conversationPrefix, null))')
-    // Mounting straight into create mode is a create entry too.
-    expect(expertSrc).toContain('mountedCreateRef')
-    // Deleting an expert disposes the live session before the row goes.
-    expect(expertSrc).toContain('await discardAssistConversation(formAssistConversationId(EXPERT_ASSIST_SPEC.conversationPrefix, profile.id))')
   })
 
   it('TaskWizardPage wires the same four points', () => {
@@ -180,7 +159,6 @@ describe('session lifecycle wiring (source scan)', () => {
   it('deletion cleanup no longer deletes rows without disposing the session', () => {
     // Non-vacuity: the raw deleteConversation call is exactly the shape that
     // leaves a stale engine holding the discarded thread's context.
-    expect(expertSrc).not.toMatch(/deleteConversation\(formAssist/)
     expect(routineSrc).not.toMatch(/deleteConversation\(formAssist/)
   })
 })
@@ -195,7 +173,6 @@ describe('assistant shell + collapse (source scan)', () => {
   const layoutSrc = read('src', 'renderer', 'src', 'components', 'layout', 'editor-layout.ts')
   const columnSrc = read('src', 'renderer', 'src', 'components', 'form-assist', 'FormAssistColumn.tsx')
   const wizardSrc = read('src', 'renderer', 'src', 'components', 'routine', 'TaskWizardPage.tsx')
-  const expertSrc = read('src', 'renderer', 'src', 'components', 'settings', 'expert', 'ExpertEditor.tsx')
   const zhSrc = read('src', 'renderer', 'src', 'i18n', 'locales', 'zh.ts')
   const enSrc = read('src', 'renderer', 'src', 'i18n', 'locales', 'en.ts')
 
@@ -232,7 +209,7 @@ describe('assistant shell + collapse (source scan)', () => {
     expect(wizardSrc).not.toMatch(/\bEDITOR_SURFACE\b/)
   })
 
-  it('the shell is opt-in, so the expert editor keeps its nested card', () => {
+  it('the shell is opt-in', () => {
     expect(columnSrc).toContain('collapsed?: boolean')
     expect(columnSrc).toContain('onToggleCollapsed?: () => void')
     expect(columnSrc).toContain('width?: number')
@@ -240,10 +217,6 @@ describe('assistant shell + collapse (source scan)', () => {
     // One prop carries the whole mode: no onToggleCollapsed = no shell.
     expect(columnSrc).toContain('const framed = !!onToggleCollapsed')
     expect(columnSrc).toMatch(/if \(!framed\) \{\s*return \(\s*<div style=\{EDITOR_CHAT_CARD\} data-pm-form-assist>/)
-    // Non-vacuity from the other side: the expert editor never opts in.
-    expect(expertSrc).not.toContain('onToggleCollapsed')
-    expect(expertSrc).not.toContain('collapsed=')
-    expect(expertSrc).not.toContain('resizing=')
   })
 
   it('the shell IS the card, so the inner card drops its own ground', () => {

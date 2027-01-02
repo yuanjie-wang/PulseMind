@@ -27,10 +27,6 @@ export interface ExperienceUsesRow {
   /** 重现说明（一行一条，最新在前，FIFO ≤ RECURRENCE_NOTE_MAX）；旧版写进正文
    *  「## 重现记录」节的叙述挪到这里，正文不再随重现次数增长。 */
   recurrenceNotes: string[]
-  /** 经验拉取后的用户反馈（2026-12-21）：有用/没用计数，只增不减。 */
-  usefulCount: number
-  uselessCount: number
-  lastFeedbackAt: string | null
   createdAt: string
   updatedAt: string
 }
@@ -49,9 +45,6 @@ interface RawRow {
   source_conversation_id: string | null
   enabled: number
   recurrence_notes: string | null
-  useful_count: number
-  useless_count: number
-  last_feedback_at: string | null
   created_at: string
   updated_at: string
 }
@@ -88,9 +81,6 @@ function toRow(r: RawRow): ExperienceUsesRow {
     sourceConversationId: r.source_conversation_id ?? null,
     enabled: r.enabled !== 0,
     recurrenceNotes: parseRecurrenceNotes(r.recurrence_notes),
-    usefulCount: r.useful_count ?? 0,
-    uselessCount: r.useless_count ?? 0,
-    lastFeedbackAt: r.last_feedback_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }
@@ -165,28 +155,6 @@ export function bumpExperienceRecurrence(id: string, note?: string, dateStamp?: 
          updated_at = excluded.updated_at`,
     )
     .run(id, now, nextNotes, now, now)
-}
-
-/** 经验拉取后的用户反馈（有用/没用）：只记流水，不动 updated_at（反馈不是内容修订）。 */
-export function recordExperienceFeedback(id: string, useful: boolean): void {
-  const now = new Date().toISOString()
-  if (useful) {
-    getDb()
-      .prepare(
-        `INSERT INTO experience_uses (id, useful_count, last_feedback_at, created_at, updated_at)
-         VALUES (?, 1, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET useful_count = useful_count + 1, last_feedback_at = excluded.last_feedback_at`,
-      )
-      .run(id, now, now, now)
-  } else {
-    getDb()
-      .prepare(
-        `INSERT INTO experience_uses (id, useless_count, last_feedback_at, created_at, updated_at)
-         VALUES (?, 1, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET useless_count = useless_count + 1, last_feedback_at = excluded.last_feedback_at`,
-      )
-      .run(id, now, now, now)
-  }
 }
 
 /** 开关。不动 updated_at：开关是使用态不是内容修订，列表按 updated_at 排序，不该跳位。 */

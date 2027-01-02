@@ -1,10 +1,9 @@
-// ── Expert config pack (PLAN-0.5.0 专家重构) ──
-// Pure logic shared by both expert runtimes: the @-summoned main-conversation
-// role switch (system-prompt-builder) and the spawn_agent delegation
-// (tool-executors). No I/O here — composition in, markdown out.
+// ── Assistant instruction pack composition ──
+// Pure logic shared by the internal hidden assistant packs (routine/workflow/
+// tool-studio assistants) and sub-agent hosting defaults. No I/O here —
+// composition in, markdown out.
 
 import type { ExpertProfile } from './types/expert'
-import type { Plan } from './types/plan'
 
 /** A resolved capability entry: 技能名（id 与 name 同值）或连接器（id 为 MCP 服务 id）。 */
 export interface ExpertReference {
@@ -12,14 +11,6 @@ export interface ExpertReference {
   name: string
   /** 一句话用途，目录里带就写上。 */
   summary?: string
-}
-
-/** 专家 id → 给人看的名字。计划节点存的是 **id**（稳定引用，改名不该动历史数据），
- *  凡是要显示「负责人」的地方都在这里解析，免得同一个专家在图上、在 spawn 报错里、
- *  在工具清单里三个名字（`modelLabel()` 就是这么被抽出来统一 profile 命名的）。
- *  查不到时回落成 id —— 专家被删掉、或这份计划来自另一个安装，仍得说出点东西。 */
-export function expertLabel(profiles: readonly ExpertProfile[] | undefined, id: string): string {
-  return profiles?.find((p) => p.id === id)?.name?.trim() || id
 }
 
 /** 可用能力的解析目录。**缺省整个字段** 表示这侧拿不到目录，此时按 profile 里
@@ -34,7 +25,7 @@ export interface ExpertRefCatalogs {
  *  structured sections (persona / methodology / output spec / constraints),
  *  skipping empty ones, plus the capabilities this expert is allowed to use.
  *  可用技能 / 连接器是白名单 —— 会话侧会同步把工具集合收敛到这几项
- *  （见 AgentEngine.applyExpertContext），指令只是把同一件事说清楚。 */
+ *  （会话侧按 allowedSkills / allowedMcpServers 收敛工具集合）。 */
 export function composeExpertInstructions(
   profile: Pick<
     ExpertProfile,
@@ -128,59 +119,9 @@ export interface MentionSpan {
   end: number
 }
 
-/** Resolve the @-mentions in a message to enabled experts. A mention is a
- *  literal `@<name>` — robust for CJK names, where whitespace tokenization
- *  would glue trailing punctuation onto the token — and at each `@` the LONGEST
- *  matching name wins, so "翻译专家" is not read as a hypothetical "翻译" plus
- *  the characters "专家". Every occurrence is consumed, so several experts can
- *  be summoned at once; the roster comes back in the order the user mentioned
- *  them (their own list, which the plan brief then reads back) with duplicates
- *  dropped.
- *  The `@` tokens are NOT cut from `text` (user 2026-10-09: the mention's words
- *  are message content too — the transcript, the persistence row and the model
- *  all read what the user typed). Callers that need the words BESIDE the
- *  mentions read `task` (tokens cut, seams collapsed — "先让 @甲 看看" reads
- *  "先让 看看"), and `spans` marks each consumed token in `text` so a
- *  downstream mention parser (the knowledge-base scope) can skip them — the
- *  既有语义优先 rule survives the tokens staying put. */
-export function parseExpertMentions(
-  text: string,
-  experts: ExpertProfile[]
-): { experts: ExpertProfile[]; text: string; task: string; spans: MentionSpan[] } {
-  const candidates = experts
-    .filter((e) => (e.enabled ?? true) && e.name)
-    .sort((a, b) => b.name.length - a.name.length)
-  const found: ExpertProfile[] = []
-  const spans: MentionSpan[] = []
-  let i = 0
-  while (i < text.length) {
-    if (text[i] === '@') {
-      const hit = candidates.find((e) => text.startsWith(`@${e.name}`, i))
-      if (hit) {
-        if (!found.includes(hit)) found.push(hit)
-        const end = i + 1 + hit.name.length
-        spans.push({ start: i, end })
-        i = end
-        continue
-      }
-    }
-    i += 1
-  }
-  if (found.length === 0) return { experts: [], text, task: text, spans: [] }
-  let rest = ''
-  let cursor = 0
-  for (const span of spans) {
-    rest += text.slice(cursor, span.start)
-    cursor = span.end
-  }
-  rest += text.slice(cursor)
-  return { experts: found, text, task: rest.replace(/[ \t]{2,}/g, ' ').trim(), spans }
-}
-
 /** A `$<name>` skill mention, resolved. `skills` is the de-duplicated list in
- *  mention order; `task` is the text with the tokens cut (seams collapsed —
- *  same shape as parseExpertMentions'); `spans` marks each consumed token in
- *  the ORIGINAL text. */
+ *  mention order; `task` is the text with the tokens cut (seams collapsed);
+ *  `spans` marks each consumed token in the ORIGINAL text. */
 export interface SkillMentionParse {
   skills: string[]
   text: string
@@ -188,15 +129,13 @@ export interface SkillMentionParse {
   spans: MentionSpan[]
 }
 
-/** Resolve the $-mentions in a message to skill names — the `$`-trigger's
- *  send-path counterpart of parseExpertMentions. Same matching rules, same
- *  shape, same philosophy: a mention is a literal `$<name>` (CJK-robust), the
- *  LONGEST name wins at each `$`, every occurrence is consumed (several
- *  skills can be pinned at once) with duplicates dropped, and the tokens STAY
- *  in `text` — what the user typed is message content too. `claimed` carries
- *  the expert parse's spans: an `$` inside one is expert material, never a
- *  skill candidate (既有语义优先: expert > skill > knowledge base). A `$` that
- *  matches nothing ($100, shell snippets) is untouched prose. */
+/** Resolve the $-mentions in a message to skill names. A mention is a literal
+ *  `$<name>` (CJK-robust), the LONGEST name wins at each `$`, every occurrence
+ *  is consumed (several skills can be pinned at once) with duplicates dropped,
+ *  and the tokens STAY in `text` — what the user typed is message content
+ *  too. `claimed` carries spans already claimed by another parser: a `$`
+ *  inside one is never a skill candidate. A `$` that matches nothing ($100,
+ *  shell snippets) is untouched prose. */
 export function parseSkillMentions(
   text: string,
   skillNames: ReadonlyArray<string>,
@@ -233,17 +172,14 @@ export function parseSkillMentions(
   return { skills: found, text, task: rest.replace(/[ \t]{2,}/g, ' ').trim(), spans }
 }
 
-/** A knowledge base the user @-mentioned. Same wire shape as SummonedExpert
- *  so the ask channel carries them alike. */
+/** A knowledge base the user @-mentioned. */
 export type MentionedKnowledgeBase = { id: string; name: string }
 
 /** Scope ONE @-mention against the base list: the first matching base name
- *  wins (v1 = single-base scope), and that one token is cut from the text the
- *  way the expert parse's `task` field cuts expert tokens. `claimed` carries
- *  the expert parse's spans (parseExpertMentions) — the token now STAYS in the
- *  outgoing text, so the skip is positional: an `@` inside a claimed span is
- *  expert material and never a base candidate (既有语义优先). Runs AFTER the
- *  expert parse; pure; a malformed list yields null, never a throw. */
+ *  wins (v1 = single-base scope), and that one token is cut from the text.
+ *  `claimed` carries spans already claimed by another parser (e.g. skills) —
+ *  the token stays in the outgoing text, so the skip is positional. Pure; a
+ *  malformed list yields null, never a throw. */
 export function parseKnowledgeBaseMention(
   text: string,
   bases: ReadonlyArray<{ id: string; name: string }>,
@@ -269,87 +205,6 @@ export function parseKnowledgeBaseMention(
   return { base: null, text }
 }
 
-/** Single-expert view of `parseExpertMentions` — the @-summon's original
- *  contract (one mention = delegate to that one expert). Kept as a wrapper so
- *  the two paths can never disagree about what a mention is. `text` is the
- *  input verbatim: the tokens stay in the message (see parseExpertMentions). */
-export function parseExpertMention(
-  text: string,
-  experts: ExpertProfile[]
-): { expert: ExpertProfile | null; text: string } {
-  const { experts: found } = parseExpertMentions(text, experts)
-  return { expert: found[0] ?? null, text }
-}
-
-// ── @-summon (召唤) ─────────────────────────────────────────────────────
-
-/** An expert the user summoned by @-mention, as it travels from the mention
- *  parser to the engine and across the IPC boundary. The name is carried
- *  alongside the id because the brief the model reads is written in names
- *  (an id alone reads as a machine handle) and the receiving side may not have
- *  the expert list handy. */
-export interface SummonedExpert {
-  id: string
-  name: string
-}
-
-/** Per-turn state of a multi-expert @-summon. Null outside such a turn.
- *  `nudged` — the one corrective re-issue has already happened, so a second
- *  turn end must not loop again; `engaged` — the plan manager has been written
- *  to since the summons (a plan was created, or a node settled), which is what
- *  says the summons was honored and no correction is owed. */
-export interface SummonState {
-  experts: SummonedExpert[]
-  nudged: boolean
-  engaged: boolean
-  /** M3 (review 2026-09-18): the plan that already existed when this turn
-   *  opened (planManager.plan survives across turns). `engaged` may only be
-   *  set for a plan that is not this one — an advance_plan / spawn against
-   *  the PREVIOUS turn's plan would otherwise retire the nudge while the
-   *  summoned experts never got a node. Null = no plan at turn start. */
-  planAtStart?: Plan | null
-}
-
-/** Normalize a wire roster: ids are trimmed and de-duplicated, a nameless entry
- *  falls back to its id. Pure and total — a malformed roster yields fewer
- *  experts, never a throw (it arrives over IPC). */
-export function normalizeSummonedExperts(input: readonly SummonedExpert[] | undefined): SummonedExpert[] {
-  const out: SummonedExpert[] = []
-  for (const e of input ?? []) {
-    const id = String(e?.id ?? '').trim()
-    if (!id || out.some((o) => o.id === id)) continue
-    out.push({ id, name: String(e?.name ?? '').trim() || id })
-  }
-  return out
-}
-
-/** The `## Summoned Experts` state-block section for a multi-expert @-summon.
- *  Null when no summons is in flight. It rides the per-turn state block (never
- *  the invariant core) for the same reason every other volatile line does: the
- *  core is a cache prefix. */
-export function formatSummonForPrompt(summon: SummonState | null): string | null {
-  if (!summon || summon.experts.length === 0) return null
-  const list = summon.experts.map((e) => `**${e.name}** (id: \`${e.id}\`)`).join(', ')
-  const lines = [
-    '## Summoned Experts (plan mode)',
-    '',
-    `The user summoned ${summon.experts.length} experts by @-mention for THIS turn: ${list}.`,
-    'Their work is the deliverable: plan it, hand each one their part, and never do their work yourself.',
-    '',
-    '1. Call `create_plan` first. EVERY summoned expert above must be the `assignee` of at least one node — a node that names an un-summoned expert (or none) does not discharge that expert\'s summons. Write each node description as the assignment for the expert named as its assignee.',
-    '2. Once created, the scheduler dispatches every READY node to its assignee (in parallel) and settles each delivery — do NOT call `spawn_agent` or `advance_plan` for those yourself.',
-    '3. You are consulted when a node FAILED: re-dispatch it with `spawn_agent` (subAgentId = its assignee, planNode = its number) to retry, or `advance_plan` action="fail" / action="skip" with node=<number>.',
-    '4. Your own output is the synthesis the user reads once the plan completes — not a substitute for their work.'
-  ]
-  if (summon.nudged) {
-    lines.push(
-      '',
-      '**You ended the previous turn without creating the plan**, so none of the summoned experts has been asked to work yet. Do that now: `create_plan` with all of them assigned — the scheduler takes the READY nodes from there.'
-    )
-  }
-  return lines.join('\n')
-}
-
 /** The `## Forced Skills` state-block section for `$`-pinned skills. Null when
  *  none is pinned. Rides the per-turn state block (never the invariant core)
  *  for the same reason every other volatile line does: the core is a cache
@@ -369,8 +224,7 @@ export function formatForcedSkillsForPrompt(names: ReadonlyArray<string> | null 
 
 // ── Sub-agent hosting defaults ──
 
-/** Persona of a delegated sub-agent with no expert config pack: spawn_agent's
- *  fallback when no sub-agent id is given (or the id no longer resolves). */
+/** Persona of a delegated sub-agent (spawn_agent's general sub-agent). */
 export const GENERAL_SUBAGENT_PROMPT = `You are a sub-agent executing a delegated task.
 
 Guidelines:

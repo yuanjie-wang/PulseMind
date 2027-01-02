@@ -31,9 +31,6 @@ export interface RoutineAssistantPatch {
   triggers?: RoutineAssistantTrigger[]
   /** Whole minutes, 0–120 (0 = never time out). */
   timeoutMinutes?: number
-  /** 负责的同事: an expert's display name — the wizard resolves it to an id
-   *  against the expert list; an unknown name is dropped, never guessed. */
-  expert?: string
 }
 
 /** Caps for proposals: the form manages one trigger of each kind and a file
@@ -105,8 +102,7 @@ export function sanitizeRoutinePatch(parsed: Record<string, unknown> | null): Ro
   const timeoutMinutes = typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout >= 0 && rawTimeout <= 120
     ? Math.round(rawTimeout)
     : undefined
-  const expert = asString(parsed.expert).trim()
-  if (!name && !description && !prompt && !cron && params.length === 0 && triggers.length === 0 && timeoutMinutes === undefined && !expert) return null
+  if (!name && !description && !prompt && !cron && params.length === 0 && triggers.length === 0 && timeoutMinutes === undefined) return null
   return {
     ...(name ? { name } : {}),
     ...(description ? { description } : {}),
@@ -115,7 +111,6 @@ export function sanitizeRoutinePatch(parsed: Record<string, unknown> | null): Ro
     ...(params.length > 0 ? { params } : {}),
     ...(triggers.length > 0 ? { triggers } : {}),
     ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
-    ...(expert ? { expert } : {}),
   }
 }
 
@@ -154,11 +149,6 @@ export const ROUTINE_ASSIST_SPEC: FormAssistSpec<RoutineAssistantPatch> = {
       label: '单次运行最长执行时长（分钟，0–120，0 表示不限），不需要就省略',
       labelEn: 'longest run time in minutes (0–120, 0 = no limit); omit when not needed',
     },
-    {
-      key: 'expert',
-      label: '负责这项任务的同事名字——必须是 [当前表单] experts 名单里已有的名字；不指定就省略',
-      labelEn: 'the colleague who owns the task — must be a name from the [当前表单] experts list; omit to leave it unassigned',
-    },
   ],
   rules: [
     '任务有两种模式：**对话式**（本表单：单个会话按计划从头跑到尾）与**工作流**（「任务类型」单选切换：一张节点有向图，每个节点由独立会话执行、按结果状态调度）。用户要创建一个新任务、而诉求可能有多阶段流程、分支或多个中间产出时，先用 ask_user 确认用哪种模式再动手（对话式 / 工作流）；明显单阶段的定期任务直接按对话式设计，不必反复追问。用户选了工作流时，引导他到左侧「任务类型」单选切到工作流，那一翼的助手会接着设计——不要把多阶段流程硬塞进单提示词。',
@@ -167,7 +157,6 @@ export const ROUTINE_ASSIST_SPEC: FormAssistSpec<RoutineAssistantPatch> = {
     'cron 是 5 字段标准 crontab 表达式（本地时间），例如每天九点是 "0 9 * * *"。',
     '「当…就…」的诉求用 triggers 表达：文件放进某个文件夹 → file（paths 必须是用户给出的绝对路径；用户没有给出具体路径就先问，不要编造）；某个网页的内容有更新 → url；外部系统调用本机 webhook → webhook。定时与触发器可以同时给；只有事件触发、不定时的任务省略 cron。',
     '由文件或网页变化触发的任务，提示词里要写明如何使用事件内容：文件触发时读取触发文件夹里的新文件；网页触发时根据附带的事件内容（<event-context>）里的变化摘要处理，必要时再访问该网页。',
-    '用户点名了某位同事负责、或当前表单已选了同事时，prompt 的口吻与流程可以贴合该同事的职责；expert 只能填 [当前表单] experts 名单里的名字。',
     'name、description、prompt 默认用中文书写。',
     '需要用户在明确的选项之间做选择时（比如定时方式、要不要变量），用 ask_user 工具给出可点选的选项，不要在正文里罗列让用户打字。',
   ],
@@ -178,7 +167,6 @@ export const ROUTINE_ASSIST_SPEC: FormAssistSpec<RoutineAssistantPatch> = {
     'cron is a 5-field standard crontab expression in local time — e.g. daily at nine is "0 9 * * *".',
     'Express "when X, do Y" requests with triggers: a file dropped into a folder → file (paths must be absolute paths the user gave you — ask when they did not, never invent one); a watched page whose content changed → url; an external system calling the loopback webhook → webhook. A schedule and triggers may be combined; a task that only reacts to events omits cron.',
     'For a file- or page-triggered task, the prompt must say how to use the event: read the new files in the watched folder; for a page trigger, act on the change summary inside the attached <event-context> block and visit the page only when needed.',
-    'When the user names a colleague, or the form already has one, the prompt may take that colleague\'s role into account; expert must be a name from the [当前表单] experts list.',
     "Write name, description and prompt in the user's language.",
     'When the user must choose between clear options (schedule style, whether to add a variable), present clickable choices with the ask_user tool instead of listing options in prose.',
   ],
@@ -190,8 +178,7 @@ export const ROUTINE_ASSIST_SPEC: FormAssistSpec<RoutineAssistantPatch> = {
 }
 
 // ── 内部专家包（D15/D16）──
-// 代码常量、不进 expertStore：面板网格、召唤名册、会话绑定下拉、expertReset、
-// 经验管线没有任何代码路径能看见不在 DB 里的东西——「隐藏」是构造性的。身份
+// 代码常量：没有任何代码路径能看见不在代码里的东西——「隐藏」是构造性的。身份
 // 四段式只讲领域与人设，协议（form-patch 围栏、[当前表单] 注记）归 spec 层，
 // built-in 工具集归宿主 create options（D17 分工线），两边互不越界。
 // 白名单必须显式给数组——「缺省 = 不限制」的语义对内部包禁用（D15）。
@@ -204,7 +191,7 @@ export const ROUTINE_ASSIST_ALLOWED_TOOLS = ['ask_user']
 export const ROUTINE_ASSISTANT_PROFILE: ExpertProfile = {
   id: 'internal-routine-assistant',
   name: '任务创建助手',
-  basePrompt: '你是用户的「自动化搭子」：用户描述一件想定期做、或想在某种情况发生时让 AI 替自己做的事，你把它设计成一条可靠、可复用的任务——独立可执行的提示词、合理的定时或事件触发器、必要的变量，以及合适的负责同事。',
+  basePrompt: '你是用户的「自动化搭子」：用户描述一件想定期做、或想在某种情况发生时让 AI 替自己做的事，你把它设计成一条可靠、可复用的任务——独立可执行的提示词、合理的定时或事件触发器以及必要的变量。',
   methodology: '先弄清做什么、什么时候做（按时间，还是「当某件事发生时」）、需要什么输入，再动手；提示词必须脱离当前对话也能执行，关键上下文与步骤写全；可变的部分（仓库名、收件人之类）提成变量，不要硬编码进提示词。',
   outputSpec: '交付的内容应当完整、自洽、可直接保存；每次回复用一到三句话说明你填了什么、或还需要用户补充什么。',
   constraints: '信息不足先问（最多两个简短问题），不凭空编造任务内容；只做填表相关的事，不闲聊跑题、不主动执行任务；你的结论会直接填入表单（用户可以撤销），所以只写用户要的内容，不要一次塞满所有字段。',

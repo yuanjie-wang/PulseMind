@@ -196,6 +196,14 @@ function SkillBrowser({ skills, activeKey, onSelect, onBack }: SkillBrowserProps
       setContent(text)
       setContentState(text === null ? 'missing' : 'ready')
       setLoadedKey(requestedKey)
+    }).catch((err) => {
+      // IPC 失败曾无 catch：loadedKey 永不落位 → 预览转圈永不消 + unhandled
+      // rejection。落进既有 missing 态（「无法读取」文案）并复位 loading。
+      console.error('[SkillBrowser] Failed to read entry file:', err)
+      if (cancelled) return
+      setContent(null)
+      setContentState('missing')
+      setLoadedKey(requestedKey)
     })
     return () => {
       cancelled = true

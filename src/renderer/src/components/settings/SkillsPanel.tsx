@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { SkillState } from '../../skills/types'
+import { isSopGraduatedSkill } from '../../skills/types'
 import CapabilityCard, {
   CAPABILITY_GRID,
   CapabilityDeleteButton,
@@ -62,7 +63,10 @@ function SkillsPanel({
     localStorage.setItem(LS_KEY, 'true')
     setTipDismissed(true)
   }
-  const visibleSkills = skills.filter(s => !s.definition.name.startsWith('ex.'))
+  // 面板可见技能：排除旧 ex.* 残留与旧版 SOP 毕业技能（2027-01-01 起 SOP 不再
+  // 复制到 skills/，过滤只负责把旧装机器的 sop-* 从【已安装】隐藏）。过滤在
+  // visibleSkills 一处生效——【已安装】栅格与浏览器左列表同源。
+  const visibleSkills = skills.filter(s => !s.definition.name.startsWith('ex.') && !isSopGraduatedSkill(s))
 
   if (viewing !== null) {
     return (

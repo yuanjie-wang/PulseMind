@@ -29,7 +29,6 @@ import {
   ensureExperienceUses,
   getExperienceUses,
   markExperienceSuperseded,
-  recordExperienceFeedback,
   setExperienceEnabled,
   touchExperienceUse,
 } from './experience-uses'
@@ -944,12 +943,6 @@ export function touchMemoryPage(id: string): void {
 
 /** 经验卡开关（2026-10-27）。不动 updated_at——开关是使用态不是内容修订，
  *  列表按 updated_at 排序，拨一下开关不该让卡片跳位。 */
-/** 经验拉取卡片的「有用/没用」反馈（2026-12-21）：只记经验流水，非经验忽略。 */
-export function recordMemoryPageFeedback(id: string, useful: boolean): void {
-  if (!isExperienceId(id)) return
-  recordExperienceFeedback(id, useful)
-}
-
 export function setMemoryPageEnabled(id: string, enabled: boolean): void {
   if (isExperienceId(id)) {
     setExperienceEnabled(id, enabled)

@@ -74,13 +74,6 @@ export interface Routine {
   triggers?: RoutineTrigger[]
   /** Persisted by the scheduler for catch-up decisions across restarts. */
   nextRunAt?: string
-  /** The digital colleague this task belongs to (2026-12-22): an expert
-   *  profile id from the capability center. A run binds it to its conversation
-   *  before the first ask, so the session manager composes the expert's
-   *  instructions exactly as it does for a user-picked chat expert. Absent =
-   *  an ordinary task with no persona. A deleted/disabled expert degrades to
-   *  an ordinary run (session-manager's fallback). */
-  expertId?: string
   /** Retired marker (2026-12-22). The daily brief shipped as a task the
    *  main process seeded with `builtin: 'daily-brief'` and was removed the
    *  same day; nothing creates the field any more and the runner no longer

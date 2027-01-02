@@ -4,9 +4,24 @@ import { join } from 'node:path'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { skillStore } from '../storage/skill-store'
 import { listSkillUses, recordSkillUse } from '../storage/skill-use-store'
-import { registerLiveSkills, unregisterLiveSkill } from '../agent/live-skill-registry'
+import { applyLiveSkillPreferences, liveSkillKeywords, registerLiveSkills, syncLiveSkills, unregisterLiveSkill } from '../agent/live-skill-registry'
+import { notifyMainSkillsChanged } from '../agent/skill-change-bus'
 import { SKILLS_DIR } from '../storage'
 import type { SkillDefinition, SkillPreferencesPatch } from '../../shared/types/skill-types'
+
+/** 共享注册表同步后的收尾（2026-12-31）：把 frontmatter triggers 新播种进
+ *  manager 的关键词缺位落库（setKeywordIfAbsent 语义），再通知主进程内缓存
+ *  刷新——引擎 matchSkills 的自动激活读的就是这份缓存，扫描/开关/补词都要立即可见。 */
+function commitLiveSkillSync(keywords: Record<string, string[]> | undefined): void {
+  if (!keywords) return
+  const stored = skillStore.get().skillKeywords || {}
+  const missing: Record<string, string[]> = {}
+  for (const [name, list] of Object.entries(keywords)) {
+    if (!stored[name] && list.length > 0) missing[name] = list
+  }
+  if (Object.keys(missing).length > 0) skillStore.update({ setKeywordIfAbsent: missing })
+  notifyMainSkillsChanged()
+}
 
 /** 技能中心卡片的「使用 N 次 · 安装于 …」：计数来自 skill_uses，安装时间 = 技能目录
  *  的创建时间（birthtime；拿不到的文件系统回落 ctime）。零使用的技能也要有安装时间，
@@ -43,6 +58,8 @@ export function registerSkillHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.SKILLS_SET_PREFERENCES, (event, prefs) => {
     skillStore.set(prefs)
+    // 开关/关键词偏好变了 → 共享注册表立刻跟手，引擎上下文下一请求即变。
+    commitLiveSkillSync(applyLiveSkillPreferences(skillStore.get()))
     event.sender.send(IPC_CHANNELS.SKILLS_CHANGED)
   })
 
@@ -50,6 +67,7 @@ export function registerSkillHandlers(): void {
   // whole-block replacement, so concurrent writers cannot clobber each other.
   ipcMain.handle(IPC_CHANNELS.SKILLS_UPDATE_PREFERENCES, (event, patch: SkillPreferencesPatch) => {
     skillStore.update(patch)
+    commitLiveSkillSync(applyLiveSkillPreferences(skillStore.get()))
     event.sender.send(IPC_CHANNELS.SKILLS_CHANGED)
   })
 
@@ -66,13 +84,21 @@ export function registerSkillHandlers(): void {
     // 次盘（ensureManagers），这里必须同步登记，否则 pick_skill 要到重启才
     // 能找到新导入的技能（live-skill-registry；渲染端 importSkill 的注册只
     // 服务 UI 列表，够不到引擎）。
-    if (imported.imported.length > 0) registerLiveSkills(imported.imported)
+    if (imported.imported.length > 0) {
+      registerLiveSkills(imported.imported)
+      commitLiveSkillSync(liveSkillKeywords())
+    }
     return imported
   })
 
-  // List imported skills (called on app startup)
+  // List imported skills (called on app startup + 面板「扫描新技能」)
   ipcMain.handle(IPC_CHANNELS.SKILLS_LIST_IMPORTED, async () => {
-    return skillStore.listImported()
+    const defs = await skillStore.listImported()
+    // 扫描不只是列盘：盘上新增的技能要立刻进主进程共享注册表（pick_skill
+    // 描述/候选、关键词触发、子代理附录都读它），否则只出现在渲染端列表里、
+    // 引擎要到重启才看见。
+    commitLiveSkillSync(syncLiveSkills(defs, skillStore.get()))
+    return defs
   })
 
   // Delete an imported skill

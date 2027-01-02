@@ -27,7 +27,7 @@ import { notify } from '../system/notify'
 import { agentSessionManager } from '../agent/session-manager'
 import { routineStore } from '../storage/routine-store'
 import { auditStore } from '../storage/audit-store'
-import { saveConversation, setConversationExpert } from '../storage/conversation.db'
+import { saveConversation } from '../storage/conversation.db'
 import { resolveTaskRunContext } from '../task/run-context'
 import { agentMessagesToConversation } from '../../renderer/src/utils/message-utils'
 import { assertRunnableParams, renderRoutinePrompt } from '../../shared/routine/params'
@@ -327,19 +327,6 @@ export function executeUnattended(opts: UnattendedRunOptions): UnattendedRunHand
       if (stopRequested) {
         finish('failed', '用户停止')
         return
-      }
-      // 数字同事 (2026-12-22): a task bound to an expert hands that persona to
-      // its run. The binding is the conversation's `expert_id` column — the
-      // same one a user-picked chat expert writes — and the session manager
-      // composes it before every ask, so the run speaks as the colleague. A
-      // deleted/disabled profile degrades to an ordinary run (the session
-      // manager's own fallback), never to a failed one.
-      if (routine.expertId) {
-        try {
-          setConversationExpert(convId, routine.expertId)
-        } catch (err) {
-          console.warn(`[RoutineRunner] expert binding failed for ${routine.expertId}:`, err instanceof Error ? err.message : err)
-        }
       }
       // 事件内容（文件/webhook/网页变化）由触发器门经 opts.context 带入；没有
       // 事件的运行（手动、定时）不带。

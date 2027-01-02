@@ -43,11 +43,6 @@ export interface RoutineDraftState {
   workspaceDir?: string
   approvalMode?: SandboxApprovalMode
   profileId?: string
-  /** 负责的同事 (2026-12-22): an expert profile id, absent = no persona. The
-   *  assistant may fill it (by name, resolved against the expert list by the
-   *  wizard) — unlike paths and models, a persona is exactly what a sentence
-   *  such as 「让周报助理…」 is about. */
-  expertId?: string
   /** 任务最长执行时长（分钟，2026-11-17 从 batch.timeoutMinutes 提升为任务级；
    *  0 = 永不超时，2026-11-23）；absent = batch 寄居旧值兼容回落，再缺 = 默认 15。 */
   timeoutMinutes?: number
@@ -96,7 +91,6 @@ export function routineToDraft(routine: Routine): RoutineDraftState {
     workspaceDir: routine.workspaceDir,
     approvalMode: routine.approvalMode,
     profileId: routine.profileId,
-    expertId: routine.expertId,
     timeoutMinutes: routine.timeoutMinutes,
     batch: routine.batch,
     triggers: routine.triggers,
@@ -151,7 +145,6 @@ export function draftToRoutineInput(draft: RoutineDraftState, t?: RoutineTransla
     workspaceDir: draft.workspaceDir?.trim() || undefined,
     approvalMode: draft.approvalMode,
     profileId: draft.profileId?.trim() || undefined,
-    expertId: draft.expertId?.trim() || undefined,
     // Undefined = "use the default" — the main-side normalizeInput drops absent.
     timeoutMinutes: draft.timeoutMinutes,
     // csvPath is trimmed/blank-dropped main-side (normalizeBatchConfig); an
@@ -164,29 +157,13 @@ export function draftToRoutineInput(draft: RoutineDraftState, t?: RoutineTransla
   }
 }
 
-/** Find the colleague a proposal names. An exact (trimmed, case-insensitive)
- *  name wins; otherwise the one expert whose name contains the proposal; an
- *  ambiguous or unknown name resolves to nothing — the form never guesses
- *  which colleague a sentence meant. */
-export function resolveExpertByName(experts: Array<{ id: string; name: string }>, name: string): string | undefined {
-  const wanted = name.trim().toLowerCase()
-  if (!wanted) return undefined
-  const exact = experts.find((e) => e.name.trim().toLowerCase() === wanted)
-  if (exact) return exact.id
-  const partial = experts.filter((e) => e.name.trim().toLowerCase().includes(wanted))
-  return partial.length === 1 ? partial[0].id : undefined
-}
-
 /** Merge an assistant proposal into the current draft. Only fields the
  *  proposal actually carries are overwritten (an empty proposal never blanks
  *  the form); the cron switches the schedule editor through the same
- *  friendly-fields path as a stored routine. `resolveExpertId` maps a proposed
- *  colleague's display name to an expert id (the wizard owns the list); a name
- *  it cannot resolve leaves the draft's colleague alone. */
+ *  friendly-fields path as a stored routine. */
 export function applyAssistantPatch(
   proposed: RoutineAssistantPatch,
   current: RoutineDraftState,
-  opts: { resolveExpertId?: (name: string) => string | undefined } = {},
 ): RoutineDraftState {
   const next: RoutineDraftState = {
     ...current,
@@ -224,9 +201,5 @@ export function applyAssistantPatch(
     next.triggers = triggers
   }
   if (typeof proposed.timeoutMinutes === 'number') next.timeoutMinutes = proposed.timeoutMinutes
-  if (proposed.expert) {
-    const expertId = opts.resolveExpertId?.(proposed.expert)
-    if (expertId) next.expertId = expertId
-  }
   return next
 }

@@ -15,6 +15,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { notify, notifyFailure } from '../../utils/notify'
 import CapabilityCard, { CAPABILITY_GRID, CapabilitySwitch } from '../common/CapabilityCard'
 import { EmptyState } from '../common/EmptyState'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton } from '../common/Skeleton'
 import { isLivePage, type MemoryPageRecord, type MemoryPageType } from '../../../../shared/memory-pages'
 import { PRESS_ROW_CLASS } from '../common/press'
@@ -122,6 +123,9 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
   const { t } = useTranslation()
   const [pages, setPages] = useState<MemoryPageRecord[]>([])
   const [loading, setLoading] = useState(false)
+  // 加载失败 ≠ 没有（2026-12-22 LoadErrorState 专项漏了这页）：catch 缺位时
+  // DB 故障会以 unhandled rejection 收场，面板渲染成「还没有记忆」的空态。
+  const [loadError, setLoadError] = useState<unknown>(null)
   const [typeFilter, setTypeFilter] = useState<string>(fixedType ?? 'all')
   const [query, setQuery] = useState('')
   // 已提交的搜索词（回车/点放大镜/清空）——输入中不触发 IPC。
@@ -158,6 +162,11 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
       )
       setPages(next)
       if (!submitted) onCountRef.current?.(next.length)
+      setLoadError(null)
+    } catch (err) {
+      // 已有数据时保留旧列表（同下方「换新不塌高」哲学），仅无数据时换错误块。
+      setLoadError(err)
+      console.error('[MemoryPagesPanel] Failed to load pages:', err)
     } finally {
       setLoading(false)
     }
@@ -262,6 +271,10 @@ export default function MemoryPagesBrowser({ fixedType, deletable, onOpenPage, o
         skillCardStyle
           ? <Skeleton variant="cards" count={3} label={t('common.loading')} cardStyle={{ borderRadius: 10 }} style={CAPABILITY_GRID} />
           : <Skeleton variant="rows" rows={5} label={t('common.loading')} style={{ padding: 8 }} />
+      ) : loadError && pages.length === 0 ? (
+        skillCardStyle
+          ? <LoadErrorState error={loadError} onRetry={() => void load()} style={CAPABILITY_GRID} />
+          : <LoadErrorState error={loadError} onRetry={() => void load()} compact style={{ padding: 8 }} />
       ) : pages.length === 0 ? (
         skillCardStyle
           ? <EmptyState title={submitted ? t('memoryPages.noMatch') : tx('empty')} />

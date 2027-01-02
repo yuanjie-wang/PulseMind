@@ -239,9 +239,13 @@ describe('the skill location reaches the model — the references read path', ()
     expect(src).toContain('formatSelectedSkill(cleanName, def, this.opts.skillsDir)')
   })
 
-  it('spawn-tool passes the engine skillsDir, so sub-agent locations are absolute', () => {
-    const src = readSrc('src/renderer/src/agent/executors/spawn-tool.ts')
-    expect(src).toMatch(/getSystemPromptAppendix\(\s*ex\.opts\.skillsDir\s*,/)
+  it('sub-agents share the main prompt — no spawn-only skill appendix fork', () => {
+    const spawn = readSrc('src/renderer/src/agent/executors/spawn-tool.ts')
+    expect(spawn).not.toContain('getSystemPromptAppendix')
+    // The shared core prompt consults the toolManager appendix (same bytes for
+    // main and sub-agent; sub-agent opts inherit skillsDir/toolManager).
+    const builder = readSrc('src/renderer/src/agent/system-prompt-builder.ts')
+    expect(builder).toContain('opts.toolManager?.getSystemPromptAppendix()')
   })
 
   it('the office body anchors on the Location line / Skills Directory, not a phantom <available_skills>', () => {

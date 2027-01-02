@@ -144,7 +144,6 @@ function contentOf(
             routineId={view.routineId}
             templateId={view.routineTemplateId}
             routineDraft={view.routineDraft}
-            expertId={view.routineExpertId}
           />
         )
       }

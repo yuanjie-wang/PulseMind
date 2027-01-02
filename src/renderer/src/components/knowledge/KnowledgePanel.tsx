@@ -21,6 +21,7 @@ import {
 import { XMarkdown } from '@ant-design/x-markdown'
 import { useTranslation } from '../../i18n/useTranslation'
 import { notify, notifyFailure } from '../../utils/notify'
+import { LoadErrorState } from '../common/LoadErrorState'
 import { throttleTrailing } from '../../utils/throttle'
 import { compileQueue, enqueueCompileForFile } from './compile-queue'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeImportResult } from '../../../../shared/types/knowledge'
@@ -226,6 +227,9 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
   // Bases for the row/batch assigns; refreshed with the file list so an
   // assign made elsewhere (toolbar menu) is visible on the next reload.
   const [bases, setBases] = useState<KnowledgeBase[]>([])
+  // 列表加载失败 ≠ 空知识库（2026-12-22 LoadErrorState 专项漏网页）：catch 只
+  // console.error 时，存储/目录故障会渲染成「暂无知识文件 + 去导入」的引导空态。
+  const [loadError, setLoadError] = useState<unknown>(null)
 
   // ── Progress ──
   const [, setImportProgress] = useState<{ current: number; total: number } | null>(null)
@@ -264,8 +268,11 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
       setFiles(items)
       setTotalItems(fulltextIds ? items.length : result.total)
       setStats(currentStats)
+      setLoadError(null)
       try { setBases(await knowledgeManager.listBases()) } catch { /* keep the last list */ }
     } catch (err) {
+      // 保留旧列表（有数据时仅静默降级），无数据时由渲染层换 LoadErrorState。
+      setLoadError(err)
       console.error('[KnowledgePanel] Failed to load files:', err)
     }
   }, [knowledgeManager, scopedBaseId, searchQuery, searchMode, filterSourceType, filterStatus, sortState, page, pageSize])
@@ -1037,7 +1044,16 @@ const KnowledgePanel = React.forwardRef<KnowledgePanelHandle, KnowledgePanelProp
         rowKey="id"
         loading={loading}
         locale={{
-          emptyText: (
+          emptyText: loadError ? (
+            <LoadErrorState
+              error={loadError}
+              onRetry={() => {
+                setLoading(true)
+                loadFilesRef.current().finally(() => setLoading(false))
+              }}
+              style={{ padding: '20px 0' }}
+            />
+          ) : (
             <div style={{ padding: '20px 0', textWrap: 'pretty' }}>
               <div style={{ color: 'var(--pm-text-secondary)', marginBottom: 12 }}>{t('knowledgePanel.empty')}</div>
               <Space size={8}>

@@ -180,7 +180,6 @@ PIPELINE_RESULT: {"verdict":"<…>","summary":"<一句话总结>","artifacts":["
           undefined,
           undefined,
           undefined,
-          undefined,
           { preservePreviewBaseline: true },
         )
       } catch (err) {

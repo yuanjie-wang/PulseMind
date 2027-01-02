@@ -41,30 +41,6 @@ describe('event context: one channel from trigger to prompt', () => {
   })
 })
 
-describe('digital colleague: an expert bound to a task', () => {
-  it('the save whitelist carries expertId', () => {
-    const handler = main('ipc', 'routine.handler.ts')
-    expect(handler).toContain('expertId: input.expertId?.trim() || undefined,')
-  })
-
-  it('the runner binds the colleague before the first ask, only when the task names one', () => {
-    expect(main('routine', 'routine-runner.ts')).toMatch(/if \(routine\.expertId\) \{\s*try \{\s*setConversationExpert\(convId, routine\.expertId\)/)
-    // The task-run-context pin still holds: the runner never widens a run itself.
-    expect(main('routine', 'routine-runner.ts')).not.toContain('setConversationApprovalMode(')
-  })
-
-  it('the wizard offers a colleague select and resolves proposed names', () => {
-    const wizard = renderer('components', 'routine', 'TaskWizardPage.tsx')
-    expect(wizard).toContain("data-routine-field=\"expert\"")
-    expect(wizard).toContain('resolveExpertId: (name) => resolveExpertByName(experts, name)')
-    expect(wizard).toContain('experts: experts.map((e) => ({ id: e.id, name: e.name })),')
-    // The token never reaches the model: the snapshot strips it.
-    expect(wizard).toContain("trigger.type === 'webhook' ? { type: 'webhook' } : trigger")
-    const view = renderer('components', 'layout', 'ViewHost.tsx')
-    expect(view).toContain('expertId={view.routineExpertId}')
-  })
-})
-
 describe('retired the same day: the one-sentence entry and the daily brief', () => {
   it('the brief modules are gone and nothing seeds the task any more', () => {
     expect(existsSync(join(__dirname, '..', 'src', 'main', 'brief'))).toBe(false)
@@ -125,10 +101,8 @@ describe('notification → the task it announces', () => {
 })
 
 describe('task center surfaces and copy', () => {
-  it('the colleague section is mounted and the webhook surfaces are re-exposed', () => {
+  it('the webhook surfaces are re-exposed', () => {
     const center = renderer('components', 'routine', 'RoutineCenter.tsx')
-    expect(center).toContain('<ColleaguesSection')
-    expect(center).toContain("routineEditing: true, routineExpertId: expertId")
     // routine-params.test.ts pins: run-now goes through the hook, never the raw IPC.
     expect(center).not.toContain('electronAPI.routineRun(')
     expect(center).toContain('useRoutineRunNow(')
@@ -137,18 +111,14 @@ describe('task center surfaces and copy', () => {
   })
 
   it('every new key exists in both locales', () => {
-    const keys = [
-      'colleaguesTitle', 'colleaguesNote', 'colleagueRuns24h',
-      'colleagueRuns24hFailed', 'colleagueRuns24hNone', 'colleagueLastRun', 'colleagueAssign',
-    ]
     const formKeys = [
       'triggerUrl', 'triggerUrlCaption', 'triggerUrlPlaceholder', 'triggerUrlInvalid', 'triggerUrlDaily',
-      'triggerUrlHours', 'triggerUrlMinutes', 'expertLabel', 'expertNone',
+      'triggerUrlHours', 'triggerUrlMinutes',
     ]
     const taskKeys = ['validateUrlTriggerNoUrl', 'validateUrlTriggerInvalid']
     for (const file of ['zh.ts', 'en.ts']) {
       const source = renderer('i18n', 'locales', file)
-      for (const key of [...keys, ...formKeys, ...taskKeys]) expect(source, `${file} lacks ${key}`).toMatch(new RegExp(`^\\s+${key}:`, 'm'))
+      for (const key of [...formKeys, ...taskKeys]) expect(source, `${file} lacks ${key}`).toMatch(new RegExp(`^\\s+${key}:`, 'm'))
       // The retired surfaces took their copy with them.
       for (const key of ['assistTitle', 'assistExample1', 'builtinTag', 'briefEnabledToast', 'briefEnableTitle']) {
         expect(source, `${file} still carries ${key}`).not.toMatch(new RegExp(`^\\s+${key}:`, 'm'))

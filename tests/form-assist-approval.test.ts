@@ -149,7 +149,6 @@ describe('main-side support', () => {
     expect(helper).not.toContain("'normal'")
     const bindingColumns: Record<string, string> = {
       setConversationProject: 'project_id',
-      setConversationExpert: 'expert_id',
       setConversationApprovalMode: 'approval_mode',
       setConversationWorkspaceDir: 'workspace_dir'
     }

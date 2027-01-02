@@ -14,8 +14,6 @@
  *   - reinforce bumps recurrence/last_reinforced_at and records notes in the
  *     experience_uses ledger (FIFO ≤10) WITHOUT growing the EXPERIENCE.md body
  *     (2026-12-21: notes moved out of the body);
- *   - feedback stamps useful_count/useless_count/last_feedback_at without
- *     bumping updated_at;
  *   - reinforce refuses non-experience targets;
  *   - create/supersede derive maturity from files; the 脚本保全 guard rejects a
  *     supersede that would drop scripts, and a files-carrying supersede hands
@@ -93,8 +91,8 @@ async function phaseMain() {
   )`)
   seed.prepare(`INSERT INTO experience_uses (id, created_at, updated_at) VALUES ('page_legacy', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`)
     .run()
-  check('fixture: legacy experience_uses has no recurrence_notes / feedback columns',
-    !columns(seed, 'experience_uses').includes('recurrence_notes') && !columns(seed, 'experience_uses').includes('useful_count'))
+  check('fixture: legacy experience_uses has no recurrence_notes column',
+    !columns(seed, 'experience_uses').includes('recurrence_notes'))
   seed.close()
   // 经验真源自 2026-11-12 在磁盘（~/.pulsemind/experience/<id>/EXPERIENCE.md）：
   // reinforce 的 target 解析与 getMemoryPageById 都读磁盘，不只是 DB 行。
@@ -122,8 +120,8 @@ async function phaseMain() {
   const db = getDb()
   check('migration adds maturity with clue default on an existing table', columns(db, 'memory_pages').includes('maturity'))
   check('migration adds recurrence + last_reinforced_at', columns(db, 'memory_pages').includes('recurrence') && columns(db, 'memory_pages').includes('last_reinforced_at'))
-  check('migration adds experience_uses.recurrence_notes + feedback columns on the legacy ledger',
-    ['recurrence_notes', 'useful_count', 'useless_count', 'last_feedback_at'].every((c) => columns(db, 'experience_uses').includes(c)))
+  check('migration adds experience_uses.recurrence_notes on the legacy ledger',
+    columns(db, 'experience_uses').includes('recurrence_notes'))
   check('legacy row survives with maturity=clue',
     db.prepare("SELECT maturity, recurrence FROM memory_pages WHERE id = 'page_legacy'").get()?.maturity === 'clue')
 
@@ -152,18 +150,6 @@ async function phaseMain() {
   check('newest note on top', (ledger13?.recurrenceNotes?.[0] ?? '').includes('第 13 次重现'))
   check('body stayed untouched after 13 reinforces',
     legacy.body === '## 背景\n每次发布都手动走八步。', legacy.body)
-
-  // ── feedback loop (2026-12-21): useful/useless counters, no updated_at bump ──
-  const preFeedbackUpdatedAt = legacy.updatedAt
-  store.recordMemoryPageFeedback('page_legacy', true)
-  store.recordMemoryPageFeedback('page_legacy', true)
-  store.recordMemoryPageFeedback('page_legacy', false)
-  const ledgerFb = usesStore.getExperienceUses('page_legacy')
-  check('feedback counts useful/useless and stamps last_feedback_at',
-    ledgerFb?.usefulCount === 2 && ledgerFb?.uselessCount === 1 && !!ledgerFb?.lastFeedbackAt,
-    JSON.stringify({ u: ledgerFb?.usefulCount, d: ledgerFb?.uselessCount }))
-  check('feedback does not bump the disk page updated_at',
-    store.getMemoryPageById('page_legacy').updatedAt === preFeedbackUpdatedAt)
 
   // ── reinforce discipline ──
   store.applyPageOps([{ action: 'create', title: '用户称呼', type: 'preference', content: '称呼老大' }])

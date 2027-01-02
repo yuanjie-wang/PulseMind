@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { parseExpertMentions, parseKnowledgeBaseMention } from '../src/shared/expert-context'
+import { parseKnowledgeBaseMention } from '../src/shared/expert-context'
 
 const ROOT = join(__dirname, '..')
 
@@ -38,22 +38,17 @@ describe('parseKnowledgeBaseMention (G5)', () => {
     expect(base?.id).toBe('kb_3')
   })
 
-  it('a name that is both an expert and a base reads as the EXPERT (既有语义优先)', () => {
-    // The expert token STAYS in the text now (user 2026-10-09), so the claim
-    // order is positional: the KB scan must skip the @ the expert parse claimed.
-    const experts = [{ id: 'exp_1', name: '蝴蝶酥资料', enabled: true, description: '' }]
-    const afterExpert = parseExpertMentions('查 @蝴蝶酥资料', experts as never[])
-    const { base } = parseKnowledgeBaseMention(afterExpert.text, BASES, afterExpert.spans)
-    expect(afterExpert.experts).toHaveLength(1)
-    expect(base).toBeNull()
-  })
-
-  it('an occurrence outside the claimed spans is still base material; only that token is cut', () => {
-    const experts = [{ id: 'exp_1', name: '写作专家', enabled: true, description: '' }]
-    const afterExpert = parseExpertMentions('@写作专家 查 @蝴蝶酥资料', experts as never[])
-    const { base, text } = parseKnowledgeBaseMention(afterExpert.text, BASES, afterExpert.spans)
+  it('a claimed span is skipped; an occurrence outside it is still base material', () => {
+    const claimed = [{ start: 0, end: 5 }]
+    const { base, text } = parseKnowledgeBaseMention('@写作专家 查 @蝴蝶酥资料', BASES, claimed)
     expect(base?.id).toBe('kb_3')
     expect(text).toBe('@写作专家 查')
+  })
+
+  it('when the only occurrence is inside a claimed span, no base is scoped', () => {
+    const claimed = [{ start: 0, end: 6 }]
+    const { base } = parseKnowledgeBaseMention('@蝴蝶酥资料', BASES, claimed)
+    expect(base).toBeNull()
   })
 })
 
@@ -69,7 +64,7 @@ describe('scope lifecycle wiring (source-scanned; node-env cannot mount the engi
     expect(engine).toContain('stagedKnowledgeBaseScope')
   })
 
-  it('prepareTurn consumes the staged scope and clears it (per-turn recast, like the summon)', () => {
+  it('prepareTurn consumes the staged scope and clears it (per-turn recast)', () => {
     expect(engine).toContain('this.opts.knowledgeBaseScope = this.stagedKnowledgeBaseScope')
     expect(engine).toContain('this.stagedKnowledgeBaseScope = null')
   })
@@ -83,17 +78,16 @@ describe('scope lifecycle wiring (source-scanned; node-env cannot mount the engi
   it('the ask chain carries the base hop by hop (any hop dropping it = silent全库)', () => {
     expect(preload).toContain('knowledgeBase?: { id: string; name: string } | null')
     // forcedSkills ($技能, 2026-11-08) rides the same ask as a trailing arg.
-    expect(preload).toContain('ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_ASK, sessionId, content, summon, knowledgeBase, forcedSkills)')
-    expect(handler).toContain('agentSessionManager.ask(sessionId, content, undefined, summon, knowledgeBase, forcedSkills)')
+    expect(preload).toContain('ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_ASK, sessionId, content, knowledgeBase, forcedSkills)')
+    expect(handler).toContain('agentSessionManager.ask(sessionId, content, undefined, knowledgeBase, forcedSkills)')
     expect(sessionManager).toContain('knowledgeBase?: { id: string; name: string } | null')
     expect(sessionManager).toContain('entry.engine.setKnowledgeBaseScope(knowledgeBase ?? null)')
   })
 
   it('the renderer parses the mention and hands it to the engine handle', () => {
-    // The claimed set now chains the $-skill spans too (expert > skill > base).
-    expect(controller).toContain('parseKnowledgeBaseMention(content, bases, [...mentions.spans, ...skillMentions.spans])')
+    // The claimed set chains the $-skill spans so a skill name is never a base.
+    expect(controller).toContain('parseKnowledgeBaseMention(content, bases, skillMentions.spans)')
     expect(controller).toContain('engineHandle.startLoop(content, knowledgeBase, forcedSkills)')
-    expect(controller).toContain('engineHandle.startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)')
   })
 })
 
@@ -101,7 +95,7 @@ describe('scope lifecycle wiring (source-scanned; node-env cannot mount the engi
 // 2026-09-21: 去掉@框中的知识库相关的内容，去掉消息输入框中的@按钮). The parse
 // chain above stays exactly as pinned — what is gone is the UI surface: the
 // list itself and the composer button that opened the popup.
-describe('the @-composer surface is experts-only (user ruling 2026-09-21)', () => {
+describe('the @-composer surface is absent (user ruling 2026-09-21)', () => {
   const inputArea = readFileSync(join(ROOT, 'src/renderer/src/components/chat/InputArea.tsx'), 'utf-8')
 
   it('non-vacuity: the scan reads the real composer', () => {
@@ -113,12 +107,9 @@ describe('the @-composer surface is experts-only (user ruling 2026-09-21)', () =
     expect(inputArea).not.toContain('chatView.knowledgeBase')
   })
 
-  it('the footer has no @ button — the popup still arms on a typed @', () => {
-    // The glyph span was the button's whole icon; the popup's own arming rule
-    // (typed text, not a click) is what remains, so it must still be there.
+  it('the composer has no @ trigger at all — only / commands and $ skills', () => {
     expect(inputArea).not.toContain('>@</span>')
-    // Generalized 2026-11-08 into the `/` `@` `$` trigger popup; the @ arm is
-    // still the typed-text rule (word-start `@`), not a click.
-    expect(inputArea).toContain("wordStartIdx('@')")
+    expect(inputArea).not.toContain("wordStartIdx('@')")
+    expect(inputArea).toContain("wordStartIdx('$')")
   })
 })

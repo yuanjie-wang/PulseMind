@@ -1,11 +1,7 @@
 // WS6 记忆链路质量（2026-12-20）：逐块目录刷新、跨块收获帽、工具证据进提取
 // 摘要、recall 总帽只记完整展示的页、OneShot 截断重试、经验 hint 压缩且多字段
-// 匹配、SOP 自动毕业为已安装技能。
+// 匹配。（「SOP 自动毕业为已安装技能」的用例随该功能退役于 2027-01-01 删除。）
 import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { buildExtractionSummary } from '../src/shared/memory/extraction-window'
 import { MemoryManager } from '../src/renderer/src/memory/MemoryManager'
 import { setHost } from '../src/renderer/src/agent/host'
@@ -16,12 +12,7 @@ import {
   ONE_SHOT_COMPACT_OUTPUT_DIRECTIVE,
 } from '../src/renderer/src/agent/one-shot-agent/OneShotAgent'
 import { matchExperienceHints, formatExperienceHints, extractExperienceTerms } from '../src/shared/memory/experience-hint'
-import { graduateSopPageToSkill, skillNameForExperiencePage } from '../src/main/services/skill-graduation'
-import { parseSkillMarkdown } from '../src/main/utils/skill-parser'
 import type { MemoryPageRecord } from '../src/shared/memory-pages'
-
-const ROOT = join(__dirname, '..')
-const read = (p: string) => readFileSync(join(ROOT, p), 'utf-8')
 
 const textMsg = (text: string) => ({
   role: 'user' as const,
@@ -363,81 +354,3 @@ describe('经验 hint：多字段匹配 + 只给指针不内联正文', () => {
   })
 })
 
-describe('SOP 经验页自动毕业为已安装技能', () => {
-  const sopPage = (over: Partial<MemoryPageRecord> = {}) => page({
-    id: 'page_1799_ab12',
-    title: '发布回滚 SOP',
-    type: 'experience',
-    maturity: 'sop',
-    summary: '发布失败后的回滚步骤',
-    body: '# 发布回滚\n1. 运行脚本\n2. 校验健康',
-    aliases: ['rollback', '发布回滚'],
-    files: [
-      { path: 'scripts/rollback.sh', content: '#!/bin/sh\necho rollback\n' },
-      { path: '../escape.sh', content: 'should be skipped' },
-    ],
-    sourceConversationId: 'conv-1',
-    ...over,
-  })
-
-  it('skillName 确定性且符合 Agent Skills 规范', () => {
-    expect(skillNameForExperiencePage('page_1799_ab12')).toBe('sop-1799-ab12')
-    expect(skillNameForExperiencePage('')).toBe('sop-experience')
-    expect(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(skillNameForExperiencePage('Page__X Y/Z'))).toBe(true)
-  })
-
-  it('写入 SKILL.md + 资源脚本，metadata 记 experiencePageId，越界路径跳过；重跑幂等', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'pm-grad-'))
-    try {
-      const res = await graduateSopPageToSkill(sopPage(), { skillsDir: dir, now: new Date('2026-12-20T01:02:03Z') })
-      expect(res.ok).toBe(true)
-      expect(res.status).toBe('graduated')
-      expect(res.skillName).toBe('sop-1799-ab12')
-      const md = await readFile(join(dir, res.skillName!, 'SKILL.md'), 'utf-8')
-      const parsed = parseSkillMarkdown(md, 'SKILL.md')
-      expect(parsed.metadata?.experiencePageId).toBe('page_1799_ab12')
-      expect(parsed.name).toBe('sop-1799-ab12')
-      expect(parsed.systemPrompt).toContain('校验健康')
-      expect(parsed.systemPrompt).toContain('scripts/rollback.sh')
-      expect(parsed.systemPrompt).not.toContain('escape.sh')
-      expect(await readFile(join(dir, res.skillName!, 'scripts/rollback.sh'), 'utf-8')).toContain('echo rollback')
-      // 第二次同页：already-graduated，不覆盖用户可能的编辑
-      await writeFile(join(dir, res.skillName!, 'SKILL.md'), md + '\nUSER EDIT\n', 'utf-8')
-      const again = await graduateSopPageToSkill(sopPage(), { skillsDir: dir })
-      expect(again.status).toBe('already-graduated')
-      expect(await readFile(join(dir, res.skillName!, 'SKILL.md'), 'utf-8')).toContain('USER EDIT')
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('名称碰撞（无 metadata 关联的既有技能）走数字后缀；非 SOP/空正文拒绝', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'pm-grad-col-'))
-    try {
-      await mkdir(join(dir, 'sop-1799-ab12'), { recursive: true })
-      await writeFile(join(dir, 'sop-1799-ab12', 'SKILL.md'), '---\nname: other\ndescription: unrelated\n---\nbody', 'utf-8')
-      const res = await graduateSopPageToSkill(sopPage(), { skillsDir: dir })
-      expect(res.ok).toBe(true)
-      expect(res.skillName).toBe('sop-1799-ab12-2')
-      const clue = await graduateSopPageToSkill(sopPage({ maturity: 'clue' }), { skillsDir: dir })
-      expect(clue.ok).toBe(false)
-      const empty = await graduateSopPageToSkill(sopPage({ body: '   ' }), { skillsDir: dir })
-      expect(empty.ok).toBe(false)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('接线：sop-runner 晋升后毕业、session-manager 清扫会补齐存量 SOP、sop-skill 注册活技能', () => {
-    const runner = read('src/main/agent/sop-runner.ts')
-    expect(runner).toContain("import { graduateSopExperiencePage } from './sop-skill'")
-    expect(runner).toContain('await graduateSopExperiencePage(promotedPage)')
-    expect(runner).toContain('skillName: graduation.skillName')
-    const manager = read('src/main/agent/session-manager.ts')
-    expect(manager).toContain('graduateSopExperiencePage(sop)')
-    expect(manager).toContain("p.maturity === 'sop'")
-    const live = read('src/main/agent/sop-skill.ts')
-    expect(live).toContain('registerLiveSkills([result.definition])')
-    expect(live).toContain('graduateSopPageToSkill(page, { skillsDir: SKILLS_DIR })')
-  })
-})

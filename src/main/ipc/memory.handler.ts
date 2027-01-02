@@ -12,7 +12,6 @@ import {
   getMemoryPageById,
   listMemoryPages,
   pageCatalog,
-  recordMemoryPageFeedback,
   searchMemoryPages,
   type MemoryPageSearchHit,
 } from '../storage/memory-pages-store'
@@ -220,12 +219,6 @@ export function registerMemoryPageHandlers(): void {
   )
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_PAGE_TOUCH, withErrorLogging(async (pageId: string) => touchMemoryPage(pageId)))
-
-  // 经验拉取卡片的「有用/没用」反馈（2026-12-21）：只记经验流水。
-  ipcMain.handle(
-    IPC_CHANNELS.MEMORY_PAGE_EXPERIENCE_FEEDBACK,
-    withErrorLogging(async (pageId: string, useful: boolean) => recordMemoryPageFeedback(pageId, useful === true))
-  )
 
   ipcMain.handle(
     IPC_CHANNELS.MEMORY_PAGE_SET_ENABLED,

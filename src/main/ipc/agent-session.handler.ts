@@ -10,7 +10,6 @@ import { agentSessionManager } from '../agent/session-manager'
 import { notify } from '../routine/routine-runner'
 import { settingsStore } from '../storage/settings-store'
 import type { AgentEventData, AgentSessionCreateOptions } from '../../shared/agent-protocol'
-import type { SummonedExpert } from '../../shared/expert-context'
 
 export function registerAgentSessionHandlers(): void {
   agentSessionManager.onEvent((sessionId, data: AgentEventData) => {
@@ -35,8 +34,8 @@ export function registerAgentSessionHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_REGISTER_WORKTREE, (_event, sessionId: string, treePath: string) =>
     agentSessionManager.registerSessionWorktree(sessionId, treePath))
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_ASK, async (_event, sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
-    await agentSessionManager.ask(sessionId, content, undefined, summon, knowledgeBase, forcedSkills)
+  ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_ASK, async (_event, sessionId: string, content: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
+    await agentSessionManager.ask(sessionId, content, undefined, knowledgeBase, forcedSkills)
   })
 
   ipcMain.handle(IPC_CHANNELS.AGENT_SESSION_CANCEL, (_event, sessionId: string) => {

@@ -15,7 +15,7 @@ import {
 import type { FormAssistSpec } from '../src/renderer/src/components/form-assist/form-assist'
 
 // ── The shared form-assist protocol mechanics, driven through a minimal spec.
-// Domain specs (routine / expert) have their own files.
+// The routine domain spec has its own file.
 
 interface StringPatch {
   word?: string
@@ -255,9 +255,7 @@ describe('auto-apply wiring (source scans)', () => {
   it('the routine host captures the PRE-patch frame BEFORE writing the patch', () => {
     const page = readSrc('components', 'routine', 'TaskWizardPage.tsx')
     const push = page.indexOf('setUndoStack')
-    // 2026-12-22 the call grew a third argument (the expert-name resolver for
-    // 数字同事); the prefix is what the order assertion is about.
-    const apply = page.indexOf('applyAssistantPatch(patch, draft,')
+    const apply = page.indexOf('applyAssistantPatch(patch, draft)')
     expect(push).toBeGreaterThan(-1)
     expect(apply).toBeGreaterThan(push)
     // The frame carries the dirty flag too — 撤销 restores the 未保存 marker's honesty.
@@ -277,24 +275,8 @@ describe('auto-apply wiring (source scans)', () => {
     expect(write).toBeGreaterThan(push)
   })
 
-  it('the expert host captures all six fields (empties included) BEFORE writing the patch', () => {
-    const editor = readSrc('components', 'settings', 'expert', 'ExpertEditor.tsx')
-    const push = editor.indexOf('setUndoStack')
-    const apply = editor.indexOf('form.setFieldsValue(patch)')
-    expect(push).toBeGreaterThan(-1)
-    expect(apply).toBeGreaterThan(push)
-    expect(editor).toContain('captureExpertFormValues(form.getFieldsValue())')
-  })
-
-  it('both forms render the undo bar; the review card is gone everywhere', () => {
+  it('the form renders the undo bar; the review card is gone everywhere', () => {
     expect(readSrc('components', 'routine', 'RoutineForm.tsx')).toContain('AppliedPatchBar')
-    expect(readSrc('components', 'settings', 'expert', 'ExpertEditor.tsx')).toContain('AppliedPatchBar')
     expect(existsSync(join(ROOT, 'components', 'form-assist', 'ProposalReviewCard.tsx'))).toBe(false)
-  })
-
-  it('captureExpertFormValues keeps empty fields (the undo of a fill-into-blank must blank it back)', () => {
-    const assist = readSrc('components', 'settings', 'expert', 'expert-assist.ts')
-    expect(assist).toContain('empties included')
-    expect(assist).toContain('draft[key] = typeof values?.[key]')
   })
 })

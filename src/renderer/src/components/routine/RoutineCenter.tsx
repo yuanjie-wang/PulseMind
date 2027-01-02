@@ -18,7 +18,6 @@ import { WORKFLOW_TASKS_UI } from '../../feature-flags'
 import { checkCron } from '../../../../shared/schedule/cron'
 import { describeCron } from '../../utils/schedule-text'
 import { RoutineWorkspace } from './RoutineWorkspace'
-import { ColleaguesSection } from './ColleaguesSection'
 import { useRoutineRunNow } from './RoutineRunModal'
 import { useRoutineBatchRun } from './BatchRunModal'
 import { WorkflowBatchModal } from './WorkflowBatchModal'
@@ -35,14 +34,9 @@ import { EmptyState } from '../common/EmptyState'
 import { LoadErrorState } from '../common/LoadErrorState'
 import { Skeleton, SkeletonBar } from '../common/Skeleton'
 import { RADIUS } from '../../theme/tokens'
-import type { Routine, RoutineRun } from '../../../../shared/types/routine'
+import type { Routine } from '../../../../shared/types/routine'
 import type { WorkflowDefinition } from '../../../../shared/workflow/types'
 import type { SharePreviewItem } from '../../../../shared/share/types'
-
-/** Past this many ms a run no longer counts as 「过去 24 小时」 on a colleague card. */
-const COLLEAGUE_RUN_WINDOW_MS = 24 * 60 * 60 * 1000
-/** Runs fetched for that window — one IPC round trip, filtered in place. */
-const COLLEAGUE_RUN_FETCH_LIMIT = 200
 
 export interface RoutineCenterProps {
   /** Deep link (e.g. the welcome page's routine card): open the run-history
@@ -123,14 +117,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
   const [importToken, setImportToken] = useState('')
   const [importItems, setImportItems] = useState<SharePreviewItem[]>([])
   const [importError, setImportError] = useState<string | undefined>(undefined)
-  // 数字同事卡片的两份只读数据（2026-12-22）：专家名单与近 24 小时运行记录，
-  // 随同一次 reload 读取。
-  const [experts, setExperts] = useState<Array<{ id: string; name: string; description?: string }>>([])
-  const [recentRuns, setRecentRuns] = useState<RoutineRun[]>([])
-  /** When recentRuns were read — the window is measured from this stamp, not
-   *  from the render clock (a render must not depend on the current time). */
-  const [recentRunsAt, setRecentRunsAt] = useState(0)
-
   const reload = useCallback(async () => {
     try {
       setRoutines(await window.electronAPI.routineList())
@@ -141,14 +127,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
         setWorkflows(wf ?? [])
       }
       setLoadError(null)
-      // 数字同事卡片的两份只读数据与任务列表同拍刷新；任一失败只让卡片停在
-      // 原处（带 catch 的旁路），不把任务网格的加载判成失败。
-      void window.electronAPI.expertList()
-        .then((list) => setExperts(list.filter((e) => e.enabled !== false).map((e) => ({ id: e.id, name: e.name, description: e.description ?? undefined }))))
-        .catch(() => { /* no roster → no colleague cards */ })
-      void window.electronAPI.routineRuns(undefined, COLLEAGUE_RUN_FETCH_LIMIT)
-        .then((runs) => { setRecentRunsAt(Date.now()); setRecentRuns(runs ?? []) })
-        .catch(() => { /* stale card stats are better than a failed grid */ })
     } catch (err) {
       console.warn('[RoutineCenter] load failed:', err)
       setLoadError({ error: err })
@@ -196,12 +174,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
     setImportError(r.error)
     setImportOpen(true)
   }, [message])
-
-  const toggleRoutine = (routine: Routine, checked: boolean): void => {
-    window.electronAPI.routineToggle(routine.id, checked)
-      .then(() => reload())
-      .catch((err: unknown) => notifyFailure('routine.toggle', err, t('notify.toggleFailed')))
-  }
 
   /** 关闭预览：提交与取消都落到这里——重拉一次列表，导入过的行立刻出现。 */
   const closeImport = (): void => {
@@ -300,8 +272,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
       timeoutMinutes: routine.timeoutMinutes,
       batch: routine.batch,
       triggers: duplicateTriggers(routine.triggers),
-      // 副本沿用负责的同事。
-      expertId: routine.expertId,
     }).then(() => {
       notify.success(t('routine.duplicated'))
       void reload()
@@ -403,8 +373,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
     })
   }
   cards.sort((a, b) => a.name.localeCompare(b.name))
-  // 数字同事卡片只统计近 24 小时的运行（以读取那一拍为基准）。
-  const runsInWindow = recentRuns.filter((run) => recentRunsAt - Date.parse(run.startedAt) < COLLEAGUE_RUN_WINDOW_MS)
 
   return (
     /* flex column：workspace 分支整页接管（height:100% 百分比高度照旧解析）。 */
@@ -463,15 +431,6 @@ function RoutineCenter({ runHistoryOf }: RoutineCenterProps): React.ReactElement
                     )}
                   </div>
                 )}
-              />
-              <ColleaguesSection
-                experts={experts}
-                routines={routines}
-                recentRuns={runsInWindow}
-                onToggle={toggleRoutine}
-                onRun={runNow}
-                onAssign={(expertId) => navigate({ kind: 'routines', routineEditing: true, routineExpertId: expertId })}
-                onOpen={(r) => openHistory(r.id)}
               />
               {loaded && loadError ? (
                 <LoadErrorState error={loadError.error} onRetry={() => void reload()} style={{ padding: '8px 0 12px', marginBlock: 0, textAlign: 'left' }} />
