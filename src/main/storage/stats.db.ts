@@ -140,6 +140,47 @@ export function getCacheByProfile(windowDays: number | null): ProfileCacheRow[] 
     .all(...params) as ProfileCacheRow[]
 }
 
+export interface PerformanceProfileRow {
+  profileId: string | null
+  requests: number
+  outputTokens: number
+  ttftSamples: number
+  ttftTotalMs: number
+  durationSamples: number
+  durationTotalMs: number
+  /** 仅计入有效生成区间（ttft 与 request 均有、request > ttft、output > 0）
+   *  的 token 总量与生成耗时（ms）——折叠侧用 Σtokens / Σ(ms/1000) 得生成
+   *  速度，比逐请求速率取算术平均更抗小样本抖动。 */
+  speedTokens: number
+  generationMs: number
+}
+
+/** 输出性能按会话绑定模型分组的原始聚合（2027-01-02）。只统计带 request_ms
+ *  的新请求；ttft_ms 可缺席（无首字事件），request_ms 是基数。窗口过滤走
+ *  messages.created_at 索引（sargable，同 isoWindowCutoff 注）。 */
+export function getPerformanceByProfile(windowDays: number | null): PerformanceProfileRow[] {
+  const where = windowDays ? 'AND m.created_at >= ?' : ''
+  const params = windowDays ? [isoWindowCutoff(windowDays)] : []
+  return getDb()
+    .prepare(
+      `SELECT c.profile_id AS profileId,
+              COUNT(*) AS requests,
+              COALESCE(SUM(m.output_tokens), 0) AS outputTokens,
+              COUNT(m.ttft_ms) AS ttftSamples,
+              COALESCE(SUM(m.ttft_ms), 0) AS ttftTotalMs,
+              COUNT(m.request_ms) AS durationSamples,
+              COALESCE(SUM(m.request_ms), 0) AS durationTotalMs,
+              COALESCE(SUM(CASE WHEN m.ttft_ms IS NOT NULL AND m.request_ms > m.ttft_ms AND m.output_tokens > 0 THEN m.output_tokens ELSE 0 END), 0) AS speedTokens,
+              COALESCE(SUM(CASE WHEN m.ttft_ms IS NOT NULL AND m.request_ms > m.ttft_ms AND m.output_tokens > 0 THEN m.request_ms - m.ttft_ms ELSE 0 END), 0) AS generationMs
+       FROM messages m
+       LEFT JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.role = 'assistant' AND m.request_ms IS NOT NULL ${where}
+       GROUP BY c.profile_id
+       ORDER BY outputTokens DESC, requests DESC`,
+    )
+    .all(...params) as PerformanceProfileRow[]
+}
+
 export interface ScriptScanRow {
   createdAt: string
   tail: string

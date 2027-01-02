@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildUsageAnalytics,
+  foldPerformance,
   foldProfileCache,
   foldScriptRoi,
   foldToolUsage,
@@ -108,6 +109,37 @@ describe('foldProfileCache', () => {
   })
 })
 
+describe('foldPerformance', () => {
+  it('weighted averages + speed = Σoutput / Σ(ms − ttft); missing samples stay null', () => {
+    const rows = [
+      { profileId: 'p1', requests: 2, outputTokens: 300, ttftSamples: 2, ttftTotalMs: 1000, durationSamples: 2, durationTotalMs: 11000, speedTokens: 300, generationMs: 9000 },
+      { profileId: null, requests: 1, outputTokens: 50, ttftSamples: 0, ttftTotalMs: 0, durationSamples: 1, durationTotalMs: 2000, speedTokens: 0, generationMs: 0 },
+    ]
+    const folded = foldPerformance(rows, (pid) => (pid === 'p1' ? 'GLM' : undefined))
+    expect(folded.overall).toEqual({
+      requests: 3,
+      outputTokens: 350,
+      avgTtftMs: 500,
+      avgDurationMs: Math.round(13000 / 3),
+      tokensPerSecond: 33.3,
+    })
+    expect(folded.byProfile.map((r) => r.profileId)).toEqual(['p1', null])
+    expect(folded.byProfile[0].name).toBe('GLM')
+    expect(folded.byProfile[0].tokensPerSecond).toBe(33.3)
+    // 无首字样本 / 无有效生成区间 → null（渲染端显示「—」，不伪造 0）
+    expect(folded.byProfile[1].name).toBe('')
+    expect(folded.byProfile[1].avgTtftMs).toBeNull()
+    expect(folded.byProfile[1].tokensPerSecond).toBeNull()
+  })
+
+  it('empty rows → zero requests, null stats, empty model list', () => {
+    expect(foldPerformance([], () => undefined)).toEqual({
+      overall: { requests: 0, outputTokens: 0, avgTtftMs: null, avgDurationMs: null, tokensPerSecond: null },
+      byProfile: [],
+    })
+  })
+})
+
 describe('foldScriptRoi', () => {
   it('folds known calls, skips unknown, buckets daily sorted', () => {
     const roi = foldScriptRoi([
@@ -203,6 +235,7 @@ describe('buildUsageAnalytics', () => {
       volume: { hourly: [], daily: [{ date: '2026-12-16', inputTokens: 10, outputTokens: 5, cachedTokens: 8 }], monthly: [] },
       cacheRows: [{ date: '2026-12-16', inputTokens: 100, cachedTokens: 90, samples: 2 }],
       profileRows: [{ profileId: 'p1', inputTokens: 100, cachedTokens: 90, samples: 2 }],
+      performanceRows: [{ profileId: 'p1', requests: 1, outputTokens: 100, ttftSamples: 1, ttftTotalMs: 400, durationSamples: 1, durationTotalMs: 2400, speedTokens: 100, generationMs: 2000 }],
       scriptRows: [{ createdAt: isoOn(2026, 12, 16), tail: `Result: x${roiFooter(3)}` }],
       toolCallRows: [{ name: 'script', calls: 1 }],
       toolErrorRows: [{ name: 'script', head: 'Error: boom' }],
@@ -210,6 +243,8 @@ describe('buildUsageAnalytics', () => {
     })
     expect(report.cache.overall.hitRate).toBe(0.9)
     expect(report.cache.byProfile[0].name).toBe('GLM')
+    expect(report.performance.overall).toEqual({ requests: 1, outputTokens: 100, avgTtftMs: 400, avgDurationMs: 2400, tokensPerSecond: 50 })
+    expect(report.performance.byProfile[0].name).toBe('GLM')
     expect(report.script.knownCalls).toBe(1)
     expect(report.script.roundTripsSaved).toBe(2)
     expect(report.tools.totalCalls).toBe(1)
@@ -218,6 +253,7 @@ describe('buildUsageAnalytics', () => {
       volume: { hourly: [], daily: [], monthly: [] },
       cacheRows: [{ date: '2026-12-16', inputTokens: 1, cachedTokens: 0, samples: 1 }],
       profileRows: [{ profileId: 'gone', inputTokens: 1, cachedTokens: 0, samples: 1 }],
+      performanceRows: [],
       scriptRows: [],
       toolCallRows: [],
       toolErrorRows: [],
@@ -262,6 +298,9 @@ describe('usage-analytics wiring', () => {
     // 恒全时间，历史事故全部算进当前视图的失败率
     expect(src).toContain('getToolCallCounts(days)')
     expect(src).toContain('getToolErrorRows(days)')
+    // 性能板块与其它窗口查询同口径：窗口参数透传、结果进 buildUsageAnalytics
+    expect(src).toContain('getPerformanceByProfile(days)')
+    expect(src).toContain('performanceRows,')
     // fill*Slots 已随组装逻辑迁入（conversation.handler 不再各自实现）
     for (const fn of ['fillHourlySlots', 'fillDailySlots', 'fillMonthlySlots']) {
       expect(src).toContain(`export function ${fn}`)
@@ -297,6 +336,12 @@ describe('usage-analytics wiring', () => {
     // （CROSS JOIN 固定连接顺序 + 覆盖索引，2026-12-22 性能刀）。
     expect(src.match(/JOIN messages m ON m\.id = tr\.message_id AND m\.created_at >= \?/g)?.length).toBe(1)
     expect(src).toContain('FROM messages m CROSS JOIN tool_results tr ON tr.message_id = m.id')
+    // 输出性能按模型聚合（2027-01-02）：只统计带 request_ms 的新请求，窗口 sargable
+    expect(src).toContain('export function getPerformanceByProfile(windowDays: number | null)')
+    expect(src).toContain("WHERE m.role = 'assistant' AND m.request_ms IS NOT NULL ${where}")
+    expect(src).toContain('COUNT(m.ttft_ms) AS ttftSamples')
+    expect(src).toContain('THEN m.request_ms - m.ttft_ms ELSE 0 END')
+    expect(src).toContain('GROUP BY c.profile_id')
   })
 
   it('database.ts: created_at index + tool_name column + backfill wired into deferred maintenance', () => {
@@ -329,6 +374,10 @@ describe('usage-analytics wiring', () => {
     expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_tool_results_message ON tool_results(message_id, tool_name, is_error)')
     expect(src).toContain("CREATE INDEX IF NOT EXISTS idx_tool_results_errors ON tool_results(tool_name, substr(content, 1, 200)) WHERE is_error = 1")
     expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_token_usage_analytics ON token_usage(created_at, input_tokens, output_tokens, cached_tokens)')
+    // 输出性能覆盖索引（2027-01-02）同样必须在迁移之后建
+    expect(src).toContain('CREATE INDEX IF NOT EXISTS idx_messages_performance ON messages(role, created_at, request_ms, ttft_ms, output_tokens, conversation_id)')
+    expect(src).toContain('ALTER TABLE messages ADD COLUMN ttft_ms INTEGER')
+    expect(src).toContain('ALTER TABLE messages ADD COLUMN request_ms INTEGER')
     // 顺序：依赖 is_error/tool_name/cached_tokens 的索引必须建在全部迁移 ALTER 之后
     const analyticsAt = src.indexOf('idx_messages_analytics')
     expect(analyticsAt).toBeGreaterThan(src.indexOf('ALTER TABLE tool_results ADD COLUMN is_error'))
@@ -340,8 +389,8 @@ describe('usage-analytics wiring', () => {
   it('usage-report: yields between aggregate queries so the main event loop stays responsive', () => {
     const src = read('src/main/storage/usage-report.ts')
     expect(src).toContain('const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))')
-    // 每条聚合查询后都有一次 let-out（8 条查询 = 8 次 yield）
-    expect(src.match(/await yieldToEventLoop\(\)/g)?.length).toBe(8)
+    // 每条聚合查询后都有一次 let-out（9 条查询 = 9 次 yield，含性能查询）
+    expect(src.match(/await yieldToEventLoop\(\)/g)?.length).toBe(9)
   })
 
   it('conversation.db: every tool_results write carries tool_name + invalidates the report cache', () => {
@@ -352,8 +401,8 @@ describe('usage-analytics wiring', () => {
     expect(src).toContain('INSERT OR IGNORE INTO tool_results (ref_id, conversation_id, message_id, block_index, tool_use_id, content, is_error, tool_name)')
     expect(src).toContain('SELECT content, is_error, tool_name FROM tool_results WHERE ref_id = ?')
     expect(src).toContain('function toolNameIndex')
-    // 四条写路径全部失效报表缓存
-    expect(src.match(/invalidateUsageReport\(\)/g)?.length).toBe(4)
+    // 四条写路径 + fork seed 清理（引用归零时）全部失效报表缓存
+    expect(src.match(/invalidateUsageReport\(\)/g)?.length).toBe(5)
   })
 
   it('renderer persist path: entries carry tool_name from the paired tool_use block', () => {
@@ -371,16 +420,24 @@ describe('usage-analytics wiring', () => {
     expect(sqlWindow).toBe(ROI_TAIL_WINDOW)
   })
 
-  it('page: fetches the analytics endpoint, renders all four sections, null rate shows —', () => {
+  it('page: fetches the analytics endpoint, renders all five sections, null metrics show —', () => {
     const src = read('src/renderer/src/components/layout/StatisticsPage.tsx')
     expect(src).toContain('getUsageAnalytics(range === ALL_RANGE ? null : range)')
     expect(src).toContain('LineChart')
     expect(src).toContain('CACHED_COLOR')
-    for (const key of ['cacheSectionTitle', 'scriptSectionTitle', 'toolsSectionTitle', 'cacheEmpty', 'scriptEmpty', 'toolsEmpty', 'cacheNote', 'scriptEstTokensNote', 'toolsMore', 'toolsNote', 'toolsRejectedCol', 'unknownModel']) {
+    for (const key of [
+      'cacheSectionTitle', 'performanceSectionTitle', 'scriptSectionTitle', 'toolsSectionTitle',
+      'cacheEmpty', 'performanceEmpty', 'scriptEmpty', 'toolsEmpty',
+      'cacheNote', 'performanceNote', 'scriptEstTokensNote', 'toolsMore', 'toolsNote', 'toolsRejectedCol', 'unknownModel',
+      'performanceRequestsLabel', 'performanceTtftLabel', 'performanceSpeedLabel', 'performanceDurationLabel',
+      'performanceModelCol', 'performanceRequestsCol', 'performanceTtftCol', 'performanceSpeedCol', 'performanceOutputCol',
+    ]) {
       expect(src).toContain(`statisticsDrawer.${key}`)
     }
-    // 无样本命中率必须显示「—」而不是 0%
+    // 无样本命中率/延迟/速度必须显示「—」而不是 0%
     expect(src).toMatch(/if \(rate === null\) return '—'/)
+    expect(src).toMatch(/if \(ms === null\) return '—'/)
+    expect(src).toMatch(/return tps === null \? '—'/)
     // Range 切换器三态
     for (const key of ['range7', 'range30', 'rangeAll']) {
       expect(src).toContain(`statisticsDrawer.${key}`)
@@ -408,6 +465,9 @@ describe('usage-analytics wiring', () => {
       'cacheSectionTitle', 'cacheHitLabel', 'cacheSamples', 'cacheDailyTitle', 'cacheByModelTitle',
       'cacheInputCol', 'cacheCachedCol', 'cacheHitCol', 'cacheSamplesCol', 'cacheEmpty', 'cacheNote',
       'unknownModel',
+      'performanceSectionTitle', 'performanceRequestsLabel', 'performanceTtftLabel', 'performanceSpeedLabel',
+      'performanceDurationLabel', 'performanceModelCol', 'performanceRequestsCol', 'performanceTtftCol',
+      'performanceSpeedCol', 'performanceOutputCol', 'performanceEmpty', 'performanceNote',
       'scriptSectionTitle', 'scriptCallsLabel', 'scriptKnownLabel', 'scriptBatchedLabel', 'scriptSingleLabel',
       'scriptOpsLabel', 'scriptSavedLabel', 'scriptEstTokensLabel', 'scriptEstTokensNote', 'scriptEmpty',
       'toolsSectionTitle', 'toolsNameCol', 'toolsCallsCol', 'toolsRejectedCol', 'toolsErrorsCol', 'toolsErrorRateCol', 'toolsNote', 'toolsMore', 'toolsEmpty',

@@ -108,6 +108,18 @@ function formatPercent(rate: number | null): string {
   return `${String(Math.round(rate * 1000) / 10)}%`
 }
 
+/** 延迟 ms → 亚秒级「850 ms」、秒级「2.35 s」；null（无样本）→ 「—」。 */
+function formatLatency(ms: number | null): string {
+  if (ms === null) return '—'
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(2)} s`
+}
+
+/** 生成速度 tok/s → 「42.5 tok/s」；null → 「—」。 */
+function formatSpeed(tps: number | null): string {
+  return tps === null ? '—' : `${tps.toFixed(1)} tok/s`
+}
+
 function StatisticsPage(): React.ReactElement {
   const { t, locale } = useTranslation()
   const isDark = useThemeMode() === 'dark'
@@ -154,6 +166,7 @@ function StatisticsPage(): React.ReactElement {
 
   const volume = analytics?.volume
   const cache = analytics?.cache
+  const performanceStats = analytics?.performance
   const script = analytics?.script
   const tools = analytics?.tools
 
@@ -161,6 +174,7 @@ function StatisticsPage(): React.ReactElement {
     !!analytics &&
     (() => {
       if (cache && cache.overall.samples > 0) return true
+      if (performanceStats && performanceStats.overall.requests > 0) return true
       if (tools && tools.totalCalls > 0) return true
       if (volume) {
         for (const h of volume.hourly) if (h.inputTokens > 0 || h.outputTokens > 0) return true
@@ -290,7 +304,7 @@ function StatisticsPage(): React.ReactElement {
             isDark={isDark}
           />
 
-          {/* ── Range 切换器：只作用于下面三个板块 ── */}
+          {/* ── Range 切换器：只作用于下面四个板块 ── */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
               {t('statisticsDrawer.rangeLabel')}
@@ -358,6 +372,61 @@ function StatisticsPage(): React.ReactElement {
             )}
             <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginTop: 12 }}>
               {t('statisticsDrawer.cacheNote')}
+            </Text>
+          </section>
+
+          {/* ── 输出性能 ── */}
+          <section>
+            <Title level={5} style={{ marginTop: 0, marginBottom: 16 }}>
+              {t('statisticsDrawer.performanceSectionTitle')}
+            </Title>
+            {performanceStats && performanceStats.overall.requests > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 24 }}>
+                  <StatBlock label={t('statisticsDrawer.performanceRequestsLabel')} value={String(performanceStats.overall.requests)} dot={null} />
+                  <StatBlock label={t('statisticsDrawer.performanceTtftLabel')} value={formatLatency(performanceStats.overall.avgTtftMs)} dot={null} />
+                  <StatBlock label={t('statisticsDrawer.performanceSpeedLabel')} value={formatSpeed(performanceStats.overall.tokensPerSecond)} dot={null} />
+                  <StatBlock label={t('statisticsDrawer.performanceDurationLabel')} value={formatLatency(performanceStats.overall.avgDurationMs)} dot={null} />
+                </div>
+                <div>
+                  <Text strong style={{ fontSize: FONT_SIZE.sm, display: 'block', marginBottom: 8 }}>
+                    {t('statisticsDrawer.cacheByModelTitle')}
+                  </Text>
+                  <div>
+                    <GridRow
+                      grid={MODEL_GRID}
+                      header
+                      cells={[
+                        t('statisticsDrawer.performanceModelCol'),
+                        t('statisticsDrawer.performanceRequestsCol'),
+                        t('statisticsDrawer.performanceTtftCol'),
+                        t('statisticsDrawer.performanceSpeedCol'),
+                        t('statisticsDrawer.performanceOutputCol'),
+                      ]}
+                    />
+                    {performanceStats.byProfile.map((row) => (
+                      <GridRow
+                        key={row.profileId ?? 'unknown'}
+                        grid={MODEL_GRID}
+                        cells={[
+                          row.name || t('statisticsDrawer.unknownModel'),
+                          String(row.requests),
+                          formatLatency(row.avgTtftMs),
+                          formatSpeed(row.tokensPerSecond),
+                          formatCompact(row.outputTokens, locale),
+                        ]}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <Text type="secondary" style={{ fontSize: FONT_SIZE.sm }}>
+                {t('statisticsDrawer.performanceEmpty')}
+              </Text>
+            )}
+            <Text type="secondary" style={{ fontSize: FONT_SIZE.sm, display: 'block', marginTop: 12 }}>
+              {t('statisticsDrawer.performanceNote')}
             </Text>
           </section>
 

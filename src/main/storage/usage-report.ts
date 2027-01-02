@@ -16,6 +16,7 @@ import {
   getDailyTokenStats,
   getHourlyTokenStats,
   getMonthlyTokenStats,
+  getPerformanceByProfile,
   getScriptRoiRows,
   getToolCallCounts,
   getToolErrorRows,
@@ -128,10 +129,13 @@ export async function getUsageAnalyticsReport(windowDays: number | null): Promis
   // 曾把 2026-08 的 157 条历史事故算进 write 的分母（19.7% vs 真实 0.9%）。
   const toolErrorRows = getToolErrorRows(days)
   await yieldToEventLoop()
+  const performanceRows = getPerformanceByProfile(days)
+  await yieldToEventLoop()
   const report = buildUsageAnalytics({
     volume: { hourly, daily, monthly },
     cacheRows,
     profileRows,
+    performanceRows,
     scriptRows,
     toolCallRows,
     toolErrorRows,

@@ -63,6 +63,7 @@ async function phaseAnalytics() {
     'idx_tool_results_message',
     'idx_tool_results_errors',
     'idx_token_usage_analytics',
+    'idx_messages_performance',
   ]
   // 2026-12-22 索引审计补齐的 storage/knowledge 索引也必须真建出来——同样每条
   // 有 catch 降级，没有断言语法/列序错误会静默溜过去。
@@ -104,7 +105,7 @@ async function phaseAnalytics() {
   )
 
   const { saveConversation, setConversationProfile } = await import('../src/main/storage/conversation.db')
-  const { getCacheDailyStats, getCacheByProfile, getScriptRoiRows, getToolCallCounts, getToolErrorRows } = await import('../src/main/storage/stats.db')
+  const { getCacheDailyStats, getCacheByProfile, getPerformanceByProfile, getScriptRoiRows, getToolCallCounts, getToolErrorRows } = await import('../src/main/storage/stats.db')
   const { buildUsageAnalytics } = await import('../src/main/storage/analytics-report')
   const { roiFooter } = await import('../src/main/script/kernel')
   const { runDeferredDbMaintenanceAsync } = await import('../src/main/storage/database')
@@ -125,6 +126,7 @@ async function phaseAnalytics() {
       {
         id: 'ma1', role: 'assistant', content: 'a1', createdAt: ago(2 * HOUR),
         inputTokens: 1000, outputTokens: 10, promptCacheHitTokens: 800,
+        ttftMs: 200, requestMs: 1200,
         contentBlocks: [tuBlock('t1', 'read'), tuBlock('t2', 'shell.exec')],
       },
       {
@@ -134,6 +136,7 @@ async function phaseAnalytics() {
       {
         id: 'ma2', role: 'assistant', content: 'a2', createdAt: ago(HOUR),
         inputTokens: 500, outputTokens: 5, promptCacheHitTokens: 0, // 上报了「零命中」——要进分母
+        ttftMs: 300, requestMs: 800,
         contentBlocks: [tuBlock('t3', 'read'), tuBlock('t4', 'script')],
       },
       {
@@ -143,6 +146,7 @@ async function phaseAnalytics() {
       {
         id: 'ma3', role: 'assistant', content: 'a3', createdAt: ago(10 * DAY),
         inputTokens: 2000, outputTokens: 20, promptCacheHitTokens: 1600, // 7 天窗外
+        ttftMs: 100, requestMs: 500,
       },
       {
         // 10 天前的 write 失败（2026-12-16 修复的钉子）：null 窗口必须在错误
@@ -202,6 +206,7 @@ async function phaseAnalytics() {
       {
         id: 'mb6', role: 'assistant', content: 'b6', createdAt: ago(40 * 60_000),
         inputTokens: 400, outputTokens: 4, promptCacheHitTokens: 200, // conv_b 无 profile → null 组
+        ttftMs: 400, requestMs: 1400,
       },
       {
         id: 'mb7', role: 'assistant', content: 'b7', createdAt: ago(30 * 60_000),
@@ -273,6 +278,7 @@ async function phaseAnalytics() {
     volume: { hourly: [], daily: [], monthly: [] },
     cacheRows: dailyAll,
     profileRows: byProfile,
+    performanceRows: getPerformanceByProfile(null),
     scriptRows: roiRows,
     toolCallRows: getToolCallCounts(null),
     toolErrorRows: getToolErrorRows(null),
@@ -322,6 +328,46 @@ async function phaseAnalytics() {
   // ── 缓存板块端到端 ─────────────────────────────────────────────────────
   check('cache overall: 3900/2600 over 4 samples (~66.7%)', report.cache.overall.inputTokens === 3900 && report.cache.overall.cachedTokens === 2600 && report.cache.overall.samples === 4, JSON.stringify(report.cache.overall))
   check('cache by-model names: pinned maps via profileNameOf, unpinned → ""', report.cache.byProfile[0].name === 'GLM' && report.cache.byProfile[1].name === '', JSON.stringify(report.cache.byProfile))
+
+  // ── 输出性能（2027-01-02）──────────────────────────────────────────────
+  // 只有带 request_ms 的消息进统计（mb1/mb2/ma4 等无计时行被排除）；窗口过滤与
+  // 其它板块同口径。fixtures：prof_glm = ma1/ma2/ma3；null 组 = mb6。
+  const perfAll = getPerformanceByProfile(null)
+  const perfGlm = perfAll.find((r) => r.profileId === 'prof_glm')
+  const perfNull = perfAll.find((r) => r.profileId === null)
+  check(
+    'performance (all): only timed assistant rows counted; prof_glm 3 requests / 35 out',
+    !!perfGlm && perfGlm.requests === 3 && perfGlm.outputTokens === 35 && perfGlm.ttftTotalMs === 600 && perfGlm.durationTotalMs === 2500 && perfGlm.speedTokens === 35 && perfGlm.generationMs === 1900,
+    JSON.stringify(perfAll),
+  )
+  check(
+    'performance (all): unpinned conversation forms the null profile group (1 request / 4 out)',
+    !!perfNull && perfNull.requests === 1 && perfNull.outputTokens === 4 && perfNull.ttftTotalMs === 400 && perfNull.generationMs === 1000,
+    JSON.stringify(perfNull),
+  )
+  const perf7 = getPerformanceByProfile(7)
+  const perfGlm7 = perf7.find((r) => r.profileId === 'prof_glm')
+  check(
+    'performance (7d window): 10-day-old ma3 drops out → prof_glm 2 requests / 15 out / 1500 generationMs',
+    !!perfGlm7 && perfGlm7.requests === 2 && perfGlm7.outputTokens === 15 && perfGlm7.ttftTotalMs === 500 && perfGlm7.durationTotalMs === 2000 && perfGlm7.generationMs === 1500,
+    JSON.stringify(perf7),
+  )
+  check(
+    'performance fold: name mapping + weighted averages + overall speed (39 / 2.9s ≈ 13.4 tok/s)',
+    report.performance.overall.requests === 4 &&
+      report.performance.overall.outputTokens === 39 &&
+      report.performance.overall.avgTtftMs === 250 &&
+      report.performance.overall.avgDurationMs === 975 &&
+      report.performance.overall.tokensPerSecond === 13.4 &&
+      report.performance.byProfile[0].name === 'GLM' &&
+      report.performance.byProfile[1].name === '',
+    JSON.stringify(report.performance),
+  )
+  check(
+    'performance migration: legacy messages table gains ttft_ms/request_ms columns',
+    db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === 'ttft_ms') &&
+      db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === 'request_ms'),
+  )
 
   // ── volume 与命中率的数据源分叉（token_usage || 0 并态 vs messages NULL）──
   const volumeToday = db.prepare("SELECT COALESCE(SUM(input_tokens),0) AS i, COALESCE(SUM(cached_tokens),0) AS c FROM token_usage WHERE datetime(REPLACE(SUBSTR(created_at,1,19),'T',' ')) >= datetime('now','-1 days')").get()

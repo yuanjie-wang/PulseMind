@@ -11,7 +11,14 @@
 //    折叠文本的布局是 Result（含脚注）在前、Console/Writes 可能跟在后，
 //    所以在脚注窗口内取「最后一个」匹配，解析不到 = 不可知调用。
 
-import type { UsageAnalytics, UsageCacheAnalytics, UsageScriptRoi, UsageToolStats } from '../../shared/types/conversation'
+import type {
+  UsageAnalytics,
+  UsageCacheAnalytics,
+  UsagePerformanceAnalytics,
+  UsagePerformanceStats,
+  UsageScriptRoi,
+  UsageToolStats,
+} from '../../shared/types/conversation'
 
 /** ROI 脚注窗口（字符）：脚注本身 ~90 字符，Console 最多 20 行跟在后面——
  *  窗口给足余量；超出窗口的极端长 console 输出让该条落「不可知」，诚实降级。 */
@@ -191,11 +198,73 @@ export function foldToolUsage(callRows: ToolCallCountRow[], errorRows: ToolError
   return { totalCalls, totalErrors, totalRejected, top }
 }
 
+// ── Output performance section (2027-01-02) ──
+
+export interface PerformanceProfileRow {
+  profileId: string | null
+  requests: number
+  outputTokens: number
+  ttftSamples: number
+  ttftTotalMs: number
+  durationSamples: number
+  durationTotalMs: number
+  speedTokens: number
+  generationMs: number
+}
+
+/** 聚合计数 → 对外统计形态。速度用总输出 token / 总有效生成秒（加权），
+ *  不逐请求平均（短请求噪声大）；无样本的维度保持 null（渲染端显示「—」）。 */
+function performanceStatsOf(totals: Omit<PerformanceProfileRow, 'profileId'>): UsagePerformanceStats {
+  return {
+    requests: totals.requests,
+    outputTokens: totals.outputTokens,
+    avgTtftMs: totals.ttftSamples > 0 ? Math.round(totals.ttftTotalMs / totals.ttftSamples) : null,
+    avgDurationMs: totals.durationSamples > 0 ? Math.round(totals.durationTotalMs / totals.durationSamples) : null,
+    tokensPerSecond: totals.generationMs > 0 ? Math.round((totals.speedTokens / (totals.generationMs / 1000)) * 10) / 10 : null,
+  }
+}
+
+/** 按模型性能行 → overall + byProfile。nameOf 未命中返回 undefined → name 置空
+ *  字符串（沿用 foldProfileCache 的「主进程不写死 locale 文案」约定）。 */
+export function foldPerformance(rows: PerformanceProfileRow[], nameOf: (profileId: string | null) => string | undefined): UsagePerformanceAnalytics {
+  const totals = {
+    requests: 0,
+    outputTokens: 0,
+    ttftSamples: 0,
+    ttftTotalMs: 0,
+    durationSamples: 0,
+    durationTotalMs: 0,
+    speedTokens: 0,
+    generationMs: 0,
+  }
+  for (const r of rows) {
+    totals.requests += r.requests
+    totals.outputTokens += r.outputTokens
+    totals.ttftSamples += r.ttftSamples
+    totals.ttftTotalMs += r.ttftTotalMs
+    totals.durationSamples += r.durationSamples
+    totals.durationTotalMs += r.durationTotalMs
+    totals.speedTokens += r.speedTokens
+    totals.generationMs += r.generationMs
+  }
+  return {
+    overall: performanceStatsOf(totals),
+    byProfile: rows
+      .map((r) => ({
+        profileId: r.profileId,
+        name: nameOf(r.profileId) ?? '',
+        ...performanceStatsOf(r),
+      }))
+      .sort((a, b) => b.outputTokens - a.outputTokens || b.requests - a.requests),
+  }
+}
+
 /** 全量报表组装（usage-report.ts 的唯一折叠入口）。 */
 export function buildUsageAnalytics(input: {
   volume: UsageAnalytics['volume']
   cacheRows: CacheBucketRow[]
   profileRows: ProfileCacheRow[]
+  performanceRows: PerformanceProfileRow[]
   scriptRows: ScriptScanRow[]
   toolCallRows: ToolCallCountRow[]
   toolErrorRows: ToolErrorRow[]
@@ -209,6 +278,7 @@ export function buildUsageAnalytics(input: {
       daily: cache.daily,
       byProfile: foldProfileCache(input.profileRows, input.profileNameOf),
     },
+    performance: foldPerformance(input.performanceRows, input.profileNameOf),
     script: foldScriptRoi(input.scriptRows),
     tools: foldToolUsage(input.toolCallRows, input.toolErrorRows),
   }

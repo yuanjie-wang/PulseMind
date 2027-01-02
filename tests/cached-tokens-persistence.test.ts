@@ -36,7 +36,8 @@ describe('cached_tokens persistence wiring', () => {
     const tokenUpserts = upserts.filter((s) => s.includes('cached_tokens'))
     expect(tokenUpserts).toHaveLength(2)
     for (const upsert of tokenUpserts.filter((s) => s.includes('ON CONFLICT(id) DO UPDATE'))) {
-      expect(upsert).toMatch(/\(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/)
+      // 2027-01-02 性能统计加 ttft_ms/request_ms 两列 → 14 个占位符
+      expect(upsert).toMatch(/\(\?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?, \?\)/)
       expect(upsert).toContain('cached_tokens = excluded.cached_tokens')
     }
     // The fork INSERT carries neither the billing columns nor compressed_ids
