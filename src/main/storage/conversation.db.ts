@@ -3,6 +3,8 @@ import type { ContentBlock, ImageBlock, ToolResultBlock, ToolUseBlock } from '..
 import type { CompactionEvent } from '../../shared/agent-protocol/payloads'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
 import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
+import { toWorkMode } from '../../shared/work-mode'
+import type { WorkMode } from '../../shared/work-mode'
 import { extractSnippet } from '../../shared/search/snippet'
 import { conversationKeyOf } from '../../shared/conversation-key'
 import { buildSearchNeedles } from '../../shared/memory-pages'
@@ -12,6 +14,9 @@ import { invalidateUsageReport } from './usage-report'
 import { perfTime } from '../perf/perf-log'
 import { clearConversationTaskBaselines } from '../preview/task-baseline'
 import { clearSessionFileChanges } from '../agent/session-file-changes-store'
+import type { BackgroundTaskKind, BackgroundTaskRecord, BackgroundTaskStatus } from '../../shared/types/background-tasks'
+import { gzip as zlibGzip, gunzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
 
 /** Guard for the setters below.
  *
@@ -386,7 +391,7 @@ export function listConversations(): ConversationIndexEntry[] {
         JOIN eligible c ON c.id = m.conversation_id
       )
       SELECT
-        c.id, c.title, c.summary, c.keywords, c.pinned, c.created_at, c.updated_at, c.project_id, c.workspace_dir, c.expert_id, c.approval_mode, c.profile_id,
+        c.id, c.title, c.summary, c.keywords, c.pinned, c.created_at, c.updated_at, c.project_id, c.workspace_dir, c.approval_mode, c.profile_id, c.plan_mode, c.work_mode,
         r.content AS last_message,
         COALESCE(c.message_count, 0) AS message_count
       FROM eligible c
@@ -397,8 +402,8 @@ export function listConversations(): ConversationIndexEntry[] {
       id: string; title: string; summary: string | null; keywords: string | null
       pinned: number; created_at: string; updated_at: string
       last_message: string | null; message_count: number; project_id: string | null
-      workspace_dir: string | null; expert_id: string | null; approval_mode: string | null
-      profile_id: string | null
+      workspace_dir: string | null; approval_mode: string | null
+      profile_id: string | null; plan_mode: number | null; work_mode: string | null
     }>
 
   return rows.map((r) => ({
@@ -407,25 +412,253 @@ export function listConversations(): ConversationIndexEntry[] {
     pinned: r.pinned === 1, lastMessage: r.last_message?.slice(0, 100) || null,
     projectId: r.project_id || 'default',
     workspaceDir: r.workspace_dir || undefined,
-    expertId: r.expert_id || undefined,
     approvalMode: toSandboxApprovalMode(r.approval_mode),
+    planMode: r.plan_mode === 1,
+    workMode: toWorkMode(r.work_mode),
     profileId: r.profile_id || undefined,
     messageCount: r.message_count, createdAt: r.created_at, updatedAt: r.updated_at
   }))
 }
 
+// ── Background task ledger (PLAN-subagent-unification M3) ──────────────
+export function upsertBackgroundTask(task: BackgroundTaskRecord): void {
+  const database = getDb()
+  database.prepare(
+    `INSERT INTO background_tasks
+       (id, root_conversation_id, kind, title, status, sub_conversation_id, plan_id, created_at, finished_at, result_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       root_conversation_id = excluded.root_conversation_id,
+       kind = excluded.kind,
+       title = excluded.title,
+       status = excluded.status,
+       sub_conversation_id = excluded.sub_conversation_id,
+       plan_id = excluded.plan_id,
+       finished_at = excluded.finished_at,
+       result_json = excluded.result_json`
+  ).run(
+    task.id, task.rootConversationId, task.kind, task.title || '', task.status,
+    task.subConversationId ?? null, task.planId ?? null, task.createdAt,
+    task.finishedAt ?? null, task.result ? JSON.stringify(task.result) : null
+  )
+}
+
+export function listBackgroundTasks(rootConversationId: string): BackgroundTaskRecord[] {
+  const rows = getDb().prepare(
+    `SELECT id, root_conversation_id, kind, title, status, sub_conversation_id, plan_id, created_at, finished_at, result_json
+       FROM background_tasks WHERE root_conversation_id = ? ORDER BY created_at ASC`
+  ).all(rootConversationId) as Array<{
+    id: string; root_conversation_id: string; kind: string; title: string; status: string
+    sub_conversation_id: string | null; plan_id: string | null; created_at: string
+    finished_at: string | null; result_json: string | null
+  }>
+  return rows.map((r) => ({
+    id: r.id,
+    rootConversationId: r.root_conversation_id,
+    kind: r.kind as BackgroundTaskKind,
+    title: r.title,
+    status: r.status as BackgroundTaskStatus,
+    subConversationId: r.sub_conversation_id ?? undefined,
+    planId: r.plan_id ?? undefined,
+    createdAt: r.created_at,
+    finishedAt: r.finished_at ?? undefined,
+    result: r.result_json ? (() => { try { return JSON.parse(r.result_json) as Record<string, unknown> } catch { return undefined } })() : undefined,
+  }))
+}
+
+/** Startup recovery: queued/running rows cannot resume after a restart —
+ *  stamp them interrupted (engine first load turns these into notices). */
+export function markInterruptedBackgroundTasks(): number {
+  const r = getDb().prepare(
+    "UPDATE background_tasks SET status = 'interrupted', finished_at = ? WHERE status IN ('queued', 'running')"
+  ).run(new Date().toISOString())
+  return r.changes
+}
+
+export function clearBackgroundTasksForConversation(id: string): void {
+  try {
+    getDb().prepare('DELETE FROM background_tasks WHERE root_conversation_id = ? OR sub_conversation_id = ?').run(id, id)
+  } catch { /* best-effort */ }
+}
+
+// ── ForkSeed 指针存储（PLAN-subagent-unification M2）─────────────────────
+// A fork child's prefix is an immutable compressed wire snapshot shared by all
+// forks of the same parent request prefix. The child conversation row stores
+// only its own tail messages; readers compose seed + tail on demand.
+export interface ForkSeedPayload {
+  version: 1
+  sessionContext: string | null
+  finalMessages: Array<{
+    id?: string
+    role: 'user' | 'assistant'
+    contentBlocks?: unknown[]
+    createdAt?: string
+    [k: string]: unknown
+  }>
+}
+
+export interface SaveForkSeedInput {
+  rootConversationId: string
+  prefixKey: string
+  sessionContext: string | null
+  finalMessages: unknown[]
+}
+
+const gzipAsync = promisify(zlibGzip)
+const SEED_CACHE_MAX = 6
+const seedCache = new Map<string, ForkSeedPayload>()
+const seedInflight = new Map<string, Promise<string>>()
+let seedSeq = 0
+
+function seedCachePut(id: string, payload: ForkSeedPayload): void {
+  seedCache.delete(id)
+  seedCache.set(id, payload)
+  while (seedCache.size > SEED_CACHE_MAX) {
+    const oldest = seedCache.keys().next().value
+    if (oldest === undefined) break
+    seedCache.delete(oldest)
+  }
+}
+
+export function clearForkSeedCache(): void {
+  seedCache.clear()
+}
+
+/** Build/gzip/store a fork seed. Payload is serialized synchronously (callers
+ *  may pass snapshot-owned arrays that will later mutate in the child); only
+ *  compression + DB write are async, and concurrent same-prefix requests merge
+ *  onto one in-flight build. */
+export function saveForkSeed(input: SaveForkSeedInput): Promise<string> {
+  const dedupeKey = `${input.rootConversationId}\u0000${input.prefixKey}`
+  const existingInflight = seedInflight.get(dedupeKey)
+  if (existingInflight) return existingInflight
+  let raw: string
+  try {
+    const payload: ForkSeedPayload = {
+      version: 1,
+      sessionContext: input.sessionContext ?? null,
+      finalMessages: input.finalMessages as ForkSeedPayload['finalMessages'],
+    }
+    raw = JSON.stringify(payload)
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+  }
+  const database = getDb()
+  const existing = database
+    .prepare('SELECT id FROM fork_seeds WHERE root_conversation_id = ? AND prefix_key = ?')
+    .get(input.rootConversationId, input.prefixKey) as { id: string } | undefined
+  if (existing?.id) return Promise.resolve(existing.id)
+
+  const p = gzipAsync(Buffer.from(raw, 'utf8'), { level: 1 }).then((compressed) => {
+    const db = getDb()
+    const now = new Date().toISOString()
+    const id = `fseed_${Date.now().toString(36)}_${(++seedSeq).toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    db.prepare(
+      `INSERT OR IGNORE INTO fork_seeds (id, root_conversation_id, prefix_key, payload, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(id, input.rootConversationId, input.prefixKey, compressed, now)
+    const row = db
+      .prepare('SELECT id FROM fork_seeds WHERE root_conversation_id = ? AND prefix_key = ?')
+      .get(input.rootConversationId, input.prefixKey) as { id: string } | undefined
+    return row?.id || id
+  }).finally(() => {
+    seedInflight.delete(dedupeKey)
+  })
+  seedInflight.set(dedupeKey, p)
+  return p
+}
+
+/** Load + decompress a seed payload (sync; LRU-cached parsed payload). Always
+ *  returns a fresh deep copy to callers so hydrate/fork mutations cannot leak
+ *  into the cache. */
+export function loadForkSeedPayload(seedId: string): ForkSeedPayload | null {
+  if (!seedId) return null
+  const cached = seedCache.get(seedId)
+  if (cached) {
+    seedCache.delete(seedId)
+    seedCache.set(seedId, cached)
+    return cloneSeedPayload(cached)
+  }
+  const row = getDb()
+    .prepare('SELECT payload FROM fork_seeds WHERE id = ?')
+    .get(seedId) as { payload: Buffer | Uint8Array | string } | undefined
+  if (!row?.payload) return null
+  try {
+    const buf = typeof row.payload === 'string' ? Buffer.from(row.payload, 'base64') : Buffer.from(row.payload)
+    const parsed = JSON.parse(gunzipSync(buf).toString('utf8')) as ForkSeedPayload
+    if (!parsed || !Array.isArray(parsed.finalMessages)) return null
+    seedCachePut(seedId, parsed)
+    return cloneSeedPayload(parsed)
+  } catch (err) {
+    console.warn(`[DB] fork seed ${seedId} unreadable:`, err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+function cloneSeedPayload(payload: ForkSeedPayload): ForkSeedPayload {
+  return JSON.parse(JSON.stringify(payload)) as ForkSeedPayload
+}
+
+/** Delete fork seeds no conversation references any more. Called after hard
+ *  deletes and on startup; parent deletion keeps referenced seeds intact. */
+export function cleanupOrphanForkSeeds(): number {
+  const database = getDb()
+  const r = database
+    .prepare('DELETE FROM fork_seeds WHERE id NOT IN (SELECT fork_seed_id FROM conversations WHERE fork_seed_id IS NOT NULL)')
+    .run()
+  if (r.changes > 0) invalidateUsageReport()
+  return r.changes
+}
+
+function textOfBlocks(blocks: unknown[]): string {
+  const parts: string[] = []
+  for (const b of blocks) {
+    if (b && typeof b === 'object' && (b as { type?: string }).type === 'text') {
+      const text = (b as { text?: unknown }).text
+      if (typeof text === 'string') parts.push(text)
+    }
+  }
+  return parts.join('\n')
+}
+
+/** Convert one wire snapshot message into the persisted Message shape used by
+ *  composed conversation readers. Token columns stay empty: fork children's
+ *  usage must only count their own tail. */
+function seedAgentMessageToMessage(
+  m: ForkSeedPayload['finalMessages'][number],
+  seedId: string,
+  idx: number
+): Message {
+  const rawBlocks = Array.isArray(m.contentBlocks) ? m.contentBlocks : []
+  const text = textOfBlocks(rawBlocks)
+  const fallbackContent = (m as unknown as { content?: unknown }).content
+  return {
+    id: typeof m.id === 'string' && m.id ? m.id : `seed_${seedId}_${idx}`,
+    role: m.role === 'assistant' ? 'assistant' : 'user',
+    content: text || (typeof fallbackContent === 'string' ? fallbackContent : ''),
+    contentBlocks: rawBlocks.length > 0 ? JSON.parse(JSON.stringify(rawBlocks)) as ContentBlock[] : undefined,
+    createdAt: typeof m.createdAt === 'string' && m.createdAt ? m.createdAt : new Date(0).toISOString(),
+  }
+}
+
+function composedSeedMessages(seedId: string): Message[] {
+  const payload = loadForkSeedPayload(seedId)
+  if (!payload) return []
+  return payload.finalMessages.map((m, i) => seedAgentMessageToMessage(m, seedId, i))
+}
+
 export function getConversation(id: string): Conversation | null {
   const database = getDb()
   const conv = database
-    .prepare('SELECT id, title, summary, keywords, history_summary, history_summary_frontier, approval_mode, profile_id, created_at, updated_at FROM conversations WHERE id = ?')
-    .get(id) as { id: string; title: string; summary: string | null; keywords: string | null; history_summary: string | null; history_summary_frontier: string | null; approval_mode: string | null; profile_id: string | null; created_at: string; updated_at: string } | undefined
+    .prepare('SELECT id, title, summary, keywords, history_summary, history_summary_frontier, approval_mode, profile_id, plan_mode, work_mode, fork_seed_id, inherited_message_count, created_at, updated_at FROM conversations WHERE id = ?')
+    .get(id) as { id: string; title: string; summary: string | null; keywords: string | null; history_summary: string | null; history_summary_frontier: string | null; approval_mode: string | null; profile_id: string | null; plan_mode: number | null; work_mode: string | null; fork_seed_id: string | null; inherited_message_count: number | null; created_at: string; updated_at: string } | undefined
   if (!conv) return null
 
   const messages = database
     .prepare(
-      'SELECT id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids FROM messages WHERE conversation_id = ? ORDER BY created_at ASC'
+      'SELECT id, role, content, content_blocks, created_at, liked, favorited, processing_ms, ttft_ms, request_ms, input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids FROM messages WHERE conversation_id = ? ORDER BY created_at ASC'
     )
-    .all(id) as Array<{ id: string; role: string; content: string; content_blocks: string | null; created_at: string; liked: number | null; favorited: number | null; processing_ms: number | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; auto_summary: number | null; compressed_ids: string | null }>
+    .all(id) as Array<{ id: string; role: string; content: string; content_blocks: string | null; created_at: string; liked: number | null; favorited: number | null; processing_ms: number | null; ttft_ms: number | null; request_ms: number | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; auto_summary: number | null; compressed_ids: string | null }>
 
   return {
     id: conv.id, title: conv.title, summary: conv.summary || undefined,
@@ -433,18 +666,27 @@ export function getConversation(id: string): Conversation | null {
     historySummary: conv.history_summary || undefined,
     historySummaryFrontier: conv.history_summary_frontier || undefined,
     approvalMode: toSandboxApprovalMode(conv.approval_mode),
+    planMode: conv.plan_mode === 1,
+    workMode: toWorkMode(conv.work_mode),
     profileId: conv.profile_id || undefined,
-    messages: messages.map((m) => ({
-      id: m.id, role: m.role as 'user' | 'assistant',
-      content: m.content,
-      contentBlocks: m.content_blocks ? JSON.parse(m.content_blocks) : undefined,
-      createdAt: m.created_at, liked: m.liked === 1, favorited: m.favorited === 1,
-      processingMs: m.processing_ms ?? undefined, inputTokens: m.input_tokens ?? undefined,
-      outputTokens: m.output_tokens ?? undefined,
-      promptCacheHitTokens: m.cached_tokens ?? undefined,
-      autoSummary: m.auto_summary === 1 || undefined,
-      compressedIds: m.compressed_ids ? JSON.parse(m.compressed_ids) : undefined
-    })),
+    messages: [
+      ...(conv.fork_seed_id ? composedSeedMessages(conv.fork_seed_id) : []),
+      ...messages.map((m) => ({
+        id: m.id, role: m.role as 'user' | 'assistant',
+        content: m.content,
+        contentBlocks: m.content_blocks ? JSON.parse(m.content_blocks) : undefined,
+        createdAt: m.created_at, liked: m.liked === 1, favorited: m.favorited === 1,
+        processingMs: m.processing_ms ?? undefined,
+        ttftMs: m.ttft_ms ?? undefined, requestMs: m.request_ms ?? undefined,
+        inputTokens: m.input_tokens ?? undefined,
+        outputTokens: m.output_tokens ?? undefined,
+        promptCacheHitTokens: m.cached_tokens ?? undefined,
+        autoSummary: m.auto_summary === 1 || undefined,
+        compressedIds: m.compressed_ids ? JSON.parse(m.compressed_ids) : undefined
+      }))
+    ],
+    forkSeedId: conv.fork_seed_id || undefined,
+    inheritedMessageCount: conv.inherited_message_count ?? 0,
     createdAt: conv.created_at, updatedAt: conv.updated_at
   }
 }
@@ -468,11 +710,13 @@ function saveConversationInner(conversation: Conversation): void {
   const lastMsgAt = newestMessageAt(conversation.messages || [], now)
 
   const upsertConv = database.prepare(
-    `INSERT INTO conversations (id, title, created_at, updated_at, type, rect_id, history_summary, history_summary_frontier)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO conversations (id, title, created_at, updated_at, type, rect_id, history_summary, history_summary_frontier, fork_seed_id, inherited_message_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET title = excluded.title,
        updated_at = MAX(conversations.updated_at, excluded.updated_at),
        history_summary = excluded.history_summary, history_summary_frontier = excluded.history_summary_frontier,
+       fork_seed_id = COALESCE(excluded.fork_seed_id, conversations.fork_seed_id),
+       inherited_message_count = CASE WHEN excluded.fork_seed_id IS NOT NULL THEN excluded.inherited_message_count ELSE conversations.inherited_message_count END,
        -- 写即复活（软删除 2026-12-12）：仍有人写这个 id 说明会话还活着（撤销
        -- 前的滞留写、hosted 会话续写），行必须回到可见态，否则 purge 会把一条
        -- 活着的会话连消息一起硬删。渲染端的 teardown 契约（forget + dispose）
@@ -480,14 +724,14 @@ function saveConversationInner(conversation: Conversation): void {
        deleted_at = NULL`
   )
   const upsertMsg = database.prepare(
-    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, ttft_ms, request_ms, input_tokens, output_tokens, cached_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        role = excluded.role, content = excluded.content, content_blocks = excluded.content_blocks,
        created_at = excluded.created_at,
        liked = excluded.liked,
        favorited = messages.favorited,
-       processing_ms = excluded.processing_ms, input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cached_tokens = excluded.cached_tokens`
+       processing_ms = excluded.processing_ms, ttft_ms = excluded.ttft_ms, request_ms = excluded.request_ms, input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cached_tokens = excluded.cached_tokens`
   )
   const insertTokenUsage = database.prepare(
     'INSERT OR REPLACE INTO token_usage (id, input_tokens, output_tokens, cached_tokens, created_at) VALUES (?, ?, ?, ?, ?)'
@@ -516,7 +760,7 @@ function saveConversationInner(conversation: Conversation): void {
   )
 
   const save = database.transaction(() => {
-    upsertConv.run(conversation.id, conversation.title || '新对话', conversation.createdAt || now, lastMsgAt, deriveConvType(conversation.id), deriveRectId(conversation.id), conversation.historySummary || null, conversation.historySummaryFrontier || null)
+    upsertConv.run(conversation.id, conversation.title || '新对话', conversation.createdAt || now, lastMsgAt, deriveConvType(conversation.id), deriveRectId(conversation.id), conversation.historySummary || null, conversation.historySummaryFrontier || null, conversation.forkSeedId || null, conversation.inheritedMessageCount ?? 0)
 
     // Message ids are generated BEFORE the loop: upsertMsg and the token_usage
     // row must share one id (a per-row `|| random` here once let the two calls
@@ -535,7 +779,8 @@ function saveConversationInner(conversation: Conversation): void {
         conversation.id, msg.role, msg.content || '',
         sanitized ? JSON.stringify(sanitized) : null,
         msg.createdAt || now, msg.liked ? 1 : 0, msg.favorited ? 1 : 0,
-        msg.processingMs ?? null, msg.inputTokens ?? null, msg.outputTokens ?? null, msg.promptCacheHitTokens ?? null
+        msg.processingMs ?? null, msg.ttftMs ?? null, msg.requestMs ?? null,
+        msg.inputTokens ?? null, msg.outputTokens ?? null, msg.promptCacheHitTokens ?? null
       )
       if (msg.inputTokens || msg.outputTokens) {
         insertTokenUsage.run(
@@ -560,28 +805,31 @@ function saveConversationInner(conversation: Conversation): void {
 export function appendConversationMessages(
   convId: string,
   title: string,
-  messages: Message[]
+  messages: Message[],
+  meta?: { forkSeedId?: string; inheritedMessageCount?: number }
 ): void {
   const database = getDb()
   const now = new Date().toISOString()
 
   const upsertConv = database.prepare(
-    `INSERT INTO conversations (id, title, created_at, updated_at, type, rect_id)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO conversations (id, title, created_at, updated_at, type, rect_id, fork_seed_id, inherited_message_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET title = excluded.title,
        updated_at = MAX(conversations.updated_at, excluded.updated_at),
+       fork_seed_id = COALESCE(excluded.fork_seed_id, conversations.fork_seed_id),
+       inherited_message_count = CASE WHEN excluded.fork_seed_id IS NOT NULL THEN excluded.inherited_message_count ELSE conversations.inherited_message_count END,
        -- 写即复活（同 saveConversationInner）：追加写同样证明会话活着。
        deleted_at = NULL`
   )
   const upsertMsg = database.prepare(
-    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, input_tokens, output_tokens, cached_tokens)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO messages (id, conversation_id, role, content, content_blocks, created_at, liked, favorited, processing_ms, ttft_ms, request_ms, input_tokens, output_tokens, cached_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        role = excluded.role, content = excluded.content, content_blocks = excluded.content_blocks,
        created_at = excluded.created_at,
        liked = excluded.liked,
        favorited = messages.favorited,
-       processing_ms = excluded.processing_ms, input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cached_tokens = excluded.cached_tokens`
+       processing_ms = excluded.processing_ms, ttft_ms = excluded.ttft_ms, request_ms = excluded.request_ms, input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cached_tokens = excluded.cached_tokens`
   )
   const insertTokenUsage = database.prepare(
     'INSERT OR REPLACE INTO token_usage (id, input_tokens, output_tokens, cached_tokens, created_at) VALUES (?, ?, ?, ?, ?)'
@@ -592,7 +840,7 @@ export function appendConversationMessages(
 
   const nameOf = toolNameIndex(messages)
   const save = database.transaction(() => {
-    upsertConv.run(convId, title || '新对话', now, newestMessageAt(messages, now), deriveConvType(convId), deriveRectId(convId))
+    upsertConv.run(convId, title || '新对话', now, newestMessageAt(messages, now), deriveConvType(convId), deriveRectId(convId), meta?.forkSeedId || null, meta?.inheritedMessageCount ?? 0)
     for (const msg of messages) {
       const sanitized = stripImageBlockData(sanitizeToolResults(msg.contentBlocks, convId, msg.id, nameOf, (refId, convId2, msgId, blockIdx, toolUseId, content, isErr, toolName) => {
         insertToolResult.run(refId, convId2, msgId, blockIdx, toolUseId, content, isErr, toolName)
@@ -602,7 +850,8 @@ export function appendConversationMessages(
         convId, msg.role, msg.content || '',
         sanitized ? JSON.stringify(sanitized) : null,
         msg.createdAt || now, msg.liked ? 1 : 0, msg.favorited ? 1 : 0,
-        msg.processingMs ?? null, msg.inputTokens ?? null, msg.outputTokens ?? null, msg.promptCacheHitTokens ?? null
+        msg.processingMs ?? null, msg.ttftMs ?? null, msg.requestMs ?? null,
+        msg.inputTokens ?? null, msg.outputTokens ?? null, msg.promptCacheHitTokens ?? null
       )
       if (msg.inputTokens || msg.outputTokens) {
         insertTokenUsage.run(
@@ -641,7 +890,7 @@ export function updateMessageMetadata(
  *  (user report 2026-11-06, 「处理时间只算了一部分」). */
 export function updateMessageStats(
   msgId: string,
-  data: { processingMs?: number; inputTokens?: number; outputTokens?: number; promptCacheHitTokens?: number }
+  data: { processingMs?: number; ttftMs?: number; requestMs?: number; inputTokens?: number; outputTokens?: number; promptCacheHitTokens?: number }
 ): void {
   // Nowhere to write when no DB is open: this runs from the session-manager's
   // per-notify diff, which the vitest harness exercises without initializing one
@@ -651,6 +900,8 @@ export function updateMessageStats(
   const updates: string[] = []
   const params: unknown[] = []
   if (data.processingMs !== undefined) { updates.push('processing_ms = ?'); params.push(data.processingMs) }
+  if (data.ttftMs !== undefined) { updates.push('ttft_ms = ?'); params.push(data.ttftMs) }
+  if (data.requestMs !== undefined) { updates.push('request_ms = ?'); params.push(data.requestMs) }
   if (data.inputTokens !== undefined) { updates.push('input_tokens = ?'); params.push(data.inputTokens) }
   if (data.outputTokens !== undefined) { updates.push('output_tokens = ?'); params.push(data.outputTokens) }
   if (data.promptCacheHitTokens !== undefined) { updates.push('cached_tokens = ?'); params.push(data.promptCacheHitTokens) }
@@ -667,7 +918,7 @@ export function updateMessageStats(
  *  setConversationProject bound the project id into `type` (and 'normal' into
  *  project_id), which made every project-mode first message invisible to the
  *  type='normal' list (repaired 2026-09-17, see repairSwappedProjectBindings). */
-function stubInsertConversation(id: string, binding: Record<string, string>): void {
+function stubInsertConversation(id: string, binding: Record<string, string | number>): void {
   const now = new Date().toISOString()
   const cols = { title: '新对话', type: deriveConvType(id), created_at: now, updated_at: now, ...binding }
   const names = Object.keys(cols)
@@ -692,23 +943,6 @@ export function setConversationProject(id: string, projectId: string): void {
 export function getConversationProjectId(id: string): string {
   const row = getDb().prepare('SELECT project_id FROM conversations WHERE id = ?').get(id) as { project_id: string | null } | undefined
   return row?.project_id || 'default'
-}
-
-/** Bind (or unbind, expertId=null) the conversation's summoned expert.
- *  Same stub-insert contract as setConversationProject: may run before the row
- *  exists; later upserts never touch expert_id, so the binding survives. */
-export function setConversationExpert(id: string, expertId: string | null): void {
-  if (!isRealConversationId(id)) return
-  const r = getDb().prepare('UPDATE conversations SET expert_id = ? WHERE id = ?').run(expertId, id)
-  if (r.changes === 0 && expertId) {
-    stubInsertConversation(id, { expert_id: expertId })
-  }
-}
-
-/** Resolve a conversation's summoned expert id (null when unbound). */
-export function getConversationExpertId(id: string): string | null {
-  const row = getDb().prepare('SELECT expert_id FROM conversations WHERE id = ?').get(id) as { expert_id: string | null } | undefined
-  return row?.expert_id || null
 }
 
 /** Store the conversation's tool-approval choice. Same stub-insert contract as
@@ -765,6 +999,42 @@ export function setLastCompaction(id: string, event: CompactionEvent | null): vo
 export function getConversationApprovalMode(id: string): SandboxApprovalMode | undefined {
   const row = getDb().prepare('SELECT approval_mode FROM conversations WHERE id = ?').get(id) as { approval_mode: string | null } | undefined
   return toSandboxApprovalMode(row?.approval_mode)
+}
+
+/** 计划模式（2026-12-31）：按会话的只读规划开关。与 approval_mode 同一
+ *  stub-insert 契约——首条消息前欢迎页也能先选，行还没物化时 stub 一行带住
+ *  选择，后续 upsert 不碰 plan_mode。 */
+export function setConversationPlanMode(id: string, enabled: boolean): void {
+  if (!isRealConversationId(id)) return
+  const value = enabled ? 1 : 0
+  const r = getDb().prepare('UPDATE conversations SET plan_mode = ? WHERE id = ?').run(value, id)
+  if (r.changes === 0) {
+    stubInsertConversation(id, { plan_mode: value })
+  }
+}
+
+/** 会话当前是否处于计划模式（缺失/0 = 执行模式）。 */
+export function getConversationPlanMode(id: string): boolean {
+  const row = getDb().prepare('SELECT plan_mode FROM conversations WHERE id = ?').get(id) as { plan_mode: number | null } | undefined
+  return row?.plan_mode === 1
+}
+
+/** 工作模式（2027-01-01）：按会话持久化的提示词引导档位（auto/quality/speed）。
+ *  与 plan_mode 同一 stub-insert 契约——首条消息前欢迎页也能先选，行还没
+ *  物化时 stub 一行带住选择，后续 upsert 不碰 work_mode。 */
+export function setConversationWorkMode(id: string, mode: WorkMode): void {
+  if (!isRealConversationId(id)) return
+  const value = toWorkMode(mode)
+  const r = getDb().prepare('UPDATE conversations SET work_mode = ? WHERE id = ?').run(value, id)
+  if (r.changes === 0) {
+    stubInsertConversation(id, { work_mode: value })
+  }
+}
+
+/** 会话当前工作模式（缺失/损坏 = 'auto'）。 */
+export function getConversationWorkMode(id: string): WorkMode {
+  const row = getDb().prepare('SELECT work_mode FROM conversations WHERE id = ?').get(id) as { work_mode: string | null } | undefined
+  return toWorkMode(row?.work_mode)
 }
 
 /** Pin the conversation to an LLM profile (null = unpin → follow the global
@@ -880,7 +1150,9 @@ export function deleteConversation(id: string): void {
     database.prepare('DELETE FROM tool_results WHERE conversation_id = ?').run(id)
     database.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id)
     database.prepare('DELETE FROM conversations WHERE id = ?').run(id)
+    database.prepare('DELETE FROM background_tasks WHERE root_conversation_id = ? OR sub_conversation_id = ?').run(id, id)
   })()
+  try { cleanupOrphanForkSeeds() } catch { /* orphan sweep is best-effort here; startup sweep retries */ }
   // Baseline files are preview-only and best-effort: hard-delete / purge drops
   // them with the row; soft delete keeps them for the undo window. The
   // persisted session file-change ledger follows the same lifecycle.
@@ -903,6 +1175,7 @@ export function softDeleteConversation(id: string): boolean {
   const r = getDb()
     .prepare('UPDATE conversations SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
     .run(new Date().toISOString(), id)
+  if (r.changes > 0) clearBackgroundTasksForConversation(id)
   return r.changes > 0
 }
 
@@ -942,27 +1215,43 @@ export function forkConversation(
 ): ConversationForkResult | null {
   const database = getDb()
   const source = database.prepare(
-    `SELECT title, type, project_id, workspace_dir, expert_id, approval_mode, profile_id,
-            summary, keywords, history_summary, history_summary_frontier
+    `SELECT title, type, project_id, workspace_dir, approval_mode, profile_id, plan_mode, work_mode,
+            summary, keywords, history_summary, history_summary_frontier, fork_seed_id
        FROM conversations WHERE id = ? AND deleted_at IS NULL`
   ).get(sourceId) as {
     title: string; type: string; project_id: string | null; workspace_dir: string | null
-    expert_id: string | null; approval_mode: string | null; profile_id: string | null
+    approval_mode: string | null; profile_id: string | null; plan_mode: number | null
+    work_mode: string | null
     summary: string | null; keywords: string | null
     history_summary: string | null; history_summary_frontier: string | null
+    fork_seed_id: string | null
   } | undefined
   if (!source) return null
 
-  const rows = database.prepare(
-    `SELECT id, role, content, content_blocks, created_at, liked, favorited, processing_ms,
-            input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids
-       FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`
-  ).all(sourceId) as Array<{
+  type ForkSourceRow = {
     id: string; role: string; content: string; content_blocks: string | null
     created_at: string; liked: number | null; favorited: number | null; processing_ms: number | null
     input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null
     auto_summary: number | null; compressed_ids: string | null
-  }>
+  }
+  const ownRows = database.prepare(
+    `SELECT id, role, content, content_blocks, created_at, liked, favorited, processing_ms,
+            input_tokens, output_tokens, cached_tokens, auto_summary, compressed_ids
+       FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`
+  ).all(sourceId) as ForkSourceRow[]
+  // Compose inherited seed prefix (if any) ahead of the own tail. The copy loop
+  // below re-mints message ids and tool_result refs either way, so a seeded
+  // child forks exactly like a normal conversation.
+  const seedRows: ForkSourceRow[] = source.fork_seed_id
+    ? composedSeedMessages(source.fork_seed_id).map((m) => ({
+        id: m.id, role: m.role, content: m.content,
+        content_blocks: m.contentBlocks ? JSON.stringify(m.contentBlocks) : null,
+        created_at: m.createdAt, liked: m.liked ? 1 : 0, favorited: m.favorited ? 1 : 0,
+        processing_ms: m.processingMs ?? null, input_tokens: null, output_tokens: null,
+        cached_tokens: null, auto_summary: 0, compressed_ids: null,
+      }))
+    : []
+  const rows: ForkSourceRow[] = [...seedRows, ...ownRows]
   const cut = rows.findIndex((r) => r.id === upToMessageId)
   if (cut === -1) return null
 
@@ -1054,12 +1343,12 @@ export function forkConversation(
   database.transaction(() => {
     database.prepare(
       `INSERT INTO conversations
-         (id, title, type, project_id, workspace_dir, expert_id, approval_mode, profile_id,
+         (id, title, type, project_id, workspace_dir, approval_mode, profile_id, plan_mode, work_mode,
           summary, keywords, history_summary, history_summary_frontier, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       newId, finalTitle, source.type, source.project_id, source.workspace_dir,
-      source.expert_id, source.approval_mode, source.profile_id,
+      source.approval_mode, source.profile_id, source.plan_mode ?? 0, toWorkMode(source.work_mode),
       source.summary, source.keywords,
       keepSummary ? source.history_summary : null,
       keepSummary ? mappedFrontier : null,
@@ -1078,17 +1367,23 @@ export function forkConversation(
           const oldRef = tr.tool_result_id
           const newRef = `${newMsgId}_${tr.tool_use_id}`
           const data = oldRef ? readToolResult.get(oldRef) as { content: string; is_error: number; tool_name: string | null } | undefined : undefined
-          if (data) insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, data.content, data.is_error, data.tool_name ?? null)
-          // Dangling reference (no result row): repoint anyway — the inline copy
-          // is already '' in stored rows, so the old ref names nothing usable.
+          if (data) {
+            insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, data.content, data.is_error, data.tool_name ?? null)
+          } else if (typeof tr.content === 'string' && tr.content.length > 0) {
+            // Seed-composed rows carry tool result content inline (wire shape);
+            // materialize it into tool_results under the new ref.
+            insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, tr.content, tr.is_error ? 1 : 0, null)
+          } else if (Array.isArray((b as { content?: unknown }).content)) {
+            insertToolResult.run(newRef, newId, newMsgId, idx, tr.tool_use_id, JSON.stringify((b as { content: unknown }).content), tr.is_error ? 1 : 0, null)
+          }
           rewritten = true
-          return { ...tr, tool_result_id: newRef }
+          return { ...tr, tool_result_id: newRef, content: '' }
         })
         if (rewritten) blocksJson = JSON.stringify(nextBlocks)
       }
       insertMsg.run(
         newMsgId, newId, m.role, m.content, blocksJson, m.created_at,
-        m.liked, m.favorited, m.processing_ms, m.auto_summary
+        m.liked ?? 0, m.favorited ?? 0, m.processing_ms, m.auto_summary ?? 0
       )
     }
   })()

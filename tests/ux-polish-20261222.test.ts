@@ -117,7 +117,9 @@ describe('等待审批时输入框保持可用 + 待办提示条', () => {
   })
   it('提示条在卡片上方的常驻槽里，可点时调用宿主的定位回调；ChatView 把审批条滚到可见处', () => {
     const input = read('src/renderer/src/components/chat/InputArea.tsx')
-    expect(input).toContain('const hasPendingStrip = isAwaitingApproval || isAwaitingInput')
+    // 2026-12-30 提问卡可见性门：提问卡在视区内时不出条（ChatView 的
+    // IntersectionObserver 算 pendingAskInView）；审批条不受门。
+    expect(input).toContain('const hasPendingStrip = isAwaitingApproval || (isAwaitingInput && !pendingAskInView)')
     expect(input).toContain('const hasPersistentAboveCard = !!topSlot || hasStagedStrip || hasPendingStrip')
     expect(input).toContain("data-pending-strip-action=\"\"")
     expect(input).toContain("t('chatView.sender.pendingApproval')")
@@ -296,7 +298,6 @@ describe('加载失败不冒充「没有数据」', () => {
     const sites: Array<[string, string]> = [
       ['src/renderer/src/components/settings/MCPSettings.tsx', 'setLoadError({ error: err })'],
       ['src/renderer/src/components/routine/RoutineCenter.tsx', 'onRetry={() => void reload()}'],
-      ['src/renderer/src/components/settings/ExpertSettings.tsx', "onRetry={() => void refresh()}"],
       ['src/renderer/src/components/tool-studio/ToolListPage.tsx', 'onRetry={() => void load()}'],
       ['src/renderer/src/components/layout/StatisticsPage.tsx', 'onRetry={() => setReloadToken((n) => n + 1)}'],
     ]
@@ -338,7 +339,6 @@ describe('确认文案、日期格式与颜色', () => {
     for (const s of [
       zh.knowledgePanel.confirmDeleteContent,
       zh.mcpSettings.deleteContent,
-      zh.expertCenter.deleteConfirmContent,
       zh.routineCenter.deleteContent,
       zh.memoryPages.deleteConfirm,
     ]) {
@@ -358,5 +358,67 @@ describe('确认文案、日期格式与颜色', () => {
     for (const f of ['src/renderer/src/components/routine/BatchRunModal.tsx', 'src/renderer/src/components/routine/RoutineRunModal.tsx']) {
       expect(read(f)).not.toMatch(/'#(cf1322|999|389e0d)'/)
     }
+  })
+})
+
+// ── 2027-01-02 QA 追加：SSRF 拦截的 probe 分类、供应商删除确认、错误态补课 ──
+describe('测试连接：SSRF 拦截单列 blocked（不再冒充「连不上该地址」）', () => {
+  it('分类器把 SSRF 拦截识别为 blocked，其余仍走 network', () => {
+    expect(classifyProbeError('SSRF 拦截: 目标地址 127.0.0.1 为内网 IP，且非 LLM 配置地址')).toEqual({ outcome: 'blocked' })
+    expect(classifyProbeError('getaddrinfo ENOTFOUND api.example.com')).toEqual({ outcome: 'network' })
+    expect(classifyProbeError('HTTP 502: bad gateway')).toEqual({ outcome: 'server', httpStatus: 502 })
+  })
+  it('双语词典都有 blocked 句，且话术指向「先保存」而非「查地址」', () => {
+    expect(zh.settingsDrawer.probe.blocked).toContain('保存')
+    expect(en.settingsDrawer.probe.blocked).toMatch(/save/i)
+  })
+  it('豁免判定已抽出为 hostnameInConfiguredProviders，单点 activeProfile 豁免已移除', () => {
+    const ssrf = read('src/main/utils/ssrf.ts')
+    expect(ssrf).toContain('export function hostnameInConfiguredProviders')
+    const proxy = read('src/main/ipc/api-proxy.handler.ts')
+    expect(proxy).toContain('hostnameInConfiguredProviders(parsed.hostname')
+    expect(proxy).not.toMatch(/const activeProfile = settings\.profiles\.find/)
+  })
+})
+
+describe('供应商删除走确认弹窗', () => {
+  it('handleDeleteProvider 用 modal.confirm，文案 key 双语齐', () => {
+    const s = read('src/renderer/src/components/settings/LlmSettings.tsx')
+    expect(s).toMatch(/handleDeleteProvider[\s\S]{0,500}modal\.confirm\(\{/)
+    expect(s).toContain("t('settingsDrawer.deleteProviderTitle', { name })")
+    expect(s).toContain("t('settingsDrawer.deleteProviderConfirm')")
+    expect(s).toContain('okButtonProps: { danger: true }')
+    expect(zh.settingsDrawer.deleteProviderTitle).toContain('{{name}}')
+    expect(en.settingsDrawer.deleteProviderTitle).toContain('{{name}}')
+    expect(zh.settingsDrawer.deleteProviderConfirm).toBeTruthy()
+    expect(en.settingsDrawer.deleteProviderConfirm).toBeTruthy()
+  })
+})
+
+describe('错误态补课（2026-12-22 专项漏网的三处 + MCP 重载）', () => {
+  it('MemoryPagesPanel：load catch 落 loadError，空数据时渲染 LoadErrorState', () => {
+    const s = read('src/renderer/src/components/knowledge/MemoryPagesPanel.tsx')
+    expect(s).toContain('const [loadError, setLoadError] = useState<unknown>(null)')
+    expect(s).toContain('} catch (err) {')
+    expect(s).toContain('<LoadErrorState error={loadError} onRetry={() => void load()}')
+  })
+  it('KnowledgePanel：列表失败不再冒充「去导入」空态', () => {
+    const s = read('src/renderer/src/components/knowledge/KnowledgePanel.tsx')
+    expect(s).toContain('const [loadError, setLoadError] = useState<unknown>(null)')
+    expect(s).toContain('emptyText: loadError ? (')
+    expect(s).toContain('<LoadErrorState')
+  })
+  it('SkillBrowser：读文件失败有 catch，不再转圈到天荒地老', () => {
+    const s = read('src/renderer/src/components/settings/SkillBrowser.tsx')
+    expect(s).toMatch(/readEntryFile\([\s\S]{0,400}\.catch\(/)
+    expect(s).toContain("setContentState('missing')")
+    expect(s).toContain('setLoadedKey(requestedKey)')
+  })
+  it('MCPSettings：从磁盘重载失败有提示', () => {
+    const s = read('src/renderer/src/components/settings/MCPSettings.tsx')
+    expect(s).toContain("notifyFailure('mcp-reload', result.error ?? 'reload failed', t('mcpSettings.reloadFailed'))")
+    expect(s).toContain("notifyFailure('mcp-reload', err, t('mcpSettings.reloadFailed'))")
+    expect(zh.mcpSettings.reloadFailed).toBeTruthy()
+    expect(en.mcpSettings.reloadFailed).toBeTruthy()
   })
 })

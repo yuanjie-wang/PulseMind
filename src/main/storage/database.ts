@@ -89,6 +89,8 @@ function createTables(): void {
       history_summary TEXT,
       history_summary_frontier TEXT,
       tab_key TEXT,
+      fork_seed_id TEXT,
+      inherited_message_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -102,6 +104,8 @@ function createTables(): void {
       liked           INTEGER NOT NULL DEFAULT 0,
       favorited       INTEGER NOT NULL DEFAULT 0,
       processing_ms   INTEGER,
+      ttft_ms         INTEGER,
+      request_ms      INTEGER,
       input_tokens    INTEGER,
       output_tokens   INTEGER,
       cached_tokens   INTEGER,
@@ -293,9 +297,6 @@ function createTables(): void {
       source_conversation_id TEXT,
       enabled                INTEGER NOT NULL DEFAULT 1,
       recurrence_notes       TEXT,
-      useful_count           INTEGER NOT NULL DEFAULT 0,
-      useless_count          INTEGER NOT NULL DEFAULT 0,
-      last_feedback_at       TEXT,
       created_at             TEXT NOT NULL,
       updated_at             TEXT NOT NULL
     );
@@ -344,6 +345,34 @@ function createTables(): void {
       path       TEXT NOT NULL,
       PRIMARY KEY (session_id, path)
     );
+
+    -- ForkSeed pointer storage (PLAN-subagent-unification M2): a fork child
+    -- references an immutable compressed wire-prefix snapshot instead of
+    -- copying every parent message row into the child conversation.
+    CREATE TABLE IF NOT EXISTS fork_seeds (
+      id                   TEXT PRIMARY KEY,
+      root_conversation_id TEXT NOT NULL,
+      prefix_key           TEXT NOT NULL,
+      payload              BLOB NOT NULL,
+      created_at           TEXT NOT NULL,
+      UNIQUE(root_conversation_id, prefix_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_fork_seeds_root ON fork_seeds(root_conversation_id);
+
+    -- Background task ledger (M3): subagent / plan-node / plan lifecycle rows.
+    CREATE TABLE IF NOT EXISTS background_tasks (
+      id                  TEXT PRIMARY KEY,
+      root_conversation_id TEXT NOT NULL,
+      kind                TEXT NOT NULL,
+      title               TEXT NOT NULL DEFAULT '',
+      status              TEXT NOT NULL,
+      sub_conversation_id TEXT,
+      plan_id             TEXT,
+      created_at          TEXT NOT NULL,
+      finished_at         TEXT,
+      result_json         TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_background_tasks_root ON background_tasks(root_conversation_id);
   `)
 
   // ── Schema migrations for existing databases ──
@@ -380,9 +409,6 @@ function createTables(): void {
   // 2026-10-27 经验卡开关（经验也是技能）：停用 = 不进候选/提示/自动固化；旧行默认启用。
   try { database.exec('ALTER TABLE memory_pages ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1') } catch {}
   try { database.exec('ALTER TABLE experience_uses ADD COLUMN recurrence_notes TEXT') } catch {}
-  try { database.exec('ALTER TABLE experience_uses ADD COLUMN useful_count INTEGER NOT NULL DEFAULT 0') } catch {}
-  try { database.exec('ALTER TABLE experience_uses ADD COLUMN useless_count INTEGER NOT NULL DEFAULT 0') } catch {}
-  try { database.exec('ALTER TABLE experience_uses ADD COLUMN last_feedback_at TEXT') } catch {}
   // 2026-10-27 退役软态 → 2026-11-12 用户裁定改硬删除：retire 现在删行删 FTS 影子，
   // 这两列保留定义只为旧库平稳 ALTER，活页上恒为 NULL，不再写入。
   try { database.exec('ALTER TABLE memory_pages ADD COLUMN retired_at TEXT') } catch {}
@@ -401,6 +427,9 @@ function createTables(): void {
   try { database.exec('ALTER TABLE conversations ADD COLUMN experience_extracted_count INTEGER NOT NULL DEFAULT 0') } catch {}
   try { database.exec('ALTER TABLE conversations ADD COLUMN history_summary TEXT') } catch {}
   try { database.exec('ALTER TABLE conversations ADD COLUMN history_summary_frontier TEXT') } catch {}
+  try { database.exec('ALTER TABLE conversations ADD COLUMN fork_seed_id TEXT') } catch {}
+  try { database.exec('ALTER TABLE conversations ADD COLUMN inherited_message_count INTEGER NOT NULL DEFAULT 0') } catch {}
+  try { database.exec('CREATE INDEX IF NOT EXISTS idx_conversations_fork_seed ON conversations(fork_seed_id)') } catch {}
   // P1-B（2026-11-17）：压缩事实的冷恢复 carrier。onCompaction 是 fire-and-forget，
   // 重启后 engine.lastCompaction 归 null，已压缩 chip 与环形进度条的压缩后投影都会退回
   // 压缩前水位（AgentEngine.ts:254 的注释已记下这个缺口）。摘要文本由上面的
@@ -409,6 +438,10 @@ function createTables(): void {
   try { database.exec('ALTER TABLE messages ADD COLUMN liked INTEGER NOT NULL DEFAULT 0') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN favorited INTEGER NOT NULL DEFAULT 0') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN processing_ms INTEGER') } catch {}
+  // 性能统计两列（2027-01-02）：ttft_ms 首字延迟、request_ms 单次请求耗时。
+  // 旧行保持 NULL（无样本）；与 processing_ms 的回合语义正交，仅新请求写入。
+  try { database.exec('ALTER TABLE messages ADD COLUMN ttft_ms INTEGER') } catch {}
+  try { database.exec('ALTER TABLE messages ADD COLUMN request_ms INTEGER') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN input_tokens INTEGER') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN output_tokens INTEGER') } catch {}
   try { database.exec('ALTER TABLE messages ADD COLUMN cached_tokens INTEGER') } catch {}
@@ -507,6 +540,7 @@ function createTables(): void {
       id            TEXT PRIMARY KEY,
       name          TEXT NOT NULL,
       workspace_dir TEXT NOT NULL,
+      extra_workspace_dirs TEXT,
       overview      TEXT,
       icon          TEXT,
       color_hue     INTEGER,
@@ -607,6 +641,9 @@ function createTables(): void {
   // ≤50 字的项目概述 (2026-09-18). NULL/空 = 用户没写：会话提示词的 `## Project`
   // 小节整个不出现，而不是拼一行空的。
   try { database.exec('ALTER TABLE projects ADD COLUMN overview TEXT') } catch { /* column may already exist */ }
+  // 多工作区（2026-12-31）：一个项目除主工作区外可关联多个附加工作区，存 JSON
+  // 字符串数组（NULL = 无附加）。主工作区仍在 workspace_dir，旧行零迁移。
+  try { database.exec('ALTER TABLE projects ADD COLUMN extra_workspace_dirs TEXT') } catch { /* column may already exist */ }
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
@@ -648,6 +685,10 @@ function createTables(): void {
   try { database.exec('ALTER TABLE conversations ADD COLUMN approval_mode TEXT') } catch {}
   // 会话级模型按会话存储；缺失 = 从未选择（跟随全局默认 activeProfileId）。
   try { database.exec('ALTER TABLE conversations ADD COLUMN profile_id TEXT') } catch {}
+  // 计划模式（2026-12-31）：1 = 本会话处于只读规划模式；缺失/0 = 执行模式。
+  try { database.exec('ALTER TABLE conversations ADD COLUMN plan_mode INTEGER NOT NULL DEFAULT 0') } catch {}
+  // 工作模式（2027-01-01）：auto / quality / speed（提示词引导档位）；缺失/NULL = auto。
+  try { database.exec('ALTER TABLE conversations ADD COLUMN work_mode TEXT') } catch {}
   // 软删除（2026-12-12 Nielsen 审查 P0-2）：CONVERSATION_DELETE 先打 deleted_at
   // 标记（侧栏/搜索/清理候选全部按 IS NULL 过滤），30 天 purge 才真删行与
   // minted 工作区目录——删除有了撤销窗，自动清理的目录删除也从「逐出即删」
@@ -688,6 +729,9 @@ function createTables(): void {
   // 建失败只降级速度，不能拖垮初始化。
   const analyticsIndexes = [
     'CREATE INDEX IF NOT EXISTS idx_messages_analytics ON messages(created_at, role, input_tokens, cached_tokens, conversation_id)',
+    // 性能面板（2027-01-02）：role 等值 + created_at 窗口 + 覆盖计时/输出列，
+    // 免回表读 messages 主行（大 transcript 行很沉）。
+    'CREATE INDEX IF NOT EXISTS idx_messages_performance ON messages(role, created_at, request_ms, ttft_ms, output_tokens, conversation_id)',
     'CREATE INDEX IF NOT EXISTS idx_messages_id_created ON messages(id, created_at)',
     'CREATE INDEX IF NOT EXISTS idx_tool_results_message ON tool_results(message_id, tool_name, is_error)',
     'CREATE INDEX IF NOT EXISTS idx_tool_results_errors ON tool_results(tool_name, substr(content, 1, 200)) WHERE is_error = 1',
@@ -725,6 +769,29 @@ function createTables(): void {
 
   // ── PLAN-settings-restructure P2: knowledge favorite source + favorites removal ──
   migrateKnowledgeFavoriteSource(database)
+
+  // code_index moved to per-project .pulsemind/codeindex/index.db (2027-01-02): old
+  // main-DB tables are unreferenced derived cache — drop them on startup.
+  dropLegacyCodeIndexTables(database)
+}
+
+/** Drop legacy main-DB code_index tables left by pre-split builds (no-op on fresh DB). */
+function dropLegacyCodeIndexTables(database: Database.Database): void {
+  for (const table of [
+    'code_index_docs_fts',
+    'code_index_queries',
+    'code_index_edges',
+    'code_index_imports',
+    'code_index_symbols',
+    'code_index_names',
+    'code_index_files',
+  ]) {
+    try {
+      database.exec(`DROP TABLE IF EXISTS ${table}`)
+    } catch (err) {
+      console.warn('[DB] legacy code index table drop failed:', table, err)
+    }
+  }
 }
 
 /**

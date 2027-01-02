@@ -34,6 +34,7 @@ vi.mock('../src/main/storage/browser-history-store', () => ({
 const wsState = vi.hoisted(() => ({ dir: null as string | null }))
 vi.mock('../src/main/storage/conversation.db', () => ({
   getConversationWorkspaceDir: () => wsState.dir,
+  getConversationProjectId: () => '',
 }))
 
 const stub = await import('./stubs/electron')

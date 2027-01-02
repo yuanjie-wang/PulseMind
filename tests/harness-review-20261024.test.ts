@@ -174,7 +174,10 @@ describe('read result-budget wiring (5-arg pass-through)', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/renderer/src/agent/AgentEngine.ts', import.meta.url)), 'utf8')
     // A 4-arg lambda is assignable to the wider signature, which is exactly how
     // the 30K read budget was silently dropped — pin the pass-through shape.
-    expect(src).toContain('(id, content, isError, imageData, maxTokens) => this.addToolResult(id, content, isError, imageData, maxTokens)')
+    // 2026-12-29：工作区 ui-surfaces 刀在透传 lambda 尾部追加了第 6 参 `ui`，
+    // 旧整行匹配随之失配（12-23「旧钉没同步就修钉」同款）——意图不变：
+    // maxTokens（第 5 参）必须原样透传，不得被更窄的 lambda 丢弃。
+    expect(src).toContain('(id, content, isError, imageData, maxTokens, ui) => this.addToolResult(id, content, isError, imageData, maxTokens, ui)')
   })
 })
 

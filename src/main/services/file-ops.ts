@@ -17,6 +17,7 @@ import { guardFsTarget, checkFsTarget, normalizeUserPath } from '../sandbox/guar
 import { currentSessionSandbox } from '../sandbox/session-context'
 import { withPathLock } from '../sandbox/write-lock'
 import { captureTaskBaseline } from '../preview/task-baseline'
+import { noteFileDeleted, noteFileWrite } from '../code-index/service'
 import { getBundledRipgrepPath } from './platform-info'
 
 export interface EditFileInput {
@@ -79,6 +80,54 @@ export async function svcSaveBase64Image(data: string): Promise<{ success: boole
     const filename = `screenshot_${timestamp}_${rand}.jpg`
     const filePath = path.join(tmpDir, filename)
     await compressBase64(data, filePath)
+    return { success: true, path: filePath }
+  } catch (err) {
+    return {
+      success: false,
+      path: `Error: ${err instanceof Error ? err.message : 'Unknown'}`,
+    }
+  }
+}
+
+/** 超长文本粘贴落盘（OpenCode 2.7 的 paste→attachment 语义）：composer 的
+ *  4000 字帽会真截断粘贴内容，超过帽的粘贴改存 tmp/paste/ 走附件 chips，
+ *  模型经 [file:] ref + read 自取——零丢失，输入框也不再吞大块文本。 */
+export async function svcSaveTextPaste(text: string): Promise<{ success: boolean; path: string }> {
+  try {
+    const tmpDir = path.join(DATA_DIR, 'tmp', 'paste')
+    await mkdir(tmpDir, { recursive: true })
+    const timestamp = Date.now()
+    const rand = Math.random().toString(36).slice(2, 8)
+    const filename = `paste_${timestamp}_${rand}.txt`
+    const filePath = path.join(tmpDir, filename)
+    await writeFile(filePath, text, 'utf8')
+    return { success: true, path: filePath }
+  } catch (err) {
+    return {
+      success: false,
+      path: `Error: ${err instanceof Error ? err.message : 'Unknown'}`,
+    }
+  }
+}
+
+/** 粘贴图片落盘（2026-12-31）：保留原始字节（不重编码——截图里的文字用
+ *  JPEG q65 会糊），落 ~/.pulsemind/tmp/paste-image/，回绝对路径供 markdown
+ *  `![](path)` 引用（渲染端 localFileUrl 同款改写）。固定目录、无用户输入
+ *  路径（与 svcSaveTextPaste 同安全面），ext 白名单收紧到图片后缀。 */
+const PASTE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'])
+export async function svcSavePasteImage(data: string, ext: string): Promise<{ success: boolean; path: string }> {
+  try {
+    const safeExt = PASTE_IMAGE_EXTS.has(String(ext).toLowerCase()) ? String(ext).toLowerCase() : 'png'
+    const tmpDir = path.join(DATA_DIR, 'tmp', 'paste-image')
+    await mkdir(tmpDir, { recursive: true })
+    const timestamp = Date.now()
+    const rand = Math.random().toString(36).slice(2, 8)
+    const filePath = path.join(tmpDir, `paste_${timestamp}_${rand}.${safeExt}`)
+    const buf = Buffer.from(data, 'base64')
+    if (buf.length === 0) return { success: false, path: 'Error: empty image data' }
+    // 上限 50MB：整图 base64 跨 IPC，挡住误传的超大 payload。
+    if (buf.length > 50 * 1024 * 1024) return { success: false, path: 'Error: image too large' }
+    await writeFile(filePath, buf)
     return { success: true, path: filePath }
   } catch (err) {
     return {
@@ -706,6 +755,12 @@ export async function svcEditFile(input: EditFileInput): Promise<EditFileResult>
       const sessionId = currentSessionSandbox()?.sessionId
       if (sessionId) await captureTaskBaseline(sessionId, safePath)
       await writeFile(safePath, newContent, 'utf-8')
+      // 符号索引写钩子（2026-12-31）：同 svcWriteFile——单文件增量，不伤主路径
+      try {
+        noteFileWrite(safePath)
+      } catch {
+        // 索引层任何异常都不上抛
+      }
       // 落点回执从 LF 形态的 replaced 算：normalizedContent 与 replaced 在替换点
       // 之前字节相同，indexOf 的坐标直接可用来数行（count≥1 已过门，idx 必 ≥0）。
       // 行切分用「一个尾换行是终止符」口径（渲染端 splitReadLines 同款），否则
@@ -763,6 +818,13 @@ export async function svcWriteFile(input: WriteFileInput): Promise<WriteFileResu
         await appendFile(safePath, content, 'utf-8')
       } else {
         await writeFile(safePath, content, 'utf-8')
+      }
+      // 符号索引写钩子（2026-12-31）：落盘成功后单文件增量刷新（防抖在
+      // service 侧），fire-and-forget——索引新鲜度永不阻塞/破坏写路径本身。
+      try {
+        noteFileWrite(safePath)
+      } catch {
+        // 索引层任何异常都不上抛
       }
       return { success: true }
     })
@@ -846,7 +908,10 @@ export async function svcOcrImage(filePath: string, opts: { crop?: { x0: number;
     // 开发态常见：仓库 resources/ocr-models 缺失。点名路径，别让模型去猜。
     throw new Error(`OCR 模型未安装：${ocr.resolveModelsDir()} 下缺少 det.onnx / rec.onnx / cls.onnx / keys.txt`)
   }
-  const result = await ocr.recognizeImage(guard.resolved, opts)
+  // 走独立子进程（ocr-host.ts）：ORT WASM 推理同步占满调用线程，留在主进程
+  // 会让事件循环整段停摆（应用卡死 20–77s），这里只转发请求等结果。
+  const { recognizeImageInWorker } = await import('./ocr-host')
+  const result = await recognizeImageInWorker(guard.resolved, opts)
   return {
     text: result.text,
     lines: result.lines,
@@ -918,6 +983,13 @@ export async function svcDeletePath(target: string): Promise<DeletePathResult> {
         const { rm } = await import('node:fs/promises')
         await rm(safePath, { recursive: true })
       }
+      // 符号索引删钩子（2026-12-31）：目录删除对索引是 no-op（按行键控），
+      // 文件删除立即摘行
+      try {
+        noteFileDeleted(safePath)
+      } catch {
+        // 索引层任何异常都不上抛
+      }
       return { success: true }
     })
   } catch (err) {
@@ -972,6 +1044,13 @@ export async function svcRenamePath(oldPath: string, newName: string): Promise<D
     return await withPathLock(safeOld, async (): Promise<DeletePathResult> => {
       const { rename } = await import('node:fs/promises')
       await rename(safeOld, safeNew)
+      // 符号索引改名钩子（2026-12-31）：旧路径摘行 + 新路径按写刷新
+      try {
+        noteFileDeleted(safeOld)
+        noteFileWrite(safeNew)
+      } catch {
+        // 索引层任何异常都不上抛
+      }
       return { success: true }
     })
   } catch (err) {

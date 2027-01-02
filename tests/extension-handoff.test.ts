@@ -49,7 +49,7 @@ describe('activateEngine 无镜像分支的全切片重置（串台修复）', (
   const src = read('src/renderer/src/hooks/useConversationEngine.ts')
   const fnStart = src.indexOf('const activateEngine = useCallback(')
   const elseStart = src.indexOf("} else {\n      // A conversation this app-run never touched has no mirror", fnStart)
-  const fnEnd = src.indexOf('}, [markConversationRead])', fnStart)
+  const fnEnd = src.indexOf('}, [markConversationRead, pullBackgroundAgents])', fnStart)
 
   it('else 分支存在且在 activateEngine 内', () => {
     expect(fnStart).toBeGreaterThan(-1)

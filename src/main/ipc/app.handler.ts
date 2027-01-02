@@ -199,15 +199,38 @@ export function registerAppHandlers(): void {
     await shell.openExternal(safe)
   })
 
-  ipcMain.on(IPC_CHANNELS.CONTEXT_MENU_EDIT, (event) => {
-    // 输入框右键的原生编辑菜单（剪切/复制/粘贴/全选）：Electron 对可编辑元素
-    // 右键默认什么都不弹，⌘C/⌘V 走应用菜单的 Edit roles 可用、右键一直是死
-    // 的。渲染端 installEditableContextMenu 是唯一调度者（右键落在可编辑元素
-    // 才发这条 IPC，发之前已 focus 目标——roles 作用于焦点元素）；这里只负责
-    // 弹。绝不挂 webContents 'context-menu' 自动弹出：该事件无视渲染端的
-    // preventDefault，转写里有选中文本时右键会话行/页签会与 antd 自定义菜单
-    // 双开。菜单模板与 menu.ts 的 Edit 子菜单同族；popup 缺省在光标处弹出。
-    const menu = Menu.buildFromTemplate([
+  ipcMain.on(IPC_CHANNELS.CONTEXT_MENU_EDIT, (event, options?: { askText?: string; askLabel?: string }) => {
+    // 输入框右键的原生编辑菜单（剪切/复制/粘贴/全选）：Electron 对可编辑
+    // 元素右键默认什么都不弹，⌘C/⌘V 走应用菜单的 Edit roles 可用、右键
+    // 一直是死的。渲染端 installEditableContextMenu 是唯一调度者（右键落在
+    // 可编辑元素才发这条 IPC，发之前已 focus 目标——roles 作用于焦点元素）；
+    // 这里只负责弹。绝不挂 webContents 'context-menu' 自动弹出：该事件无视
+    // 渲染端的 preventDefault，转写里有选中文本时右键会话行/页签会与 antd
+    // 自定义菜单双开。菜单模板与 menu.ts 的 Edit 子菜单同族；popup 缺省在
+    // 光标处弹出。
+    //
+    // 工作区代码选区（2027-01-01）：调用方带 askText 时菜单顶部多一项
+    // 「提问」（标签由渲染端按当前 locale 传入，主进程不读翻译源）；点击
+    // 后把选中的代码原文送回同一 webContents 的渲染端（EDIT_ASK）。
+    const askText = typeof options?.askText === 'string' ? options.askText : ''
+    const askLabel =
+      typeof options?.askLabel === 'string' && options.askLabel.trim()
+        ? options.askLabel
+        : 'Ask'
+    const template: Electron.MenuItemConstructorOptions[] = askText.trim()
+      ? [
+          {
+            label: askLabel,
+            click: () => {
+              if (!event.sender.isDestroyed()) {
+                event.sender.send(IPC_CHANNELS.CONTEXT_MENU_EDIT_ASK, askText)
+              }
+            }
+          },
+          { type: 'separator' }
+        ]
+      : []
+    template.push(
       { role: 'undo' },
       { role: 'redo' },
       { type: 'separator' },
@@ -215,7 +238,8 @@ export function registerAppHandlers(): void {
       { role: 'copy' },
       { role: 'paste' },
       { role: 'selectAll' }
-    ])
+    )
+    const menu = Menu.buildFromTemplate(template)
     menu.popup({ window: BrowserWindow.fromWebContents(event.sender) ?? undefined })
   })
 

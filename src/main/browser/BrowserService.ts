@@ -59,6 +59,7 @@ import { auditStore } from '../storage/audit-store'
 import { browserHistoryStore } from '../storage/browser-history-store'
 import { settingsStore } from '../storage/settings-store'
 import { getConversationWorkspaceDir } from '../storage/conversation.db'
+import { getConversationWorkspaceDirs } from '../storage/conversation-workspace'
 import type { BackendAdapter } from './backends/BackendAdapter'
 import { ManagedBackend } from './backends/ManagedBackend'
 import { AppViewBackend, type AppViewGuestHandle } from './backends/AppViewBackend'
@@ -1200,7 +1201,7 @@ export class BrowserService {
             // 工作区在数据目录里（~/.pulsemind/workspace）而沙箱又要求任务
             // 文件落工作区——allowedRoots 放行工作区子树，其余数据目录照旧
             // 拒绝（2026-11-13 实测两条规则正面相撞）。
-            allowedRoots: [getConversationWorkspaceDir(scopeId) ?? WORKSPACE_DIR],
+            allowedRoots: (await getConversationWorkspaceDirs(scopeId)).concat([WORKSPACE_DIR]).filter((d, i, arr) => arr.indexOf(d) === i),
           })
           try {
             await mkdir(dest.dir, { recursive: true })
@@ -1247,16 +1248,20 @@ export class BrowserService {
         // (fail-open). Now: explicit fail-closed subpath check on BOTH the
         // lexical and the realpath coordinate, workspace required.
         if (cmd.op === 'setInputFiles') {
-          const wsDir = getConversationWorkspaceDir(scopeId)
-          if (!wsDir) return browserError('PATH_DENIED', '文件上传被拒绝：当前会话没有工作区')
+          const wsDirs = await getConversationWorkspaceDirs(scopeId)
+          if (wsDirs.length === 0) return browserError('PATH_DENIED', '文件上传被拒绝：当前会话没有工作区')
           const arg = String(cmd.arg ?? '')
           const target = normalizeUserPath(arg)
-          const lexical = resolveTarget(wsDir, target)
-          const real = await resolveRealTarget(lexical)
+          const real = await resolveRealTarget(resolveTarget(wsDirs[0], target))
           if (real.status === 'unresolvable') return browserError('PATH_DENIED', '文件上传被拒绝：路径无法解析')
-          const wsReal = await resolveRealTarget(wsDir)
-          const inside = isSubpath(wsDir, lexical) || (wsReal.status === 'resolved' && isSubpath(wsReal.path, real.path))
-          if (!inside) return browserError('PATH_DENIED', '文件上传被拒绝：只能上传当前会话工作区内的文件')
+          let inside = false
+          for (const wsDir of wsDirs) {
+            const lexical = resolveTarget(wsDir, target)
+            if (isSubpath(wsDir, lexical)) { inside = true; break }
+            const wsReal = await resolveRealTarget(wsDir)
+            if (wsReal.status === 'resolved' && isSubpath(wsReal.path, real.path)) { inside = true; break }
+          }
+          if (!inside) return browserError('PATH_DENIED', '文件上传被拒绝：只能上传当前项目工作区内的文件')
         }
         return browserOk(
           await runPlaywrightOp(page, { selector: cmd.selector, op: cmd.op, arg: cmd.arg, timeoutMs: cmd.timeoutMs }, entry.lastSnapshot?.tree ?? null),

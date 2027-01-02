@@ -11,7 +11,8 @@ import type {
   PaneGuestRemovePayload,
   PaneGuestTab,
 } from '../shared/browser/pane'
-import type { Conversation, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry, UsageAnalytics } from '../shared/types/conversation'
+import type { Conversation, ConversationIndexEntry, ConversationPersistMeta, Message, SaveForkSeedRequest, TokenStats, ToolResultBatchEntry, UsageAnalytics } from '../shared/types/conversation'
+import type { WorkMode } from '../shared/work-mode'
 import type { ProjectCreateInput, ProjectUpdateInput } from '../shared/types/project'
 import type { AppSettings } from '../shared/types/settings'
 import type { AppNavigatePayload } from '../shared/types/app-navigation'
@@ -34,8 +35,6 @@ import type { MemoryEntry, MemorySearchInput } from '../shared/types/memory'
 import type { MemoryPageType, PageOp } from '../shared/memory-pages'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from '../shared/types/knowledge'
 import type { MCPManagedServer, MCPClientConfig, MCPToolCallResult } from '../shared/types/electron-bridge'
-import type { ExpertProfile } from '../shared/types/expert'
-import type { SummonedExpert } from '../shared/expert-context'
 import type { GitAction, GitResult } from '../shared/types/git'
 import type { AgentSessionCreateOptions, StatusSnapshot } from '../shared/agent-protocol'
 import type { ChatCommand } from '../shared/chat-commands'
@@ -67,11 +66,14 @@ const electronAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, id),
   setConversationWorkspaceDir: (id: string, workspaceDir: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, id, workspaceDir),
-  setConversationExpert: (id: string, expertId: string | null) => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_EXPERT, id, expertId),
   setConversationApprovalMode: (id: string, mode: unknown, source?: 'user' | 'derived') =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_APPROVAL_MODE, id, mode, source),
   setConversationProfile: (id: string, profileId: string | null, source?: 'user' | 'derived') =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_PROFILE, id, profileId, source),
+  setConversationPlanMode: (id: string, enabled: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_PLAN_MODE, id, enabled),
+  setConversationWorkMode: (id: string, mode: WorkMode) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SET_WORK_MODE, id, mode),
   // ── PLAN-workflow-engine：工作流 + 流水线 ──
   pipelineWorkflows: (op: 'list' | 'get' | 'save' | 'delete' | 'toggle', arg?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_WORKFLOWS, op, arg),
   pipelineRun: (params: { workflowId: string; objective?: string; plans: string[]; workspaceDir: string; vars?: Record<string, string>; approvalMode?: string; profileId?: string }) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_RUN, params),
@@ -187,11 +189,13 @@ const electronAPI = {
   saveConversationSync: (conv: Conversation): void => {
     ipcRenderer.sendSync(IPC_CHANNELS.CONVERSATION_SAVE_SYNC, conv)
   },
-  appendConversationMessages: (convId: string, title: string, messages: Message[]): Promise<void> =>
-    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES, convId, title, messages),
-  appendConversationMessagesSync: (convId: string, title: string, messages: Message[]): void => {
-    ipcRenderer.sendSync(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, convId, title, messages)
+  appendConversationMessages: (convId: string, title: string, messages: Message[], meta?: ConversationPersistMeta): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES, convId, title, messages, meta),
+  appendConversationMessagesSync: (convId: string, title: string, messages: Message[], meta?: ConversationPersistMeta): void => {
+    ipcRenderer.sendSync(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, convId, title, messages, meta)
   },
+  saveForkSeed: (input: SaveForkSeedRequest): Promise<string> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_SAVE_FORK_SEED, input),
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_UPDATE_MESSAGE_METADATA, msgId, data),
   deleteConversation: (id: string, opts?: { hard?: boolean; deleteWorkspace?: boolean }): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.CONVERSATION_DELETE, id, opts),
@@ -345,6 +349,8 @@ const electronAPI = {
       sessionId?: string
       taskId?: string
       turnIndex?: number
+      /** Non-wire dump policy metadata: subagent requests are sampled/capped. */
+      agentRole?: 'main' | 'subagent'
     },
   ): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.API_FETCH_STREAM, requestId, url, options || {}),
   apiAbortStream: (requestId: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.API_ABORT_STREAM, requestId),
@@ -418,7 +424,14 @@ const electronAPI = {
   revealItem: (itemPath: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SHELL_REVEAL_ITEM, itemPath),
   // 输入框右键：请主进程弹原生编辑菜单（剪切/复制/粘贴/全选 roles）。
   // fire-and-forget（popup 无结果可等）；调度纪律见 CONTEXT_MENU_EDIT 的注释。
-  showContextMenuEdit: (): void => ipcRenderer.send(IPC_CHANNELS.CONTEXT_MENU_EDIT),
+  // 工作区编辑器有选区时带 askText，主进程菜单点「提问」经 EDIT_ASK 回送。
+  showContextMenuEdit: (options?: { askText?: string; askLabel?: string }): void =>
+    ipcRenderer.send(IPC_CHANNELS.CONTEXT_MENU_EDIT, options),
+  onContextMenuEditAsk: (cb: (text: string) => void) => {
+    const listener = (_event: unknown, text: string) => cb(text)
+    ipcRenderer.on(IPC_CHANNELS.CONTEXT_MENU_EDIT_ASK, listener as never)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.CONTEXT_MENU_EDIT_ASK, listener as never)
+  },
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL, url),
   getFileStat: (filePath: string): Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null> =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_STAT, filePath),
@@ -516,6 +529,33 @@ const electronAPI = {
     newStr: string
     multi: boolean
   }): Promise<{ success: boolean; replacements: number; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_FILE, input),
+  // ── 代码符号索引（2026-12-31 第一刀）──
+  codeIndexEnsure: (root: string, waitMs?: number): Promise<import('../shared/types/code-index').CodeIndexStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_ENSURE, root, waitMs),
+  codeIndexStatus: (root: string): Promise<import('../shared/types/code-index').CodeIndexStatus> => ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_STATUS, root),
+  codeIndexOutline: (root: string, path: string): Promise<import('../shared/types/code-index').OutlineResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_OUTLINE, root, path),
+  codeIndexDefinition: (root: string, path: string, line: number, col: number): Promise<import('../shared/types/code-index').DefinitionResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_DEFINITION, root, path, line, col),
+  codeIndexReferences: (root: string, path: string, line: number, col: number): Promise<import('../shared/types/code-index').ReferencesResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_REFERENCES, root, path, line, col),
+  codeIndexGraph: (root: string, input: import('../shared/types/code-graph').CodeGraphInput): Promise<import('../shared/types/code-graph').CodeGraphResult> => ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_GRAPH, root, input),
+  codeIndexHover: (root: string, path: string, line: number, col: number): Promise<import('../shared/types/code-index').HoverResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_HOVER, root, path, line, col),
+  codeIndexComplete: (root: string, path: string, line: number, col: number, text?: string): Promise<import('../shared/types/code-index').CompletionsResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_COMPLETE, root, path, line, col, text),
+  codeIndexCompletionInfo: (root: string, path: string, line: number, col: number, name: string, text?: string, source?: string, data?: unknown): Promise<import('../shared/types/code-index').CompletionInfoResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_COMPLETION_INFO, root, path, line, col, name, text, source, data),
+  codeIndexDiagnostics: (root: string, path: string, text?: string): Promise<import('../shared/types/code-index').DiagnosticsResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_DIAGNOSTICS, root, path, text),
+  codeIndexFormat: (root: string, path: string, text?: string, formatOpts?: import('../shared/types/code-index').CodeFormatOptions): Promise<import('../shared/types/code-index').FormatResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_FORMAT, root, path, text, formatOpts),
+  codeIndexRename: (root: string, path: string, line: number, col: number, newName: string, text?: string): Promise<import('../shared/types/code-index').RenameResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_RENAME, root, path, line, col, newName, text),
+  codeIndexCodeActions: (root: string, path: string, line: number, col: number, text?: string): Promise<import('../shared/types/code-index').CodeActionsResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_CODE_ACTIONS, root, path, line, col, text),
+  codeIndexApplyEdits: (root: string, files: import('../shared/types/code-index').TextEditFile[]): Promise<import('../shared/types/code-index').ApplyEditsResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.CODE_INDEX_APPLY_EDITS, root, files),
   writeFile: (input: { filePath: string; content: string; append?: boolean; expectContent?: string }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_WRITE_FILE, input),
   editDocx: (input: { filePath: string; ops: unknown; workspaceDir?: string; dryRun?: boolean }): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_EDIT_DOCX, input),
@@ -599,6 +639,8 @@ const electronAPI = {
   exportHtmlCardImage: (input: { htmlPath: string; destination: string; width?: number }): Promise<{ success: boolean; path?: string; width?: number; height?: number; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_EXPORT_HTML_CARD_IMAGE, input),
   saveBase64Image: (data: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SAVE_BASE64_IMAGE, data),
+  saveTextPaste: (text: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SAVE_TEXT_PASTE, text),
+  savePasteImage: (data: string, ext: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_SAVE_PASTE_IMAGE, data, ext),
   prepareImageForModel: (sourcePath: string): Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.UTIL_PREPARE_IMAGE_FOR_MODEL, sourcePath),
   copyFileToTmp: (sourcePath: string): Promise<{ success: boolean; path: string }> => ipcRenderer.invoke(IPC_CHANNELS.UTIL_COPY_FILE_TO_TMP, sourcePath),
@@ -625,7 +667,6 @@ const electronAPI = {
   searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SEARCH, data),
   applyMemoryPageOps: (ops: PageOp[]) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_APPLY_OPS, ops),
   touchMemoryPage: (pageId: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_TOUCH, pageId),
-  recordExperienceFeedback: (pageId: string, useful: boolean) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_EXPERIENCE_FEEDBACK, pageId, useful),
   setMemoryPageEnabled: (pageId: string, enabled: boolean) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_SET_ENABLED, pageId, enabled),
   distillSop: (pageId: string): Promise<{ conversationId?: string; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_DISTILL_SOP, pageId),
   deleteMemoryPage: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_PAGE_DELETE, id),
@@ -703,20 +744,13 @@ const electronAPI = {
   knowledgeReextract: (id: string): Promise<{ success: boolean; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.KNOWLEDGE_REEXTRACT, id),
   knowledgeAbortImport: (): void => ipcRenderer.send(IPC_CHANNELS.KNOWLEDGE_ABORT_IMPORT),
 
-  // SubAgent
-  expertList: (): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_LIST),
-  expertCreate: (profile: ExpertProfile): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_CREATE, profile),
-  expertUpdate: (profile: ExpertProfile): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_UPDATE, profile),
-  expertDelete: (id: string): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_DELETE, id),
-  expertReset: (): Promise<ExpertProfile[]> => ipcRenderer.invoke(IPC_CHANNELS.EXPERT_RESET),
-
   // ── Agent sessions (engines hosted in main) ──
   agentSessionCreate: (sessionId: string, opts?: AgentSessionCreateOptions): Promise<{ sessionId: string; agentId: string; workspaceDir?: string; workspaceDangling?: { repoRoot: string | null } }> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_CREATE, sessionId, opts),
   registerSessionWorktree: (sessionId: string, treePath: string): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_REGISTER_WORKTREE, sessionId, treePath),
-  agentSessionAsk: (sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void> =>
-    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_ASK, sessionId, content, summon, knowledgeBase, forcedSkills),
+  agentSessionAsk: (sessionId: string, content: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_ASK, sessionId, content, knowledgeBase, forcedSkills),
   agentSessionCancel: (sessionId: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_CANCEL, sessionId),
   agentSessionHistory: (sessionId: string): Promise<{ messages: unknown[]; agentId: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_SESSION_HISTORY, sessionId),

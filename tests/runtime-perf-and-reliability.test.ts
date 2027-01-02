@@ -192,7 +192,9 @@ describe('#9 concurrent MCP & webfetch batch dispatch + #10 protocol floor budge
   it('dispatches non-gated MCP and webfetch calls concurrently via Promise.all', () => {
     const flow = read('src/renderer/src/agent/engine/execution-flow.ts')
     expect(flow).toContain('Promise.all(mcpTools.map((t) => this.engine.toolExecutor.execMCPTool(t)))')
-    expect(flow).toContain('Promise.all(webfetchTools.map((t) => this.engine.toolExecutor.execWebFetch(t)))')
+    // 加速三刀 B（2027-01-01）：webfetch 进预执行族——派发先 settle 已重放的
+    // id，fresh 名单照旧 Promise.all 并发（并发语义不变）。
+    expect(flow).toContain('Promise.all(webfetchTools.filter(t => !settledFetches.has(t.id)).map((t) => this.engine.toolExecutor.execWebFetch(t)))')
   })
 
   it('keeps create_plan and todo_write manuals compact while preserving core protocol contracts', async () => {

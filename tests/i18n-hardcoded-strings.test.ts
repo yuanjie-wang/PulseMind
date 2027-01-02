@@ -115,7 +115,7 @@ const CONVERTED: Array<{ file: string; anchor: string; removed: string[] }> = [
   },
   {
     file: 'components/chat/BackgroundTasksStrip.tsx',
-    anchor: "t('background.stripLabel', { count: rows.length })",
+    anchor: "t('background.stripLabel', { count: totalCount })",
     removed: ['(尚无输出)', '后台任务 · '],
   },
   {

@@ -4,12 +4,14 @@ import { setPopoutTitle } from '../popout-window'
 import { agentSessionManager } from '../agent/session-manager'
 import { forkConversationIntoNewWorktree } from '../services/conversation-fork-service'
 import type { Conversation, ConversationForkResult, Message, UsageAnalytics } from '../../shared/types/conversation'
+import { toWorkMode } from '../../shared/work-mode'
 import {
   listConversations,
   getConversation,
   hydrateConversation,
   saveConversation,
   appendConversationMessages,
+  saveForkSeed,
   persistToolResults,
   updateMessageMetadata,
   deleteConversation,
@@ -17,9 +19,10 @@ import {
   restoreConversation,
   forkConversation,
   setConversationProject,
-  setConversationExpert,
   setConversationApprovalMode,
   setConversationProfile,
+  setConversationPlanMode,
+  setConversationWorkMode,
   updateConversationTitle,
   updateConversationSummary,
   updateConversationKeywords,
@@ -78,6 +81,10 @@ const EMPTY_USAGE_ANALYTICS: UsageAnalytics = {
     daily: [],
     byProfile: [],
   },
+  performance: {
+    overall: { requests: 0, outputTokens: 0, avgTtftMs: null, avgDurationMs: null, tokensPerSecond: null },
+    byProfile: [],
+  },
   script: { knownCalls: 0, singleOpCalls: 0, batchedCalls: 0, opsPacked: 0, roundTripsSaved: 0, daily: [] },
   tools: { totalCalls: 0, totalErrors: 0, totalRejected: 0, top: [] },
 }
@@ -101,7 +108,6 @@ export function registerConversationHandlers(): void {
   // 「退出绑树/恢复主检出」不再等重启。首消息绑定路径 ctx 未建，等价原行为。
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_WORKSPACE_DIR, (_event, id: string, workspaceDir: string) => agentSessionManager.rebindSessionWorkspace(id, workspaceDir))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, passThrough(IPC_CHANNELS.CONVERSATION_GET_WORKSPACE_DIR, (id: string) => getConversationWorkspaceDir(id), null))
-  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_EXPERT, (_event, id: string, expertId: string | null) => setConversationExpert(id, expertId))
   // 这两扇门都带可选的 source：缺省 = 用户的选择，顺手更新「上次使用」
   // （新建会话沿用上次选择的那个全局变量）；工具工作室的首建种子
   // （useStudioSession 的 'auto'）走同一通道，但那不是用户的决定，必须带
@@ -117,6 +123,20 @@ export function registerConversationHandlers(): void {
       setConversationProfile(id, profileId)
       if (profileId && source !== 'derived') rememberLastUsedProfileId(profileId)
     } catch (e) { console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_SET_PROFILE}:`, e) }
+  })
+  // 计划模式（2026-12-31）：只写会话列，无「上次使用」全局记忆——新建会话
+  // 一律默认执行模式；活会话的下一次请求由 agentSessionRefreshOptions 刷新。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_PLAN_MODE, (_event, id: string, enabled: boolean) => {
+    try {
+      setConversationPlanMode(id, enabled)
+    } catch (e) { console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_SET_PLAN_MODE}:`, e) }
+  })
+  // 工作模式（2027-01-01）：会话列写入（auto/quality/speed，非法值归 auto），
+  // 无「上次使用」全局记忆；活会话随后经 agentSessionRefreshOptions 刷新。
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SET_WORK_MODE, (_event, id: string, mode: unknown) => {
+    try {
+      setConversationWorkMode(id, toWorkMode(mode))
+    } catch (e) { console.error(`[DB] error ${IPC_CHANNELS.CONVERSATION_SET_WORK_MODE}:`, e) }
   })
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_GET, passThrough(IPC_CHANNELS.CONVERSATION_GET, getConversation, null))
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_HYDRATE, passThrough(IPC_CHANNELS.CONVERSATION_HYDRATE, hydrateConversation, null))
@@ -233,14 +253,15 @@ export function registerConversationHandlers(): void {
   // Incremental append (only new messages)
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES, voidHandler(
     IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES,
-    (convId: string, title: string, messages: Message[]) => appendConversationMessages(convId, title, messages)
+    (convId: string, title: string, messages: Message[], meta?: import('../../shared/types/conversation').ConversationPersistMeta) => appendConversationMessages(convId, title, messages, meta)
   ))
+  ipcMain.handle(IPC_CHANNELS.CONVERSATION_SAVE_FORK_SEED, async (_event, input: import('../../shared/types/conversation').SaveForkSeedRequest) => saveForkSeed(input))
 
   // Synchronous incremental append for beforeunload — blocks only for the
   // dirty message rows instead of rewriting the whole conversation.
-  ipcMain.on(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, (_event, convId: string, title: string, messages: Message[]) => {
+  ipcMain.on(IPC_CHANNELS.CONVERSATION_APPEND_MESSAGES_SYNC, (_event, convId: string, title: string, messages: Message[], meta?: import('../../shared/types/conversation').ConversationPersistMeta) => {
     try {
-      appendConversationMessages(convId, title, messages)
+      appendConversationMessages(convId, title, messages, meta)
     } catch (e) {
       console.error('[DB] append-sync error:', e)
     }

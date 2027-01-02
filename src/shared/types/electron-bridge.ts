@@ -7,7 +7,8 @@
 // ambient `Window.electronAPI` declaration.
 
 import type { ImmersiveShortcutAction } from '../immersive-shortcuts'
-import type { Conversation, ConversationForkResult, ConversationIndexEntry, Message, TokenStats, ToolResultBatchEntry, UsageAnalytics } from './conversation'
+import type { Conversation, ConversationForkResult, ConversationIndexEntry, ConversationPersistMeta, Message, SaveForkSeedRequest, TokenStats, ToolResultBatchEntry, UsageAnalytics } from './conversation'
+import type { WorkMode } from '../work-mode'
 import type { AppSettings } from './settings'
 import type { ToolPreferences } from './tool-types'
 import type { SkillPreferences, SkillPreferencesPatch, SkillDefinition } from './skill-types'
@@ -15,7 +16,6 @@ import type { PipelineRun, PipelineStageRun, WorkflowDefinition } from '../workf
 import type { MemoryEntry, MemorySearchInput } from './memory'
 import type { MemoryPageRecord, MemoryPageType, PageOp, PageOpResult } from '../memory-pages'
 import type { KnowledgeFile, KnowledgeBase, KnowledgeStats, KnowledgeImportResult, KnowledgeListOptions, KnowledgeListResult } from './knowledge'
-import type { ExpertProfile } from './expert'
 import type {
   BrowserPaneState,
   BrowserPaneUpdate,
@@ -26,7 +26,6 @@ import type {
   PaneGuestRemovePayload,
   PaneGuestTab,
 } from '../browser/pane'
-import type { SummonedExpert } from '../expert-context'
 import type { GitAction, GitResult } from './git'
 import type { WindowControlsLayout } from '../window-chrome'
 import type { Project, ProjectCreateInput, ProjectUpdateInput } from './project'
@@ -224,8 +223,10 @@ export interface ElectronAPI {
   hydrateConversation: (id: string, maxContentLength?: number) => Promise<Conversation | null>
   saveConversation: (conv: Conversation) => Promise<void>
   saveConversationSync: (conv: Conversation) => void
-  appendConversationMessages: (convId: string, title: string, messages: Message[]) => Promise<void>
-  appendConversationMessagesSync: (convId: string, title: string, messages: Message[]) => void
+  appendConversationMessages: (convId: string, title: string, messages: Message[], meta?: ConversationPersistMeta) => Promise<void>
+  appendConversationMessagesSync: (convId: string, title: string, messages: Message[], meta?: ConversationPersistMeta) => void
+  /** ForkSeed 指针存储（M2）：异步压缩落库并返回 seed id（同 prefixKey 复用）。 */
+  saveForkSeed: (input: SaveForkSeedRequest) => Promise<string>
   updateMessageMetadata: (msgId: string, data: { liked?: boolean; favorited?: boolean }) => Promise<void>
   /** 软删除（2026-12-12 Nielsen 审查 P0-2）：用户面删除只打 deleted_at 标记，
    *  行与消息保留 30 天（SOFT_DELETE_RETENTION_DAYS），期间删除 toast 带
@@ -388,6 +389,8 @@ export interface ElectronAPI {
       sessionId?: string
       taskId?: string
       turnIndex?: number
+      /** Non-wire dump policy metadata: subagent requests are sampled/capped. */
+      agentRole?: 'main' | 'subagent'
     },
   ) => Promise<void>
   apiAbortStream: (requestId: string) => Promise<void>
@@ -442,7 +445,6 @@ export interface ElectronAPI {
    *  侧栏「打开工作区」点击时现查——新建会话的列表条目可能还没带上字段。 */
   getConversationWorkspaceDir: (id: string) => Promise<string | null>
   setConversationWorkspaceDir: (id: string, workspaceDir: string) => Promise<void>
-  setConversationExpert: (id: string, expertId: string | null) => Promise<void>
   /** `source` marks a write that is NOT the user's choice — the tool studio's
    *  first-create seed passes 'derived' so the sticky last-used value
    *  (「新建会话沿用上次选择」) is not polluted by it. Default 'user'. */
@@ -451,6 +453,14 @@ export interface ElectronAPI {
    *  conversation's own model. The session re-resolves it on refreshOptions.
    *  Same `source` contract as setConversationApprovalMode. */
   setConversationProfile: (id: string, profileId: string | null, source?: 'user' | 'derived') => Promise<void>
+  /** 计划模式（只读规划，2026-12-31）：写会话的 plan_mode 列。活会话随后经
+   *  agentSessionRefreshOptions 刷新引擎选项；新会话由 session-manager 建
+   *  会话时读取该列。 */
+  setConversationPlanMode: (id: string, enabled: boolean) => Promise<void>
+  /** 工作模式（2027-01-01）：写会话的 work_mode 列（auto/quality/speed）。
+   *  活会话随后经 agentSessionRefreshOptions 刷新引擎选项；新会话由
+   *  session-manager 建会话时读取该列。 */
+  setConversationWorkMode: (id: string, mode: WorkMode) => Promise<void>
   // ── PLAN-workflow-engine：工作流 + 流水线 ──
   pipelineWorkflows: (op: 'list' | 'get' | 'save' | 'delete' | 'toggle', arg?: unknown) => Promise<WorkflowDefinition[] | WorkflowDefinition | boolean>
   pipelineRun: (params: { workflowId: string; objective?: string; plans: string[]; workspaceDir: string; vars?: Record<string, string>; approvalMode?: string; profileId?: string }) => Promise<{ runIds: string[] }>
@@ -529,7 +539,7 @@ export interface ElectronAPI {
     truncated: boolean
     images: Array<{ mime: string; base64: string }>
     console: string[]
-    writes: Array<{ path: string; kind: 'created' | 'modified' }>
+    writes: Array<{ path: string; kind: 'created' | 'modified'; delta?: { added: number; removed: number } }>
     reads: string[]
     error?: string
   }>
@@ -569,8 +579,12 @@ export interface ElectronAPI {
    *  文件夹」. Throws when the item is gone (main stat-gates). */
   revealItem: (itemPath: string) => Promise<void>
   /** 输入框右键：请主进程在光标处弹原生编辑菜单（剪切/复制/粘贴/全选）。
-   *  fire-and-forget；唯一调度者是渲染端 installEditableContextMenu。 */
-  showContextMenuEdit: () => void
+   *  fire-and-forget；唯一调度者是渲染端 installEditableContextMenu。
+   *  工作区编辑器里有选区时带 `askText`（「提问」项，标签由调用方按当前
+   *  locale 传入），主进程点击后经 `onContextMenuEditAsk` 回送原文。 */
+  showContextMenuEdit: (options?: { askText?: string; askLabel?: string }) => void
+  /** 原生编辑菜单点「提问」的回执：回传当初选中的代码原文。返回解绑函数。 */
+  onContextMenuEditAsk: (cb: (text: string) => void) => () => void
   openExternal: (url: string) => Promise<void>
   getFileStat: (filePath: string) => Promise<{ size: number; birthtime: string; mtime: string; isDirectory: boolean } | null>
   /** Disk path behind a pasted/dropped `File` — sync, no IPC. Electron 33
@@ -621,6 +635,29 @@ export interface ElectronAPI {
     context?: number
     outputMode?: 'content' | 'files_with_matches' | 'count'
   }) => Promise<{ ok: boolean; lines?: string[]; truncated?: boolean; error?: string }>
+  // ── 代码符号索引（2026-12-31 第一刀）：outline / 跳转定义 / 查找引用。
+  // 坐标 line 1-based、col 0-based UTF-16（CodeMirror/Lezer 同源）。 ──
+  codeIndexEnsure: (root: string, waitMs?: number) => Promise<import('./code-index').CodeIndexStatus>
+  codeIndexStatus: (root: string) => Promise<import('./code-index').CodeIndexStatus>
+  codeIndexOutline: (root: string, path: string) => Promise<import('./code-index').OutlineResult>
+  codeIndexDefinition: (root: string, path: string, line: number, col: number) => Promise<import('./code-index').DefinitionResult>
+  codeIndexReferences: (root: string, path: string, line: number, col: number) => Promise<import('./code-index').ReferencesResult>
+  /** 符号图查询（2026-12-31 第二刀）：callers / callees / hierarchy；2027-01-01
+   *  第七刀加 references 与 container / include / exclude / unique 范围参数。 */
+  codeIndexGraph: (root: string, input: import('./code-graph').CodeGraphInput) => Promise<import('./code-graph').CodeGraphResult>
+  /** 悬浮签名（2026-12-31 第三刀，UI-only 不走 agent host 缝）。 */
+  codeIndexHover: (root: string, path: string, line: number, col: number) => Promise<import('./code-index').HoverResult>
+  /** 语义补全（2026-12-31 第六刀，UI-only；text = 编辑器未落盘文本 overlay）。 */
+  codeIndexComplete: (root: string, path: string, line: number, col: number, text?: string) => Promise<import('./code-index').CompletionsResult>
+  /** 补全项详情（2026-12-31 手感刀，UI-only；选中项取 TS 签名/JSDoc）。 */
+  codeIndexCompletionInfo: (root: string, path: string, line: number, col: number, name: string, text?: string, source?: string, data?: unknown) => Promise<import('./code-index').CompletionInfoResult>
+  /** 诊断（2027-01-02 刀一，UI-only；TS 语法/语义诊断，text = 未落盘 overlay）。 */
+  codeIndexDiagnostics: (root: string, path: string, text?: string) => Promise<import('./code-index').DiagnosticsResult>
+  /** 格式化 / 重命名 / 快速修复 / 跨文件落盘（2027-01-02 刀二，UI-only）。 */
+  codeIndexFormat: (root: string, path: string, text?: string, formatOpts?: import('./code-index').CodeFormatOptions) => Promise<import('./code-index').FormatResult>
+  codeIndexRename: (root: string, path: string, line: number, col: number, newName: string, text?: string) => Promise<import('./code-index').RenameResult>
+  codeIndexCodeActions: (root: string, path: string, line: number, col: number, text?: string) => Promise<import('./code-index').CodeActionsResult>
+  codeIndexApplyEdits: (root: string, files: import('./code-index').TextEditFile[]) => Promise<import('./code-index').ApplyEditsResult>
   /** 分页文本读（2026-11-29 agent read 去 shell 化）：窗口模式回 content +
    *  交付行数真相 totalLines；pattern 模式（固定串跳读）回合并区间 segments。 */
   readFilePage: (input: {
@@ -771,6 +808,11 @@ export interface ElectronAPI {
    *  the composited page and encodes it (white-flattened, 4:4:4). */
   exportHtmlCardImage: (input: { htmlPath: string; destination: string; width?: number }) => Promise<{ success: boolean; path?: string; width?: number; height?: number; error?: string }>
   saveBase64Image: (data: string) => Promise<{ success: boolean; path: string }>
+  /** 超长文本粘贴 → 附件化（OpenCode 2.7 同语义）：正文落
+   *  ~/.pulsemind/tmp/paste/，回路径进附件 chips，内容由模型 read 自取。 */
+  saveTextPaste: (text: string) => Promise<{ success: boolean; path: string }>
+  /** 粘贴图片原字节落盘（WYSIWYG md 编辑器）：base64 + 后缀 → tmp/paste-image/ 路径。 */
+  savePasteImage: (data: string, ext: string) => Promise<{ success: boolean; path: string }>
   /** 图片 → 模型输入（PLAN-0.5.3 二）：base64 + mediaType，超线（长边
    *  >1568px 或 >5MB）时 resize/重编码，命中 tmp/img-out 内容哈希缓存。 */
   prepareImageForModel: (sourcePath: string) => Promise<{ success: boolean; mediaType?: string; base64?: string; error?: string }>
@@ -797,8 +839,6 @@ export interface ElectronAPI {
   searchMemoryPages: (data: { query: string; type?: MemoryPageType; limit?: number; touch?: boolean }) => Promise<(MemoryPageRecord & { viaFts: boolean })[]>
   applyMemoryPageOps: (ops: PageOp[]) => Promise<PageOpResult[]>
   touchMemoryPage: (pageId: string) => Promise<void>
-  /** 经验拉取卡片的有用/没用反馈：落 experience_uses 计数。 */
-  recordExperienceFeedback: (pageId: string, useful: boolean) => Promise<void>
   /** 经验卡开关（2026-10-27）：停用 = 不进候选表/提示/自动固化。 */
   setMemoryPageEnabled: (pageId: string, enabled: boolean) => Promise<void>
   distillSop: (pageId: string) => Promise<{ conversationId?: string; error?: string }>
@@ -875,12 +915,10 @@ export interface ElectronAPI {
    *  sandbox ctx 的 worktreeDirs（词法+realpath 双拼写），jail 可写根与 git
    *  写门从下一次判定起放行。会话缺席 = no-op。 */
   registerSessionWorktree: (sessionId: string, treePath: string) => Promise<void>
-  /** `summon` is the turn's @-mention roster: one name delegates (the expert's
-   *  conclusion is delivered verbatim), several enter plan mode. Absent or empty
-   *  is a normal turn. `forcedSkills` is the turn's $-pinned skill names
-   *  ($-mention in the composer) — the state block's Forced Skills section
-   *  orders the model to pick_skill them first. Absent/empty = unpinned. */
-  agentSessionAsk: (sessionId: string, content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => Promise<void>
+  /** `forcedSkills` is the turn's $-pinned skill names ($-mention in the
+   *  composer) — the state block's Forced Skills section orders the model to
+   *  pick_skill them first. Absent/empty = unpinned. */
+  agentSessionAsk: (sessionId: string, content: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => Promise<void>
   agentSessionCancel: (sessionId: string) => Promise<void>
   agentSessionHistory: (sessionId: string) => Promise<{ messages: unknown[]; agentId: string }>
   /** 增量 hydrate（2026-12-18）：`resume` 在场 = 只送 `[fromCount..]` 尾段，
@@ -976,10 +1014,4 @@ export interface ElectronAPI {
   /** Main → a project (immersive) window: an intercepted editor shortcut. */
   onSecondaryShortcut: (callback: (event: { action: ImmersiveShortcutAction }) => void) => () => void
 
-  // SubAgent
-  expertList: () => Promise<ExpertProfile[]>
-  expertCreate: (profile: ExpertProfile) => Promise<ExpertProfile[]>
-  expertUpdate: (profile: ExpertProfile) => Promise<ExpertProfile[]>
-  expertDelete: (id: string) => Promise<ExpertProfile[]>
-  expertReset: () => Promise<ExpertProfile[]>
 }

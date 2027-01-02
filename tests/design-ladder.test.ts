@@ -132,7 +132,7 @@ describe('扫描：不存在幽灵 token（引用而未定义的 --pm-*）', () 
   }
   // 动态前缀（代码拼接变量名 / 组件经 inline style 注入的布局变量）：
   // verdict 调色板下标、工作区 tree 行 ink、正文列宽（MessageGroup 写、theme CSS 读）。
-  const dynamicPrefixes = ['--pm-verdict-', '--pm-ws-', '--pm-chat-prose-']
+  const dynamicPrefixes = ['--pm-verdict-', '--pm-ws-', '--pm-chat-prose-', '--pm-scrollbar-gutter']
   // 各自独立的 --pm-* 命名空间（pptx 设计路线的 tokens.css；与 UI 调色板无关）。
   const skip = (r: string): boolean =>
     r.startsWith('src/main/office-export/') ||

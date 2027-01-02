@@ -13,6 +13,8 @@ import {
   svcConvertToMarkdown,
   svcOcrImage,
   svcSaveBase64Image,
+  svcSaveTextPaste,
+  svcSavePasteImage,
   svcPrepareImageForModel,
   svcCopyFileToTmp,
   svcCopyFile,
@@ -67,6 +69,12 @@ function withRawResponse<R>(fn: (...args: any[]) => R | Promise<R>) {
 export function registerFileOpsHandlers(): void {
   // ── Save base64 image to ~/.pulsemind/tmp/screenshot/ ──────────────
   ipcMain.handle(IPC_CHANNELS.UTIL_SAVE_BASE64_IMAGE, (_event, data: string) => svcSaveBase64Image(data))
+
+  // ── Save an oversized text paste to ~/.pulsemind/tmp/paste/ ────────
+  ipcMain.handle(IPC_CHANNELS.UTIL_SAVE_TEXT_PASTE, (_event, text: string) => svcSaveTextPaste(text))
+
+  // ── 粘贴图片落盘（WYSIWYG md 编辑器）→ ~/.pulsemind/tmp/paste-image/ ──
+  ipcMain.handle(IPC_CHANNELS.UTIL_SAVE_PASTE_IMAGE, (_event, data: string, ext: string) => svcSavePasteImage(data, ext))
 
   // ── Prepare an image for the model (PLAN-0.5.3 二): base64 + mediaType,
   //    resized/re-encoded when it exceeds the wire limits ──────────────

@@ -16,7 +16,6 @@ import { registerPopoutHandlers } from './popout.handler'
 import { registerServiceHandlers } from './service.handler'
 import { registerMcpHandlers } from './mcp.handler'
 import { registerKnowledgeHandlers } from './knowledge.handler'
-import { registerExpertHandlers } from './expert.handler'
 import { registerGitHandlers } from './git.handler'
 import { registerRoutineHandlers } from './routine.handler'
 import { registerToolStudioHandlers } from './tool.handler'
@@ -26,6 +25,7 @@ import { registerHostedHandlers } from './hosted.handler'
 import { registerPipelineHandlers } from './pipeline.handler'
 import { registerShareHandlers } from './share.handler'
 import { registerAsrHandlers } from './asr.handler'
+import { registerCodeIndexHandlers } from './code-index.handler'
 
 // Idempotence guard: ipcMain.handle throws 'second handler' if a channel is
 // registered twice, which aborts the whole startup (observed 2026-09-11 21:56,
@@ -58,7 +58,6 @@ export function registerIpcHandlers(): void {
   registerServiceHandlers()
   registerMcpHandlers()
   registerKnowledgeHandlers()
-  registerExpertHandlers()
   registerGitHandlers()
   registerRoutineHandlers()
   registerToolStudioHandlers()
@@ -68,4 +67,5 @@ export function registerIpcHandlers(): void {
   registerPipelineHandlers()
   registerShareHandlers()
   registerAsrHandlers()
+  registerCodeIndexHandlers()
 }

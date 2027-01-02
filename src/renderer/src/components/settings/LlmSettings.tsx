@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Collapse, Drawer, Input, InputNumber, Select, Button, Typography, Space, Modal, Popconfirm, Tag, Switch, Tooltip } from 'antd'
+import { App as AntdApp, Collapse, Drawer, Input, InputNumber, Select, Button, Typography, Space, Modal, Popconfirm, Tag, Switch, Tooltip } from 'antd'
 import { PlusOutlined, DeleteOutlined, SaveOutlined, CheckCircleOutlined, ExclamationCircleFilled, ApiOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useSettings } from '../../hooks/SettingsContext'
@@ -58,6 +58,9 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
   } = useSettings()
 
   const { t } = useTranslation()
+  // 确认弹窗走 App 上下文的 modal（RoutineCenter.removeRoutine 同款）——静态
+  // Modal.confirm 拿不到 css-var 主题壳。
+  const { modal } = AntdApp.useApp()
 
   // ── Two-layer draft ──
   // The draft is the whole providers array (供应商 → 模型): editing a shared
@@ -171,13 +174,25 @@ function LlmSettings({ open, onClose, inline }: LlmSettingsProps): React.ReactEl
       notify.warning(t('settingsDrawer.deleteLastProvider'))
       return
     }
+    // 删除供应商 = 连带名下全部模型的一次不可逆丢弃，与会话/连接器删除同规格
+    // 走确认（2027-01-02 QA：直删+toast 让误触无处可回）。草稿未保存的编辑
+    // 一并作废，确认文案里点明。
     const name = draftProvider.name
-    const remaining = draftProviders.filter((p) => p.id !== draftProvider.id)
-    setDraftProviders(remaining)
-    const next = remaining[0]
-    setEditingProviderId(next.id)
-    setEditingModelId(next.models[0]?.id ?? '')
-    notify.success(t('settingsDrawer.providerDeleted', { name }))
+    modal.confirm({
+      title: t('settingsDrawer.deleteProviderTitle', { name }),
+      content: t('settingsDrawer.deleteProviderConfirm'),
+      okText: t('common.delete'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: () => {
+        const remaining = draftProviders.filter((p) => p.id !== draftProvider.id)
+        setDraftProviders(remaining)
+        const next = remaining[0]
+        setEditingProviderId(next.id)
+        setEditingModelId(next.models[0]?.id ?? '')
+        notify.success(t('settingsDrawer.providerDeleted', { name }))
+      },
+    })
   }
 
   const handleAddModel = () => {

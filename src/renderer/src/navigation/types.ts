@@ -17,10 +17,10 @@ export interface AppView {
    *  without `toolId` this is the create-from-scratch flow. */
   toolEditing?: boolean
   /** `capability`: which tab is active (used by jump entries, e.g. after `install`). */
-  capabilityTab?: 'mcp' | 'skills' | 'expert' | 'tools'
+  capabilityTab?: 'mcp' | 'skills' | 'tools'
   /** `settings`: which section to open (jump entries, e.g. search → 记忆).
    *  `tools` moved to the capability center; `favorites` became knowledge entries. */
-  settingsTab?: 'environment' | 'settings' | 'extension' | 'shortcuts' | 'assistant' | 'memory' | 'data' | 'voice' | 'about'
+  settingsTab?: 'environment' | 'settings' | 'extension' | 'editor' | 'shortcuts' | 'assistant' | 'memory' | 'data' | 'voice' | 'about'
   /** `routines` detail: open the run-history workspace for this routine
    *  (deep links, e.g. the welcome page's routine card). */
   runHistoryOf?: string
@@ -64,9 +64,6 @@ export interface AppView {
     cron: string
     sourceConversationId: string
   }
-  /** `routines` editor page (create-new): the colleague pre-selected for the new
-   *  task (数字同事 card's 布置任务) — an expert id. */
-  routineExpertId?: string
   /** `knowledge`: which base the left rail has selected — the whole right side
    *  (table, stats, search, import target, compile/rebuild) scopes to it.
    *  Absent = the default base. Survives tab switches, not restarts. */

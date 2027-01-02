@@ -8,7 +8,7 @@ import { ensureDataDir, getBundlePresetsDir, DATA_DIR } from './storage'
 import { safeExternalUrl } from './utils/external-url'
 import { initializeDatabase, ensureDbHealthy, runDeferredDbMaintenance, runDbMaintenance } from './storage/database'
 import { backfillConversationWorkspaces, purgeExpiredDeletedConversations } from './storage/conversation-workspace'
-import { repairSwappedProjectBindings } from './storage/conversation.db'
+import { repairSwappedProjectBindings, cleanupOrphanForkSeeds, markInterruptedBackgroundTasks } from './storage/conversation.db'
 import { backfillProjectColors } from './storage/project-store'
 import { cleanupExpiredConversations } from './services/conversation-retention'
 import { skillStore } from './storage/skill-store'
@@ -691,7 +691,15 @@ function createWindow(): void {
   // hooks gained logMain). Capped per window so an error path that logs in a
   // render loop cannot bloat the file.
   const RENDERER_LOG_CAP = 40
+  // The cap is a BURST cap over a ROLLING window, not a lifetime quota
+  // (conv_20261227 子代理卡死复盘：打包版实例在评测开始前就已打满终身 40 条，
+  // 之后 watchdog 的 settle console.error 与一切 renderer 诊断被静默吞掉——
+  // main.log 对那次卡死完全失明，事后只剩 DB 里的结算信封可查). The counter
+  // resets every 10 minutes: a render-loop error path still cannot bloat the
+  // file, and the diagnostic channel stops going permanently blind.
+  const RENDERER_LOG_WINDOW_MS = 10 * 60_000
   let rendererLogged = 0
+  let rendererLogWindowStart = 0
   // Electron 34 (the UOS 20 target: Node 20 / Chromium 132) delivers
   // console-message as the positional tuple (event, level, message, line,
   // sourceId) with a NUMERIC level (0 verbose, 1 info, 2 warning, 3 error).
@@ -700,8 +708,13 @@ function createWindow(): void {
   // silently disagree: a string level compared with `< 2` is always false).
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     if (level < 2) return
+    const now = Date.now()
+    if (now - rendererLogWindowStart >= RENDERER_LOG_WINDOW_MS) {
+      rendererLogWindowStart = now
+      rendererLogged = 0
+    }
     if (rendererLogged >= RENDERER_LOG_CAP) {
-      if (rendererLogged++ === RENDERER_LOG_CAP) writeLog('WARN', `renderer console: further messages suppressed (cap ${RENDERER_LOG_CAP}/window)`)
+      if (rendererLogged++ === RENDERER_LOG_CAP) writeLog('WARN', `renderer console: further messages suppressed (cap ${RENDERER_LOG_CAP}/${RENDERER_LOG_WINDOW_MS / 60_000}min)`)
       return
     }
     const msg = String(message ?? '').replace(/\s+/g, ' ').trim().slice(0, 600)
@@ -1066,6 +1079,8 @@ if (gotTheLock) {
         // (fixed 2026-09-17) were invisible to every type='normal' surface — put
         // the columns back before anything lists or cleans them up.
         try { repairSwappedProjectBindings() } catch (err) { writeLog('WARN', `startup: project binding repair failed: ${err}`) }
+        try { cleanupOrphanForkSeeds() } catch (err) { writeLog('WARN', `startup: fork seed orphan cleanup failed: ${err}`) }
+        try { markInterruptedBackgroundTasks() } catch (err) { writeLog('WARN', `startup: background task recovery failed: ${err}`) }
         // 对话管理 · 最长保留时长: expire conversations older than the policy allows
         // before any session can resurrect one.
         try { await cleanupExpiredConversations() } catch (err) { writeLog('WARN', `startup: conversation retention failed: ${err}`) }

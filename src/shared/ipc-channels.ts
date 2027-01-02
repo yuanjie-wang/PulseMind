@@ -64,6 +64,8 @@ export const IPC_CHANNELS = {
   CONVERSATION_TOUCH: 'conversation:touch',
   CONVERSATION_SAVE_SYNC: 'conversation:save-sync',
   CONVERSATION_APPEND_MESSAGES: 'conversation:append-messages',
+  /** ForkSeed 指针存储（M2）：主进程异步压缩落库共享前缀快照。 */
+  CONVERSATION_SAVE_FORK_SEED: 'conversation:save-fork-seed',
   CONVERSATION_APPEND_MESSAGES_SYNC: 'conversation:append-messages-sync',
   CONVERSATION_UPDATE_MESSAGE_METADATA: 'conversation:update-message-metadata',
   CONVERSATION_SAVE_PLAN: 'conversation:save-plan',
@@ -116,7 +118,6 @@ export const IPC_CHANNELS = {
   MEMORY_PAGE_SEARCH: 'memory-page:search',
   MEMORY_PAGE_APPLY_OPS: 'memory-page:apply-ops',
   MEMORY_PAGE_TOUCH: 'memory-page:touch',
-  MEMORY_PAGE_EXPERIENCE_FEEDBACK: 'memory-page:experience-feedback',
   MEMORY_PAGE_SET_ENABLED: 'memory-page:set-enabled',
   MEMORY_PAGE_DISTILL_SOP: 'memory-page:distill-sop',
   MEMORY_PAGE_DELETE: 'memory-page:delete',
@@ -147,6 +148,9 @@ export const IPC_CHANNELS = {
   // 这条 IPC，主进程绝不按 webContents 'context-menu' 事件自动弹（转写里有
   // 选中文本时右键自定义菜单面会双开）。
   CONTEXT_MENU_EDIT: 'context-menu:edit',
+  // 工作区代码选区右键菜单的「提问」回执：主进程把原生菜单的点击结果
+  // （选中的代码原文）送回发起窗口的渲染端，再经 CustomEvent 交给 ChatBody。
+  CONTEXT_MENU_EDIT_ASK: 'context-menu:edit-ask',
 
   // ── Skills ──
   SKILLS_GET_PREFERENCES: 'skills:get-preferences',
@@ -221,6 +225,10 @@ export const IPC_CHANNELS = {
   UTIL_SEARCH_OFFICE: 'util:search-office',
   UTIL_EXPORT_DOCUMENT: 'util:export-document',
   UTIL_SAVE_BASE64_IMAGE: 'util:save-base64-image',
+  UTIL_SAVE_TEXT_PASTE: 'util:save-text-paste',
+  /** 粘贴图片落盘（WYSIWYG markdown 编辑器）：原始字节存 tmp/paste-image/，
+   *  回路径给 ![](path) 引用。 */
+  UTIL_SAVE_PASTE_IMAGE: 'util:save-paste-image',
   UTIL_PREPARE_IMAGE_FOR_MODEL: 'util:prepare-image-for-model',
   UTIL_COPY_FILE_TO_TMP: 'util:copy-file-to-tmp',
   UTIL_COPY_FILE: 'util:copy-file',
@@ -358,11 +366,6 @@ export const IPC_CHANNELS = {
   HOSTED_TOOL_CALL: 'hosted:tool-call',
 
   // ── SubAgent ──
-  EXPERT_LIST: 'expert:list',
-  EXPERT_CREATE: 'expert:create',
-  EXPERT_UPDATE: 'expert:update',
-  EXPERT_DELETE: 'expert:delete',
-  EXPERT_RESET: 'expert:reset',
 
   // ── Knowledge Base ──
   KNOWLEDGE_LIST: 'knowledge:list',
@@ -411,9 +414,10 @@ export const IPC_CHANNELS = {
   // conversations.workspace_dir — the first-priority arm of
   // resolveConversationWorkspace, so doCreateSession picks it up.
   CONVERSATION_SET_WORKSPACE_DIR: 'conversation:set-workspace-dir',
-  CONVERSATION_SET_EXPERT: 'conversation:set-expert',
   CONVERSATION_SET_APPROVAL_MODE: 'conversation:set-approval-mode',
   CONVERSATION_SET_PROFILE: 'conversation:set-profile',
+  CONVERSATION_SET_PLAN_MODE: 'conversation:set-plan-mode',
+  CONVERSATION_SET_WORK_MODE: 'conversation:set-work-mode',
 
   // ── PLAN-0.4.0 M4: routines ──
   ROUTINE_LIST: 'routine:list',
@@ -496,6 +500,27 @@ export const IPC_CHANNELS = {
   BROWSER_FAVORITE_LIST: 'browser:favorite-list',
   BROWSER_FAVORITE_QUERY: 'browser:favorite-query',
   BROWSER_FAVORITE_HAS: 'browser:favorite-has',
+  // ── 代码符号索引（2026-12-31 第一刀）：@lezer 语法级提取 + 每项目 .pulsemind/codeindex/index.db。
+  // outline / 跳转定义 / 查找引用；坐标 line 1-based、col 0-based UTF-16，
+  // 与 CodeMirror/Lezer 同源。第二刀在此之上加边表与 code_index agent 工具。 ──
+  CODE_INDEX_ENSURE: 'code-index:ensure',
+  CODE_INDEX_STATUS: 'code-index:status',
+  CODE_INDEX_OUTLINE: 'code-index:outline',
+  CODE_INDEX_DEFINITION: 'code-index:definition',
+  CODE_INDEX_REFERENCES: 'code-index:references',
+  /** 符号图三查询（2026-12-31 第二刀）：callers / callees / hierarchy。 */
+  CODE_INDEX_GRAPH: 'code-index:graph',
+  /** 悬浮签名（2026-12-31 第三刀）：TS 语义签名优先、Lezer 大纲签名回落。 */
+  CODE_INDEX_HOVER: 'code-index:hover',
+  CODE_INDEX_COMPLETE: 'code-index:complete',
+  CODE_INDEX_COMPLETION_INFO: 'code-index:completion-info',
+  /** 诊断（2027-01-02 刀一）：TS 语法/语义错误 → 波浪线 + 问题条。 */
+  CODE_INDEX_DIAGNOSTICS: 'code-index:diagnostics',
+  /** 格式化 / 符号重命名 / 快速修复 / 跨文件编辑落盘（2027-01-02 刀二）。 */
+  CODE_INDEX_FORMAT: 'code-index:format',
+  CODE_INDEX_RENAME: 'code-index:rename',
+  CODE_INDEX_CODE_ACTIONS: 'code-index:code-actions',
+  CODE_INDEX_APPLY_EDITS: 'code-index:apply-edits',
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

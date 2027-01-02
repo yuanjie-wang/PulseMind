@@ -2,7 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { IPC_CHANNELS } from '../../shared/ipc-channels'
 import { settingsStore } from '../storage/settings-store'
-import { isPrivateHost } from '../utils/ssrf'
+import { isPrivateHost, hostnameInConfiguredProviders } from '../utils/ssrf'
 import { applyLlmRequestHook } from '../llm-hook'
 import { resolveRequestProfile } from '../llm/request-profile'
 import { dumpLlmRequest, dumpLlmResponse, isLlmDumpEnabled } from '../llm/request-dump'
@@ -139,17 +139,11 @@ export async function validateRequestUrl(requestUrl: string): Promise<void> {
 
   if (!(await isPrivateHost(parsed.hostname))) return // public IP — safe
 
-  // Private IP — only allow if the user's configured baseURL also points to one (local LLM)
+  // Private IP — allow when ANY configured provider baseURL points at the same
+  // host (local LLM); the exemption logic and its rationale live in
+  // hostnameInConfiguredProviders (utils/ssrf).
   const settings = await settingsStore.get()
-  const activeProfile = settings.profiles.find((p) => p.id === settings.activeProfileId)
-  if (activeProfile?.baseURL) {
-    try {
-      const baseParsed = new URL(activeProfile.baseURL)
-      if (baseParsed.hostname === parsed.hostname) return // same host as configured — allow
-    } catch {
-      /* ignore parse failures */
-    }
-  }
+  if (hostnameInConfiguredProviders(parsed.hostname, settings.profiles.map((p) => p.baseURL))) return
   throw new Error(`SSRF 拦截: 目标地址 ${parsed.hostname} 为内网 IP，且非 LLM 配置地址`)
 }
 
@@ -340,6 +334,8 @@ export interface LlmStreamOptions {
   sessionId?: string
   taskId?: string
   turnIndex?: number
+  /** Non-wire dump policy metadata: subagent requests are sampled/capped. */
+  agentRole?: 'main' | 'subagent'
 }
 
 /** The response dump's capture cap: a runaway generation stops being recorded
@@ -385,7 +381,7 @@ export async function performLlmStream(
   const writeResponseDump = async (status: string): Promise<void> => {
     if (responseDumpWritten) return
     responseDumpWritten = true
-    await dumpLlmResponse({ requestId, requestFile: requestDumpFile, status, body: responseCapture.body, truncated: responseCapture.truncated })
+    await dumpLlmResponse({ requestId, requestFile: requestDumpFile, status, body: responseCapture.body, truncated: responseCapture.truncated, agentRole: options.agentRole })
   }
 
   try {
@@ -455,6 +451,8 @@ export async function performLlmStream(
           method: attemptOptions.method || 'POST',
           headers: hookedHeaders,
           body: attemptOptions.body || '',
+          agentRole: options.agentRole,
+          sessionId: options.sessionId,
         })
       }
       attemptState.last = { url: hookedUrl, options: attemptOptions }
@@ -630,6 +628,10 @@ export interface SimpleFetchOptions {
   body?: string
   withProfileHeaders?: boolean
   profileId?: string
+  /** 超时可调（2026-12-31，脚本 agent.http.fetch 的超时旋钮——沙盒里没有
+   *  AbortSignal，OpenCode 的 `fetch(…, {signal})` 在我们这的等价物）。缺省
+   *  30s 不变（独立 webfetch 语义原样）；钳在 1s–300s。 */
+  timeoutMs?: number
 }
 
 /** Abort one streaming request by id (no-op when already finished). */
@@ -653,7 +655,8 @@ export async function performSimpleFetch(url: string, options: SimpleFetchOption
   const MAX_RESPONSE_SIZE = 50 * 1024 * 1024 // 50MB
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(new Error('Request timed out after 30s')), 30_000)
+    const timeoutMs = Math.min(Math.max(Math.round(options.timeoutMs ?? 30_000), 1_000), 300_000)
+    const timeout = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs / 1000}s`)), timeoutMs)
     try {
       const body2 = typeof options.body === 'object' ? JSON.stringify(options.body) : options.body
       const mergedHeaders2 = await applyProfileHeaders(options.headers, {

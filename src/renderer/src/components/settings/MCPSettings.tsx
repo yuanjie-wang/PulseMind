@@ -281,11 +281,15 @@ const MCPSettings = React.forwardRef<MCPSettingsHandle>(function MCPSettings(_pr
       const result = await window.electronAPI.mcpReloadServers()
       if (result.success && result.servers) {
         setServers(result.servers)
+      } else {
+        // {success,error} 契约必须判返回值（full_20261011 X5）：内部 catch 后
+        // return 的失败永远走不到外层 catch，静默 = 点击毫无反应。
+        notifyFailure('mcp-reload', result.error ?? 'reload failed', t('mcpSettings.reloadFailed'))
       }
     } catch (err) {
-      console.log('[MCPSettings] Failed to reload servers:', err)
+      notifyFailure('mcp-reload', err, t('mcpSettings.reloadFailed'))
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async server-list refresh on mount and on the external change event below

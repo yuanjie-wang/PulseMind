@@ -10,7 +10,7 @@
 // the routine webhook trigger and the settlement webhook — ROUTINE_WEBHOOK_UI
 // keeps both surfaces hidden (backend keeps working), so the fact sheet hides
 // them with it. The tool count is BUILT_IN_TOOLS.length: page tools are
-// extension-only and create_sub_plan is expert-scoped, neither is counted.
+// extension-only and create_sub_plan is sub-agent-scoped, neither is counted.
 // Settings-page list mirrors the MENU in SettingsPage.tsx (常规/模型设置/
 // 浏览器插件/快捷键/助手设置/记忆/高级/语音输入/关于 — 经验 is no longer its own
 // section; it lives in the skill center's third section, memory browsing moved
@@ -67,7 +67,7 @@ PulseMind 是一款本地优先的桌面端 AI 助手，内置 Agent 引擎，�
 - **欢迎页** — 对话 / 项目 / 浏览器三档开局：对话形态是「继续对话 / 开始任务 / 知识沉淀」三类卡片加「试试」提示词；项目形态先挑一个工作目录，选好即压缩成一条横条、随时「更换」；浏览器形态只需输入网址
 - **主窗三视图** — 会话头右上角的循环钮在对话 / 工作区 / 浏览器之间轮转，视图跟着任务走、按会话记住；新建任务也能从侧栏子菜单直接落进对应形态
 - **侧栏** — 新建任务（对话 / 项目 / 浏览器三档）/ 搜索 / 任务中心（定时 / 批量 / 工作流）/ 能力 • 知识 • 创作
-- **设置页** — 常规（语言、外观、输入拼写检查、开机自启、会话与运行记录保留、循环与并行上限、专家并发上限、默认工作区）/ 模型设置 / 浏览器插件 / 快捷键 / 助手设置 / 记忆 / 高级（网络代理、LLM 重试状态码、阻止休眠、调试、后台任务完成通知、Git 状态注入、项目命令注入、知识自动编译）/ 语音输入（模型包导入、转写语言）/ 关于；界面浅色 / 深色 / 跟随系统
+- **设置页** — 常规（语言、外观、输入拼写检查、开机自启、会话与运行记录保留、循环与并行上限、默认工作区）/ 模型设置 / 浏览器插件 / 快捷键 / 助手设置 / 记忆 / 高级（网络代理、LLM 重试状态码、阻止休眠、调试、后台任务完成通知、Git 状态注入、项目命令注入、知识自动编译）/ 语音输入（模型包导入、转写语言）/ 关于；界面浅色 / 深色 / 跟随系统
 - **⌘K 命令面板与原生菜单** — 常用动作键入即达，快捷键可自定义
 - **全局搜索** — 会话、消息、记忆、知识，一处直达
 - **会话列表** — 置顶 / 今天 / 昨天 / 更早 自动分组；悬停会话行或项目头浮出信息卡（所属项目 / 状态 / 消息数 / 首末活动），右键即菜单、双击即重命名，删除先确认；删除后留 30 天撤销宽限（弹窗可立即恢复）；消息菜单可「从此分叉」出新会话，也能顺手落到新 worktree
@@ -133,9 +133,9 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ## 工具系统
 
-37 个内置工具，默认全部启用：
+39 个内置工具，默认全部启用：
 
-- **按需加载** — 22 个常用工具常驻（文件读写与编辑、终端、搜索、计划、子代理、worktree 等）；其余（Office、Git 常规命令、浏览器、网页访问、OCR、技能安装、记忆保存与全部 MCP）只在需要时按名取用：先用 pick_tool 查用法，再用 call 执行，不占常驻上下文
+- **按需加载** — 22 个常用工具常驻（文件读写与编辑、终端、搜索、计划、子代理等）；其余（Office、Git 与 worktree 命令、浏览器、网页访问、OCR、技能安装、记忆保存与全部 MCP）只在需要时按名取用：先用 pick_tool 查用法，再用 call 执行，不占常驻上下文
 - **文件操作** — 读写 / 编辑 / 搜索 / 修补与目录浏览；读取自带行号坐标，改哪一行说得清
 - **终端** — 命令执行，实时输出；长命令可「转入后台」，输入框上方常驻任务条、悬停看实时输出，后台任务完成自动唤醒会话，不用轮询
 - **Git 与 worktree** — 状态 / 差异 / 日志 / 提交 / 恢复 / worktree；项目会话的输入框旁有分支选择器，切换、新建分支不离开对话；大改动可让 AI 在独立 worktree 中隔离进行，也可以在创建项目时直接把 worktree 作为工作区；干完在 Worktree 管理面板里审查差异、合并到主工作树或删除（有未提交改动会拦住合并），会话可随时回到主检出；worktree 目录被外部删除时，横幅提供「回到主检出 / 重建 worktree」两条出路
@@ -143,7 +143,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **图片输入** — 粘贴、拖拽或引用图片后模型直接看图；长对话里旧图自动降级为 OCR 文本，仍可追溯
 - **脚本编排（script）** — 把多步工具调用打包成一段脚本一次执行，中间数据留在脚本内，只回精简结果
 - **recall 统一检索** — 记忆页、历史会话、知识库一次查完
-- **计划与子代理编排** — create_plan / advance_plan 推进计划，spawn_agent 召集子代理（见「计划系统」与「@召唤专家」）
+- **计划与子代理编排** — create_plan / advance_plan 推进计划，spawn_agent 召集子代理（见「计划系统」）
 
 **授权三档**——全部确认 / 自主模式 / 完全访问，按会话记忆，输入框一键切换；工具执行以动词标签、结果徽章、diff 高亮和执行叙事呈现，每一步都看得懂。聊天里的代码块悬停即显语言标签与一键复制，流式中的半截代码不给复制。
 
@@ -152,15 +152,6 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 - **结构化推进** — 复杂任务拆成计划（create_plan / advance_plan），逐步执行
 - **状态分明** — 节点的执行与验收分开记录，「执行中」「已交付，待验收」一目了然
 - **计划画布** — DAG 全景 100% 呈现，平移浏览，节点下钻
-
-## @召唤专家
-
-- **@一位专家** — 结论原文直接进入对话，不再被主代理转述稀释
-- **@多位专家** — 自动进入计划模式：主代理为每位专家分配任务节点，并行执行（同一会话默认最多 5 位同时运行，可在「设置 → 常规」调整），节点逐一验收
-- **会话下钻** — 点开专家卡片，子代理的完整会话尽收眼底
-- **续聊追问** — 对已经跑完的专家继续追问，它的完整上下文原样保留，不必重新交代背景
-- **隔离运行** — 需要改代码时可让专家在各自的 git worktree 里干活，改动落在独立分支互不打架，干完再审查合并
-- **同源能力** — 专家与全局共用工具、连接器与技能，差异只体现在身份与知识上
 
 ## 任务中心
 
@@ -194,7 +185,7 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 - **两阶段沉淀** — 会话结束先萃取线索；同一线索反复出现会被记为「重现」，那正是最值得固化的信号
 - **技能手册标准** — 每条经验写成「适用场景 / 步骤 / 注意事项」的手册，写给未来的会话执行，不是流水账
-- **固化为 SOP** — 确定性流程一键进入无人值守验证会话：重走一遍流程、留下脚本与验证证据，通过才升格；升格后的 SOP 自动毕业为已安装技能，可像其他技能一样启停、查看与删除
+- **固化为 SOP** — 确定性流程一键进入无人值守验证会话：重走一遍流程、留下脚本与验证证据，通过才升格；升格后的 SOP 留在「经验」分区，脚本存放在该经验的 scripts 目录下
 - **即技能** — 经验卡与技能卡同壳同开关：可停用、可查看、可删除，就住在技能中心的「经验」分区
 - **按需拉取** — AI 干活前按名或按意图拉取技能与经验全文，用得上才进上下文
 
@@ -210,12 +201,11 @@ AI 写下的每个文件都在这里：地址栏把工作区路径铺成面包�
 
 ### 能力中心
 
-专家 / 连接器 / 技能 / 内置工具，四个分区一个页面：
+连接器 / 技能 / 内置工具，三个分区一个页面：
 
-- **专家** — 人设、方法论、输出规范、边界约束，外加可用技能与连接器的白名单
 - **连接器** — 注册任意 MCP 服务器，扩展 AI 的能力边界
 - **技能** — ZIP 技能包，SKILL.md 深度塑造行为，关键词自动触发；中心三分区：内置 / 已安装 / 经验
-- **内置工具** — 37 个默认全开，用不上的可以按需关掉
+- **内置工具** — 39 个默认全开，用不上的可以按需关掉
 
 ### 创作中心
 
@@ -300,7 +290,7 @@ Create as many configurations as you need and switch per task — to verify one,
 - **Welcome page** — three ways to begin: chat shows continue-the-conversation / start-a-routine / knowledge cards plus Try-these prompts; project asks for a working folder first, then collapses into a single strip with a change affordance; browser just wants a URL
 - **Three main views** — a cycle button in the conversation header rotates chat / workspace / browser, the view follows the task and is remembered per conversation; New Task's submenu drops you straight into the mode you want
 - **Sidebar** — New Task (chat / project / browser) / Search / Routines (scheduled / batch / workflow) / Capability · Knowledge · Studio
-- **Settings** — General (language, appearance, input spellcheck, launch at login, conversation & run retention, loop & concurrency limits, expert concurrency, default workspace) / Models / Extension / Shortcuts / Assistant / Memory / Advanced (network proxy, LLM retry codes, keep-awake, debugging, background-completion notice, Git injection, project-commands injection, knowledge auto-compile) / Voice Input (model import, transcription language) / About; light / dark / system appearance
+- **Settings** — General (language, appearance, input spellcheck, launch at login, conversation & run retention, loop & concurrency limits, default workspace) / Models / Extension / Shortcuts / Assistant / Memory / Advanced (network proxy, LLM retry codes, keep-awake, debugging, background-completion notice, Git injection, project-commands injection, knowledge auto-compile) / Voice Input (model import, transcription language) / About; light / dark / system appearance
 - **⌘K command palette & native menu** — type to reach any common action, with rebindable shortcuts
 - **Global search** — conversations, messages, memories, knowledge: one place
 - **Conversation list** — auto-grouped into Pinned / Today / Yesterday / Earlier; hovering a row or a project header floats an info card (project, status, message count, first and last activity), right-click opens the menu, double-click renames, and delete confirms first; deleted conversations stay recoverable for 30 days (undo right in the toast), and a message menu can fork a new conversation, optionally into a fresh worktree
@@ -366,9 +356,9 @@ Every file the AI writes lives here: the address bar lays the workspace path out
 
 ## Tool System
 
-37 built-in tools, all enabled by default:
+39 built-in tools, all enabled by default:
 
-- **loaded on demand** — 22 everyday tools stay resident (file read/write/edit, terminal, search, planning, sub-agents, worktrees, and so on); the rest (Office, Git commands, browser, web access, OCR, skill install, memory save, and all MCP) are fetched by name only when needed: pick_tool returns a tool's manual, then call executes it, paying no resident context cost
+- **loaded on demand** — 22 everyday tools stay resident (file read/write/edit, terminal, search, planning, sub-agents, and so on); the rest (Office, Git and worktree commands, browser, web access, OCR, skill install, memory save, and all MCP) are fetched by name only when needed: pick_tool returns a tool's manual, then call executes it, paying no resident context cost
 - **File operations** — read / write / edit / search / patch and directory listing; reads carry line-number coordinates, so edits name the exact line
 - **Terminal** — commands with live output; a long command can be sent to the background — a strip above the composer lists what is running (hover for live output), and finished background tasks wake the conversation on their own — no polling
 - **Git & worktrees** — status / diff / log / commit / restore / worktrees; project conversations carry a branch picker beside the composer — switch or create a branch without leaving the chat; big changes can run in an isolated worktree, or a project can be created with a worktree as its workspace; review the diff, merge into the main tree, or delete it in the Worktree manager (uncommitted changes block merging), and a conversation can return to the main checkout at any time; if the worktree folder disappears outside the app, a banner offers Return to main checkout or Recreate worktree
@@ -376,7 +366,7 @@ Every file the AI writes lives here: the address bar lays the workspace path out
 - **image input** — paste, drop, or attach a picture and the model sees it directly; older images in a long conversation fall back to OCR text, so they stay traceable
 - **script orchestration (script)** — pack a multi-step tool loop into one script that runs in a single call, with intermediate data kept inside and only the distilled result returned
 - **one-call recall** — memory pages, past conversations, and the knowledge base in a single query
-- **Planning & sub-agents** — create_plan / advance_plan drive plans, spawn_agent summons sub-agents (see Plan System and @-Summon Experts)
+- **Planning & sub-agents** — create_plan / advance_plan drive plans, spawn_agent summons sub-agents (see Plan System)
 
 **Three approval levels** — Always confirm / Autonomous / Full access — remembered per conversation, switchable from the composer; tool runs are narrated with verb labels, result badges, diff highlights, and an activity story, so every step reads clearly. Code blocks in chat reveal a language tag and a copy button on hover, and half-streamed code never offers one.
 
@@ -385,15 +375,6 @@ Every file the AI writes lives here: the address bar lays the workspace path out
 - **Structured progress** — complex tasks become plans (create_plan / advance_plan), worked step by step
 - **Distinct states** — execution and acceptance are recorded separately; In progress and Delivered, pending acceptance are never conflated
 - **Plan canvas** — the DAG always at 100%, pan to browse, drill into nodes
-
-## @-Summon Experts
-
-- **Summon one expert** — the conclusion lands in the conversation verbatim, never diluted by a second-hand summary
-- **Summon several** — plan mode kicks in automatically: the main agent assigns plan nodes to each expert and they run in parallel (up to 5 per session by default, adjustable in Settings → General), each node accepted in turn
-- **Session drill-in** — open an expert's card to read its sub-agent session in full
-- **Follow-up questions** — keep asking a finished expert; its full context is kept verbatim, no need to re-explain the background
-- **Isolated runs** — when code needs to change, an expert can work in its own git worktree; edits land on a separate branch, never colliding with siblings, and wait for review and merge
-- **Shared capability** — experts use the global tools, connectors, and skills; identity and knowledge are the only difference
 
 ## Routines
 
@@ -427,7 +408,7 @@ Experiences are working methods grown out of your conversations, distilled to th
 
 - **Two-phase distillation** — a session first yields clues; when the same clue keeps recurring it is recorded as a recurrence — exactly the signal worth solidifying
 - **The skill manual standard** — each experience is written as a manual of when to use it / steps / cautions, addressed to future sessions, not a diary
-- **Distill into an SOP** — one click sends a deterministic workflow into an unattended verification session: it re-walks the flow and leaves scripts plus verification evidence; only a pass is promoted, and a promoted SOP graduates into an installed skill that can be toggled, inspected, and deleted like any other
+- **Distill into an SOP** — one click sends a deterministic workflow into an unattended verification session: it re-walks the flow and leaves scripts plus verification evidence; only a pass is promoted, and a promoted SOP stays in the Experiences section with its scripts stored under that experience's scripts directory
 - **Experiences are skills** — same card shell, same on/off switch: disable, inspect, delete; they live in the Experiences section of the skill center
 - **Pulled on demand** — before working, the AI fetches skill and experience full texts by name or intent; only what applies enters the context
 
@@ -443,12 +424,11 @@ Experiences are working methods grown out of your conversations, distilled to th
 
 ### Capability Center
 
-Experts / connectors / skills / built-in tools — four sections, one page:
+Connectors / skills / built-in tools — three sections, one page:
 
-- **Experts** — persona, methodology, output conventions, boundaries, plus allow-lists of usable skills and connectors
 - **Connectors** — register any MCP server to extend what the AI can reach
 - **Skills** — ZIP skill packs; SKILL.md shapes behavior deeply, trigger keywords fire automatically; three sections in the center: Built-in / Installed / Experiences
-- **Built-in tools** — all 37 on by default; switch off the ones you do not need
+- **Built-in tools** — all 39 on by default; switch off the ones you do not need
 
 ### Studio
 
