@@ -22,6 +22,7 @@ export const READ_TIER_TOOLS = new Set([
   'list_dir',
   'find',
   'search',
+  'code_index',
   'git_status',
   'git_diff',
   'git_log',
@@ -41,6 +42,28 @@ export function pageToolTier(name: string): SandboxToolTier | null {
   if (!isPageTool(name)) return null
   if (PAGE_READ_TOOL_NAMES.has(name)) return 'read'
   return name === 'page_execute_js' ? 'exec' : 'write'
+}
+
+/** 流式工具预执行族（2026-12-31；2027-01-01 加速三刀 B 扩到 serial 读组）：
+ *  参数 JSON 在 LLM 流中闭合的瞬间可以提前开跑的调用。谓词与
+ *  dispatchToolExecution 的分区逐字同源——
+ *  · 'read'       READ_TIER_TOOLS → execReadOnlyTools（并行）
+ *  · 'page-read'  page read      → execPageReadTools（并行）
+ *  · 'webfetch'   webfetch       → execWebFetch（秒级网络抓取，加速三刀 B）
+ *  · 'serial-read' exec_logs/exec_list/recall/tool_result_search →
+ *                 execOtherTool（信任组读，加速三刀 B）
+ *  write/exec 两档与 script/memory_save/stage_finish 依旧不预执行——
+ *  前者是 M1 steer「丢弃在途 tool_use」语义成立的前提（已执行的写入不能凭空
+ *  消失），后三者是副作用写/审批档/协议时序。返回 executor 家族名，
+ *  null = 不预执行。 */
+export type PreExecFamily = 'read' | 'page-read' | 'webfetch' | 'serial-read'
+export const SERIAL_PREEXEC_TOOLS = new Set(['exec_logs', 'exec_list', 'recall', 'tool_result_search'])
+export function preExecutableFamily(t: { name: string }): PreExecFamily | null {
+  if (READ_TIER_TOOLS.has(t.name)) return 'read'
+  if (isPageTool(t.name) && tierOfTool(t.name) === 'read') return 'page-read'
+  if (t.name === 'webfetch') return 'webfetch'
+  if (SERIAL_PREEXEC_TOOLS.has(t.name)) return 'serial-read'
+  return null
 }
 
 /** The approval rung a tool sits on.

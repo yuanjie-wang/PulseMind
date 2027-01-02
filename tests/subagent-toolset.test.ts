@@ -46,7 +46,7 @@ beforeEach(() => {
 })
 
 describe('sub-agent toolset excludes page_* (T9)', () => {
-  it('a spawned engine of a hosted parent carries hostedAvailable=false and no page_* tools; the parent keeps them', async () => {
+  it('a spawned engine inherits hostedAvailable and the shared schema (M1 prefix contract)', async () => {
     // 全新 ToolManager 默认全禁（生产里从 tool_preferences 表载入）——这里显式
     // 启用一个普通工具作底座；page 家族由 hostedAvailable 的合并提供，不走注册表。
     const toolManager = new ToolManager() as ToolManagerType
@@ -77,9 +77,11 @@ describe('sub-agent toolset excludes page_* (T9)', () => {
     const sub = parent.activeSubAgents.get(handle.id)!
     await handle.waitForCompletion() // 收摊，避免悬挂
 
-    // 派发时显式关闭（spawn-manager 的 subOpts），不再继承父会话的 true。
+    // M1 shared prefix: tool schema is byte-identical across roles, so the
+    // child inherits hostedAvailable/tools. page_* is visible in the schema
+    // but its execution gate still rejects when no browser client is bound.
     expect(parent.opts.hostedAvailable).toBe(true)
-    expect(sub.opts.hostedAvailable).toBe(false)
+    expect(sub.opts.hostedAvailable).toBe(true)
 
     const parentNames = (await collectEnabledTools({
       mcpToolOwner: parent.mcpToolOwner,
@@ -99,7 +101,7 @@ describe('sub-agent toolset excludes page_* (T9)', () => {
 
     expect(parentNames).toContain('page_get_content')
     expect(parentNames).toContain('page_click')
-    expect(subNames.filter(n => n.startsWith('page_'))).toEqual([])
-    expect(subNames).toContain('read') // 专家的其余工具不受影响
+    expect(subNames.filter(n => n.startsWith('page_'))).toEqual(parentNames.filter(n => n.startsWith('page_')))
+    expect(subNames).toContain('read')
   })
 })

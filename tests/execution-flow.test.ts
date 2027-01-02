@@ -49,7 +49,6 @@ function makeHost() {
       { id: 'srv_gated', name: 'gated', config: { requireApproval: true } },
       { id: 'srv_free', name: 'free', config: {} },
     ]),
-    expertList: vi.fn(async () => []),
     getSkillPreferences: vi.fn(async () => ({ enabledSkills: [], skillKeywords: {} })),
     onMcpServersChanged: () => () => {},
     onSkillsChanged: () => () => {},
@@ -89,7 +88,6 @@ function makeCore(over: {
     jsonAccumulators: new Map(),
     planManager: { execCreatePlan: vi.fn(async () => {}), execAdvancePlan: vi.fn(async () => {}), clearCurrentMarker: vi.fn() },
     planScheduler: { kick: vi.fn(() => false) },
-    pendingVerbatimReply: null,
     opts: {
       apiKey: 'k', baseURL: 'https://example.invalid', model: 'm', maxTokens: 100,
       adapter: {} as never, conversationId: 'conv_exec_flow', approvalMode: 'auto',
@@ -106,6 +104,9 @@ function makeCore(over: {
     streamIdleRetries: 0, thinkingOnlyRetries: 0, contextOverflowLimit: null, contextOverflowRetries: 0,
     compactTracking: { toolRoundsSinceDrop: 0 },
     pendingToolIds: new Set<string>(),
+    preExecCaptures: new Map<string, import('../src/renderer/src/agent/engine/engine-core').PreExecExec>(),
+    parkedAskIds: new Set<string>(),
+    parkedAskAnsweredIds: new Set<string>(),
     executingProcessId: null as string | null,
     executingToolUseId: null as string | null,
     contextWindowReaim: null as number | null,
@@ -141,12 +142,14 @@ function makeCore(over: {
     consumeStageFinishTurnEnd: vi.fn(() => false),
     compactor: { contextTokens: () => 0 },
     continueLoop: vi.fn(async () => {}),
+    // 批尾 detached 续跑（2026-12-28 卡死加固）：execution-flow 的 fire-and-forget
+    // 站点全部经它——stub 上断言续环时按站点名查 calls。
+    continueLoopDetached: vi.fn(),
     cancelLoop: vi.fn(),
     resumeExecution: vi.fn(),
     pauseExecution: vi.fn(),
     steer: vi.fn(),
     schedulePostTurnCompaction: vi.fn(),
-    nudgeSummonIfUnplanned: vi.fn(() => false),
     nudgeTodoIfUnsettled: vi.fn(() => false),
     // 工具执行期转向缓冲（PLAN-mid-stream-steer M2）：默认空缓冲，收口正常。
     drainPendingSteers: vi.fn(() => false),
@@ -464,13 +467,14 @@ describe('ExecutionFlow pause / resume / stop', () => {
     expect(sub.resumeExecution).toHaveBeenCalled()
     expect(ctx.raw.isCancelled).toBe(false)
     expect(ctx.raw.turnClock.resume).toHaveBeenCalled()
-    expect(ctx.raw.continueLoop).toHaveBeenCalled()
+    // 批尾续跑经 detached 包装（卡死加固）：断言打到包装上。
+    expect(ctx.raw.continueLoopDetached).toHaveBeenCalledWith('resume')
 
     ctx = makeCore()
     ctx.raw.planScheduler.kick = vi.fn(() => true)
     ctx.flow.resumeExecution()
     await new Promise(r => setTimeout(r, 5))
-    expect(ctx.raw.continueLoop).not.toHaveBeenCalled()
+    expect(ctx.raw.continueLoopDetached).not.toHaveBeenCalled()
   })
 
   it('stop：结算整棵专家树（含孙辈）+ aborted + idle', () => {
@@ -511,7 +515,6 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
       toolUse('t_install', 'install', { package: 'x' }),
       toolUse('t_web', 'webfetch', { url: 'https://x' }),
       toolUse('t_browser', 'browser'),
-      toolUse('t_subplan', 'create_sub_plan'),
       toolUse('t_mem', 'recall'),
       // context_compact 已退役（2026-12-06）：批次里不再有它。
       // experience_read/experience_save 家族已退役（2026-11-12 经验 SKILL 化）：
@@ -536,7 +539,6 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
     expect(got('execInstall')).toEqual(['install'])
     expect(got('execWebFetch')).toEqual(['webfetch'])
     expect(got('execBrowser')).toEqual(['browser'])
-    expect(got('execCreateSubPlan')).toEqual(['create_sub_plan'])
     expect(got('execOtherTool')).toEqual(['recall', 'exec_logs', 'custom_thing'])
     expect(got('execSpawnAgent').sort()).toEqual(['spawn_agent', 'spawn_agent'])
     expect(raw.planManager.execAdvancePlan).toHaveBeenCalled()
@@ -551,14 +553,20 @@ describe('ExecutionFlow dispatch 扇出（auto 模式）', () => {
     expect(calls.executor.length + raw.planManager.execAdvancePlan.mock.calls.length).toBeGreaterThanOrEqual(batch.length)
   })
 
-  it('create_plan / advance_plan 在子代理内被拒（幻觉调用按名拦截）', async () => {
-    const { raw, flow, calls } = makeCore({ opts: { spawnedToolset: true } })
+  it('create_plan / advance_plan 在子代理内被拒（能力守卫按名拦截）', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { sessionRole: 'subagent' } })
     const batch = [toolUse('t1', 'create_plan'), toolUse('t2', 'advance_plan')]
     await flow.handleToolUseResponse(batch)
     expect(calls.executor).toHaveLength(0)
     expect(raw.planManager.execCreatePlan).not.toHaveBeenCalled()
     expect(raw.planManager.execAdvancePlan).not.toHaveBeenCalled()
-    expect(calls.results.filter(r => r.content.includes('子代理无权使用该工具'))).toHaveLength(2)
+    expect(calls.results.filter(r => r.content.includes('not available to a sub-agent'))).toHaveLength(2)
+  })
+
+  it('create_sub_plan 路由到子代理执行器（主代理被能力守卫拒绝）', async () => {
+    const { raw, flow, calls } = makeCore({ opts: { sessionRole: 'subagent', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } } })
+    await flow.handleToolUseResponse([toolUse('t_subplan', 'create_sub_plan')])
+    expect(calls.executor).toEqual([['execCreateSubPlan', 'create_sub_plan']])
   })
 })
 
@@ -673,7 +681,7 @@ describe('ExecutionFlow 批前合成路径', () => {
     await flow.handleToolUseResponse([t])
     expect(calls.executor).toHaveLength(0)
     expect(calls.batches).toBe(1)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('toolUse.truncated')
     expect(raw.messages).toHaveLength(1)
     expect(raw.messages[0].role).toBe('user')
     expect((raw.messages[0].contentBlocks as Array<{ type: string, is_error?: boolean }>)[0].is_error).toBe(true)
@@ -690,7 +698,7 @@ describe('ExecutionFlow 批前合成路径', () => {
     const result = (raw.messages[0].contentBlocks as Array<{ tool_use_id: string, is_error: boolean }>)[0]
     expect(result.tool_use_id).toBe('t_big')
     expect(result.is_error).toBe(true)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('toolUse.oversized')
   })
 
   it('超大混批的簿记与正常路径对称：批内落地不提前续环（review_20261028 中2）', async () => {
@@ -703,7 +711,7 @@ describe('ExecutionFlow 批前合成路径', () => {
     const atResultTime = { autoFlag: false, continuedAlready: true }
     ;(raw.toolExecutor as Record<string, unknown>).execReadOnlyTools = async (blocks: ToolUseBlock[]) => {
       atResultTime.autoFlag = raw.isAutoExecuting === true
-      atResultTime.continuedAlready = raw.continueLoop.mock.calls.length > 0
+      atResultTime.continuedAlready = raw.continueLoopDetached.mock.calls.length > 0
       for (const b of blocks) { calls.executor.push(['execReadOnlyTools', b.name]); b.status = 'completed'; raw.addToolResult(b.id, 'ok', false) }
     }
     await flow.handleToolUseResponse([big, read])
@@ -714,7 +722,7 @@ describe('ExecutionFlow 批前合成路径', () => {
     expect(raw.toolUseBlocks.map(t => t.id)).toEqual(['t_read']) // 台账=活批
     expect(calls.executor).toEqual([['execReadOnlyTools', 'read']])
     expect(calls.batches).toBe(1)
-    expect(raw.continueLoop).toHaveBeenCalledTimes(1) // 恰一次续环
+    expect(raw.continueLoopDetached).toHaveBeenCalledTimes(1) // 恰一次续环（batch-tail detached）
   })
 
   it('纯超大批：全部被拒时也打点一次', async () => {
@@ -723,7 +731,7 @@ describe('ExecutionFlow 批前合成路径', () => {
     await flow.handleToolUseResponse([big])
     expect(calls.executor).toHaveLength(0)
     expect(calls.batches).toBe(1)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -792,7 +800,7 @@ describe('ExecutionFlow 懒加载入站拆包（PLAN-lazy-tool-call §5.3）', (
     await flow.handleToolUseResponse([bad])
     expect(calls.executor).toHaveLength(0)
     expect(calls.batches).toBe(1)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('toolUse.rejected-batch')
     const [result] = resultsOf(raw)
     expect(result).toMatchObject({ tool_use_id: 't1', is_error: true })
     expect(result!.content).toContain('call("git_rebase") was rejected')
@@ -858,7 +866,7 @@ describe('ExecutionFlow ask_user 与 drain/kick 矩阵', () => {
     const { raw, flow, calls } = makeCore({ isSpawnedSubAgent: true })
     await flow.handleToolUseResponse([toolUse('t1', 'ask_user', { question: 'q' })])
     expect(calls.results.some(r => r.id === 't1' && r.content.includes('ask_user is not available in sub-agent mode.'))).toBe(true)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('toolUse.ask-drained')
   })
 
   it('ask_user 子代理 + 未排干 → completed + 结算 completion', async () => {
@@ -866,13 +874,13 @@ describe('ExecutionFlow ask_user 与 drain/kick 矩阵', () => {
     await flow.handleToolUseResponse([toolUse('t1', 'ask_user', { question: 'q' })])
     expect(raw.agentStatus.status).toBe('completed')
     expect(raw.resolveCompletionIfSpawned).toHaveBeenCalledWith('completed')
-    expect(raw.continueLoop).not.toHaveBeenCalled()
+    expect(raw.continueLoopDetached).not.toHaveBeenCalled()
   })
 
   it('drain：批排干 + kick false → continueLoop', async () => {
     const { raw, flow } = makeCore()
     await flow.handleToolUseResponse([toolUse('t1', 'read', { file_path: '/a' })])
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('toolUse.batch-tail')
     expect(raw.agentStatus.status).not.toBe('completed')
   })
 
@@ -880,14 +888,14 @@ describe('ExecutionFlow ask_user 与 drain/kick 矩阵', () => {
     const { raw, flow } = makeCore()
     raw.planScheduler.kick = vi.fn(() => true)
     await flow.handleToolUseResponse([toolUse('t1', 'read', { file_path: '/a' })])
-    expect(raw.continueLoop).not.toHaveBeenCalled()
+    expect(raw.continueLoopDetached).not.toHaveBeenCalled()
   })
 
   it('drain：未排干 + midDrain kick true → 保持持有不关回合', async () => {
     const { raw, flow } = makeCore({ autoSettle: false })
     raw.planScheduler.kick = vi.fn((o?: { midDrain?: boolean }) => o?.midDrain === true)
     await flow.handleToolUseResponse([toolUse('t1', 'read', { file_path: '/a' })])
-    expect(raw.continueLoop).not.toHaveBeenCalled()
+    expect(raw.continueLoopDetached).not.toHaveBeenCalled()
     expect(raw.resolveCompletionIfSpawned).not.toHaveBeenCalled()
   })
 
@@ -900,7 +908,7 @@ describe('ExecutionFlow ask_user 与 drain/kick 矩阵', () => {
 
   it('spawn 进度在子代理引擎上回报', async () => {
     const onSpawnProgress = vi.fn()
-    const { flow } = makeCore({ spawnSystemPrompt: '子代理', onSpawnProgress })
+    const { flow } = makeCore({ opts: { sessionRole: 'subagent' }, onSpawnProgress })
     await flow.handleToolUseResponse([toolUse('t1', 'read', { file_path: '/a' })])
     expect(onSpawnProgress).toHaveBeenCalledWith(expect.stringContaining('子代理进度: [1/1]'))
   })
@@ -938,17 +946,9 @@ describe('ExecutionFlow max_tokens 与回合收尾', () => {
     const t = toolUse('t1', 'write', { content: 'x' })
     await flow.handleMaxTokensResponse([t])
     expect(calls.batches).toBe(1)
-    expect(raw.continueLoop).toHaveBeenCalled()
+    expect(raw.continueLoopDetached).toHaveBeenCalledWith('maxTokens.continue')
     expect(afterLlmCall).toHaveBeenCalledWith(expect.objectContaining({ stopReason: 'max_tokens' }))
     expect(t.status).toBe('completed')
-  })
-
-  it('endTurn：nudge 拥有回合时提前返回', () => {
-    const { raw, flow } = makeCore()
-    raw.nudgeSummonIfUnplanned = vi.fn(() => true)
-    flow.handleEndTurnResponse('end_turn')
-    expect(raw.notify).not.toHaveBeenCalled()
-    expect(raw.resolveCompletionIfSpawned).not.toHaveBeenCalled()
   })
 
   it('endTurn：调度器 kick true → 回合保持打开', () => {

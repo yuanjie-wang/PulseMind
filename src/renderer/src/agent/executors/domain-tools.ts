@@ -6,13 +6,13 @@ import { buildCommandFromSkillInput, detectShellFileWrite, shellFileWriteRejecti
 import { beginTerminalSpan } from '../terminal-span'
 import type { ToolUseBlock } from '../../types/agent'
 import { UI_PREVIEW_MAX, type ToolExecContext } from './context'
-import { MAX_LIVE_OUTPUT_CHARS } from '../engine/engine-constants'
+import { MAX_LIVE_OUTPUT_CHARS, EXEC_AUTO_BACKGROUND_MS } from '../engine/engine-constants'
 import { MEMORY_ENTRY_MAX_CHARS } from '../../../../shared/memory/limits'
 import { MEMORY_PAGE_INLINE_MAX, isLivePage, resolvePageByRef } from '../../../../shared/memory-pages'
 import { interleaveRecallHits, RECALL_DEFAULT_LIMIT, type RecallHit } from '../../../../shared/recall'
 import { backgroundStartNote } from '../../../../shared/background-notice'
 import { backgroundTimeoutMsFromSeconds } from '../../../../shared/background-timeout'
-import { registerForegroundExec, unregisterForegroundExec } from './foreground-exec'
+import { registerForegroundExec, unregisterForegroundExec, armAutoBackground } from './foreground-exec'
 
 /** memory_search: tool block .output preview. */
 const MEMORY_PREVIEW_MAX = 2000
@@ -434,7 +434,7 @@ export async function execSkillCommand(ex: ToolExecContext, t: ToolUseBlock): Pr
     // settles with the SAME background envelope a `background: true` spawn
     // used, so the turn ends now and the model is free to answer other work).
     let claimedPid: string | null = null
-    const outcome = await new Promise<'exit' | 'promoted'>((resolve) => {
+    const outcome = await new Promise<'exit' | 'promoted' | 'auto'>((resolve) => {
       let stdoutBuf = ''
       let stderrBuf = ''
       let settled = false
@@ -481,17 +481,24 @@ export async function execSkillCommand(ex: ToolExecContext, t: ToolUseBlock): Pr
           // background channels via the host.
           registerForegroundExec(t.id, {
             processId: pid,
-            promote: () => {
+            promote: (reason = 'user') => {
               if (settled) return; settled = true
               unregisterForegroundExec(t.id)
               span.stop()
-              resolve('promoted')
+              resolve(reason === 'auto' ? 'auto' : 'promoted')
             },
           })
+          // 自动转后台（加速三刀 A「5 秒规则」）：长命令不再卡死回合——到点
+          // 仍未退出就 promote（promote 句柄以 reason='auto' 解析），结算走
+          // 下方 promoted 续延（台账/backgroundPid/退出唤醒全现成）；自然退出
+          // 或手动转后台都会摘掉定时器。
+          armAutoBackground(t.id, EXEC_AUTO_BACKGROUND_MS)
         })
         .catch(err => { stderrBuf += `\n[Error: ${err instanceof Error ? err.message : 'Failed'}]`; finish(-1, true) })
     })
-    if (outcome === 'promoted') {
+    // 'auto'（加速三刀 A）与 'promoted' 走同一条续延：promoteToBackground →
+    // 台账 → backgroundPid → note（kind 按 outcome 区分措辞）。
+    if (outcome === 'promoted' || outcome === 'auto') {
       const promoted = claimedPid ? await getHost().promoteToBackground(claimedPid).catch(() => null) : null
       if (promoted && promoted.pid > 0) {
         // 任务名入台账（PLAN-background-tasks D）：同 background:true 分支，
@@ -500,7 +507,7 @@ export async function execSkillCommand(ex: ToolExecContext, t: ToolUseBlock): Pr
         t.exitCode = 0
         t.status = 'completed'
         t.backgroundPid = promoted.pid
-        const note = backgroundStartNote(promoted.pid, 'promoted')
+        const note = backgroundStartNote(promoted.pid, outcome === 'auto' ? 'auto' : 'promoted')
         t.output = note
         ex.addToolResult(t.id, note, false)
       } else {

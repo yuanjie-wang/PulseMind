@@ -41,7 +41,7 @@ describe('create_plan executor', () => {
       objective: 'ship',
       steps: [
         { description: 'a' },
-        { description: 'b', depends_on: [1], assignee: 'fe' },
+        { description: 'b', depends_on: [1] },
         { description: 'c', depends_on: [1] },
       ],
     })

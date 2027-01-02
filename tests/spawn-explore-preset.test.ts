@@ -81,20 +81,20 @@ describe('explore preset — happy path', () => {
     await execSpawnAgent(h.ex, t)
 
     expect(h.config.captured).not.toBeNull()
-    expect(h.config.captured!.allowedTools).toEqual(EXPLORE_TOOLSET)
+    // M1 shared-prefix contract: explore is an execution policy (read-only
+    // allow set enforced at dispatch), not a schema whitelist or a separate
+    // prompt — the child keeps the parent's S/T bytes.
+    expect(h.config.captured!.policy).toEqual({ explore: true })
+    expect(h.config.captured!.allowedTools).toBeUndefined()
     expect(h.config.captured!.allowedSkills).toBeUndefined()
-    // The contract rides the spawn system prompt's tail (the model decides its
-    // next move off the last bytes), and the engineering workflow still holds.
-    const prompt = h.config.captured!.systemPrompt
-    expect(prompt).toContain('## Explore Mode')
-    expect(prompt).toContain('READ-ONLY')
-    expect(prompt).toContain('path:line')
-    // Tail position is the design: the model decides its next move off the
-    // last bytes, so the contract is the prompt's END (after the workflow).
-    expect(prompt.endsWith(EXPLORE_REPORT_CONTRACT)).toBe(true)
-    // The task itself stays the first user message (the 2026-09-25 ruling).
-    expect(h.config.captured!.initialMessages[0].contentBlocks[0]).toMatchObject({ type: 'text' })
-    expect((h.config.captured!.initialMessages[0].contentBlocks[0] as { text: string }).text).toContain(TASK)
+    expect(h.config.captured!.systemPrompt).toBeUndefined()
+    const taskText = (h.config.captured!.initialMessages[0].contentBlocks[0] as { text: string }).text
+    expect(taskText).toContain('## Explore Mode')
+    expect(taskText).toContain('READ-ONLY')
+    expect(taskText).toContain('path:line')
+    // Tail position: the contract closes the first user task message.
+    expect(taskText.endsWith(EXPLORE_REPORT_CONTRACT)).toBe(true)
+    expect(taskText).toContain(TASK)
     // Settles as a normal completed delegation.
     expect(t.exitCode).toBe(0)
     expect(h.state.captured?.content).toContain('Sub-Agent Result (completed)')
@@ -107,7 +107,10 @@ describe('explore preset — happy path', () => {
     const h = makeHarness()
     await execSpawnAgent(h.ex, block({ task: TASK }))
     expect(h.config.captured!.allowedTools).toBeUndefined()
-    expect(h.config.captured!.systemPrompt).not.toContain('## Explore Mode')
+    expect(h.config.captured!.policy).toBeUndefined()
+    expect(h.config.captured!.systemPrompt).toBeUndefined()
+    const taskText = (h.config.captured!.initialMessages[0].contentBlocks[0] as { text: string }).text
+    expect(taskText).not.toContain('## Explore Mode')
   })
 })
 

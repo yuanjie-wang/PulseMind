@@ -63,6 +63,13 @@ export interface TailFollowOptions {
   dwellQuietMs?: number
   /** Fired whenever `following` flips. */
   onFollowingChange?: (following: boolean) => void
+  /** Veto the PROGRAMMATIC bottom-writes (settle-loop and re-pin snaps).
+   *  Explicit host writes (jump/resume — 回到底部, message sent) still land,
+   *  and all intent processing (release/reattach/notify) is untouched. The
+   *  ask card's awaiting window uses this: a parked form has no growing tail
+   *  to glue, and re-pinning on card-height changes drags the whole page
+   *  (2026-12-30, user「切换问题时不要上下移动页面」). */
+  shouldSnap?: () => boolean
   /** Frame hooks — injectable so tests can pump frames manually. */
   schedule?: (cb: () => void) => number
   cancel?: (handle: number) => void
@@ -268,6 +275,10 @@ export function createTailFollow(getEl: () => TailFollowTarget | null, opts: Tai
   }
 
   const snap = (): void => {
+    // The veto gates the AUTOMATIC re-pins only (settle/step/small-gap snaps —
+    // every call site here). jump()'s inline write and the explicit resume path
+    // decide for themselves.
+    if (opts.shouldSnap && !opts.shouldSnap()) return
     const el = getEl()
     if (!el) return
     const height = el.scrollHeight

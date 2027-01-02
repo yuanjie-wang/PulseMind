@@ -111,16 +111,10 @@ export function toolObjectSummary(block: ToolUseBlock): string {
   }
 }
 
-/** Header title for the sub-agent session view a spawn card opens. Not
- *  `toolBlockSummary` — that string is the collapsed header the user just
- *  clicked, and a spawn falls to the unknown-family fallback (`subAgentId=…`),
- *  which is not what a header over a whole transcript should say. Here it is the
- *  expert when one was named, plus the task's first line. */
+/** Header title for the sub-agent session view a spawn card opens: the
+ *  task's first line, falling back to the localized default. */
 export function subAgentSessionTitle(block: ToolUseBlock, fallback = '子代理会话'): string {
-  const expert = typeof block.input?.subAgentId === 'string' ? block.input.subAgentId.trim() : ''
-  const task = firstLine(block.input?.task, 60)
-  if (expert && task) return `${expert} · ${task}`
-  return expert || task || fallback
+  return firstLine(block.input?.task, 60) || fallback
 }
 
 /** The half after the label: the object when the family has one, else the

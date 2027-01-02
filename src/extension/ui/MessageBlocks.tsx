@@ -451,21 +451,23 @@ function AskUserChoices({ block, onAnswer }: {
 }
 
 /** A question settles when its answer landed (the engine's tool_status patch).
- *  Generating = the stream is still building this call's input (`pending`, or
- *  nothing at all) and its rows must not render — an answerable question with
- *  half-generated choices is exactly the 「有点问题」 of several asks arriving
- *  together. EVERYTHING else is live: the dispatch-time state is 'queued' (the
- *  排队中/执行中 split marks every non-held call 'queued' and the ask PARKS
- *  there awaiting_user_input — 'running' is the approval path's mark and a
- *  question never rides it), which is why the desktop's own rule reads
- *  「'queued' must count as live」. Gating on !== 'running' here hid every real
- *  question's rows behind 整理中 forever (user report 2026-10-10: 看不到选项了). */
+ *  Generating = its rows cannot render yet. The criterion is CHOICES PRESENCE,
+ *  not status: status is stripped on save (runtime-only) and an unanswered ask
+ *  restores with `undefined`, so a status-based check pinned every restored
+ *  unanswered question behind 整理中 forever (user report 2026-12-30「重启后
+ *  没有展示选项」— same family as the 2026-10-10 one below). Half-generated
+ *  choices stream in before the block commits, so a committed block either has
+ *  rows to render or is genuinely mid-build. EVERYTHING else is live: the
+ *  dispatch-time state is 'queued' (the 排队中/执行中 split marks every
+ *  non-held call 'queued' and the ask PARKS there awaiting_user_input —
+ *  'running' is the approval path's mark and a question never rides it), which
+ *  is why the desktop's own rule reads 「'queued' must count as live」. */
 function askSettled(block: ToolUseBlock): boolean {
   return block.status === 'completed' || block.status === 'rejected'
 }
 
 function askGenerating(block: ToolUseBlock): boolean {
-  return block.status === 'pending' || block.status === undefined
+  return !String(block.input?.choices ?? '').trim()
 }
 
 /** The model's question (a SINGLE ask; 2+ render as AskUserBatchBlock). */

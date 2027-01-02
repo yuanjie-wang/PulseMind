@@ -45,8 +45,11 @@ import { useSecondaryLayoutStore } from '../stores/secondaryLayoutStore'
 import { useNewTaskStore } from '../stores/newTaskStore'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
 import { usePendingProfileStore } from '../stores/pendingProfileStore'
+import { usePendingWorkModeStore } from '../stores/pendingWorkModeStore'
+import type { WorkMode } from '../../../shared/work-mode'
 import { projectHue, useProjectStore } from '../stores/projectStore'
 import { useConvLightsStore } from '../stores/convLightsStore'
+import { useBackgroundTasksStore } from '../stores/backgroundTasksStore'
 import { ProjectExplorer } from './ProjectExplorer'
 import { ImmersivePanels } from './ImmersivePanels'
 import { WindowCloseGuard } from './WindowCloseGuard'
@@ -222,9 +225,9 @@ function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?
     clearError,
     retryLast,
     extendLoop,
-    updateConversationExpert,
     updateConversationApproval,
     updateConversationProfile,
+    updateConversationWorkMode,
     plan,
     stopExecution,
     resumeExecution,
@@ -494,6 +497,20 @@ function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?
     [activeConvKey, updateConversationApproval],
   )
 
+  // ── 工作模式 — 沉浸/弹出窗同一条缝（2027-01-02 user「沉浸模式也要模式
+  // 切换按钮」）：与主窗 AppContent 同一解析口径，草稿臂骑 pendingWorkModeStore。
+  const pendingWorkMode = usePendingWorkModeStore((s) => s.mode)
+  const workMode: WorkMode = activeConvKey
+    ? (conversations.find((c: any) => c.key === activeConvKey)?.workMode ?? 'auto')
+    : (pendingWorkMode ?? 'auto')
+  const changeWorkMode = useCallback(
+    (mode: WorkMode): void => {
+      if (activeConvKey) updateConversationWorkMode(activeConvKey, mode)
+      else usePendingWorkModeStore.getState().setMode(mode)
+    },
+    [activeConvKey, updateConversationWorkMode],
+  )
+
   // ── 模型 — same per-conversation shape as AppContent (pin > column >
   // default), including the overflow re-aim pin bookkeeping. The draft arm
   // rides pendingProfileStore, exactly as the main window's welcome composer
@@ -559,17 +576,29 @@ function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?
   // fixed here, so the conv-change reset never fires.
   const [planScrollToMsgId, setPlanScrollToMsgId] = useState<string | null>(null)
   const [subAgentView, setSubAgentView] = useState<SubAgentViewTarget | null>(null)
+  // 后台 spawn 卡在派发后立刻结算 completed，但台账行仍 queued/running——
+  // 钻入视图的 live 要同时看台账，否则打开运行中的后台子代理会被当成已结算、
+  // 不再轮询子会话的持久化快照。
+  // 布尔选择器：进度更新换的是数组引用，订阅数组会让整个 App 随每次
+  // 后台子代理进度重渲染；这里只关心「当前钻入的会话是否仍活着」。
+  const liveBackgroundAgentTask = useBackgroundTasksStore((s) => {
+    if (!subAgentView || subAgentView.kind !== 'spawn' || !activeConvKey) return false
+    return !!s.agentsByConversation[activeConvKey]?.some(
+      (t) => t.subConversationId === subAgentView.subConvId && (t.status === 'queued' || t.status === 'running'),
+    )
+  })
   const subAgentLive = useMemo(() => {
     if (!subAgentView) return false
     if (subAgentView.kind === 'plan') {
       return plan?.nodes.find((n) => n.id === subAgentView.nodeId)?.status === 'pending'
     }
+    if (liveBackgroundAgentTask) return true
     return messages.some((m) =>
       m.contentBlocks.some(
         (b) => b.type === 'tool_use' && b.subConvId === subAgentView.subConvId && (b.status === 'running' || b.status === 'queued' || b.status === 'pending'),
       ),
     )
-  }, [subAgentView, plan, messages])
+  }, [subAgentView, plan, messages, liveBackgroundAgentTask])
   const subAgentPaused = subAgentView !== null && agentStatus.status === 'awaiting_continue'
   const subAgentPlanNode = subAgentView?.kind === 'plan' ? plan?.nodes.find((n) => n.id === subAgentView.nodeId) : null
   const wbKey = activeConvKey ?? DRAFT_CONVERSATION_KEY
@@ -941,7 +970,6 @@ function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?
         pinned: c.pinned,
         updatedAt: c.updatedAt,
         projectId: c.projectId,
-        expertId: c.expertId,
       }))}
       // The window is bound to one conversation (popout) or one project
       // (project window): a welcome-page quick entry must not silently rebind
@@ -952,10 +980,10 @@ function PopoutContent({ fixedConvId, projectId, initialConvId }: { fixedConvId?
           return
         }
       }}
-      activeExpertId={conversations.find((c: any) => c.key === activeConvKey)?.expertId}
-      onUnbindExpert={(id) => updateConversationExpert(id, null)}
       approvalMode={approvalMode}
       onChangeApprovalMode={changeApprovalMode}
+      workMode={workMode}
+      onChangeWorkMode={changeWorkMode}
     />
   )
 

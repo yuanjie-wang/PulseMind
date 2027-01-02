@@ -9,18 +9,24 @@
  *    已处于第一条时前一条置灰；下一条到最后一条对称处理），可用性由组件
  *    自挂在视口实测上实时重算（捕获式滚动监听 + rAF 节流，翻面才 setState）。
  *
+ * 2026-12-31 用户裁定：步进对中间加第三钮——消息列表（≥2 条用户消息才
+ * 渲染：一条就没得定位，单条时药丸回落原 prev|next 布局）。点击弹出全部
+ * 用户消息的清单（会话顺序、单行预览、当前阅读位置高亮并居中），点条目即
+ * 跳转并收起；点击面板/按钮之外或 Esc 收起。与第一轮被否决的搜索浮层的
+ * 区别：那是常驻入口，这是步进对上的一次性清单——定位意图明确时才展开。
+ *
  * 步进的目标测算（measureStepTarget，住在 message-navigator 纯逻辑层）在
  * **点击与渲染共用同一份**：以视口为参照、不维护光标，手滚之后也不会跳
- * 错。跳转本身上抛给宿主的统一跳转 effect（扩窗 + 平滑滚动机制，无高亮
- * 脉冲）。
+ * 错。列表的「当前条」走同层的 measureCurrentPromptIndex（同一套视口参照）。
+ * 跳转本身上抛给宿主的统一跳转 effect（扩窗 + 平滑滚动机制，无高亮脉冲）。
  *
  * 渲染位置：InputArea 的 topSlot——与 Composer 同容器锚定，autosize 增高时
  * 随卡片上移，永不被遮挡。
  */
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Tooltip } from 'antd'
-import { ArrowDownOutlined, ArrowUpOutlined, CaretDownFilled } from '@ant-design/icons'
-import { measureStepTarget, type UserPromptAnchor } from './message-navigator'
+import { ArrowDownOutlined, ArrowUpOutlined, CaretDownFilled, OrderedListOutlined } from '@ant-design/icons'
+import { measureStepTarget, measureCurrentPromptIndex, type UserPromptAnchor } from './message-navigator'
 import { ENTER_ANIM } from './motion'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { COMPOSER_MAX_WIDTH } from './Composer'
@@ -47,8 +53,10 @@ const ICON_BTN: React.CSSProperties = {
 const NAV_BUTTON_CSS = `
 .pm-nav-btn { transition: background 0.12s ease, color 0.12s ease, transform 0.09s ease, filter 0.09s ease; }
 .pm-nav-btn:not(:disabled):hover { background: var(--pm-hover); color: var(--pm-ink); }
+.pm-nav-item { transition: background 0.12s ease; }
+.pm-nav-item:hover { background: var(--pm-hover); }
 @media (prefers-reduced-motion: reduce) {
-  .pm-nav-btn { transition: none !important; }
+  .pm-nav-btn, .pm-nav-item { transition: none !important; }
 }
 `
 
@@ -193,6 +201,52 @@ export const MessageNavControls = React.memo(function MessageNavControls({
     }
   }, [visible, prompts])
 
+  // ── 消息列表弹层（2026-12-31）──
+  const [listOpen, setListOpen] = useState(false)
+  const [currentIdx, setCurrentIdx] = useState(-1)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const listBtnRef = useRef<HTMLButtonElement | null>(null)
+  // 显隐翻面（滚回底部）或清单缩到 ≤1 条时收起：组件只是 return null 并不
+  // 卸载，open 态留着会在下次滚上来时带着旧清单无声复活；单条消息时列表钮
+  // 都不渲染（user 2026-12-31：一条就没得定位），面板更不能悬着。
+  useEffect(() => {
+    if (!visible || prompts.length <= 1) setListOpen(false)
+  }, [visible, prompts.length])
+  // 打开期间的关闭面：面板/按钮之外的 mousedown（capture：转写区与弹层
+  // 内层滚动容器里按下都收得到）与 Esc。会话切换由 visible 翻面与卸载兜底。
+  useEffect(() => {
+    if (!listOpen) return
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (panelRef.current?.contains(target) || listBtnRef.current?.contains(target)) return
+      setListOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setListOpen(false)
+    }
+    document.addEventListener('mousedown', onDocMouseDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [listOpen])
+  // 打开（或清单内容翻新）时把「当前条」滚到面板竖向居中：offsetTop 相对
+  // 面板内容盒，scrollTop 数学不走 scrollIntoView——它会把外层转写滚动容器
+  // 一起拖动。当前条测算与步进共用同一套视口参照（纯逻辑层）。
+  useEffect(() => {
+    if (!listOpen) return
+    const raf = requestAnimationFrame(() => {
+      const panel = panelRef.current
+      if (!panel || currentIdx < 0) return
+      const item = panel.querySelector<HTMLElement>(`[data-prompt-idx="${currentIdx}"]`)
+      if (!item) return
+      panel.scrollTop = Math.max(0, item.offsetTop - (panel.clientHeight - item.offsetHeight) / 2)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [listOpen, currentIdx, prompts])
+
   if (!visible) return null
 
   const stepBtnStyle = (ok: boolean): React.CSSProperties => ({
@@ -234,54 +288,162 @@ export const MessageNavControls = React.memo(function MessageNavControls({
       />
 
       {prompts.length > 0 && (
-        <div
-          style={{
-            position: 'absolute',
-            right: 0,
-            bottom: 0,
-            height: 32,
-            display: 'flex',
-            alignItems: 'center',
-            borderRadius: 999,
-            background: 'var(--pm-elevated)',
-            border: '1px solid var(--pm-border-veil)',
-            boxShadow: 'var(--pm-shadow-pop)',
-            overflow: 'hidden',
-            pointerEvents: 'auto',
-          }}
-        >
-          <Tooltip title={t('chatView.navigator.prev')}>
-            <button
-              type="button"
-              className={`pm-nav-btn ${PRESS_CLASS}`}
-              aria-label={t('chatView.navigator.prev')}
-              disabled={!canStep.up}
-              onClick={() => {
-                const idx = measureStepTarget(prompts, -1)
-                if (idx >= 0) onJumpPrompt(prompts[idx].id)
+        <>
+          {/* 消息列表弹层：面板是药丸的兄弟而非子节点——药丸 overflow hidden
+              会裁掉它。锚在卡框右缘、药丸上方（32 + 8 缝），与步进对同一套
+              定位数学；scrollIntoView 会让外层转写跟着滚，居中用 scrollTop。 */}
+          {listOpen && (
+            <div
+              ref={panelRef}
+              data-prompt-list=""
+              style={{
+                position: 'absolute',
+                right: 0,
+                bottom: 40,
+                width: 340,
+                maxHeight: 300,
+                overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                background: 'var(--pm-elevated)',
+                border: '1px solid var(--pm-border-veil)',
+                borderRadius: 10,
+                boxShadow: 'var(--pm-shadow-pop)',
+                padding: 4,
+                pointerEvents: 'auto',
               }}
-              style={stepBtnStyle(canStep.up)}
             >
-              <ArrowUpOutlined />
-            </button>
-          </Tooltip>
-          <div style={{ width: 1, height: 16, background: 'var(--pm-border-veil)' }} />
-          <Tooltip title={t('chatView.navigator.next')}>
-            <button
-              type="button"
-              className={`pm-nav-btn ${PRESS_CLASS}`}
-              aria-label={t('chatView.navigator.next')}
-              disabled={!canStep.down}
-              onClick={() => {
-                const idx = measureStepTarget(prompts, 1)
-                if (idx >= 0) onJumpPrompt(prompts[idx].id)
-              }}
-              style={stepBtnStyle(canStep.down)}
-            >
-              <ArrowDownOutlined />
-            </button>
-          </Tooltip>
-        </div>
+              {prompts.map((p, i) => {
+                const current = i === currentIdx
+                return (
+                  <button
+                    type="button"
+                    key={p.id}
+                    data-prompt-idx={i}
+                    className={`pm-nav-item ${PRESS_ROW_CLASS}`}
+                    onClick={() => {
+                      setListOpen(false)
+                      onJumpPrompt(p.id)
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      width: '100%',
+                      border: 'none',
+                      background: current ? 'var(--pm-hover)' : 'transparent',
+                      borderRadius: 6,
+                      padding: '6px 8px',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        fontSize: 11,
+                        minWidth: 20,
+                        flexShrink: 0,
+                        textAlign: 'right',
+                        color: 'var(--pm-text-quiet)',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {i + 1}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 13,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        fontWeight: current ? 600 : 400,
+                        color: current ? 'var(--pm-ink)' : 'var(--pm-text-secondary)',
+                      }}
+                    >
+                      {p.text}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          <div
+            style={{
+              position: 'absolute',
+              right: 0,
+              bottom: 0,
+              height: 32,
+              display: 'flex',
+              alignItems: 'center',
+              borderRadius: 999,
+              background: 'var(--pm-elevated)',
+              border: '1px solid var(--pm-border-veil)',
+              boxShadow: 'var(--pm-shadow-pop)',
+              overflow: 'hidden',
+              pointerEvents: 'auto',
+            }}
+          >
+            <Tooltip title={t('chatView.navigator.prev')}>
+              <button
+                type="button"
+                className={`pm-nav-btn ${PRESS_CLASS}`}
+                aria-label={t('chatView.navigator.prev')}
+                disabled={!canStep.up}
+                onClick={() => {
+                  const idx = measureStepTarget(prompts, -1)
+                  if (idx >= 0) onJumpPrompt(prompts[idx].id)
+                }}
+                style={stepBtnStyle(canStep.up)}
+              >
+                <ArrowUpOutlined />
+              </button>
+            </Tooltip>
+            {/* 列表钮只在 ≥2 条用户消息时渲染（user 2026-12-31：一条就没得
+                定位）——单条时药丸回落原 prev|next 布局。 */}
+            {prompts.length > 1 && (
+              <>
+                <div style={{ width: 1, height: 16, background: 'var(--pm-border-veil)' }} />
+                <Tooltip title={t('chatView.navigator.list')}>
+                  <button
+                    type="button"
+                    ref={listBtnRef}
+                    data-nav-list=""
+                    className={`pm-nav-btn ${PRESS_CLASS}`}
+                    aria-label={t('chatView.navigator.list')}
+                    aria-expanded={listOpen}
+                    onClick={() => {
+                      // 打开瞬间测算「当前条」（视口参照），供高亮与居中。
+                      if (!listOpen) setCurrentIdx(measureCurrentPromptIndex(prompts))
+                      setListOpen((v) => !v)
+                    }}
+                    style={{
+                      ...stepBtnStyle(true),
+                      ...(listOpen ? { background: 'var(--pm-hover)', color: 'var(--pm-ink)' } : null),
+                    }}
+                  >
+                    <OrderedListOutlined />
+                  </button>
+                </Tooltip>
+                <div style={{ width: 1, height: 16, background: 'var(--pm-border-veil)' }} />
+              </>
+            )}
+            <Tooltip title={t('chatView.navigator.next')}>
+              <button
+                type="button"
+                className={`pm-nav-btn ${PRESS_CLASS}`}
+                aria-label={t('chatView.navigator.next')}
+                disabled={!canStep.down}
+                onClick={() => {
+                  const idx = measureStepTarget(prompts, 1)
+                  if (idx >= 0) onJumpPrompt(prompts[idx].id)
+                }}
+                style={stepBtnStyle(canStep.down)}
+              >
+                <ArrowDownOutlined />
+              </button>
+            </Tooltip>
+          </div>
+        </>
       )}
     </div>
   )

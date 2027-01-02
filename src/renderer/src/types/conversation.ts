@@ -26,9 +26,10 @@ export type ConversationListItem = {
    *  already carries it; the sidebar used to drop it). The hover info panel's
    *  「消息 N 条」 reads this. */
   messageCount?: number
-  /** Summoned expert bound via @-mention; absent = unbound. */
-  expertId?: string
   /** Tool-approval level for this conversation; absent = never chosen, i.e. the
    *  shared DEFAULT_APPROVAL_MODE (全部确认). */
   approvalMode?: SandboxApprovalMode
+  /** 计划模式：true = 本会话处于只读规划模式（写/执行类工具被拦截，产出计划
+   *  等待用户批准）。缺席/false = 执行模式。 */
+  planMode?: boolean
 }

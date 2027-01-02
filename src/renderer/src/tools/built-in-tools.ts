@@ -230,6 +230,71 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     builtIn: true,
   },
 
+  // ── code_index（2026-12-31 第二刀；2027-01-01 第七刀加 references 与范围参数；
+  // 同日第八刀加 impact / explore）──
+  // wire 预算（browser-context-budget 钉）：参数协议细节全在不进 wire 的
+  // instructions 里，description / 参数描述只留一句。
+  {
+    name: 'code_index',
+    description:
+      'Query the workspace symbol graph: callers, callees, hierarchy, references, impact (transitive dependents), explore (query -> source of relevant symbols + call paths), modules (Maven/Gradle module dependency graph). Rows carry file:line — confirm with read.',
+    category: 'file',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['callers', 'callees', 'hierarchy', 'references', 'impact', 'explore', 'modules'],
+          description: 'Query kind. modules takes no symbol.',
+        },
+        symbol: {
+          type: 'string',
+          description: 'Symbol name, or query text for `explore` (omit for `modules`).',
+        },
+        container: {
+          type: 'string',
+          description: 'Enclosing class/namespace when names collide.',
+        },
+        include: {
+          type: 'string',
+          description: 'Path glob(s), comma-separated.',
+        },
+        exclude: {
+          type: 'string',
+          description: 'Path glob(s) to exclude, comma-separated.',
+        },
+        tests: {
+          type: 'boolean',
+          description: 'Set false to exclude test files (default true).',
+        },
+        unique: {
+          type: 'boolean',
+          description: 'callees: fold per target with count.',
+        },
+        depth: {
+          type: 'number',
+          description: 'impact: BFS levels (default 2).',
+        },
+        include_source: {
+          type: 'boolean',
+          description: 'explore: false returns symbol summary without source (default true).',
+        },
+        brief: {
+          type: 'boolean',
+          description: 'explore: true returns one concise location line per name (multi-symbol groups keep only the first candidate), no source.',
+        },
+        group_by: {
+          type: 'string',
+          enum: ['file', 'dir', 'module'],
+          description: 'Aggregate graph rows into file/dir/module buckets instead of listing rows.',
+        },
+      },
+      required: ['action'],
+    },
+    instructions: toolInstructions.code_index,
+    builtIn: true,
+  },
+
   // ── find ─────────────────────────────────────────────────────────
   {
     name: 'find',
@@ -850,16 +915,11 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   // ── spawn_agent ────────────────────────────────────────────────────
   {
     name: 'spawn_agent',
-    description: 'Delegate a task to a sub-agent (isolated context, same tools as this session). When a plan is active, ALWAYS pass planNode so the delegation links to the plan node it implements.',
+    description: 'Delegate a task to a sub-agent (main agent only; sub-agents see this tool but calling it fails). Shares the same system prompt and tool table as the main agent. When a plan is active, ALWAYS pass planNode so the delegation links to the plan node it implements.',
     category: 'plan',
     input_schema: {
       type: 'object',
       properties: {
-        subAgentId: {
-          type: 'string',
-          description:
-            'Optional expert ID (from the available expert list) the sub-agent should work as. Omit for a general-purpose sub-agent.',
-        },
         task: {
           type: 'string',
           description:
@@ -879,12 +939,23 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         agentId: {
           type: 'string',
           description:
-            "Optional FOLLOW-UP: a previous Sub-Agent Result's agentId (its sub_xxx conversation id) — that agent wakes with full prior context, so follow-ups cost no re-discovery. Omit to spawn fresh. Cannot combine with subAgentId / preset / planNode.",
+            "Optional FOLLOW-UP: a previous Sub-Agent Result's agentId (its sub_xxx conversation id) — that agent wakes with full prior context, so follow-ups cost no re-discovery. Omit to spawn fresh. Cannot combine with preset / planNode.",
         },
         worktree: {
           type: 'boolean',
           description:
-            'Run this expert in its OWN git worktree (fresh dispatch only): file changes land on a separate branch for isolated review/merge, and it cannot collide with sibling experts editing the same files. Use for code tasks that write files; merge/remove stays a user action.',
+            'Run this sub-agent in its OWN git worktree (fresh dispatch only): file changes land on a separate branch for isolated review/merge, and it cannot collide with sibling sub-agents editing the same files. Use for code tasks that write files; merge/remove stays a user action.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['isolated', 'fork'],
+          description:
+            "'isolated' (default) = fresh context with the same system prompt/tool prefix and session context; 'fork' = inherit the parent's current context prefix (same system prompt + tools + session-context + history) for maximum prompt-cache reuse. Ignored/forbidden when continuing with agentId.",
+        },
+        background: {
+          type: 'boolean',
+          description:
+            'Run this sub-agent in the background: return immediately with an agentId/title/status envelope and wake the main agent when it finishes. Cannot combine with planNode.',
         },
       },
       required: ['task'],
@@ -897,7 +968,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'create_plan',
     description:
-      'Create an execution DAG for multi-step tasks that will be DELEGATED (to experts or parallel sub-agents via spawn_agent): independent nodes run in PARALLEL, nodes with depends_on wait for their prerequisites. Array order never implies order — a step without depends_on starts immediately, so dependent steps MUST name their prerequisites. Once created, the scheduler runs the plan: READY nodes dispatch automatically, each delivery settles automatically. You are consulted only when a node FAILED (re-dispatch, or advance_plan fail/skip) and at completion (write the final answer). For work you execute YOURSELF, use todo_write instead.',
+      'Create an execution DAG for multi-step tasks that will be DELEGATED to parallel sub-agents (main agent only; sub-agents see this tool but calling it fails): independent nodes run in PARALLEL, nodes with depends_on wait for their prerequisites. Array order never implies order — a step without depends_on starts immediately, so dependent steps MUST name their prerequisites. Once created, the scheduler runs the plan: READY nodes dispatch automatically, each delivery settles automatically. You are consulted only when a node FAILED (re-dispatch, or advance_plan fail/skip) and at completion (write the final answer). For work you execute YOURSELF, use todo_write instead.',
     category: 'plan',
     input_schema: {
       type: 'object',
@@ -905,6 +976,16 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
         objective: {
           type: 'string',
           description: 'A concise statement of what the plan aims to achieve.',
+        },
+        background: {
+          type: 'boolean',
+          description:
+            'Run the plan DAG in the background: return the plan snapshot immediately and do not take over the current turn; the scheduler keeps dispatching nodes and wakes the main agent only on plan completion or when a decision is needed.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['isolated', 'fork'],
+          description: "Default context mode for steps that omit mode ('isolated' default; 'fork' inherits the parent's latest request prefix).",
         },
         steps: {
           type: 'array',
@@ -915,14 +996,15 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
                 type: 'string',
                 description: 'Clear, actionable description of this node.',
               },
+              mode: {
+                type: 'string',
+                enum: ['isolated', 'fork'],
+                description: "'isolated' (default) or 'fork' context mode for this node's sub-agent.",
+              },
               depends_on: {
                 type: 'array',
                 items: { type: 'integer' },
                 description: "1-based indexes of nodes that must finish before this one can start (e.g. [1, 3]). Nodes WITHOUT depends_on all start immediately, in parallel — array order never sequences them. List any node whose output this one consumes.",
-              },
-              assignee: {
-                type: 'string',
-                description: 'Expert id (from the capability center) to delegate this node to. Omit for a general sub-agent.',
               },
               report_spec: {
                 type: 'string',
@@ -969,6 +1051,51 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     builtIn: true,
   },
 
+  // ── create_sub_plan（共享工具表 + 执行期能力守卫）──────────────────
+  // Visible to every role so the tool table stays byte-identical; only a
+  // splittable plan-node sub-agent (opts.spawnPlanSplit) may execute it.
+  {
+    name: 'create_sub_plan',
+    description:
+      'Split YOUR plan node\'s remaining work back into the parent plan when it clearly exceeds one sub-agent (only executable by a sub-agent executing a splittable plan node; the main agent sees this tool but calling it fails). Call it the moment you know: before starting, or mid-way when the remainder has outgrown you — never after finishing your scope. The parent\'s scheduler dispatches the new nodes once your node settles; they are NOT yours to execute.',
+    category: 'plan',
+    input_schema: {
+      type: 'object',
+      properties: {
+        reason: {
+          type: 'string',
+          description: 'One line: why one sub-agent cannot do this (or the remainder of it).',
+        },
+        subtasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              description: {
+                type: 'string',
+                description: 'Self-contained sub-task description — its reader sees only this text plus its dependencies\' outputs.',
+              },
+              depends_on: {
+                type: 'array',
+                items: { type: 'integer' },
+                description: '1-based indexes of EARLIER subtasks in this list whose output this one consumes. Omit for independent subtasks; forward references are rejected.',
+              },
+              report_spec: {
+                type: 'string',
+                description: 'Optional extra report-format requirements for this subtask, injected on top of the standard report skeleton it must write to the plan exchange area.',
+              },
+            },
+            required: ['description'],
+          },
+          description: '2–5 sub-tasks, in list order. Array order does not sequence them — without depends_on they run in parallel.',
+        },
+      },
+      required: ['subtasks'],
+    },
+    instructions: toolInstructions.create_sub_plan,
+    builtIn: true,
+  },
+
   // ── todo_write（direct-mode plan = todo list）──────────────────────
   // The self-execution channel: the plan system's direct mode carries a flat
   // mutable list the main agent works through itself. Deliberately a SEPARATE
@@ -978,7 +1105,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
   {
     name: 'todo_write',
     description:
-      'Maintain a progress checklist for multi-step work you execute YOURSELF (no experts, no sub-agents — delegate via create_plan instead). Send the FULL list every time; keep exactly ONE step in_progress; mark steps waiting on something outside your control as blocked; update immediately after each step settles. Optional for trivial tasks (1-2 steps).',
+      'Maintain a progress checklist for multi-step work you execute YOURSELF (no sub-agents — delegate via create_plan instead). Send the FULL list every time; keep exactly ONE step in_progress; mark steps waiting on something outside your control as blocked; update immediately after each step settles. Optional for trivial tasks (1-2 steps).',
     category: 'plan',
     input_schema: {
       type: 'object',
@@ -1175,6 +1302,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     },
     instructions: toolInstructions.git_worktree_list,
     builtIn: true,
+    availability: 'gated',
   },
 
   // ── git_worktree_add ──────────────────────────────────────────────
@@ -1203,6 +1331,7 @@ export const BUILT_IN_TOOLS: ToolDefinition[] = [
     },
     instructions: toolInstructions.git_worktree_add,
     builtIn: true,
+    availability: 'gated',
   },
 
   // The page_* family used to live in this array; it is extension-only now
@@ -1476,55 +1605,11 @@ export const PAGE_BUILT_IN_TOOLS: ToolDefinition[] = [
   },
 ]
 
-// ── create_sub_plan（PLAN-plan-split v2 R1/R5/R6）────────────────────────
-// Sub-agent-ONLY: the tool writes the PARENT plan, so it exists in a spawned
-// engine's toolset alone, and only for spawns of SPLITTABLE plan nodes
-// (`opts.spawnPlanSplit` — the same opt carries the bridge constants the
-// executor needs). Like PAGE_BUILT_IN_TOOLS, collectEnabledTools is its one
-// door into a toolset; never registered in the desktop registry.
-export const SUB_PLAN_BUILT_IN_TOOLS: ToolDefinition[] = [
-  {
-    name: 'create_sub_plan',
-    description:
-      'Split YOUR node\'s remaining work back into the parent plan when it clearly exceeds one sub-agent — many independent sub-parts, far too long-running, or more output than one session can produce. Call it the moment you know: before starting, or mid-way when the remainder has outgrown you — never after finishing your scope. The parent\'s scheduler dispatches the new nodes once your node settles; they are NOT yours to execute.',
-    category: 'plan',
-    input_schema: {
-      type: 'object',
-      properties: {
-        reason: {
-          type: 'string',
-          description: 'One line: why one sub-agent cannot do this (or the remainder of it).',
-        },
-        subtasks: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              description: {
-                type: 'string',
-                description: 'Self-contained sub-task description — its reader sees only this text plus its dependencies\' outputs.',
-              },
-              depends_on: {
-                type: 'array',
-                items: { type: 'integer' },
-                description: '1-based indexes of EARLIER subtasks in this list whose output this one consumes. Omit for independent subtasks; forward references are rejected.',
-              },
-              report_spec: {
-                type: 'string',
-                description: 'Optional extra report-format requirements for this subtask, injected on top of the standard report skeleton it must write to the plan exchange area.',
-              },
-            },
-            required: ['description'],
-          },
-          description: '2–5 sub-tasks, in list order. Array order does not sequence them — without depends_on they run in parallel.',
-        },
-      },
-      required: ['subtasks'],
-    },
-    instructions: toolInstructions.create_sub_plan,
-    builtIn: true,
-  },
-]
+// ── create_sub_plan compatibility export ──────────────────────────────
+// The definition now lives in BUILT_IN_TOOLS (shared tool table). Kept as an
+// export for callers/tests that reference the historical sub-plan family; it
+// is no longer appended conditionally by collectEnabledTools.
+export const SUB_PLAN_BUILT_IN_TOOLS: ToolDefinition[] = BUILT_IN_TOOLS.filter((t) => t.name === 'create_sub_plan')
 
 // ── 子代理工具边界（PLAN-plan-split v2 R2，用户裁定 2026-09-29）──────────
 // A spawned sub-agent plans nothing, settles nothing and delegates nothing:
@@ -1537,4 +1622,4 @@ export const SUB_PLAN_BUILT_IN_TOOLS: ToolDefinition[] = [
 // todo_write left the list 2026-10-26 (user: 允许子代理用todo_write)：子代理
 // 可以维护自己的直接清单（execTodoWrite 只动引擎自己的 PlanManager，父子
 // 各一份互不可见），建图/结算/派生的边界不变。
-export const SUB_AGENT_DENY_TOOLS = ['create_plan', 'advance_plan', 'spawn_agent']
+export const SUB_AGENT_DENY_TOOLS = ['create_plan', 'advance_plan', 'spawn_agent'] // historical name list; schema no longer drops these — execution guards enforce MAIN_ONLY_TOOLS

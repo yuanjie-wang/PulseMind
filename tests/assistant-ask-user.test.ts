@@ -233,4 +233,10 @@ describe('ask_user manual: batch guidance present', () => {
   it('the dependency carve-out is stated (answer-dependent questions stay serial)', () => {
     expect(askSection).toContain('ANSWER decides what to ask next')
   })
+
+  it('the manual no longer promises an in-order walk — the card lets the user switch (2026-12-30)', () => {
+    expect(askSection).toContain('answers in any order')
+    expect(askSection).toContain('switch freely between questions')
+    expect(askSection).not.toContain('answers in order')
+  })
 })

@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach, vi } from 'vitest'
 
 const { execSpawnAgent } = await import('../src/renderer/src/agent/executors/spawn-tool')
 const { resetProjectInstructionsRootCache } = await import('../src/renderer/src/agent/system-prompt-builder')
@@ -7,6 +7,8 @@ import { setHost } from '../src/renderer/src/agent/host'
 import type { ToolExecContext } from '../src/renderer/src/agent/executors/context'
 import type { ToolUseBlock } from '../src/renderer/src/types/agent'
 import { PlanManager } from '../src/renderer/src/agent/plan-manager'
+import { PlanScheduler } from '../src/renderer/src/agent/engine/plan-scheduler'
+import type { EngineCore } from '../src/renderer/src/agent/engine/engine-core'
 import {
   createPlanDag,
   formatUpstreamResults,
@@ -17,6 +19,7 @@ import {
 import {
   extractDeclaredStatus,
   formatReportContract,
+  nodeNeedsReportFile,
   REPORT_SKELETON,
   resolvePlanExchange,
 } from '../src/shared/plan/exchange'
@@ -110,6 +113,42 @@ describe('resolvePlanExchange: system-minted paths', () => {
     expect(contract).toContain('成功 / 部分成功 / 失败')
     expect(REPORT_SKELETON).toContain('## 产物清单')
   })
+
+  it('nodeNeedsReportFile: only consumers (dependents or reportSpec) require a report file', () => {
+    const plan = createPlanDag('x', [
+      { description: 'root' },
+      { description: 'mid', dependsOn: [1] },
+      { description: 'leaf', dependsOn: [2] },
+      { description: 'spec leaf', reportSpec: '含清单' },
+    ])
+    expect(nodeNeedsReportFile(plan, plan.nodes[0]!)).toBe(true) // has a dependent
+    expect(nodeNeedsReportFile(plan, plan.nodes[1]!)).toBe(true)
+    expect(nodeNeedsReportFile(plan, plan.nodes[2]!)).toBe(false) // terminal, no spec
+    expect(nodeNeedsReportFile(plan, plan.nodes[3]!)).toBe(true) // reportSpec
+    expect(nodeNeedsReportFile(null, plan.nodes[2]!)).toBe(false)
+  })
+
+  it('file mode: final reply is status + report path only (no duplicate report body)', () => {
+    const plan = createPlanDag('x', [{ description: 'a' }, { description: 'b', dependsOn: [1] }])
+    const ex = resolvePlanExchange('/tmp/ws', plan)!
+    const contract = formatReportContract(ex, plan.nodes[0]!)
+    expect(contract).toContain(`报告已写入 ${ex.reportPath('n1')}`)
+    expect(contract).toContain('不要复述报告内容')
+    expect(contract).not.toContain('最终回复中说明')
+  })
+
+  it('inline mode: terminal node replies the report without writing a file', () => {
+    const plan = createPlanDag('x', [{ description: 'a' }])
+    const ex = resolvePlanExchange('/tmp/ws', plan)!
+    const contract = formatReportContract(ex, plan.nodes[0]!, { inline: true })
+    expect(contract).toContain('## 报告契约')
+    expect(contract).toContain('不需要写报告文件')
+    expect(contract).toContain('最终回复本身就是报告')
+    expect(contract).toContain('## 状态')
+    expect(contract).toContain('## 关键数据')
+    expect(contract).not.toContain(ex.reportPath('n1'))
+    expect(contract).not.toContain('必须写入')
+  })
 })
 
 // ── 2. graph 透传与注入 ──────────────────────────────────────────────────
@@ -177,6 +216,16 @@ describe('PlanManager.recordNodeReport', () => {
     expect(changes).toBe(afterFirst)
   })
 
+  it('accepts an inline report (no file path) and still stamps declaredStatus', () => {
+    const plan = createPlanDag('x', [{ description: 'a' }])
+    plan.nodes[0].execution = { attemptId: 'a1', status: 'running' }
+    const { pm } = makeManager(plan)
+    expect(pm.recordNodeReport('n1', 'a1', undefined, 'success')).toBe(true)
+    expect(plan.nodes[0].reportPath).toBeUndefined()
+    expect(plan.nodes[0].declaredStatus).toBe('success')
+    expect(pm.recordNodeReport('n1', 'a1', undefined, 'success')).toBe(false)
+  })
+
   it('beginNodeExecution lazily mints plan.id for legacy plans (single writer kept)', () => {
     const plan = createPlanDag('x', [{ description: 'a' }])
     const id = plan.id
@@ -196,7 +245,7 @@ const subMessages = (text: string) => [
 
 interface Captured { content: string; isError: boolean }
 
-function makeExchangeContext(opts: { workspaceDir?: string; reportSize?: number | null; reportBody?: string; reportSizes?: Array<number | null>; followUp?: { completes?: boolean } }) {
+function makeExchangeContext(opts: { workspaceDir?: string; reportSize?: number | null; reportBody?: string; reportSizes?: Array<number | null>; followUp?: { completes?: boolean }; plan?: Plan }) {
   const calls = {
     results: [] as Captured[],
     executions: [] as string[],
@@ -248,7 +297,7 @@ function makeExchangeContext(opts: { workspaceDir?: string; reportSize?: number 
     },
     formatExecResult: () => '',
   } as unknown as ToolExecContext
-  const plan = createPlanDag('exchange', [{ description: '调研节点' }, { description: '下游', dependsOn: [1] }])
+  const plan = opts.plan ?? createPlanDag('exchange', [{ description: '调研节点' }, { description: '下游', dependsOn: [1] }])
   const followUp = { asked: [] as Array<{ id: string; task: string }> }
   if (opts.followUp) {
     ;(ex as Record<string, unknown>).followUpSubAgent = (id: string, task: string) => {
@@ -294,11 +343,12 @@ describe('spawn choke point: admission in, exit verified', () => {
     // 2026-10-05 user ruling: the contract is the model's business, not the
     // user's — the drill-in transcript shows the task, the prompt carries the
     // admission terms. Same bytes, different carrier.
-    expect(calls.prompts[0]).toContain('## 报告契约')
-    expect(calls.prompts[0]).toContain(`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`)
-    expect(calls.prompts[0]).toContain('## 关键数据')
-    expect(calls.tasks[0]).not.toContain('报告契约')
-    expect(calls.tasks[0]).not.toContain('关键数据')
+    // M1 unified prefix: task-specific admission terms ride the first user
+    // message; the child shares the parent's S/T bytes (no separate prompt).
+    expect(calls.prompts[0]).toBe('')
+    expect(calls.tasks[0]).toContain('## 报告契约')
+    expect(calls.tasks[0]).toContain(`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`)
+    expect(calls.tasks[0]).toContain('## 关键数据')
     expect(calls.statPaths).toEqual([`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`])
     // 2026-10-07: prompt composition now also reads the workspace's project
     // instructions (.pulsemind/AGENTS.md) for the spawn prompt's
@@ -306,15 +356,10 @@ describe('spawn choke point: admission in, exit verified', () => {
     // where the report head is read. 2026-10-27 验证闭环: composition probes
     // the five root manifests FIRST (the env block's `Verify:` line,
     // verify-loop.ts detection) — still all ahead of the settlement read.
-    expect(calls.readPaths).toEqual([
-      `/tmp/ws_ex/package.json`,
-      `/tmp/ws_ex/Cargo.toml`,
-      `/tmp/ws_ex/go.mod`,
-      `/tmp/ws_ex/pyproject.toml`,
-      `/tmp/ws_ex/Makefile`,
-      `/tmp/ws_ex/.pulsemind/AGENTS.md`,
-      `/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`,
-    ])
+    // Standing context (env/manifests/AGENTS.md) now composes in the shared
+    // system-prompt builder at request time, not on the spawn dispatch path;
+    // the only readFile probe here is the report status head.
+    expect(calls.readPaths).toEqual([`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`])
     expect(calls.executions).toEqual(['begin', 'running', 'delivered'])
     expect(calls.reports).toHaveLength(1)
     expect(calls.reports[0]).toEqual({ ref: 'n1', path: `/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`, status: 'success' })
@@ -365,6 +410,42 @@ describe('spawn choke point: admission in, exit verified', () => {
     expect(calls.executions).toEqual(['begin', 'running', 'delivered'])
   })
 
+  it('terminal node (no dependents, no reportSpec): inline contract, no file stat/read, status from reply', async () => {
+    const plan = createPlanDag('exchange', [{ description: '调研节点' }])
+    const { ex, calls, tool, state } = makeExchangeContext({
+      workspaceDir: '/tmp/ws_ex', reportSize: null, plan,
+    })
+    state.resultText = '# 调研节点 报告\n\n## 状态\n成功 —— 结论已给出\n\n## 结论\n全量结论。'
+
+    const block = tool({ task: '调研节点', planNode: 1 })
+    await execSpawnAgent(ex, block)
+
+    expect(calls.tasks[0]).toContain('## 报告契约')
+    expect(calls.tasks[0]).toContain('不需要写报告文件')
+    expect(calls.tasks[0]).not.toContain(`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`)
+    expect(calls.statPaths).toEqual([])
+    expect(calls.readPaths).toEqual([])
+    expect(calls.executions).toEqual(['begin', 'running', 'delivered'])
+    expect(calls.handoffs).toHaveLength(1)
+    expect(calls.reports).toEqual([{ ref: 'n1', path: undefined, status: 'success' }])
+    expect(block.exitCode).toBe(0)
+  })
+
+  it('terminal node with reportSpec still owes a report file', async () => {
+    const plan = createPlanDag('exchange', [{ description: '调研节点', reportSpec: '关键数据必须含 CSV 表' }])
+    const { ex, calls, tool, state } = makeExchangeContext({
+      workspaceDir: '/tmp/ws_ex', reportSize: null, plan,
+    })
+    state.resultText = '## 状态\n成功 —— 完成'
+
+    await execSpawnAgent(ex, tool({ task: '调研节点', planNode: 1 }))
+
+    expect(calls.tasks[0]).toContain('关键数据必须含 CSV 表')
+    expect(calls.statPaths).toEqual([`/tmp/ws_ex/.pulsemind/plans/${plan.id}/1-report.md`])
+    expect(calls.executions).toEqual(['begin', 'running', 'failed'])
+    expect(calls.results[0]!.content).toContain('Report contract violated')
+  })
+
   it('a missing report fails the contract: failed settle, violation envelope, no handoff stamp', async () => {
     const { ex, calls, tool, state, plan } = makeExchangeContext({ workspaceDir: '/tmp/ws_ex', reportSize: null })
     state.resultText = '任务完成（但忘了写报告）'
@@ -389,11 +470,9 @@ describe('spawn choke point: admission in, exit verified', () => {
 
     await execSpawnAgent(ex, tool({ task: '调研节点', planNode: 1 }))
 
-    // Never looked at the report. The two .git probes are the root AGENTS.md
-    // fallback's walk (2026-10-28: .pulsemind body empty here → workspace-root
-    // read → TTL-cached git-root discovery walks /tmp/ws_ex then /tmp, finds
-    // no marker, gives up) — the report file is what must stay untouched.
-    expect(calls.statPaths).toEqual(['/tmp/ws_ex/.git', '/tmp/.git'])
+    // Never looked at the report (no stat probe at all; prompt standing
+    // context moved to the request builder).
+    expect(calls.statPaths).toEqual([])
     expect(calls.executions).toEqual(['begin', 'running', 'delivered'])
     expect(calls.reports).toHaveLength(0)
     expect(calls.results[0].content).toContain('**Split:**')
@@ -410,6 +489,52 @@ describe('spawn choke point: admission in, exit verified', () => {
     expect(calls.statPaths).toEqual([])
     expect(calls.executions).toEqual(['begin', 'running', 'delivered'])
     expect(calls.reports).toHaveLength(0)
+  })
+})
+
+// ── 后台计划调度器：终端节点走内联报告 ─────────────────────────────────
+
+describe('background plan scheduler: inline terminal report', () => {
+  it('dispatches a terminal node inline, records status from the reply, and writes no report path', async () => {
+    const pm = new PlanManager(() => {}, () => {}, () => [])
+    const plan = createPlanDag('bg inline', [{ description: '只有一步' }])
+    plan.background = true
+    pm.plan = plan
+    const specs: Array<{ taskMessage: string }> = []
+    const engine = {
+      planManager: pm,
+      opts: { workspaceDir: '/tmp/ws_bg' },
+      isSpawnedSubAgent: false,
+      dispatchSubagentTask: async (spec: { taskMessage: string }) => {
+        specs.push(spec)
+        return {
+          kind: 'started' as const,
+          handle: {
+            waitForCompletion: async () => ({
+              status: 'completed' as const,
+              messages: [{
+                id: 'bg_a1', role: 'assistant', createdAt: '2027-01-02T00:00:00.000Z',
+                contentBlocks: [{ type: 'text', text: '# 只有一步 报告\n\n## 状态\n成功 —— 已完成\n\n## 结论\n完成。' }],
+              }],
+            }),
+          },
+        }
+      },
+      backgroundTaskUpdate: () => {},
+      backgroundPlanComplete: () => {},
+    } as unknown as EngineCore
+
+    new PlanScheduler(engine).kickBackground()
+    await vi.waitFor(() => expect(pm.plan?.completed).toBe(true))
+
+    expect(specs).toHaveLength(1)
+    expect(specs[0]!.taskMessage).toContain('不需要写报告文件')
+    expect(specs[0]!.taskMessage).not.toContain(`/tmp/ws_bg/.pulsemind/plans/${plan.id}/1-report.md`)
+    const node = pm.plan!.nodes[0]!
+    expect(node.status).toBe('completed')
+    expect(node.reportPath).toBeUndefined()
+    expect(node.declaredStatus).toBe('success')
+    expect(node.handoff).toContain('成功 —— 已完成')
   })
 })
 

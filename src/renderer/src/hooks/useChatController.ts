@@ -4,6 +4,8 @@ import { useChatManagers } from './useChatManagers'
 import { useConversationEngine } from './useConversationEngine'
 import { useConversationPersistence } from './useConversationPersistence'
 import { takePendingApprovalMode } from '../stores/pendingApprovalStore'
+import { takePendingPlanMode } from '../stores/pendingPlanModeStore'
+import { takePendingWorkMode } from '../stores/pendingWorkModeStore'
 import { takePendingProfileId } from '../stores/pendingProfileStore'
 import { useNewTaskStore } from '../stores/newTaskStore'
 import { useWorkbenchStore, conversationPrimaryOf } from '../stores/workbenchStore'
@@ -11,14 +13,13 @@ import { useNavigationStore } from '../stores/navigationStore'
 import { useTranslation } from '../i18n/useTranslation'
 import { TitleAgent } from '../agent/one-shot-agent'
 import { extractRoutineFromConversation } from '../components/routine/routine-extract'
-import { parseExpertMentions, parseKnowledgeBaseMention, parseSkillMentions, type SummonedExpert } from '../../../shared/expert-context'
+import { parseKnowledgeBaseMention, parseSkillMentions } from '../../../shared/expert-context'
 import { BUILTIN_CHAT_COMMANDS, matchChatCommand, commandArgument, buildInitPrompt, expandCommandTemplate, loadChatCommands } from '../agent/chat-commands'
 import { conversationKeyOf } from '../../../shared/conversation-key'
 import { peekStagedHead, takeStagedHead, restoreStaged, clearStagedMessages, clearAllStagedMessages } from '../stores/pendingMessageStore'
 import { shouldDrainOnStatusChange } from '../utils/staged-drain'
 import { shouldNotifyTurnComplete } from '../utils/turn-notify'
 import { isPoppedOut } from '../stores/popoutWatchStore'
-import type { ExpertProfile } from '../../../shared/types/expert'
 import type { LlmAdapter } from '../llm/adapter'
 import type { AgentMessage } from '../types/agent'
 import type { AgentStatus } from '../types/agent'
@@ -40,7 +41,7 @@ import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
  *  message for"), and a comment is not an invariant — a bail added later
  *  without it silently dropped the user's message with only a toast to show
  *  for it. The union makes the compiler ask at every return site. */
-export type SendBailReason = 'no_api_key' | 'no_conversation' | 'busy' | 'summon_without_task' | 'skill_without_task' | 'no_project_selected'
+export type SendBailReason = 'no_api_key' | 'no_conversation' | 'busy' | 'skill_without_task' | 'no_project_selected'
 
 /** handleRequest's answer. `ok: true` = the input was consumed (a turn left, or
  *  a command that has nothing to restore); `ok: false` = nothing left, so the
@@ -456,40 +457,13 @@ export function useChatController(options: UseChatControllerOptions) {
         content = expandCommandTemplate(activeCommand.template, commandArgument(content, activeCommand.name))
       }
 
-      // ── @-summon: resolve expert mentions before anything else ──
-      // Summoning IS delegation (spawn_agent): the mentioned experts run their
-      // parts as sub-agents inside this conversation — the conversation itself
-      // never switches identity anymore. One name is the single-expert path
-      // (the expert's conclusion is delivered verbatim); several are handed to
-      // the engine's plan mode, which plans the work and assigns it. The
-      // mentions must resolve against enabled experts, and the @ tokens STAY in
-      // the outgoing message (user 2026-10-09: the @ text is message content
-      // too — transcript, persistence and the model all read what was typed).
-      // The empty-task guard still reads the words BESIDE the mentions
-      // (`mentions.task`), so a bare roster with no assignment is no summon.
-      let experts: ExpertProfile[] = []
-      try {
-        experts = await window.electronAPI.expertList()
-      } catch {
-        /* non-critical */
-      }
-      const mentions = parseExpertMentions(content, experts)
-      const mentioned: SummonedExpert[] = mentions.experts.map((e) => ({ id: e.id, name: e.name }))
-      if (mentioned.length > 0 && !mentions.task.trim()) {
-        message.warning(t('chatView.expert.needTaskWithSummon'))
-        return { ok: false, reasonCode: 'summon_without_task' }
-      }
-
       // ── $技能 (2026-11-08): resolve the $-pinned skills ──
-      // Runs AFTER the expert parse and skips its claimed spans (既有语义优先:
-      // expert > skill > knowledge base), same positional rule as the base
-      // parse below. The $ tokens STAY in the text — mention words are message
-      // content (the 2026-10-09 @ ruling applies verbatim). The pinned names
-      // ride THIS send only; the next message without a $mention runs
-      // unpinned. A bare `$office` with no task is a pin with nothing to apply
-      // it to — refused like a bare @-summon.
+      // The $ tokens STAY in the text — mention words are message content.
+      // The pinned names ride THIS send only; the next message without a
+      // $mention runs unpinned. A bare `$office` with no task is a pin with
+      // nothing to apply it to — refused.
       const enabledSkillNames = managers.skills.filter((s) => s.enabled).map((s) => s.definition.name)
-      const skillMentions = parseSkillMentions(content, enabledSkillNames, mentions.spans)
+      const skillMentions = parseSkillMentions(content, enabledSkillNames)
       const forcedSkills = skillMentions.skills
       if (forcedSkills.length > 0 && !skillMentions.task.trim()) {
         message.warning(t('chatView.skill.needTask'))
@@ -497,17 +471,14 @@ export function useChatController(options: UseChatControllerOptions) {
       }
 
       // ── @知识库 (PLAN-knowledge-groups G5): resolve the base scope ──
-      // Runs AFTER the expert parse and skips the @ tokens the expert parse
-      // claimed (spans) — the tokens stay in the text now, so the claim order
-      // (既有语义优先: a name that is both reads as the expert) is positional.
-      // The skill parse's spans join the claimed set (a name claimed as a
-      // skill is never a base). The scope rides THIS send only — the next
-      // message without an @mention searches everything; a matched base token
-      // is the one cut from the text.
+      // The skill parse's spans are the claimed set (a name claimed as a skill
+      // is never a base). The scope rides THIS send only — the next message
+      // without an @mention searches everything; a matched base token is the
+      // one cut from the text.
       let knowledgeBase: { id: string; name: string } | null = null
       try {
         const bases = await window.electronAPI.knowledgeListBases()
-        const parsedBase = parseKnowledgeBaseMention(content, bases, [...mentions.spans, ...skillMentions.spans])
+        const parsedBase = parseKnowledgeBaseMention(content, bases, skillMentions.spans)
         knowledgeBase = parsedBase.base
         if (knowledgeBase) content = parsedBase.text
       } catch {
@@ -543,6 +514,13 @@ export function useChatController(options: UseChatControllerOptions) {
         if (worktreeDir) {
           ntState.setWorktreeDir(null)
           void window.electronAPI.setConversationWorkspaceDir?.(convId, worktreeDir)
+        } else if (ntState.workspaceDir) {
+          // Multi-workspace draft pick: the welcome composer let the user pick
+          // one of the project's workspaces for this fresh conversation. Write
+          // it before startLoop so the very first session resolves to it.
+          const pendingWorkspace = ntState.workspaceDir
+          ntState.setWorkspaceDir(null)
+          void window.electronAPI.setConversationWorkspaceDir?.(convId, pendingWorkspace)
         }
         // A 授权 level picked on the welcome composer has no row to live on yet;
         // it lands on the conversation this message just created, and the write
@@ -558,6 +536,14 @@ export function useChatController(options: UseChatControllerOptions) {
         // conversation's own profile instead of the global default.
         const profileSeed = takePendingProfileId() ?? options.lastUsedProfileId
         if (profileSeed) persistence.updateConversationProfile(convId, profileSeed)
+        // 计划模式（2026-12-31）：欢迎页先选的要落列再开工；默认执行模式，
+        // 只有 true 才写（避免无谓 stub-insert）。take 总是清掉待定值。
+        const planModeSeed = takePendingPlanMode()
+        if (planModeSeed) await persistence.updateConversationPlanMode(convId, true)
+        // 工作模式（2027-01-01）：欢迎页先选的档位落列再开工；auto 是缺省
+        // （不写，避免无谓 stub-insert）。take 总是清掉待定值。
+        const workModeSeed = takePendingWorkMode()
+        if (workModeSeed && workModeSeed !== 'auto') persistence.updateConversationWorkMode(convId, workModeSeed)
         // 浏览器任务（PLAN-layout-modes 二期「模式跟任务走」）：物化即绑定该
         // 会话的浏览器主视图，并打开 dock——侧栏对话 tab 是浏览器主视图下唯一
         // 的转录面。welcome 的 URL 表单/自由输入都走这条物化路径。
@@ -598,10 +584,6 @@ export function useChatController(options: UseChatControllerOptions) {
         generateTitleRef.current(convId, [{ role: 'user', contentBlocks: [{ type: 'text', text: content }] }], { llmFallback: titleFallback })
       }
 
-      // The @-summoned experts ride the same conversation materialization and
-      // title generation as a normal send — only the turn's entry point
-      // differs: main dispatches the deterministic spawn_agent call (one
-      // expert) or plans the work first (several), inside this conversation.
       // 发送即激活的兜底（2026-11-04）：回合是发给主进程的，与视图无关；但
       // 事件进 React 要过 activeEngineIdRef 这道门。发起到「引擎活跃会话 ≠
       // 本条会话」上时，消息发得出去、界面什么都不动——这就是浏览器任务容器
@@ -625,8 +607,7 @@ export function useChatController(options: UseChatControllerOptions) {
         ? trimmedContent
         : null
       engineHandle.setTurnCommandInvocation(commandInvocation)
-      if (mentioned.length > 0) engineHandle.startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)
-      else engineHandle.startLoop(content, knowledgeBase, forcedSkills)
+      engineHandle.startLoop(content, knowledgeBase, forcedSkills)
       // ok = the turn left. Every early `ok: false` above is a bail the caller
       // (the staged-queue drain, the strip's 立即发送) must restore its message
       // for — and the union now makes each one name its reason at the return
@@ -1094,8 +1075,9 @@ export function useChatController(options: UseChatControllerOptions) {
     markConversationRead: engine.markConversationRead,
     togglePin: persistence.togglePin,
     bumpConversation: persistence.bumpConversation,
-    updateConversationExpert: persistence.updateConversationExpert,
     updateConversationApproval: persistence.updateConversationApproval,
+    updateConversationPlanMode: persistence.updateConversationPlanMode,
+    updateConversationWorkMode: persistence.updateConversationWorkMode,
     updateConversationProfile: persistence.updateConversationProfile,
   }
 }

@@ -16,6 +16,9 @@ import type { Conversation } from '../../../shared/types/conversation'
 import { isLiveSessionSnapshot } from '../../../shared/agent-session/mirror'
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
 import { usePendingApprovalStore } from '../stores/pendingApprovalStore'
+import { usePendingPlanModeStore } from '../stores/pendingPlanModeStore'
+import { usePendingWorkModeStore } from '../stores/pendingWorkModeStore'
+import type { WorkMode } from '../../../shared/work-mode'
 import { conversationKeyOf } from '../../../shared/conversation-key'
 import { normalizeMaxConversations } from '../../../shared/conversation-limits'
 import { MAX_CACHED_CONVERSATIONS, TERMINAL_EVICTABLE_STATUSES } from './useConversationEngine'
@@ -404,10 +407,12 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
         // 消息数（侧栏悬停信息面板）——listConversations 一直在查，只是过去
         // 没进列表条目。持久化口径，新会话要等下一次列表刷新才有数字。
         messageCount: c.messageCount,
-        // The @-summoned expert binding (drives the input-area chip).
-        expertId: c.expertId || undefined,
         // And the conversation's own approval level (composer's 授权 control).
         approvalMode: c.approvalMode,
+        // 计划模式（只读规划，2026-12-31）：composer 的「计划/执行」开关。
+        planMode: c.planMode,
+        // 工作模式（2027-01-01）：composer 的自动/质量优先/速度优先选择。
+        workMode: c.workMode,
         // And the conversation's own model (composer's 模型下拉); absent =
         // follows the global default.
         profileId: c.profileId
@@ -727,6 +732,11 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     // last time, and the composer asks again. Without this, abandoning a new
     // chat after picking 自主模式 would silently widen the following one.
     usePendingApprovalStore.getState().clearMode()
+    // Same rule for the plan/execute switch: a new conversation defaults to
+    // 执行模式 unless the user flips it again on the welcome composer.
+    usePendingPlanModeStore.getState().clearMode()
+    // Same rule for the work mode: a new conversation starts in auto.
+    usePendingWorkModeStore.getState().clearMode()
     const limit = normalizeMaxConversations(maxConversations)
     const evicted = await evictOldestToLimit(limit - 1)
     const evictedIds = new Set(evicted)
@@ -894,19 +904,6 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     )
   }, [setConversations])
 
-  // ── Summoned expert binding (expert config pack refactor) ──
-  // Mirrors the @-summoned expert binding: list item updated for the chip +
-  // IPC persists the DB column (stub-inserts the row, so it may run before the
-  // first save).
-  const updateConversationExpert = useCallback((convId: string, expertId: string | null) => {
-    setConversations(
-      conversationsRef.current.map((c: any) =>
-        String(c.key) === convId ? { ...c, expertId: expertId ?? undefined } : c
-      )
-    )
-    void window.electronAPI.setConversationExpert?.(convId, expertId)
-  }, [setConversations])
-
   // ── Approval level binding (授权, per conversation) ──
   // Same optimistic pattern: the list item carries the level the composer shows,
   // and the DB column (stub-inserting the row when needed) is the durable copy
@@ -936,6 +933,46 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
         await window.electronAPI.agentSessionRefreshOptions?.(id)
       } catch (err) {
         console.warn('[Persistence] approval update failed:', err)
+      }
+    })()
+  }, [setConversation])
+
+  // ── 计划模式绑定（只读规划，per conversation）──
+  // Same optimistic pattern as the approval binding above, except this one
+  // RETURNS a Promise: the 「按此计划执行」 flow must await the column write and
+  // the engine refresh before sending the continuation message, or the first
+  // turn of the execution could still run under the stale plan mode.
+  const updateConversationPlanMode = useCallback(async (convId: string, enabled: boolean): Promise<void> => {
+    const id = conversationKeyOf(convId)
+    if (!id) {
+      console.warn('[Persistence] plan mode update ignored: no conversation open')
+      return
+    }
+    setConversation(id, partialOf(id, { planMode: enabled }))
+    try {
+      await window.electronAPI.setConversationPlanMode?.(id, enabled)
+      await window.electronAPI.agentSessionRefreshOptions?.(id)
+    } catch (err) {
+      console.warn('[Persistence] plan mode update failed:', err)
+    }
+  }, [setConversation])
+
+  // ── 工作模式绑定（提示词引导档位，per conversation）──
+  // Same optimistic pattern as the approval binding above: the column write is
+  // followed by a session refresh so a mid-session switch lands on the next ask.
+  const updateConversationWorkMode = useCallback((convId: string, mode: WorkMode): void => {
+    const id = conversationKeyOf(convId)
+    if (!id) {
+      console.warn('[Persistence] work mode update ignored: no conversation open')
+      return
+    }
+    setConversation(id, partialOf(id, { workMode: mode }))
+    void (async () => {
+      try {
+        await window.electronAPI.setConversationWorkMode?.(id, mode)
+        await window.electronAPI.agentSessionRefreshOptions?.(id)
+      } catch (err) {
+        console.warn('[Persistence] work mode update failed:', err)
       }
     })()
   }, [setConversation])
@@ -1017,8 +1054,9 @@ export function useConversationPersistence(options: UseConversationPersistenceOp
     clearAllConversations,
     togglePin,
     bumpConversation,
-    updateConversationExpert,
     updateConversationApproval,
+    updateConversationPlanMode,
+    updateConversationWorkMode,
     updateConversationProfile,
     activateConversation
   }

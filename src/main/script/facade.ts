@@ -6,9 +6,12 @@
 // surface as callable functions.
 //
 // v1 domains (PLAN-code-mode 裁定): workspace / shell / git / browsers / sleep
-// / documentation. NOT in: ask_user, plan/todos, spawn_agent (turn-state and
+// / documentation. http (2026-12-31, OpenCode 2.7「webfetch 并入 Code Mode」
+// 同款): 出网进脚本——同一条 performSimpleFetch 通道（SSRF 校验/50MB 帽），
+// 权限不另开卡（独立 webfetch 本是无人值守 system tool，整脚本 exec 卡覆盖）。
+// NOT in: ask_user, plan/todos, spawn_agent (turn-state and
 // interaction tools have no meaning inside a script), engine meta tools,
-// install, page_* (extension reverse RPC), ocr/webfetch/office (later).
+// install, page_* (extension reverse RPC), ocr/office (later).
 //
 // `mcp` (2026-12-02, user ruling 「A 整卡覆盖」): the script reaches connected
 // MCP servers directly through the main-process serverManager — no renderer
@@ -29,7 +32,7 @@ import type { FacadeImage } from '../../shared/browser-client/facade'
 import type { BrowserCommand, BrowserCommandResult } from '../../shared/browser-client/protocol'
 import type { GitAction } from '../../shared/types/git'
 import { SCRIPT_DEFAULT_TIMEOUT_MS, SCRIPT_MAX_SLEEP_MS } from './kernel'
-import type { ScriptWriteRecord } from './kernel'
+import type { ScriptLineDelta, ScriptWriteRecord } from './kernel'
 import { documentationText, listScriptDocuments, getScriptDocument } from './documentation'
 import { helpText, teachTypeError } from './signatures'
 
@@ -79,6 +82,13 @@ export interface ScriptServices {
   execKill: (pid: number) => Promise<boolean>
   execList: () => Promise<Array<{ pid: number; command?: string; startedAt?: number }>>
   gitInvoke: (action: GitAction) => Promise<unknown>
+  /** 网页/HTTP 抓取（2026-12-31）：production = performSimpleFetch——与
+   *  webfetch 独立工具同一条通道（validateRequestUrl 的 SSRF 校验、50MB 帽、
+   *  可调超时）。null = 被拒/超时/过大/HTTP 失败（facade 转 throw）。 */
+  fetchText: (
+    url: string,
+    opts?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
+  ) => Promise<string | null>
   browserExecute: (cmd: BrowserCommand) => Promise<BrowserCommandResult>
   /** MCP servers visible to the script (2026-12-02): production maps
    *  serverManager.listServers() down to this shape. No renderer round-trip —
@@ -109,8 +119,9 @@ export interface ScriptFacadeDeps {
   /** Conversation scope — browser tabs and background pids key off it. */
   scopeId?: string
   /** Kernel-owned side channel: every successful facade write lands here so
-   *  the engine can fold them into the session file ledger after the run. */
-  noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void
+   *  the engine can fold them into the session file ledger after the run. The
+   *  optional delta is the op's ± when knowable (new file / append / edit). */
+  noteWrite: (path: string, kind: ScriptWriteRecord['kind'], delta?: ScriptLineDelta) => void
   /** Kernel-owned side channel: every successful facade read lands here so
    *  execScript can put the path into the session read-before-write ledger
    *  after the run settles (the script's reads license later direct edits). */
@@ -134,6 +145,14 @@ export interface ScriptFacade {
 
 const INSTRUCTION_REJECTION =
   '子代理无权修改项目指令文件（AGENTS.md / .pulsemind/AGENTS.md）——它是用户所有的工作区约定，修订须由用户提出。请完成你自己的节点工作；如认为约定需要修订，在你的报告里向父代理建议。'
+
+/** Same line-count rule as the direct tools (tool-executors `countTextLines`):
+ *  a trailing newline does not open a new line. */
+function countContentLines(text: string): number {
+  if (text === '') return 0
+  const n = text.split('\n').length
+  return text.endsWith('\n') ? n - 1 : n
+}
 
 export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
   const s = deps.services
@@ -172,14 +191,25 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
       const r = await s.writeFile({ filePath, content, append: opts?.append })
       if (!r.success) throw new Error(r.error || `写入失败：${filePath}`)
       const kind: ScriptWriteRecord['kind'] = before ? 'modified' : 'created'
-      deps.noteWrite(filePath, kind)
+      // 可计形态与直接 write 工具同口径：新建整文件 / 追加 = 全加行；覆盖已有
+      // 文件（未读旧内容）仍不可计——让 delta 缺席，粘性规则如实报未知。
+      const delta: ScriptLineDelta | undefined = opts?.append === true || !before
+        ? { added: countContentLines(String(content)), removed: 0 }
+        : undefined
+      deps.noteWrite(filePath, kind, delta)
       return { path: filePath, kind }
     },
     edit: async (filePath: string, oldStr: string, newStr: string, opts?: { multi?: boolean }): Promise<{ path: string; replacements: number; contextAfter?: { startLine: number; text: string } }> => {
       instructionGuard(filePath)
       const r = await s.editFile({ filePath, oldStr, newStr, multi: opts?.multi ?? false })
       if (!r.success) throw new Error(r.error || `编辑失败：${filePath}`)
-      deps.noteWrite(filePath, 'modified')
+      // 与直接 edit 工具同口径（tool-executors 的 countTextLines × replacements）：
+      // 本段脚本对文件的 edit 从此可计行，不再让整行产物被粘性规则打成未知。
+      const times = r.replacements ?? 1
+      deps.noteWrite(filePath, 'modified', {
+        added: countContentLines(String(newStr)) * times,
+        removed: countContentLines(String(oldStr)) * times,
+      })
       return { path: filePath, replacements: r.replacements, contextAfter: r.contextAfter }
     },
     listDir: async (dirPath?: string) => (await s.listDir(dirPath ?? requireWorkspaceDir()))?.entries ?? [],
@@ -254,6 +284,28 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
         baseRef,
       }),
   }, 'agent.git')
+
+  // HTTP（2026-12-31，OpenCode 2.7「webfetch 并入 Code Mode」同款）：出网走
+  // webfetch 同一条 performSimpleFetch 通道（SSRF 校验/50MB 帽/30s 默认超时），
+  // 权限面不另开——整脚本一张 exec 卡覆盖（独立 webfetch 本是无人值守 system
+  // tool，不弹卡，两者语义一致）。脚本里没有裸 fetch——出网只走这里。
+  const http = guardMembers(
+    {
+      fetch: async (
+        url: string,
+        opts?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
+      ): Promise<string> => {
+        const target = String(url ?? '').trim()
+        if (!target) throw new Error('url is required')
+        const method = String(opts?.method || 'GET').toUpperCase()
+        const r = await s.fetchText(target, { ...opts, method })
+        if (r === null) throw new Error(`抓取失败：${target}（被 SSRF 拒绝、超时、超过 50MB 或 HTTP 错误——详情见主进程 [API-Proxy] 日志）`)
+        return r
+      },
+    },
+    'agent.http',
+    '（网页/HTTP 请求的脚本形态：与 webfetch 同一条 SSRF 校验通道，默认 30s 超时（timeoutMs 可调 1s–300s）、50MB 帽；返回正文文本，失败 throw）',
+  )
 
   const browserFacade = createBrowserFacade({
     execute: s.browserExecute,
@@ -339,6 +391,7 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
   const pxWorkspace = telemetry(workspace, 'agent.workspace')
   const pxShell = telemetry(shell, 'agent.shell')
   const pxGit = telemetry(git, 'agent.git')
+  const pxHttp = telemetry(http, 'agent.http')
   const pxMcp = telemetry(mcp, 'agent.mcp')
   const pxBrowsers = telemetry(browserFacade.agent.browsers, 'agent.browsers')
   const pxPlaywright = telemetry(browserFacade.agent.playwright, 'agent.playwright')
@@ -440,6 +493,7 @@ export function createScriptFacade(deps: ScriptFacadeDeps): ScriptFacade {
       workspace: pxWorkspace,
       shell: pxShell,
       git: pxGit,
+      http: pxHttp,
       mcp: pxMcp,
       // The full browser surface, composed: tabs/locators/screenshot/evaluate… —
       // its own documentation lives at agent.browsers.documentation.

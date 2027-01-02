@@ -19,7 +19,7 @@ import type { Plan } from '../src/shared/types/plan'
 function diamond(): Plan {
   return createPlanDag('ship it', [
     { description: '调研' },
-    { description: '前端', dependsOn: [1], assignee: 'fe-expert' },
+    { description: '前端', dependsOn: [1] },
     { description: '后端', dependsOn: [1] },
     { description: '发布', dependsOn: [2, 3] },
   ])
@@ -30,7 +30,6 @@ describe('createPlanDag', () => {
     const plan = diamond()
     expect(plan.nodes.map(n => n.id)).toEqual(['n1', 'n2', 'n3', 'n4'])
     expect(plan.nodes[3].dependsOn).toEqual(['n2', 'n3'])
-    expect(plan.nodes[1].assignee).toBe('fe-expert')
     expect(plan.version).toBe(2)
     expect(plan.completed).toBe(false)
     expect(plan.mode).toBe('delegated')
@@ -159,7 +158,6 @@ describe('text rendering', () => {
     expect(text).toContain('[fail] n2: 前端')
     expect(text).toContain('n4: 发布 — blocked (waiting on: n2)')
     expect(text).toContain('n3: 后端 — READY')
-    expect(text).toContain('(assignee: fe-expert)')
     // PLAN-plan-scheduler: the delegated rules no longer ask the model to
     // transcribe the READY set or report deliveries — the scheduler owns both.
     expect(text).toContain('dispatched AUTOMATICALLY by the scheduler')

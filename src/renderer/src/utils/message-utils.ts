@@ -61,6 +61,8 @@ export function agentMessagesToConversation(
         liked: m.liked,
         favorited: m.favorited,
         processingMs: m.processingMs,
+        ttftMs: m.ttftMs,
+        requestMs: m.requestMs,
         inputTokens: m.inputTokens,
         outputTokens: m.outputTokens,
         promptCacheHitTokens: m.promptCacheHitTokens
@@ -102,6 +104,8 @@ export function storedMessagesToAgentMessages(msgs: Message[]): AgentMessage[] {
       liked: m.liked,
       favorited: m.favorited,
       processingMs: m.processingMs,
+      ttftMs: m.ttftMs,
+      requestMs: m.requestMs,
       inputTokens: m.inputTokens,
       outputTokens: m.outputTokens,
       promptCacheHitTokens: m.promptCacheHitTokens,

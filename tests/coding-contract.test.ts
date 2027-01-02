@@ -134,11 +134,12 @@ describe('wiring', () => {
     expect(src.split(push).length - 1).toBe(1)
   })
 
-  it('hangs the same contract on the sub-agent spawn prompt (ruling D1)', () => {
-    const src = readFileSync(join(ROOT, 'src/renderer/src/agent/executors/spawn-tool.ts'), 'utf8')
-    expect(src).toContain('ENGINEERING_WORKFLOW')
-    // and it reaches the systemPrompt assembly, not just an import line
-    expect(src).toMatch(/systemPrompt\s*=\s*[^\n]*ENGINEERING_WORKFLOW|ENGINEERING_WORKFLOW[^\n]*\n[^\n]*systemPrompt/)
+  it('sub-agents reuse the same shared core prompt — no per-spawn contract fork (ruling D1/M1)', () => {
+    const spawn = readFileSync(join(ROOT, 'src/renderer/src/agent/executors/spawn-tool.ts'), 'utf8')
+    expect(spawn).not.toContain('ENGINEERING_WORKFLOW')
+    const manager = readFileSync(join(ROOT, 'src/renderer/src/agent/engine/spawn-manager.ts'), 'utf8')
+    expect(manager).toContain('systemPromptOverride: undefined')
+    expect(manager).toContain('...this.engine.opts')
   })
 })
 

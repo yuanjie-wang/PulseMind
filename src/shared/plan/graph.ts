@@ -43,10 +43,10 @@ export interface RawPlanNode {
   description: string
   /** 1-based indexes into the input array — the tool protocol form (D3). */
   dependsOn?: number[]
-  assignee?: string
   /** PLAN-plan-exchange E2: authored report-format requirements, injected on
    *  top of the standard skeleton in this node's admission contract. */
   reportSpec?: string
+  mode?: 'isolated' | 'fork'
 }
 
 // ── Creation ─────────────────────────────────────────────────────────────
@@ -57,6 +57,7 @@ export function createPlanDag(
   objective: string,
   raw: RawPlanNode[],
   mode: 'direct' | 'delegated' = 'delegated',
+  extra?: { defaultMode?: 'isolated' | 'fork'; background?: boolean },
 ): Plan {
   if (!objective.trim()) throw new Error('objective is required')
   if (raw.length === 0) throw new Error('steps are required')
@@ -74,12 +75,16 @@ export function createPlanDag(
       description: r.description.trim(),
       status: 'pending',
       dependsOn: deps.map(d => `n${d}`),
-      ...(r.assignee ? { assignee: r.assignee } : {}),
       ...(r.reportSpec ? { reportSpec: r.reportSpec } : {}),
+      ...(r.mode === 'fork' || r.mode === 'isolated' ? { mode: r.mode } : {}),
     }
   })
 
-  const plan: Plan = { id: mintPlanId(), objective: objective.trim(), nodes, completed: false, version: 2, mode }
+  const plan: Plan = {
+    id: mintPlanId(), objective: objective.trim(), nodes, completed: false, version: 2, mode,
+    ...(extra?.defaultMode ? { defaultMode: extra.defaultMode } : {}),
+    ...(extra?.background ? { background: true } : {}),
+  }
   assertAcyclic(nodes)
   return plan
 }
@@ -847,7 +852,6 @@ function describeNode(node: PlanNode, byId: Map<string, PlanNode>, ready: Set<st
     else if (open.length > 0) line += ` — waiting (deps: ${open.join(', ')})`
     else line += ' — READY'
   }
-  if (node.assignee) line += ` (assignee: ${node.assignee})`
   if (node.summary) line += ` — ${node.summary}`
   return line
 }
@@ -891,7 +895,7 @@ export function formatPlanForPrompt(plan: Plan | null): string | null {
     // PLAN-plan-scheduler S1: the scheduler owns dispatch and settlement, so
     // the rules tell the model what it is actually consulted for — anything
     // vaguer produces ritual spawn/advance rounds the scheduler exists to kill.
-    lines.push('1. READY nodes are dispatched AUTOMATICALLY by the scheduler (each to its assignee, in parallel) — do NOT call spawn_agent for them yourself, and do NOT report their delivery.')
+    lines.push('1. READY nodes are dispatched AUTOMATICALLY by the scheduler (in parallel) — do NOT call spawn_agent for them yourself, and do NOT report their delivery.')
     lines.push('2. Never execute a delegated node yourself.')
     lines.push('3. You are consulted at exactly two points: a node FAILED (decide: re-dispatch it to retry, or `advance_plan` action="fail" / action="skip" with node=<its number>), and the final settle (write the answer for the user; action="finish" only to close early).')
   } else {

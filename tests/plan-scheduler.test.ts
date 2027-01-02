@@ -221,8 +221,7 @@ describe('PlanScheduler.settleAndChain — settle now, chain alongside the drain
     const engine = {
       isCancelled: false,
       isSpawnedSubAgent: false,
-      pendingVerbatimReply: null,
-      opts: { apiKey: 'k' },
+        opts: { apiKey: 'k' },
       planManager: mgr,
       messages: [] as AgentMessage[],
       toolUseBlocks: [] as ToolUseBlock[],
@@ -314,8 +313,7 @@ describe('PlanScheduler without an apiKey (review_20261028 高1: the gate deadlo
     const engine = {
       isCancelled: false,
       isSpawnedSubAgent: false,
-      pendingVerbatimReply: null,
-      opts: { apiKey: '' },
+        opts: { apiKey: '' },
       planManager: mgr,
       messages: [] as AgentMessage[],
       toolUseBlocks: [] as ToolUseBlock[],
@@ -584,7 +582,5 @@ describe('scheduler wiring (source scans)', () => {
     expect(instructions).toContain('the SCHEDULER dispatches the READY set itself')
     expect(instructions).toContain('Never call advance_plan to report a delivery')
 
-    const summon = src('src/shared/expert-context.ts')
-    expect(summon).toContain('the scheduler dispatches every READY node')
   })
 })

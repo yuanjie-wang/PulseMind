@@ -23,7 +23,7 @@ export type MessageStatsUpdate = Extract<AgentEventData, { type: 'message_stats'
  *  are distinct from zero on purpose: `undefined` means "not reported", and a
  *  turn that genuinely took 0ms must still be able to replace a stale figure. */
 export function messageStatsSignature(msg: AgentMessage): string {
-  return [msg.processingMs, msg.inputTokens, msg.outputTokens, msg.promptCacheHitTokens]
+  return [msg.processingMs, msg.ttftMs, msg.requestMs, msg.inputTokens, msg.outputTokens, msg.promptCacheHitTokens]
     .map((v) => (v === undefined || v === null ? '' : String(v)))
     .join('|')
 }
@@ -49,6 +49,8 @@ export function diffMessageStats(
     updates.push({
       messageId: msg.id,
       ...(msg.processingMs !== undefined ? { processingMs: msg.processingMs } : {}),
+      ...(msg.ttftMs !== undefined ? { ttftMs: msg.ttftMs } : {}),
+      ...(msg.requestMs !== undefined ? { requestMs: msg.requestMs } : {}),
       ...(msg.inputTokens !== undefined ? { inputTokens: msg.inputTokens } : {}),
       ...(msg.outputTokens !== undefined ? { outputTokens: msg.outputTokens } : {}),
       ...(msg.promptCacheHitTokens !== undefined ? { promptCacheHitTokens: msg.promptCacheHitTokens } : {}),

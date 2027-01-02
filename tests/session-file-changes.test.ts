@@ -689,19 +689,19 @@ describe('session file-change wiring', () => {
     const tree = read('renderer/src/components/workbench/WorkspaceTree.tsx')
     // 默认着色 = 本轮 delta（2026-12-27，user「树是会话级而预览 diff 是轮次级，
     // 不一致」）：树与预览审阅同一轮次口径；会话累计只活在「只看本会话改动」。
-    expect(tree).toContain('fileChangeMarks(turnDelta, workspaceDir)')
+    expect(tree).toContain('fileChangeMarks(turnDelta, root)')
     expect(tree).toContain('mark={marks.get(entry.path)}')
     expect(tree).toContain('.pm-ws-name.pm-ws-created { color: var(--pm-ws-created); }')
     expect(tree).toContain('.pm-ws-name.pm-ws-modified { color: var(--pm-ws-modified); }')
     expect(tree).toContain("agentSessionEngineCall(conversationId, 'getFileChanges', [])")
-    expect(tree).toContain('loadedAncestor(cur.entries, workspaceDir, parentDir(normalizeChangePath(c.path)))')
+    expect(tree).toContain('loadedAncestor(cur.entries, root, parentDir(normalized))')
     // Re-listing goes through setRoot, never through the remounting `tick`.
-    expect(tree).toContain('replaceLevel(prev.entries, workspaceDir, dir, level.entries)')
+    expect(tree).toContain('replaceLevel(prev.entries, roots, dir, level.entries)')
   })
 
   it('panel: the change header derives from the ledger totals, not the top-level node count', () => {
     const tree = read('renderer/src/components/workbench/WorkspaceTree.tsx')
-    expect(tree).toContain('sessionChangeTotals(activeChanges, workspaceDir)')
+    expect(tree).toContain('sessionChangeTotals(activeChanges, root)')
     // 只看本轮（2026-12-27 回合分桶）：与只看本会话同一套合成树，互斥切换
     expect(tree).toContain('turnChangeDelta(changes, turnStartRaw ?? null)')
     expect(tree).toContain("agentSessionEngineCall(conversationId, 'getFileTurnStart', [])")

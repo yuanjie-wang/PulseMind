@@ -6,9 +6,9 @@
 // `kick()` per event — a drain, a turn end, a resume — reading the decision
 // from shared/plan/schedule.ts (`nextScheduleAction`) and executing it:
 // settle through PlanManager (still the plan's only writer), dispatch as a
-// synthetic spawn batch shaped exactly like AgentEngine.startDelegatedLoop's
-// (byte-for-byte the blocks a model emits, so the spawn machinery — slot
-// limiter, approvals, stop/pause — applies unchanged), and since 2026-09-30
+// synthetic spawn batch shaped like a model-emitted delegation (byte-for-byte
+// the blocks a model emits, so the spawn machinery — slot limiter, approvals,
+// stop/pause — applies unchanged), and since 2026-09-30
 // CHAIN a settled node's ready dependents alongside the still-draining wave
 // (user ruling 「不应该浪费槽」) through dispatchConcurrent.
 //
@@ -28,12 +28,22 @@
 
 import type { EngineCore } from './engine-core'
 import { nextScheduleAction, type ScheduleAction } from '../../../../shared/plan/schedule'
-import type { PlanNode } from '../../../../shared/types/plan'
-import type { ToolUseBlock } from '../../types/agent'
-import { generateMsgId } from '../agent-utils'
+import type { Plan, PlanNode } from '../../../../shared/types/plan'
+import type { TextBlock, ToolUseBlock } from '../../types/agent'
+import { generateMsgId, getLoopIterationLimit } from '../agent-utils'
 import { queuedSubAgentCount, subAgentBudgetKey } from './subagent-limiter'
+import { formatUpstreamResults, MAX_PLAN_NODES, MAX_SPLIT_GEN } from '../../../../shared/plan/graph'
+import { parseSplitProposal } from '../../../../shared/plan/split-proposal'
+import { extractDeclaredStatus, formatReportContract, nodeNeedsReportFile, resolvePlanExchange } from '../../../../shared/plan/exchange'
+import { getHost } from '../host'
+import type { SubAgentResult } from '../agent-utils'
+import type { SplitChildSpec } from '../../../../shared/plan/split-proposal'
 
 export class PlanScheduler {
+  private backgroundRuns = new Map<string, { attemptId: string; subConvId?: string; abort?: () => void }>()
+  private backgroundWakeKey = ''
+  private backgroundCancelledPlanId = ''
+
   constructor(private engine: EngineCore) {}
 
   /** One scheduler step. Returns true when the caller must not run its own
@@ -44,25 +54,27 @@ export class PlanScheduler {
    *  (`pendingToolIds = new Set(新批 ids)`), the exact hazard
    *  settleAndChain's comment warns about (review_20260930 中5; today the
    *  claim lands in the same microtask so 'dispatch' is unreachable here,
-   *  but a future host whose expertList does real I/O opens the window).
+   *  but sync-prefix ownership still keeps this call out of the live drain).
    *  The drain's own tail re-kicks when the in-flight calls settle. */
   kick(opts?: { midDrain?: boolean }): boolean {
     const engine = this.engine
     // Applicability gates. A cancelled engine (stop/pause) must not be revived
     // by a synthetic dispatch; a spawned sub-agent's plan stays model-driven
-    // (user ruling: 子代理内建图维持模型驱动); a pending verbatim reply is a
-    // single-expert @-summon's conclusion and continueLoop owns that turn.
+    // (user ruling: 子代理内建图维持模型驱动).
     // No apiKey gate (review_20261028 高1): `opts.apiKey` is legitimately empty
     // for local providers (ollama/LM Studio) — the same gate was removed from
     // approveTool for exactly that reason (execution-flow.ts, the M1.4 note) —
-    // and spawned experts ride the same api-proxy profile resolution as their
-    // parent, so an empty key here never meant "doomed to fail". What it DID
-    // mean: kick() returned false while spawn-tool's scheduler-ownership gate
-    // rejected the model's own manual dispatch of a never-started READY node —
-    // two individually correct gates stacking into a deadlock with no legal
-    // start path, and the stale-attempt demotion below skipped with it.
+    // and spawned sub-agents ride the same api-proxy profile resolution as
+    // their parent, so an empty key here never meant "doomed to fail". What it
+    // DID mean: kick() returned false while spawn-tool's scheduler-ownership
+    // gate rejected the model's own manual dispatch of a never-started READY
+    // node — two individually correct gates stacking into a deadlock with no
+    // legal start path, and the stale-attempt demotion below skipped with it.
     if (engine.isCancelled || engine.isSpawnedSubAgent) return false
-    if (engine.pendingVerbatimReply !== null) return false
+    if (engine.planManager.plan?.background) {
+      this.kickBackground()
+      return false
+    }
 
     const action = this.settleAll(nextScheduleAction(engine.planManager.plan))
 
@@ -108,7 +120,7 @@ export class PlanScheduler {
   settleAndChain(): void {
     const engine = this.engine
     if (engine.isCancelled || engine.isSpawnedSubAgent) return
-    if (engine.pendingVerbatimReply !== null) return
+    if (engine.planManager.plan?.background) return
     const action = this.settleAll(nextScheduleAction(engine.planManager.plan))
     // chain only — a clean `dispatch` here would re-enter handleToolUseResponse
     // while an engine batch is still live and clobber its drain accounting.
@@ -154,18 +166,22 @@ export class PlanScheduler {
    *  rejected) lets them through — the gate's whole point is that THIS path,
    *  not the model, owns those dispatches. */
   private mintCalls(nodes: PlanNode[]): ToolUseBlock[] {
-    return nodes.map((node, i) => ({
-      id: `toolu_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 9)}`,
-      type: 'tool_use',
-      name: 'spawn_agent',
-      input: {
-        task: node.description,
-        ...(node.assignee ? { subAgentId: node.assignee } : {}),
-        planNode: node.id,
-        autoDispatch: true,
-      },
-      status: 'pending',
-    }))
+    const defaultMode = this.engine.planManager.plan?.defaultMode
+    return nodes.map((node, i) => {
+      const mode = node.mode ?? defaultMode
+      return {
+        id: `toolu_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 9)}`,
+        type: 'tool_use',
+        name: 'spawn_agent',
+        input: {
+          task: node.description,
+          planNode: node.id,
+          autoDispatch: true,
+          ...(mode === 'fork' || mode === 'isolated' ? { mode } : {}),
+        },
+        status: 'pending',
+      }
+    })
   }
 
   /** Mint this wave's spawn_agent blocks and run them through the same
@@ -230,6 +246,249 @@ export class PlanScheduler {
         call.exitCode = -1
         engine.addToolResult(call.id, `Error: ${err instanceof Error ? err.message : 'spawn_agent failed'}`, true)
       })
+    }
+  }
+
+  // ── Background plan orchestration (PLAN-subagent-unification M3) ──────
+  // A background plan never owns the parent turn: nodes dispatch directly
+  // through SubagentRunner (no synthetic transcript batch, no pending set),
+  // settle as they finish, and only plan completion / a decision-needed state
+  // wakes the main agent via a background-task notice.
+
+  /** Event-driven pump for a background plan. Safe to call repeatedly. */
+  kickBackground(): void {
+    const engine = this.engine
+    const plan = engine.planManager.plan
+    if (!plan || !plan.background) return
+    if (plan.id && plan.id === this.backgroundCancelledPlanId) return
+    // A foreground turn stop (which sets engine.isCancelled) must not freeze a
+    // background plan: only explicit plan cancellation / dispose (plan nulled)
+    // closes it. Foreground stop semantics are covered by the tree settling
+    // without including backgroundSubAgents, so the plan's live tasks survive.
+    if (engine.isSpawnedSubAgent) return
+    if (plan.completed) {
+      this.wakeBackgroundPlan(plan, 'completed', '后台计划已完成。')
+      return
+    }
+    let action = this.settleAll(nextScheduleAction(plan))
+    if (action.type === 'wait') {
+      if (this.backgroundRuns.size > 0 || (engine.backgroundSubAgents?.size ?? 0) > 0) return
+      // Stale queued/running rows with no live background task behind them.
+      for (const node of action.nodes) {
+        if (node.execution) engine.planManager.updateNodeExecution(node.id, node.execution.attemptId, 'stopped')
+      }
+      action = nextScheduleAction(plan)
+    }
+    switch (action.type) {
+      case 'dispatch':
+      case 'chain':
+        this.dispatchBackgroundPlan(action.nodes)
+        return
+      case 'consult':
+        this.wakeBackgroundPlan(plan, 'needs_decision', `节点 ${action.nodes.map(n => n.id).join(', ')} 执行失败或中止，需要主代理决定重试/跳过。`)
+        return
+      case 'none':
+        this.wakeBackgroundPlan(plan, 'needs_decision', '后台计划没有可派发的就绪节点（可能存在阻塞），需要主代理检查。')
+        return
+      default:
+        return
+    }
+  }
+
+  /** Cancel a background plan: abort active node handles, stop executions and
+   *  close the plan so no later kick/wake fires. */
+  cancelBackgroundPlan(): boolean {
+    const engine = this.engine
+    const plan = engine.planManager.plan
+    if (!plan || !plan.background || plan.completed) return false
+    this.backgroundCancelledPlanId = plan.id ?? ''
+    this.backgroundWakeKey = ''
+    for (const run of [...this.backgroundRuns.values()]) {
+      try { run.abort?.() } catch { /* best-effort abort */ }
+    }
+    this.backgroundRuns.clear()
+    engine.planManager.cancelBackgroundPlan()
+    if (plan.id) engine.backgroundPlanComplete?.(plan.id, plan.objective, 'aborted', '后台计划已被用户取消。')
+    return true
+  }
+
+  private wakeBackgroundPlan(plan: Plan, status: 'completed' | 'needs_decision', detail: string): void {
+    const id = plan.id
+    if (!id) return
+    const key = `${status}:${detail}:${plan.nodes.map(n => `${n.status}:${n.execution?.status ?? ''}`).join(',')}`
+    if (this.backgroundWakeKey === key) return
+    this.backgroundWakeKey = key
+    this.engine.backgroundPlanComplete?.(id, plan.objective, status, detail)
+  }
+
+  private syncPlanProgress(): void {
+    const engine = this.engine
+    const plan = engine.planManager.plan
+    if (!plan?.id) return
+    const done = plan.nodes.filter(n => n.status === 'completed' || n.status === 'failed' || n.status === 'skipped').length
+    engine.backgroundTaskUpdate?.(`plan_${plan.id}`, { status: 'running', progress: `${done}/${plan.nodes.length}` })
+  }
+
+  private dispatchBackgroundPlan(nodes: PlanNode[]): void {
+    const engine = this.engine
+    const plan = engine.planManager.plan
+    if (!plan) return
+    const dispatch = engine.dispatchSubagentTask
+    if (!dispatch) return
+    this.backgroundWakeKey = ''
+    const defaultMode = plan.defaultMode
+    for (const node of nodes) {
+      if (this.backgroundRuns.has(node.id)) continue
+      const attemptId = `bg_${node.id}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+      engine.planManager.beginNodeExecution(node.id, attemptId)
+      const fresh = plan.nodes.find(n => n.id === node.id) ?? node
+      if (fresh.execution?.attemptId !== attemptId) continue
+
+      const headroom = MAX_PLAN_NODES - plan.nodes.length
+      const canSplit = (fresh.gen ?? 0) < MAX_SPLIT_GEN && headroom >= 2
+      const splitHint = canSplit
+        ? "\n\n(If this task — or its remainder once you start — clearly exceeds one sub-agent, call create_sub_plan to split it back into the parent plan; see that tool's manual for the rules and the text alternative. Split before starting or mid-way, never after finishing.)"
+        : ''
+      const exchange = resolvePlanExchange(engine.opts.workspaceDir, plan)
+      const reportNeedsFile = nodeNeedsReportFile(plan, fresh)
+      const reportContract = exchange
+        ? `\n\n${formatReportContract(exchange, fresh, { inline: !reportNeedsFile })}`
+        : ''
+      const taskText = `${fresh.description}\n\n(You are executing plan node ${fresh.id} of a larger plan — scope your work to this node only.)${splitHint}`
+      const upstream = formatUpstreamResults(plan, fresh)
+      const taskMessage = `## 你的任务\n${taskText}${upstream ? `\n\n${upstream}` : ''}${reportContract}`
+      const planSplit = canSplit ? { nodeRef: fresh.id, attemptId, createdIds: [] as string[] } : undefined
+      const run: { attemptId: string; subConvId?: string; abort?: () => void } = { attemptId }
+      this.backgroundRuns.set(fresh.id, run)
+      const mode = fresh.mode ?? defaultMode
+      const spec = {
+        origin: { kind: 'plan-node' as const, planNodeId: fresh.id },
+        planId: plan.id,
+        onTaskId: () => {},
+        onHandle: (h: { abort: () => void }) => { run.abort = () => h.abort() },
+        task: fresh.description,
+        taskMessage,
+        title: `计划节点 ${fresh.id}: ${fresh.description.replace(/\s+/g, ' ').slice(0, 50)}`,
+        contextMode: mode === 'fork' || mode === 'isolated' ? mode : undefined,
+        runMode: 'background' as const,
+        ...(planSplit ? { planSplit } : {}),
+        maxLoopIterations: getLoopIterationLimit(),
+        onSubConvId: (subConvId: string) => {
+          run.subConvId = subConvId
+          engine.planManager.linkNodeSession(fresh.id, subConvId)
+        },
+        onSlotAcquired: () => {
+          if (run.subConvId) engine.planManager.updateNodeExecution(fresh.id, attemptId, 'running', run.subConvId)
+        },
+        onProgress: () => { this.syncPlanProgress() },
+      }
+      void (async () => {
+        try {
+          const outcome = await dispatch(spec)
+          if (outcome.kind === 'slot-denied') {
+            engine.planManager.updateNodeExecution(fresh.id, attemptId, 'failed')
+            return
+          }
+          if (outcome.kind === 'started' && outcome.handle) {
+            const result = await outcome.handle.waitForCompletion()
+            await this.finishBackgroundNode(plan, fresh.id, attemptId, result, run.subConvId, exchange, planSplit)
+            return
+          }
+          if (outcome.result) {
+            await this.finishBackgroundNode(plan, fresh.id, attemptId, outcome.result, run.subConvId, exchange, planSplit)
+            return
+          }
+          engine.planManager.updateNodeExecution(fresh.id, attemptId, 'failed')
+        } catch (err) {
+          try { engine.planManager.updateNodeExecution(fresh.id, attemptId, 'failed') } catch { /* ignore */ }
+          console.warn('[PlanScheduler] background node dispatch failed:', err)
+        } finally {
+          this.backgroundRuns.delete(fresh.id)
+          this.syncPlanProgress()
+          this.kickBackground()
+        }
+      })()
+    }
+  }
+
+  private async readReportHead(path: string): Promise<string> {
+    try {
+      const text = await getHost().readFile(path)
+      return (text ?? '').slice(0, 65_536)
+    } catch { return '' }
+  }
+
+  private async finishBackgroundNode(
+    plan: Plan,
+    nodeId: string,
+    attemptId: string,
+    result: SubAgentResult,
+    subConvId: string | undefined,
+    exchange: ReturnType<typeof resolvePlanExchange>,
+    planSplit?: { nodeRef: string; attemptId: string; createdIds: string[] },
+  ): Promise<void> {
+    const engine = this.engine
+    if (plan.id && plan.id === this.backgroundCancelledPlanId) return
+    const livePlan = engine.planManager.plan
+    if (!livePlan || livePlan !== plan) return
+    const node = livePlan.nodes.find(n => n.id === nodeId)
+    if (!node || node.status !== 'pending' || node.execution?.attemptId !== attemptId) return
+    const blocks = result.messages.filter(m => m.role === 'assistant').flatMap(m => m.contentBlocks)
+    const subText = blocks.filter(b => b.type === 'text').map(b => (b as TextBlock).text).join('\n\n').slice(0, 10_000)
+    let reportViolation: string | null = null
+    let declaredStatus: 'success' | 'partial' | 'failed' | undefined
+    const reportNeedsFile = nodeNeedsReportFile(livePlan, node)
+    if (result.status === 'completed' && exchange) {
+      if (!reportNeedsFile) {
+        // Terminal node with no consumers: the final reply is the report.
+        declaredStatus = extractDeclaredStatus(subText)
+      } else {
+        const expectedPath = exchange.reportPath(nodeId)
+        let size = 0
+        try { size = (await getHost().getFileStat(expectedPath))?.size ?? 0 } catch { size = 0 }
+        if (size <= 0) reportViolation = expectedPath
+        else declaredStatus = extractDeclaredStatus(await this.readReportHead(expectedPath)) ?? extractDeclaredStatus(subText)
+      }
+    }
+    if (reportViolation && exchange && subConvId) {
+      const handle = engine.followUpSubAgent?.(subConvId,
+        `Your task finished, but the Report Contract is NOT satisfied: the report file at "${reportViolation}" is missing or empty, and the plan is about to mark this node FAILED. Write the report file NOW with the write tool to that exact path (create parent directories as needed) — summarize what you did, the deliverables and findings, and end with a line "Status: success" / "Status: partial" / "Status: failed". Do NOT redo the work; write the report from your existing context.`)
+      if (handle) {
+        try {
+          const nudge = await handle.waitForCompletion()
+          if (nudge.status === 'completed') {
+            const stat = await getHost().getFileStat(reportViolation).catch(() => null)
+            if ((stat?.size ?? 0) > 0) {
+              reportViolation = null
+              declaredStatus = extractDeclaredStatus(await this.readReportHead(exchange.reportPath(nodeId))) ?? extractDeclaredStatus(subText)
+            }
+          }
+        } catch { /* keep violation */ }
+      }
+    }
+    const deliverable = result.status === 'completed' && !reportViolation
+    if (deliverable) {
+      const parsed = parseSplitProposal(subText)
+      if (parsed.kind === 'valid') {
+        try { engine.planManager.mergeSplitProposal(nodeId, attemptId, parsed.proposal.children, parsed.proposal.reason) } catch { /* ignore */ }
+      }
+    }
+    // Mid-run create_sub_plan calls made by this attempt.
+    if (planSplit && planSplit.createdIds.length > 0 && !deliverable) {
+      console.log(`[PlanScheduler] node ${nodeId} failed after creating sub-plan nodes ${planSplit.createdIds.join(', ')}`)
+    }
+    engine.planManager.updateNodeExecution(
+      nodeId, attemptId,
+      reportViolation ? 'failed' : result.status === 'completed' ? 'delivered' : result.status === 'aborted' ? 'stopped' : 'failed',
+      subConvId,
+    )
+    if (deliverable) {
+      engine.planManager.recordNodeHandoff(nodeId, attemptId, subText)
+      if (exchange) {
+        const reportPath = reportNeedsFile ? exchange.reportPath(nodeId) : undefined
+        engine.planManager.recordNodeReport(nodeId, attemptId, reportPath, declaredStatus)
+      }
+      engine.planManager.autoSettle(nodeId)
     }
   }
 }

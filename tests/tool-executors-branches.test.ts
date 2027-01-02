@@ -701,13 +701,13 @@ describe('execBrowser / execWebFetch', () => {
 describe('createSubPlan 双门', () => {
   it('无 spawnPlanSplit 拒；有门无桥拒；有桥透传', () => {
     let h = makeHarness()
-    expect(h.executor.createSubPlan([{ title: 'x' }])).toEqual({ ok: false, reason: 'create_sub_plan is not available for this dispatch' })
+    expect(h.executor.createSubPlan([{ title: 'x' }])).toEqual({ ok: false, reason: 'create_sub_plan is only available to a sub-agent executing a splittable plan node.' })
 
-    h = makeHarness({ opts: { spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a', createdIds: [] } } })
+    h = makeHarness({ opts: { sessionRole: 'subagent', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a', createdIds: [] } } })
     expect(h.executor.createSubPlan([{ title: 'x' }])).toEqual({ ok: false, reason: 'no parent plan channel — the bridge was not wired' })
 
     const merge = vi.fn(() => ({ ok: true as const, nodeIds: ['n2'] }))
-    h = makeHarness({ opts: { spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a', createdIds: [] } } })
+    h = makeHarness({ opts: { sessionRole: 'subagent', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a', createdIds: [] } } })
     ;(h.executor as unknown as { parentPlanMerge: unknown }).parentPlanMerge = merge
     expect(h.executor.createSubPlan([{ title: 'x' }], 'too heavy')).toEqual({ ok: true, nodeIds: ['n2'] })
     expect(merge).toHaveBeenCalledWith([{ title: 'x' }], 'too heavy')

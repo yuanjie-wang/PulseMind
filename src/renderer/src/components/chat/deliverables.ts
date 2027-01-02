@@ -43,8 +43,9 @@ export const FILE_WRITER_TOOLS: ReadonlySet<string> = new Set([
  *  tool_use's own input object (no copy): the ± derivation (`opLineDelta`)
  *  lazily diffs it, and the WeakMap cache keys on this identity — the mirror
  *  reuses the block objects across derivations, so one diff per call per
- *  session, not per render. Script/export ops carry none (their ± is
- *  unknowable — the ledger records them uncountable for the same reason).
+ *  session, not per render. Export ops carry none; script ops carry only a
+ *  `delta` parsed from newer `Writes` manifests (old transcripts stay
+ *  unknowable — the ledger treats them as uncountable for the same reason).
  *
  *  `createdLines` — minted at derivation time for a non-append write the
  *  transcript PROVES is a creation: no successful read of the path ever
@@ -59,6 +60,10 @@ export interface DeliverableOp {
   ok: boolean
   input?: Record<string, unknown>
   createdLines?: number
+  /** Script ops only: the ± carried by a newer `Writes` manifest line (the
+   *  facade measured the write/edit). Absent on older transcripts or
+   *  uncountable script shapes (whole-file overwrite) → sticky unknown. */
+  delta?: DeliverableLineDelta
 }
 
 /** What the row's FIRST op of this turn did to the file — the badge word.
@@ -117,11 +122,13 @@ const opDeltaCache = new WeakMap<object, DeliverableLineDelta | null>()
 
 /** One op's line delta, by the ledger's own counting semantics: write append
  *  = all-add; edit (old_str/new_str, or a LEGACY diff input) = unified diff
- *  counts via the card's own model builder; everything else — non-append
- *  whole-file writes, office edits/exports, script writes — is uncountable
+ *  counts via the card's own model builder; script ops use the manifest's
+ *  carried delta when present; everything else — non-append whole-file
+ *  writes, office edits/exports, delta-less script writes — is uncountable
  *  (payloads.ts SessionFileChange's ruling: a fabricated +N is worse than
  *  saying nothing). */
 export function opLineDelta(op: DeliverableOp): DeliverableLineDelta | null {
+  if (op.tool === 'script') return op.delta ?? null
   const input = op.input
   if (!input) return null
   const cached = opDeltaCache.get(input)
@@ -216,10 +223,10 @@ function extractExportedPath(result: ToolResultBlock): string | null {
 }
 
 /** script result text → its batch writes (the executor's `Writes (N):` head,
- *  one `- [kind] path` line per write). Script-side writes carry no line
- *  counts anywhere (the main-side facade doesn't measure them), so these rows
- *  are existence + attribution only. */
-function extractScriptWrites(result: ToolResultBlock): Array<{ path: string }> {
+ *  one `- [kind] path (+a −r)?` line per write). Newer manifests carry the
+ *  facade-measured ± for created/appended writes and edits; older transcripts
+ *  (and whole-file overwrites) have none and stay uncountable. */
+function extractScriptWrites(result: ToolResultBlock): Array<{ path: string; delta?: DeliverableLineDelta }> {
   // content 的静态类型是 string，但运行时可能带数组形态（extractExportedPath
   // 的同一处理）；走 unknown 中转，别让收窄把这条分支标成 never。
   const raw = result.content as unknown
@@ -231,10 +238,14 @@ function extractScriptWrites(result: ToolResultBlock): Array<{ path: string }> {
         : ''
   const section = /Writes \(\d+\):\n((?:- \[[^\]\n]+\] [^\n]+\n?)+)/.exec(text)
   if (!section) return []
-  const out: Array<{ path: string }> = []
-  for (const m of section[1].matchAll(/^- \[[^\]]+\] (.+)$/gm)) {
+  const out: Array<{ path: string; delta?: DeliverableLineDelta }> = []
+  for (const m of section[1].matchAll(/^- \[[^\]]+\] (.+?)(?: \(\+(\d+) −(\d+)\))?$/gm)) {
     const path = m[1].trim()
-    if (path) out.push({ path })
+    if (!path) continue
+    const delta = m[2] !== undefined && m[3] !== undefined
+      ? { added: Number(m[2]), removed: Number(m[3]) }
+      : undefined
+    out.push(delta ? { path, delta } : { path })
   }
   return out
 }
@@ -313,7 +324,12 @@ export function collectDeliverables(
       // path — the ledger records them uncountable, so the card does too.
       if (use.name === 'script') {
         for (const w of extractScriptWrites(paired.result)) {
-          record(resolvePreviewPath(w.path, opts?.workspaceDir), { tool: 'script', at: paired.at, ok: true })
+          record(resolvePreviewPath(w.path, opts?.workspaceDir), {
+            tool: 'script',
+            at: paired.at,
+            ok: true,
+            ...(w.delta ? { delta: w.delta } : {}),
+          })
         }
         continue
       }
@@ -431,6 +447,28 @@ export function spawnTargets(messages: AgentMessage[]): string[] {
 const isTurnStart = (message: AgentMessage): boolean =>
   message.role === 'user' && !(message.contentBlocks ?? []).some((b) => b.type === 'tool_result')
 
+/** 工作区 scratch 命名空间判定（2026-12-31 user ruling「工作区的 .pulsemind
+ *  目录下的都是临时文件，因此不用进【本轮改动】卡片」）：`<workspace>/.pulsemind/`
+ *  是应用自己的命名空间（plans / workflows / commands / tmp——提示词就在教
+ *  模型把抛弃型文件写进 `.pulsemind/tmp`），写进那里的是过程不是交付物。
+ *  判定只认工作区根的这一段：有 workspaceDir 时先走收集器同一条
+ *  resolvePreviewPath 解析再判包含（相对与绝对两种拼写一把抓）；没有
+ *  workspaceDir 时只对**相对**路径认首段——绝对路径在没有工作区锚点时不可
+ *  判（缺省会话工作区本身就住在 `~/.pulsemind/workspace/` 下，对绝对路径做
+ *  段匹配会把真交付物整批误杀）。只认根级：`src/.pulsemind/`、`.pulsemind-x/`
+ *  是用户内容，不滤。Exported for the tests. */
+export function isWorkspaceScratchPath(path: string, workspaceDir?: string): boolean {
+  const root = (workspaceDir ?? '').replace(/[\\/]+$/, '')
+  if (root !== '') {
+    const abs = resolvePreviewPath(path, root).replace(/\\/g, '/')
+    const scratch = `${root.replace(/\\/g, '/')}/.pulsemind`
+    return abs === scratch || abs.startsWith(`${scratch}/`)
+  }
+  const raw = path.trim()
+  if (/^([A-Za-z]:[\\/]|\/|~)/.test(raw)) return false
+  return raw.replace(/^[\\/]+/, '').split(/[\\/]/)[0] === '.pulsemind'
+}
+
 /** Rows per turn, indexed by turn number (turn 0 = everything before the first
  *  user message). Each turn's rows are its own main-session writes MERGED with
  *  the settled child conversations its spawns launched — the caller supplies
@@ -464,7 +502,12 @@ export function collectTurnDeliverables(
       const part = childParts?.get(subConvId)
       if (part) parts.push(part)
     }
-    return mergeDeliverables(parts)
+    // 工作区 .pulsemind/ scratch 不进卡（isWorkspaceScratchPath）。滤在合并
+    // 之后、这张卡的唯一派生点上：主会话行与子会话行都必须过这道门——子派生
+    // （useDeliverables）没有 workspaceDir，其 scratch 行只有这里能按工作区
+    // 作用域认出来。
+    const merged = mergeDeliverables(parts)
+    return { ...merged, rows: merged.rows.filter((row) => !isWorkspaceScratchPath(row.path, opts?.workspaceDir)) }
   })
 }
 

@@ -8,9 +8,11 @@
  * 2026-11-20 迁入纯逻辑层——算法只摸 window/document 两个全局，node 环境
  * 注入桩 rect 即可单测直驱）。哪些消息算「我发送的」：role === 'user'、
  * 不携带 tool_result（那是执行段内部回传结果的伪用户消息）、非 autoSummary
- * （历史摘要注入的伪用户消息）、至少有一个非空 text 块。
+ * （历史摘要注入的伪用户消息）、非后台任务完成通知（[[background-notice]]
+ * 合成消息，2026-12-31）、至少有一个非空 text 块。
  */
 import type { AgentMessage } from '../../types/agent'
+import { isBackgroundNoticeText } from '../../../../shared/background-notice'
 
 export interface UserPromptAnchor {
   /** AgentMessage.id 原样——跳转请求用它（__后缀 的剥离由 ChatView 的
@@ -18,6 +20,21 @@ export interface UserPromptAnchor {
   id: string
   /** DOM 锚 id（chat-msg-*）：剥离 __后缀 的消息 id，视口实测用它。 */
   anchorId: string
+  /** 单行预览（消息列表弹层用，2026-12-31）：首个非空 text 块过
+   *  promptPreview（空白折叠 + 截断）。用户消息发出即不可变，且宿主的
+   *  memo key 是 ids 签名——text 随锚点缓存不引入过期风险。 */
+  text: string
+}
+
+/** 列表条目的预览帽：更长的文本对快速定位没有信息量，单行省略号兜底。 */
+export const PROMPT_PREVIEW_CAP = 120
+
+/** 预览文本：折叠全部空白为单空格、超帽截断加省略号。纯函数——弹层条目
+ *  与单测共用。 */
+export function promptPreview(raw: string, cap = PROMPT_PREVIEW_CAP): string {
+  const flat = raw.replace(/\s+/g, ' ').trim()
+  if (flat.length <= cap) return flat
+  return `${flat.slice(0, cap)}…`
 }
 
 /** 哪些消息算「我发送的」——listUserPrompts 的谓词。单独导出：宿主
@@ -27,6 +44,10 @@ export function isUserPromptMessage(msg: AgentMessage): boolean {
   if (msg.role !== 'user') return false
   if (msg.contentBlocks.some((b) => b.type === 'tool_result')) return false
   if (msg.autoSummary) return false
+  // 后台任务完成通知（PLAN-background-tasks C）也是 user 角色的合成消息，
+  // 但不是「我发送的」——消息历史列表里不能出现「后台任务已完成」行
+  // （2026-12-31 user 实报）。marker 契约：只有首个 text 块带前缀。
+  if (msg.contentBlocks.some((b) => b.type === 'text' && isBackgroundNoticeText(b.text))) return false
   return msg.contentBlocks.some((b) => b.type === 'text' && b.text.trim() !== '')
 }
 
@@ -34,7 +55,12 @@ export function listUserPrompts(messages: AgentMessage[]): UserPromptAnchor[] {
   const anchors: UserPromptAnchor[] = []
   for (const msg of messages) {
     if (!isUserPromptMessage(msg)) continue
-    anchors.push({ id: msg.id, anchorId: msg.id.replace(/__\w+$/, '') })
+    const text = msg.contentBlocks.find((b) => b.type === 'text' && b.text.trim() !== '')
+    anchors.push({
+      id: msg.id,
+      anchorId: msg.id.replace(/__\w+$/, ''),
+      text: promptPreview(text && text.type === 'text' ? text.text : ''),
+    })
   }
   return anchors
 }
@@ -95,4 +121,40 @@ export function measureStepTarget(prompts: UserPromptAnchor[], dir: -1 | 1): num
   }
   if (targetIdx < 0 || targetIdx >= prompts.length) return -1
   return targetIdx
+}
+
+/**
+ * 列表弹层的「当前条」测算（2026-12-31，视口实测，返回下标或 -1）：与步进
+ * 共用同一套参照物——视口内有可见用户消息 → 最接近视口中心的那条；一条
+ * 都不可见 → 刚越过任一边缘最近的那条（上/下都算：弹层只是标记阅读位置，
+ * 不分方向）；全部未挂载 → -1（无标记，列表按会话顺序原样展示）。返回值
+ * 供弹层打开时高亮该条并把它滚进可视区。
+ */
+export function measureCurrentPromptIndex(prompts: UserPromptAnchor[]): number {
+  if (prompts.length === 0) return -1
+  const center = window.innerHeight / 2
+  let currentIdx = -1
+  let currentDist = Infinity
+  let edgeIdx = -1
+  let edgeDist = Infinity
+  for (let i = 0; i < prompts.length; i++) {
+    const el = document.getElementById(`chat-msg-${prompts[i].anchorId}`)
+    if (!el) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.bottom > 0 && rect.top < window.innerHeight) {
+      const d = Math.abs((rect.top + rect.bottom) / 2 - center)
+      if (d < currentDist) {
+        currentDist = d
+        currentIdx = i
+      }
+    }
+    // 不可见的一侧：完全在视口顶之上 → -rect.bottom，完全在底之下 →
+    // rect.top - innerHeight；两者都 ≥ 0，取越界最小者。
+    const past = rect.bottom <= 0 ? -rect.bottom : rect.top - window.innerHeight
+    if (past >= 0 && past < edgeDist) {
+      edgeDist = past
+      edgeIdx = i
+    }
+  }
+  return currentIdx >= 0 ? currentIdx : edgeIdx
 }

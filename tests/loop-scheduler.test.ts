@@ -45,6 +45,8 @@ function makeTransport() {
   const sessions = new Map<string, Entry>()
   ;(transport as unknown as { sessions: Map<string, Entry> }).sessions = sessions
   ;(transport as unknown as Record<string, unknown>).refreshConversationApproval = () => {}
+  ;(transport as unknown as Record<string, unknown>).refreshConversationPlanMode = () => {}
+  ;(transport as unknown as Record<string, unknown>).refreshConversationWorkMode = () => {}
   ;(transport as unknown as Record<string, unknown>).refreshExpertContext = async () => {}
   ;(transport as unknown as Record<string, unknown>).ensureEntry = async (id: string) => {
     const entry = sessions.get(id)
@@ -57,7 +59,7 @@ function makeTransport() {
   return { transport, register }
 }
 
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('loop scheduler: per-session fairness', () => {
   it('prefers a session with no active loop over one that already owns a slot', async () => {

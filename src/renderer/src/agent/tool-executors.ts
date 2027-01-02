@@ -14,6 +14,7 @@ import type { ToolUseBlock } from '../types/agent'
 import type { AgentEngineOptions } from './AgentEngine'
 import type { SpawnSubAgentConfig, SubAgentHandle } from './agent-utils'
 import type { Plan } from '../../../shared/types/plan'
+import type { CodeGraphExploreFile, CodeGraphGroup, CodeGraphInput, CodeGraphRow } from '../../../shared/types/code-graph'
 import { writeFileChunked, resolveToolFilePath } from './agent-utils'
 import { buildCommandFromSkillInput, withDefaultSearchDir, SEARCH_CONTEXT_MAX } from './command-builder'
 import { SkillKeywordAgent, SkillSelectionAgent } from './one-shot-agent'
@@ -22,6 +23,7 @@ import type { ToolExecContext } from './executors/context'
 import type { SkillDefinition } from '../skills/types'
 import { execPickTool as pickToolImpl } from './executors/pick-tool'
 import { execSpawnAgent as spawnAgentImpl } from './executors/spawn-tool'
+import type { SubagentRunner } from './engine/subagent-runner'
 import { formatInspectResult, INSPECT_RESULT_TOKEN_BUDGET } from './office-inspect-format'
 import { formatOfficeReadResult } from './office-read-format'
 import { formatOfficeSearchResult } from './office-search-format'
@@ -33,6 +35,8 @@ import { SessionFileLedger } from '../../../shared/agent-session/file-changes'
 import { editAmbiguousError, editMissError, findOccurrenceSpans, staleFileError } from '../../../shared/diff/edit-similarity'
 import { adjustRangesAfterEdit, buildReadLedgerEntry, formatReadCoverage, rangeContainsSpan, type ReadLedgerEntry, type ReadRange } from '../../../shared/diff/read-coverage'
 import { experienceSummaryOf, stripRecurrenceSection } from '../../../shared/experience/summary'
+import { buildExploreSummarySurface, buildGraphGroupsSurface, buildGraphSurface, buildModulesSurface, buildSearchSurface } from './executors/ui-surfaces'
+import { tCurrent } from '../i18n'
 
 // ── 会话改动行数（0.5.3 阶段 C 半刀，2026-12-03）──────────────────────────
 // 汇总条的 +/- 必须与 edit 卡片同源：edit 的 old_str/new_str 走
@@ -310,7 +314,7 @@ export class ToolExecutor implements ToolExecContext {
     skillKeywordAgent: SkillKeywordAgent,
     private skillSelectionAgent: SkillSelectionAgent,
     /** @internal shared with the executors/* modules via ToolExecContext */
-    addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number) => void,
+    addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number, ui?: import('../../../shared/ui-surface/types').SurfaceDescriptor) => void,
     /** @internal shared with the executors/* modules via ToolExecContext */
     notify: () => void,
     onProcessStart?: (pid: string) => void,
@@ -320,9 +324,6 @@ export class ToolExecutor implements ToolExecContext {
     getPlan?: () => Plan | null,
     /** @internal records the sub-conversation a plan node's spawn runs in */
     linkPlanNode?: (ref: string | number, subConvId: string) => void,
-    /** @internal 单专家 @召唤：asks the engine to deliver this expert's conclusion
-     *  as the turn's own assistant message (see ToolExecContext) */
-    deliverExpertConclusion?: (toolUseId: string, text: string) => boolean,
     beginPlanNodeExecution?: ToolExecContext['beginPlanNodeExecution'],
     updatePlanNodeExecution?: ToolExecContext['updatePlanNodeExecution'],
     /** @internal spawn_agent calls in the current round — the shared envelope
@@ -346,7 +347,6 @@ export class ToolExecutor implements ToolExecContext {
     this.spawnSubAgent = spawnSubAgent
     this.getPlan = getPlan
     this.linkPlanNode = linkPlanNode
-    this.deliverExpertConclusion = deliverExpertConclusion
     this.beginPlanNodeExecution = beginPlanNodeExecution
     this.updatePlanNodeExecution = updatePlanNodeExecution
     this.spawnBatchTotal = spawnBatchTotal
@@ -357,13 +357,13 @@ export class ToolExecutor implements ToolExecContext {
   }
 
   opts: AgentEngineOptions
-  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number) => void
+  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number, ui?: import('../../../shared/ui-surface/types').SurfaceDescriptor) => void
   notify: () => void
   onProcessStart?: (pid: string) => void
   spawnSubAgent?: SpawnSubAgentFn
+  subagentRunner?: SubagentRunner
   getPlan?: () => Plan | null
   linkPlanNode?: (ref: string | number, subConvId: string) => void
-  deliverExpertConclusion?: (toolUseId: string, text: string) => boolean
   beginPlanNodeExecution?: ToolExecContext['beginPlanNodeExecution']
   updatePlanNodeExecution?: ToolExecContext['updatePlanNodeExecution']
   spawnBatchTotal?: () => number
@@ -590,6 +590,40 @@ export class ToolExecutor implements ToolExecContext {
         this.readFilePaths.set(fp, entry)
       }
     } catch { /* the old entry stands */ }
+  }
+
+  /** explore source blocks count as reading the shown ranges (2027-01-02 第四刀).
+   *  `code_index explore` returns verbatim line-numbered source just like `read`;
+   *  feeding its block ranges through the same buildReadLedgerEntry keeps the
+   *  read-before-write gate honest: a unique edit whose old_str lies inside a
+   *  shown block passes without a separate `read`, while an overwrite or multi
+   *  edit still requires full coverage (explore blocks spanning the whole file
+   *  clear the partial flag). Best-effort: stat failure leaves the gate closed. */
+  async noteExploreReads(files: CodeGraphExploreFile[]): Promise<void> {
+    const byPath = new Map<string, { ranges: ReadRange[]; totalLines: number }>()
+    for (const f of files) {
+      const fp = this.resolveWorkspacePath(f.path)
+      let acc = byPath.get(fp)
+      if (!acc) {
+        acc = { ranges: [], totalLines: f.totalLines }
+        byPath.set(fp, acc)
+      }
+      for (const b of f.blocks) acc.ranges.push({ start: b.startLine, end: b.endLine })
+    }
+    for (const [fp, { ranges, totalLines }] of byPath) {
+      try {
+        const st = await getHost().getFileStat(fp)
+        if (!st || st.isDirectory) continue
+        this.readFilePaths.set(fp, buildReadLedgerEntry({
+          previous: this.readFilePaths.get(fp),
+          mtime: st.mtime,
+          size: st.size,
+          totalLines,
+          ranges,
+          offset: 1,
+        }))
+      } catch { /* best-effort ledger reconciliation; the read gate still applies */ }
+    }
   }
 
   /** Compaction reconciliation: the summary carries an inventory of files the
@@ -1140,7 +1174,23 @@ export class ToolExecutor implements ToolExecContext {
           if (r.truncated) notes.push(`[truncated at ${SEARCH_RESULT_CAP} lines — narrow the query or add include/exclude globs to see more]`)
           const text = rows.length > 0 ? rows.join('\n') + (notes.length > 0 ? `\n\n${notes.join(' ')}` : '') : notes.join(' ')
           t.output = text
-          this.addToolResult(t.id, text, false)
+          // PLAN-ui-surfaces: content-mode hits ride the declarative card
+          // mirror (shared/ui-surface) — display-only, never on the LLM wire;
+          // the plain text result stays the model-facing source of truth.
+          const surface = mode === 'content' && rows.length > 0
+            ? buildSearchSurface({
+                toolUseId: t.id,
+                query: String(raw.query ?? ''),
+                lines: rows,
+                note: r.truncated ? tCurrent('uiSurface.truncatedCallout', { count: rows.length }) : undefined,
+                labels: {
+                  file: tCurrent('uiSurface.columnFile'),
+                  line: tCurrent('uiSurface.columnLine'),
+                  snippet: tCurrent('uiSurface.columnSnippet'),
+                },
+              })
+            : null
+          this.addToolResult(t.id, text, false, undefined, undefined, surface?.descriptor)
           return
         }
         if (t.name === 'find') {
@@ -1167,6 +1217,370 @@ export class ToolExecutor implements ToolExecContext {
             : 'No files matched.'
           t.output = text
           this.addToolResult(t.id, text, false)
+          return
+        }
+
+        // ── code_index：符号图查询（2026-12-31 第二刀；2027-01-01 第七刀加
+        // references 与 container/include/exclude/unique 范围参数；第八刀加
+        // impact 多级 BFS 与 explore 一次给源码+路径）────────────────────────
+        // callers/callees/hierarchy/impact 走主进程 code-index 服务的边表（语法级、
+        // 名字级语义——手册已教模型「read 验证后再依赖」）；references 走
+        // findReferences（TS 系语义层精确）；explore 给逐字源码+调用路径+依赖面
+        // （走 read 同档 token 预算）。行同时上声明式卡片（addToolResult 的 ui
+        // 镜像），纯文本仍是模型侧真相源。
+        if (t.name === 'code_index') {
+          const raw = (t.input || {}) as Record<string, unknown>
+          const symbol = String(raw.symbol ?? '').trim()
+          const ws = this.opts.workspaceDir
+          t.status = 'completed'
+          // 非法 action 报错而不是静默当 callers——`callee` 这类拼写错误原本会
+          // 返回**反方向**的结果且无任何提示。
+          const action =
+            raw.action === 'callers' || raw.action === 'callees' || raw.action === 'hierarchy' ||
+            raw.action === 'references' || raw.action === 'impact' || raw.action === 'explore' ||
+            raw.action === 'modules'
+              ? raw.action
+              : null
+          if (!action) {
+            const msg = `Error: code_index \`action\` must be one of callers | callees | hierarchy | references | impact | explore | modules (got ${JSON.stringify(raw.action ?? null)})`
+            t.exitCode = 2; t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          if (!ws || (action !== 'modules' && !symbol)) {
+            const msg = !ws
+              ? 'Error: code_index requires a workspace (no workspace dir on this session)'
+              : `Error: code_index requires a \`symbol\` (got empty symbol: ${JSON.stringify(raw.symbol ?? null)})`
+            t.exitCode = 2; t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          const strOpt = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+          const container = strOpt(raw.container)
+          const groupBy = raw.group_by === 'file' || raw.group_by === 'dir' || raw.group_by === 'module' ? raw.group_by : undefined
+          const graphInput: CodeGraphInput = {
+            action,
+            symbol,
+            ...(container ? { container } : {}),
+            ...(strOpt(raw.include) ? { include: strOpt(raw.include) } : {}),
+            ...(strOpt(raw.exclude) ? { exclude: strOpt(raw.exclude) } : {}),
+            ...(action === 'callees' && raw.unique === true ? { unique: true } : {}),
+            ...(action === 'impact' && typeof raw.depth === 'number' && Number.isFinite(raw.depth) ? { depth: raw.depth } : {}),
+            ...(raw.tests === false ? { tests: false } : {}),
+            ...(action === 'explore' && raw.include_source === false ? { include_source: false } : {}),
+            ...(action === 'explore' && raw.brief === true ? { brief: true } : {}),
+            ...(groupBy ? { group_by: groupBy } : {}),
+          }
+          // Multi-workspace: query every project workspace and merge the rows
+          // (paths are absolute, so rows from different roots never collide).
+          // Single-root sessions keep the one-call path unchanged.
+          const graphRoots = [ws, ...(this.opts.workspaceDirs ?? [])].filter(
+            (dir, i, arr): dir is string => typeof dir === 'string' && dir.length > 0 && arr.indexOf(dir) === i,
+          )
+          const parts = graphRoots.length <= 1
+            ? [await getHost().codeIndexGraph(ws, graphInput)]
+            : await Promise.all(graphRoots.map((root) => getHost().codeIndexGraph(root, graphInput)))
+          const failure = parts.find((part) => part.error)
+          const okParts = parts.filter((part) => !part.error)
+          const anyScanning = parts.some((part) => part.indexState === 'scanning')
+          const anyError = parts.some((part) => part.indexState === 'error')
+          const groupMap = new Map<string, CodeGraphGroup>()
+          for (const g of okParts.flatMap((part) => part.groups ?? [])) {
+            const cur = groupMap.get(g.key)
+            if (cur) {
+              cur.count += g.count
+              cur.files += g.files
+              cur.unresolved += g.unresolved
+            } else {
+              groupMap.set(g.key, { ...g })
+            }
+          }
+          const groups = [...groupMap.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+          const modules = okParts.flatMap((part) => part.modules ?? [])
+          const r = {
+            action,
+            symbol,
+            total: okParts.reduce((n, part) => n + part.total, 0),
+            rows: okParts.flatMap((part) => part.rows),
+            unresolved: okParts.reduce((n, part) => n + (part.unresolved ?? 0), 0),
+            ambiguous: okParts.flatMap((part) => part.ambiguous ?? []),
+            explores: okParts.map((part) => part.explore).filter((e): e is NonNullable<typeof e> => !!e),
+            groups,
+            groupBy: groupBy && okParts.some((part) => part.groupBy) ? groupBy : undefined,
+            modules,
+            // 主进程给模型的提示（歧义候选 / 空结果原因 / 语法层标注）原样附上
+            notes: okParts.flatMap((part) => (part.note ? [part.note] : [])),
+            indexState: anyScanning
+              ? 'scanning' as const
+              : anyError
+                ? 'error' as const
+                : parts.some((part) => part.indexState === 'ready')
+                  ? 'ready' as const
+                  : 'idle' as const,
+            truncated: parts.some((part) => part.truncated) || undefined,
+            error: failure?.error,
+          }
+          t.exitCode = r.error ? 2 : 0
+          if (r.error) {
+            const msg = `Error: ${r.error}`
+            t.output = msg
+            this.addToolResult(t.id, msg, true)
+            return
+          }
+          // modules：Maven pom.xml / Gradle build.gradle* 模块与内部依赖图（2027-01-02
+          // Netty 反馈刀）。文本给模型，表格卡给用户。
+          if (action === 'modules') {
+            const out: string[] = [`modules (${r.modules.length}):`]
+            for (const m of r.modules) {
+              const ext = m.artifactId ? `\t[${m.artifactId}]` : ''
+              const deps = m.dependsOn.length > 0 ? `\tdepends on: ${m.dependsOn.join(', ')}` : '\tdepends on: (none)'
+              out.push(`${m.kind}\t${m.key}\t${m.manifest}${ext}${deps}`)
+            }
+            if (r.modules.length === 0) out.push('', 'No Maven pom.xml or Gradle build.gradle* modules found.')
+            const moduleNotes = [...r.notes]
+            if (anyScanning && !moduleNotes.some((n) => n.includes('index still building'))) {
+              moduleNotes.push('[workspace index still building — module graph is read from build manifests directly]')
+            }
+            if (moduleNotes.length > 0) out.push('', ...moduleNotes)
+            const text = out.join('\n')
+            t.output = text
+            const surface = buildModulesSurface({
+              toolUseId: t.id,
+              modules: r.modules,
+              note: moduleNotes.length > 0 ? moduleNotes.join('\n') : undefined,
+              labels: {
+                module: tCurrent('uiSurface.columnModule'),
+                kind: tCurrent('uiSurface.columnKind'),
+                manifest: tCurrent('uiSurface.columnManifest'),
+                artifact: tCurrent('uiSurface.columnArtifact'),
+                dependsOn: tCurrent('uiSurface.columnDependsOn'),
+              },
+            })
+            this.addToolResult(t.id, text, false, undefined, undefined, surface?.descriptor)
+            return
+          }
+          // explore：源码块（N<tab>line，与 read 同形）+ 符号间调用路径 + 依赖面。
+          // 默认源码模式不是表格（保留文本/代码块）；摘要模式与多符号候选组上表格卡。
+          // token 预算走 read 同档（30K）。
+          if (action === 'explore') {
+            const files = r.explores.flatMap((e) => e.files)
+            const links = r.explores.flatMap((e) => e.links)
+            const dependents = r.explores.flatMap((e) => e.dependents)
+            const summarySymbols = r.explores.flatMap((e) => e.symbols ?? [])
+            const exploreGroups = r.explores.flatMap((e) => e.groups ?? [])
+            // 返回的逐字源码块与 read 同形：先登记已读区间（编辑门据此放行
+            // 块内唯一 old_str；整文件覆盖才授权 overwrite / multi）。
+            await this.noteExploreReads(files)
+            const brief = raw.brief === true
+            const summarySuffix = brief
+              ? ' [brief mode: one location per name, no source]'
+              : raw.include_source === false
+                ? ' [summary mode: include_source=false]'
+                : ''
+            const out: string[] = [
+              exploreGroups.length > 0
+                ? `explore \`${symbol}\` — ${exploreGroups.length} name group(s)${summarySuffix}:`
+                : `explore \`${symbol}\` — ${files.length} file(s), ${r.total} symbol(s)${summarySuffix}:`,
+            ]
+            if (exploreGroups.length > 0) {
+              for (const g of exploreGroups) {
+                if (brief) {
+                  const s = g.candidates[0]
+                  if (!s) {
+                    out.push(`${g.query}\t(no rows yet${anyScanning ? ' — index rebuilding; retry in ~5s' : ''})`)
+                  } else {
+                    const more = g.total > 1 ? `\t(+${g.total - 1} more)` : ''
+                    out.push(
+                      `${g.query}\t${s.kind} ${s.name}${s.containerName ? ` (${s.containerName})` : ''}\t${s.path}:${s.line}${more}`,
+                    )
+                  }
+                  continue
+                }
+                out.push('', `## ${g.query} (${g.total} candidate(s))`)
+                if (g.candidates.length === 0) {
+                  out.push(
+                    anyScanning
+                      ? '⏳ index rebuilding — no candidate rows yet (index not ready; retry in ~5s)'
+                      : 'no indexed declaration with this exact name',
+                  )
+                } else {
+                  for (const s of g.candidates) {
+                    out.push(
+                      `${s.kind}\t${s.name}${s.containerName ? ` (${s.containerName})` : ''}\t${s.path}:${s.line}${s.signature ? `\t${s.signature}` : ''}`,
+                    )
+                  }
+                }
+              }
+            } else if (summarySymbols.length > 0) {
+              out.push('')
+              for (const s of summarySymbols) {
+                out.push(
+                  brief
+                    ? `${s.kind}\t${s.name}${s.containerName ? ` (${s.containerName})` : ''}\t${s.path}:${s.line}`
+                    : `${s.kind}\t${s.name}${s.containerName ? ` (${s.containerName})` : ''}\t${s.path}:${s.line}${s.signature ? `\t${s.signature}` : ''}`,
+                )
+              }
+            } else {
+              for (const f of files) {
+                for (const b of f.blocks) {
+                  out.push('', `── ${f.path}:${b.startLine}-${b.endLine}  [${f.symbols.join(', ')}]`)
+                  const srcLines = b.text.split('\n')
+                  for (let i = 0; i < srcLines.length; i++) out.push(`${b.startLine + i}\t${srcLines[i]}`)
+                }
+              }
+            }
+            if (links.length > 0) {
+              out.push('', 'Links among shown symbols:')
+              for (const l of links) {
+                out.push(
+                  `${l.relation}\t${l.from}${l.fromContainer ? ` (${l.fromContainer})` : ''} -> ${l.to}\t${l.fromPath}:${l.fromLine}${l.resolved ? '' : ' (unresolved candidate)'}`,
+                )
+              }
+            }
+            if (dependents.length > 0) {
+              out.push('', 'Dependents:')
+              for (const d of dependents) {
+                out.push(`${d.name}: ${d.count} caller(s)${d.callers.length > 0 ? ` — ${d.callers.join(', ')}` : ''}`)
+              }
+            }
+            if (files.length === 0 && exploreGroups.length === 0) {
+              out.push(
+                '',
+                anyScanning
+                  ? '⏳ index rebuilding — no indexed source matched yet (index not ready; retry in ~5s)'
+                  : 'No indexed source matched — try symbol or file names from the question.',
+              )
+            }
+            const exploreNotes = [...r.notes]
+            if (anyScanning && !exploreNotes.some((n) => n.includes('index still building'))) {
+              exploreNotes.push('[⏳ index rebuilding — results may be partial and zero rows now are NOT evidence of absence; retry in ~5s or fall back to search]')
+            }
+            if (anyError) exploreNotes.push('[workspace index failed to build — rows may be missing entirely; fall back to search]')
+            if (exploreNotes.length > 0) out.push('', ...exploreNotes)
+            const text = out.join('\n')
+            t.output = text
+            const exploreRowCount = exploreGroups.length > 0
+              ? exploreGroups.reduce((n, g) => n + Math.max(1, g.candidates.length), 0)
+              : summarySymbols.length
+            const surface = exploreGroups.length > 0 || summarySymbols.length > 0
+              ? buildExploreSummarySurface({
+                  toolUseId: t.id,
+                  symbol,
+                  ...(exploreGroups.length > 0 ? { groups: exploreGroups } : { symbols: summarySymbols }),
+                  note: r.truncated
+                    ? tCurrent('uiSurface.compactTruncatedCallout', { count: exploreRowCount })
+                    : undefined,
+                  labels: {
+                    query: tCurrent('uiSurface.columnQuery'),
+                    symbol: tCurrent('uiSurface.columnSymbol'),
+                    kind: tCurrent('uiSurface.columnKind'),
+                    file: tCurrent('uiSurface.columnFile'),
+                    line: tCurrent('uiSurface.columnLine'),
+                    signature: tCurrent('uiSurface.columnSignature'),
+                    noMatch: tCurrent('uiSurface.noMatch'),
+                  },
+                })
+              : null
+            this.addToolResult(t.id, text, false, undefined, MAX_READ_RESULT_TOKENS, surface?.descriptor)
+            return
+          }
+          // 解析到的边带回目标声明位置（第四刀：跨文件连接）；未解析保持名字级、
+          // 不加箭头（不假装确定）。unique 折叠行带 ×次数；impact 行带层级 dN。
+          const fmtGraphRow = (row: CodeGraphRow): string => {
+            const target = row.resolved && row.targetPath ? ` -> ${row.targetPath}:${row.targetLine ?? 0}` : ''
+            const times = (row.count ?? 1) > 1 ? ` ×${row.count}` : ''
+            const depthTag = row.depth != null ? `d${row.depth} ` : ''
+            return `${depthTag}${row.relation}\t${row.name}${row.containerName ? ` (${row.containerName})` : ''}\t${row.kind}\t${row.path}:${row.line}${times}${target}`
+          }
+          const grouped = !!(r.groupBy && r.groups)
+          const lines = grouped
+            ? r.groups.map((g) => {
+                const unres = g.unresolved > 0 ? `\t${g.unresolved} unresolved` : ''
+                return `${g.count}\t${g.key}\t${g.files} file(s)${unres}\tfirst: ${g.sample}`
+              })
+            : r.rows.map(fmtGraphRow)
+          // references 的同名声明歧义：候选清单直接列出来（模型据此带 container 重问）
+          if (r.ambiguous.length > 0) {
+            lines.push(...r.ambiguous.map((d) => `declaration\t${symbol}${d.containerName ? ` (${d.containerName})` : ''}\t${d.kind}\t${d.path}:${d.line}`))
+          }
+          const notes: string[] = [...r.notes]
+          const rebuildingEmpty = anyScanning && lines.length === 0 && r.ambiguous.length === 0
+          // 重建期零行不是终局结论：不写「No … found」也不给「删之前确认」推理提示
+          if (lines.length === 0 && !anyScanning) notes.push(`No ${action} found for \`${symbol}\`${container ? ` in \`${container}\`` : ''} in the index.`)
+          // 空结果的覆盖边界：模型「没人调用 → 可以删」的推理链在这里最容易断
+          if (lines.length === 0 && !anyScanning && (action === 'callers' || action === 'callees')) {
+            notes.push(
+              'Edge coverage: call expressions (and, for TS/JS, resolved callbacks, JSX props/renders) — calls at module top level and plain value passes outside those slots are not listed; try `references` or `search` before concluding nothing uses it.',
+            )
+          }
+          if (r.unresolved > 0 && !r.notes.some((n) => n.includes('unverified') || n.includes('name-level candidates')) && action !== 'references') {
+            notes.push(`${r.unresolved} of ${r.total} rows are name-level candidates without a bound target (no \`-> target\`) — verify with \`read\``)
+          }
+          if (anyScanning && !notes.some((n) => n.includes('index still building'))) {
+            notes.push('[⏳ index rebuilding — results may be partial and zero rows now are NOT evidence of absence; retry in ~5s or fall back to search]')
+          }
+          // error 状态下「No … found」与真阴性不可分辨——必须单独说
+          if (anyError) notes.push('[workspace index failed to build — rows may be missing entirely; fall back to search]')
+          if (r.truncated) notes.push('[truncated at the row cap — narrow with include/exclude globs, a container qualifier, or a more specific symbol]')
+          const header = rebuildingEmpty
+            ? `⏳ index rebuilding — ${action} of \`${symbol}${container ? ` (in ${container})` : ''}\` has no rows yet (index not ready; not evidence of absence, retry in ~5s)`
+            : grouped
+              ? `${action} of \`${symbol}${container ? ` (in ${container})` : ''}\` grouped by ${r.groupBy} (${r.total} rows in ${r.groups.length} bucket(s)):`
+              : `${action} of \`${symbol}${container ? ` (in ${container})` : ''}\` (${r.total}):`
+          const text = [header, ...lines, ...(notes.length > 0 ? ['', ...notes] : [])].join('\n')
+          t.output = text
+          const surface = grouped
+            ? r.groups.length > 0
+              ? buildGraphGroupsSurface({
+                  toolUseId: t.id,
+                  symbol,
+                  rows: r.groups,
+                  note: r.truncated
+                    ? tCurrent('uiSurface.compactTruncatedCallout', { count: r.groups.length })
+                    : r.unresolved > 0
+                      ? tCurrent('uiSurface.graphUnverifiedCallout', { count: r.unresolved })
+                      : undefined,
+                  labels: {
+                    group: tCurrent('uiSurface.columnGroup'),
+                    count: tCurrent('uiSurface.columnCount'),
+                    files: tCurrent('uiSurface.columnFiles'),
+                    unresolved: tCurrent('uiSurface.columnUnresolved'),
+                    sample: tCurrent('uiSurface.columnSample'),
+                  },
+                })
+              : null
+            : lines.length > 0
+              ? buildGraphSurface({
+                  toolUseId: t.id,
+                  action,
+                  symbol,
+                  rows: [
+                    ...r.rows.map((row) => ({
+                      ...row,
+                      name: (row.count ?? 1) > 1 ? `${row.name} ×${row.count}` : row.name,
+                      relation: row.depth != null ? `d${row.depth} ${row.relation}` : row.relation,
+                      target: row.resolved && row.targetPath ? `${row.targetPath}:${row.targetLine ?? 0}` : null,
+                    })),
+                    ...r.ambiguous.map((d) => ({ name: symbol, kind: d.kind, containerName: d.containerName, path: d.path, line: d.line, relation: 'declaration', target: null })),
+                  ],
+                  // 截断 / 未验证候选：卡片给人看的提示（截断文案不再借用 search 的
+                  // 「加 include/exclude」——code_index 现在真有这对参数）
+                  note: r.truncated
+                    ? tCurrent('uiSurface.graphTruncatedCallout', { count: r.rows.length })
+                    : r.unresolved > 0
+                      ? tCurrent('uiSurface.graphUnverifiedCallout', { count: r.unresolved })
+                      : undefined,
+                  labels: {
+                    symbol: tCurrent('uiSurface.columnSymbol'),
+                    kind: tCurrent('uiSurface.columnKind'),
+                    relation: tCurrent('uiSurface.columnRelation'),
+                    file: tCurrent('uiSurface.columnFile'),
+                    line: tCurrent('uiSurface.columnLine'),
+                    target: tCurrent('uiSurface.columnTarget'),
+                  },
+                })
+              : null
+          this.addToolResult(t.id, text, false, undefined, undefined, surface?.descriptor)
           return
         }
 
@@ -1711,7 +2125,9 @@ export class ToolExecutor implements ToolExecContext {
    *  either, the tool is not in the toolset anyway and the call is rejected
    *  with an actionable error. */
   createSubPlan(children: SplitChildSpec[], reason?: string): { ok: true; nodeIds: string[] } | { ok: false; reason: string } {
-    if (!this.opts.spawnPlanSplit) return { ok: false, reason: 'create_sub_plan is not available for this dispatch' }
+    if (this.opts.sessionRole !== 'subagent' || !this.opts.spawnPlanSplit) {
+      return { ok: false, reason: 'create_sub_plan is only available to a sub-agent executing a splittable plan node.' }
+    }
     return this.parentPlanMerge?.(children, reason) ?? { ok: false, reason: 'no parent plan channel — the bridge was not wired' }
   }
 
@@ -1837,7 +2253,7 @@ export class ToolExecutor implements ToolExecContext {
       // Empty code is legal (kernel self-check): the manifest instead of a run.
       const code = String(t.input?.code || '')
       const timeoutMs = Number(t.input?.timeoutMs) || undefined
-      const r = await getHost().scriptRunCode(code, { timeoutMs, conversationId: this.opts.conversationId, denyInstructionWrites: this.opts.spawnedToolset === true })
+      const r = await getHost().scriptRunCode(code, { timeoutMs, conversationId: this.opts.conversationId, denyInstructionWrites: this.opts.sessionRole === 'subagent' || this.opts.spawnedToolset === true })
       // Script reads license later direct edits/writes: register each path
       // read through agent.workspace.read into the read-before-write ledger,
       // fingerprinted by the post-run stat (so a script's own write/refresh is
@@ -1866,12 +2282,17 @@ export class ToolExecutor implements ToolExecContext {
         parts.push(`Console:\n${shown.join('\n')}${dropped > 0 ? `\n…[console: 还有 ${dropped} 行未显示]` : ''}`)
       }
       if (r.writes.length > 0) {
-        parts.push(`Writes (${r.writes.length}):\n${r.writes.map((w) => `- [${w.kind}] ${w.path}`).join('\n')}`)
+        // Writes 清单带可计 op 的 ± 尾注（2027-01-02：script 的 edit/write 新建/
+        // 追加已在主进程 facade 算出 delta，结果文本承载它，产物卡与台账都能
+        // 对上——此前 script 侧只回 {path, kind}，一次脚本 edit 就让整个文件
+        // 行被粘性规则打成「未计行数」）。覆盖已有文件的整文件写仍不带尾注。
+        const writeLine = (w: { kind: string; path: string; delta?: { added: number; removed: number } }): string =>
+          `- [${w.kind}] ${w.path}${w.delta ? ` (+${w.delta.added} −${w.delta.removed})` : ''}`
+        parts.push(`Writes (${r.writes.length}):\n${r.writes.map(writeLine).join('\n')}`)
         // 台账：与 write/edit 同款记账（首触定 kind 在台账侧 no-op），着色树
         // 与「只看本会话改动」纯消费这份台账。verify-streak 走 noteSourceEdits
-        // 一次（整个脚本算一次「编辑时刻」，多文件不重复计）。脚本侧只回
-        // {path, kind}（主进程 facade 不数行），所以不传 delta = 该文件计不了数。
-        for (const w of r.writes) this.fileChanges.note(w.path, w.kind)
+        // 一次（整个脚本算一次「编辑时刻」，多文件不重复计）。
+        for (const w of r.writes) this.fileChanges.note(w.path, w.kind, w.delta)
       }
       t.exitCode = r.error ? 1 : 0
       t.status = 'completed'

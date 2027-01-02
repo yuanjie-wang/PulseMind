@@ -3,6 +3,7 @@ import {
   FILE_WRITER_TOOLS,
   collectDeliverables,
   collectTurnDeliverables,
+  isWorkspaceScratchPath,
   mergeDeliverables,
   opLineDelta,
   rowLineDelta,
@@ -181,6 +182,33 @@ describe('row shape — 新建/写入/追加/导出/脚本（首 op 定徽章）
     expect(scriptRow.ops.map((o) => o.tool)).toEqual(['script'])
     expect(scriptRow.shape).toBe('script')
     expect(rowLineDelta(scriptRow)).toBeNull()
+  })
+
+  it('script Writes 带 ± 尾注时可计；direct write + script edit 不再整行未知', () => {
+    const messages = [
+      msg('a1', 'assistant', T0, [
+        use('s1', 'script', { code: '…' }),
+        use('u1', 'write', { file_path: '/ws/page.html', content: 'a\nb\nc\n' }),
+        use('u2', 'write', { file_path: '/ws/legacy.md', content: 'x', append: true })
+      ]),
+      msg('u1', 'user', T1, [
+        {
+          type: 'tool_result',
+          tool_use_id: 's1',
+          content: 'Result: done\n\nWrites (3):\n- [modified] /ws/page.html (+1 −1)\n- [created] /ws/fresh.json (+12 −0)\n- [modified] /ws/old.md'
+        },
+        result('u1'),
+        result('u2')
+      ])
+    ]
+    const d = collectDeliverables(messages, { workspaceDir: '/ws' })
+    const page = d.rows.find((r) => r.path === '/ws/page.html')!
+    // 新建 write +3 行, script edit +1 −1 → 整行可计（此前 script 无 delta 会毒成未知）
+    expect(rowLineDelta(page)).toEqual({ added: 4, removed: 1 })
+    expect(rowLineDelta(d.rows.find((r) => r.path === '/ws/fresh.json')!)).toEqual({ added: 12, removed: 0 })
+    // 旧转写 / 覆盖型无尾注：依旧不可计（粘性）
+    expect(rowLineDelta(d.rows.find((r) => r.path === '/ws/old.md')!)).toBeNull()
+    expect(rowLineDelta(d.rows.find((r) => r.path === '/ws/legacy.md')!)).toEqual({ added: 1, removed: 0 })
   })
 })
 
@@ -506,6 +534,119 @@ describe('collectTurnDeliverables', () => {
     const all = collectDeliverables(messages)
     expect(all.rows).toHaveLength(1)
     expect(all.rows[0].ops.map((o) => o.tool)).toEqual(['write', 'edit'])
+  })
+})
+
+describe('工作区 .pulsemind/ scratch 不进本轮改动卡（2026-12-31 user ruling「工作区的 .pulsemind 目录下的都是临时文件」）', () => {
+  // 项目工作区形态：<workspace>/.pulsemind/ 是应用自己的命名空间（plans/
+  // workflows/commands/tmp——提示词就在教模型把抛弃型文件写进 .pulsemind/tmp），
+  // 写进那里的是过程不是交付物。缺省会话工作区本身住在 ~/.pulsemind/workspace/
+  // 下，所以判定必须工作区作用域——绝不能对绝对路径做 .pulsemind 段匹配。
+  const PROJ = '/Users/u/proj'
+
+  it('相对与绝对两种拼写的 .pulsemind/tmp 写入都滤掉，同轮真交付物保留', () => {
+    const messages = [
+      msg('u0', 'user', T0, [text('做点事')]),
+      msg('a1', 'assistant', T0, [
+        use('u1', 'write', { file_path: `${PROJ}/report.md` }),
+        use('u2', 'write', { file_path: `${PROJ}/.pulsemind/tmp/scratch.md` })
+      ]),
+      msg('r1', 'user', T1, [result('u1'), result('u2')])
+    ]
+    const turns = collectTurnDeliverables(messages, undefined, { workspaceDir: PROJ })
+    expect(turns[0].rows.map((r) => r.path)).toEqual([`${PROJ}/report.md`])
+  })
+
+  it('根级之外与近名目录不误杀（判定只认工作区根的 .pulsemind 段）', () => {
+    const messages = [
+      msg('u0', 'user', T0, [text('做点事')]),
+      msg('a1', 'assistant', T0, [
+        use('u1', 'write', { file_path: '.pulsemind/tmp/x.md' }),
+        use('u2', 'write', { file_path: 'src/.pulsemind/kept.md' }),
+        use('u3', 'write', { file_path: '.pulsemind-notes/kept.md' }),
+        use('u4', 'write', { file_path: 'real.md' })
+      ]),
+      msg('r1', 'user', T1, [result('u1'), result('u2'), result('u3'), result('u4')])
+    ]
+    const turns = collectTurnDeliverables(messages, undefined, { workspaceDir: PROJ })
+    expect(turns[0].rows.map((r) => r.path).sort()).toEqual([
+      `${PROJ}/.pulsemind-notes/kept.md`,
+      `${PROJ}/real.md`,
+      `${PROJ}/src/.pulsemind/kept.md`
+    ])
+  })
+
+  it('缺省会话工作区（~/.pulsemind/workspace/…）的真交付物不误杀', () => {
+    // 它的绝对路径本身就带 .pulsemind 段——工作区作用域判定在这里必须说「不是 scratch」。
+    const messages = [
+      msg('u0', 'user', T0, [text('写报告')]),
+      msg('a1', 'assistant', T0, [use('u1', 'write', { file_path: `${WORKSPACE_DIR}/report.md` })]),
+      msg('r1', 'user', T1, [result('u1')])
+    ]
+    const turns = collectTurnDeliverables(messages, undefined, { workspaceDir: WORKSPACE_DIR })
+    expect(turns[0].rows.map((r) => r.path)).toEqual([`${WORKSPACE_DIR}/report.md`])
+  })
+
+  it('无 workspaceDir（子派生形态）：相对 .pulsemind/ 首段滤，绝对路径诚实不判', () => {
+    expect(isWorkspaceScratchPath('.pulsemind/tmp/x.md')).toBe(true)
+    expect(isWorkspaceScratchPath('report.md')).toBe(false)
+    // 绝对路径带 .pulsemind 段不可判——没有工作区锚点，宁保留不误杀。
+    expect(isWorkspaceScratchPath(`${WORKSPACE_DIR}/report.md`)).toBe(false)
+    expect(isWorkspaceScratchPath(`${PROJ}/.pulsemind/tmp/x.md`, PROJ)).toBe(true)
+    expect(isWorkspaceScratchPath('src/.pulsemind/x.md', PROJ)).toBe(false)
+    // 尾随分隔符的工作区拼写同判。
+    expect(isWorkspaceScratchPath(`${PROJ}/.pulsemind/tmp/x.md`, `${PROJ}/`)).toBe(true)
+  })
+
+  it('script 结果 Writes 段里的 .pulsemind 写入同样滤掉', () => {
+    const messages = [
+      msg('u0', 'user', T0, [text('跑脚本')]),
+      msg('a1', 'assistant', T0, [{ type: 'tool_use', id: 'u1', name: 'script', input: {} }]),
+      msg('r1', 'user', T1, [
+        {
+          type: 'tool_result',
+          tool_use_id: 'u1',
+          content: `done\nWrites (2):\n- [text] ${PROJ}/out.md\n- [json] ${PROJ}/.pulsemind/tmp/data.json\n`
+        }
+      ])
+    ]
+    const turns = collectTurnDeliverables(messages, undefined, { workspaceDir: PROJ })
+    expect(turns[0].rows.map((r) => r.path)).toEqual([`${PROJ}/out.md`])
+  })
+
+  it('子会话合并进来的 scratch 行同样滤掉（childParts 形态端到端）', () => {
+    const messages = [
+      msg('u0', 'user', T0, [text('调研')]),
+      msg('a1', 'assistant', T0, [
+        use('u1', 'write', { file_path: `${PROJ}/main.md` }),
+        { type: 'tool_use', id: 's1', name: 'spawn_agent', input: {}, subConvId: 'sub_1' }
+      ]),
+      msg('r1', 'user', T1, [result('u1'), result('s1')])
+    ]
+    const childParts = new Map([
+      ['sub_1', {
+        rows: [
+          { path: `${PROJ}/kid.md`, ops: [{ tool: 'write', at: T1, ok: true }], lastAt: T1, fromConvIds: ['sub_1'] },
+          { path: `${PROJ}/.pulsemind/tmp/scratch.md`, ops: [{ tool: 'write', at: T1, ok: true }], lastAt: T1, fromConvIds: ['sub_1'] }
+        ],
+        sources: [{ convId: 'sub_1', title: '调研专家' }]
+      }]
+    ])
+    const turns = collectTurnDeliverables(messages, childParts, { workspaceDir: PROJ })
+    expect(turns[0].rows.map((r) => r.path).sort()).toEqual([`${PROJ}/kid.md`, `${PROJ}/main.md`])
+    // 整轮只写了 scratch ⇒ 无行 ⇒ 卡不挂（rows.length === 0 的卡返回 null）。
+    const onlyScratch = [
+      msg('u0', 'user', T0, [text('缓存一下')]),
+      msg('a1', 'assistant', T0, [use('u1', 'write', { file_path: `${PROJ}/.pulsemind/tmp/note.md` })]),
+      msg('r1', 'user', T1, [result('u1')])
+    ]
+    expect(collectTurnDeliverables(onlyScratch, undefined, { workspaceDir: PROJ })[0].rows).toEqual([])
+  })
+
+  it('Windows 盘符工作区的反斜杠 scratch 路径同样滤掉', () => {
+    expect(isWorkspaceScratchPath('C:\\proj\\.pulsemind\\tmp\\x.md', 'C:\\proj')).toBe(true)
+    expect(isWorkspaceScratchPath('C:\\proj\\report.md', 'C:\\proj')).toBe(false)
+    expect(isWorkspaceScratchPath('C:\\proj\\.pulsemind\\tmp\\x.md', 'C:\\proj\\')).toBe(true)
   })
 })
 

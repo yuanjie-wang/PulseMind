@@ -289,3 +289,51 @@ describe('seedSessionState — the reason survives a re-attach', () => {
     expect('attempt' in state.agentStatus).toBe(false)
   })
 })
+
+describe('applySessionEvent → background_task exit（粘性回执翻转，2026-12-29）', () => {
+  const bgBlock = (id: string, pid: number): ContentBlock =>
+    ({ type: 'tool_use', id, name: 'exec', status: 'completed', input: {}, backgroundPid: pid, exitCode: 0, output: '已在后台运行 (pid)' })
+
+  it('clears the settled pid and stamps the real exit code on the matching block', () => {
+    const state = stateWith([msg('a1', [bgBlock('t1', 4242)])])
+    applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 4242, code: 0 })
+    const block = blockOf(state, 0, 0) as ToolUseBlock & { backgroundPid?: number }
+    expect('backgroundPid' in block).toBe(false)
+    expect(block.exitCode).toBe(0)
+  })
+
+  it('maps a signal death (code null) to -1, the foreground abnormal convention', () => {
+    const state = stateWith([msg('a1', [bgBlock('t1', 7)])])
+    applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 7, code: null })
+    expect(blockOf(state, 0, 0)).toMatchObject({ exitCode: -1 })
+  })
+
+  it('touches only the matching pid — sibling background blocks keep theirs', () => {
+    const state = stateWith([msg('a1', [bgBlock('t1', 4242), bgBlock('t2', 5150)])])
+    const beforeMsg = state.messages[0]
+    const beforeSibling = blockOf(state, 0, 1)
+    applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 4242, code: 1 })
+    expect(blockOf(state, 0, 1)).toBe(beforeSibling)
+    expect((blockOf(state, 0, 0) as { backgroundPid?: number }).backgroundPid).toBeUndefined()
+    expect(state.messages[0]).not.toBe(beforeMsg)
+  })
+
+  it('leaves messages without a matching block on their original objects', () => {
+    const keep = msg('m0', [toolUse('t0', 'read', 'completed')])
+    const state = stateWith([keep, msg('a1', [bgBlock('t1', 4242)])])
+    const beforeKeep = state.messages[0]
+    applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 4242, code: 0 })
+    expect(state.messages[0]).toBe(beforeKeep)
+  })
+
+  it('returns true so clients treat the flip as consumed', () => {
+    const state = stateWith([msg('a1', [bgBlock('t1', 4242)])])
+    expect(applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 4242, code: 0 })).toBe(true)
+  })
+
+  it('flips nothing when no block carries the pid — other pids keep theirs', () => {
+    const state = stateWith([msg('a1', [bgBlock('t1', 4242)])])
+    expect(applySessionEvent(state, { type: 'background_task', phase: 'exit', pid: 999, code: 0 })).toBe(true)
+    expect((blockOf(state, 0, 0) as { backgroundPid?: number }).backgroundPid).toBe(4242)
+  })
+})

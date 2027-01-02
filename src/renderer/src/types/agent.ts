@@ -51,6 +51,12 @@ export interface AgentMessage {
   contentBlocks: ContentBlock[]
   createdAt: string
   processingMs?: number
+  /** 首字延迟（ms，2027-01-02 性能统计）：请求发出 → 首个内容/思考/工具块
+   *  到达。与 processingMs 的回合墙钟语义正交，专供性能面板。 */
+  ttftMs?: number
+  /** 单次请求耗时（ms，2027-01-02）：请求发出 → 流结束。不是 processingMs
+   *  （后者是回合语义，会被 stampTurnDuration 覆盖为整轮时长）。 */
+  requestMs?: number
   inputTokens?: number
   outputTokens?: number
   promptCacheHitTokens?: number

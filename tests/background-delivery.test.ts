@@ -95,19 +95,28 @@ describe('deliverBackgroundNotice — the gate matrix (in-body order)', () => {
 
   it('the synthetic turn is ONE message: marker prefix + pid/code + inline 2KB log tail', () => {
     expect(body).toContain('entry.engine.backgroundNotices')
-    // NOT drained here — the engine's own request builder drains the same
-    // notices into the state block on this turn (双保险), and a user turn that
-    // races in keeps its normal wake-up.
+    // The queue is consumed up front (下一次 wake 触发器看不到残留通知) and the
+    // synthetic turn itself carries the notice content.
     expect(body).toContain(
-      'await this.ask(sessionId, content, undefined, undefined, undefined, undefined, { preservePreviewBaseline: true })',
+      'await this.ask(sessionId, content, undefined, undefined, undefined, { preservePreviewBaseline: true })',
     )
-    expect(body).toContain('svcExecLogs(n.pid, 2048)')
+    expect(body).toContain('svcExecLogs(n.pid!, 2048)')
     expect(body).toContain('退出码')
     expect(body).toContain('不要重新执行这些命令')
   })
 
+  it('consumes the notice queue before ask and restores it on failure (2027-01-02 duplicate fix)', () => {
+    const body = deliveryBody()
+    const consume = body.indexOf('backgroundNotices.splice(0, entry.engine.backgroundNotices.length)')
+    const ask = body.indexOf('await this.ask(sessionId, content')
+    expect(consume, 'notices must be consumed synchronously before ask').toBeGreaterThan(-1)
+    expect(ask).toBeGreaterThan(consume)
+    expect(body).toContain('backgroundNotices.splice(0, 0, ...consumed)')
+    expect(body).toContain('（agentId: ')
+  })
+
   it('the tail read runs inside the session sandbox (exec_logs pid authorization)', () => {
-    expect(body).toContain('sessionSandbox.run(sandboxCtx, () => svcExecLogs(n.pid, 2048))')
+    expect(body).toContain('sessionSandbox.run(sandboxCtx, () => svcExecLogs(n.pid!, 2048))')
   })
 })
 
@@ -138,7 +147,10 @@ describe('background_task event face (B)', () => {
 
   it('tool_status carries backgroundPid over the wire and the fold patches it', () => {
     const p = src('src/shared/agent-protocol/payloads.ts')
-    expect(p).toContain('backgroundPid?: number }>')
+    // 旧钉的子串 `backgroundPid?: number }>` 被工作区 ui-surfaces 刀在联合类型
+    // 尾部追加的 `ui?: SurfaceDescriptor` 撞掉（12-23 合并「旧钉没同步就修钉」
+    // 同款处理）——意图不变：backgroundPid 仍在 tool_status 的线上形态里。
+    expect(p).toMatch(/backgroundPid\?: number;/)
     const sm = src('src/main/agent/session-manager.ts')
     expect(sm).toContain('backgroundPid: tu.backgroundPid')
     const m = src('src/shared/agent-session/mirror.ts')
@@ -147,12 +159,15 @@ describe('background_task event face (B)', () => {
 })
 
 describe('mirror behavior (unit)', () => {
-  it('background_task folds to false and leaves the state untouched', () => {
+  it('background_task exit flips the sticky envelope and consumes the event (2026-12-29)', () => {
+    // 旧契约是「fold 不认识 exit、返回 false」——粘性回执修复后 fold 负责
+    // 摘死 pid（见 session-mirror 的翻转组）；这里钉的是「无背景块的消息
+    // 保持对象身份、事件仍被 fold 消费」，与 tool_status 的 always-map 同款。
     const st = freshSessionState()
     st.messages = [{ id: 'm1', role: 'assistant', contentBlocks: [{ type: 'text', text: 'hi' }], createdAt: 'now' }]
     const before = st.messages
-    expect(applySessionEvent(st, { type: 'background_task', phase: 'exit', pid: 42, code: 0 })).toBe(false)
-    expect(st.messages).toBe(before)
+    expect(applySessionEvent(st, { type: 'background_task', phase: 'exit', pid: 42, code: 0 })).toBe(true)
+    expect(st.messages[0]).toBe(before[0])
     expect(st.agentStatus).toEqual({ status: 'idle' })
   })
 
@@ -266,8 +281,9 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     // late-wired into the executor (constructor sequence is full — the
     // followUpSubAgent pattern), never a positional param
     expect(e).toContain('this.toolExecutor.registerBackgroundCommand = (pid, command)')
-    // the state-block drain keeps the name for the model too
-    expect(e).toContain('n.command ? { pid: n.pid, code: n.code, command: n.command }')
+    // the state-block formatter keeps the name for the model too
+    const b = src('src/renderer/src/agent/system-prompt-builder.ts')
+    expect(b).toContain("typeof n.command === 'string' && n.command.trim()")
   })
 
   it('ToolExecContext declares the optional member (test fakes construct)', () => {
@@ -283,8 +299,10 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     expect(dt).toContain('ex.registerBackgroundCommand?.(promoted.pid, String(t.input?.name || command))')
     const ef = src('src/renderer/src/agent/engine/execution-flow.ts')
     // mid-run 转入后台 (approve path): the command rides the promote closure
-    expect(ef).toContain('promote: () => { this.promoteReleasedTool(toolUseId, resolvedCommand) }')
-    expect(ef).toContain('promoteReleasedTool = (toolUseId: string, command?: string)')
+    // 提问不停车后续刀 A（2027-01-01）：promote 句柄收 reason（'user'|'auto'）
+    // —— 5 秒规则自动转后台复用同一句柄，note 措辞按 reason 区分。
+    expect(ef).toContain("promote: (reason = 'user') => { this.promoteReleasedTool(toolUseId, resolvedCommand, reason) }")
+    expect(ef).toContain("promoteReleasedTool = (toolUseId: string, command?: string, reason: 'user' | 'auto' = 'user')")
     expect(ef).toContain("String(rawInput?.name || command || rawInput?.command || '')")
   })
 
@@ -308,13 +326,18 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
 
   it('the event fold upserts strip rows on the pid diff and removes on exit', () => {
     const h = src('src/renderer/src/hooks/useConversationEngine.ts')
-    expect(h).toContain("import { useBackgroundTasksStore, backgroundTaskLabel } from '../stores/backgroundTasksStore'")
+    expect(h).toContain("import { useBackgroundTasksStore, backgroundTaskLabel, type BackgroundAgentTaskRow } from '../stores/backgroundTasksStore'")
     // +1 beat: label off the mirrored tool block (tool_status already patched it)
     expect(h).toContain('useBackgroundTasksStore.getState().upsert(sessionId, {')
     expect(h).toContain("backgroundTaskLabel(block.input, block.name ?? '')")
     expect(h).toContain('useBackgroundTasksStore.getState().remove(sessionId, data.pid)')
     // mirror eviction drops the rows too
     expect(h).toContain('useBackgroundTasksStore.getState().drop(convId)')
+    // background_agents ledger snapshot: folded before the mirror gate so every
+    // window (active or not) updates the strip/sidebar from one store write.
+    expect(h).toContain("if (data.type === 'background_agents')")
+    expect(h).toContain('useBackgroundTasksStore.getState().setAgentTasks(sessionId')
+    expect(h).toContain('syncBgRunningCount(sessionId)')
   })
 
   it('the strip mounts in navTopSlot and only flips the slot on presence', () => {
@@ -326,8 +349,8 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     // 会话作用域（2026-11-09 用户实锤「后台任务跨会话了」）：只在当前对话自己
     // 有任务时翻面，别的会话在跑不占本对话的槽。空/未物化的 conversationId
     // 查不到键，?.length 兜成 false，无需显式守卫。
-    expect(v).toMatch(/const hasBgTasks = useBackgroundTasksStore\(\(s\) => !!s\.byConversation\[conversationId \?\? ''\]\?\.length\)/)
-    expect(v).toContain('<BackgroundTasksStrip conversationId={conversationId} />')
+    expect(v).toContain("const hasBgTasks = useBackgroundTasksStore((s) => !!s.byConversation[conversationId ?? '']?.length || !!s.agentsByConversation[conversationId ?? '']?.length)")
+    expect(v).toContain('<BackgroundTasksStrip conversationId={conversationId} onOpenSubAgent={onOpenSubAgent} />')
     // 2026-12-22：navTopSlot 挪到了 allSegments 之后（它读新消息计数 useTailArrivals
     // 的返回值），切片终点改为紧随其后的下一个声明。
     const memo = v.slice(v.indexOf('const navTopSlot = useMemo'), v.indexOf('const freshSegKeys = useSegmentEntrance'))
@@ -335,7 +358,7 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     // conversationId 进 memo 依赖：换会话必须换发 strip 的取数键（行级变化
     // 仍不进——strip 自订阅 store）。
     expect(memo).toContain('conversationId={conversationId}')
-    expect(memo).toContain('handleNavJump, conversationId, newBelowCount]')
+    expect(memo).toContain('handleNavJump, conversationId, newBelowCount, onOpenSubAgent]')
   })
 
   // 2026-11-09 用户实锤「后台任务跨会话了」：store 按 conversationId 键控，
@@ -345,6 +368,8 @@ describe('task names + floating strip (D, 2026-11-08)', () => {
     const s = src('src/renderer/src/components/chat/BackgroundTasksStrip.tsx')
     expect(s).toMatch(/useBackgroundTasksStore\(\(s\) => \(conversationId \? s\.byConversation\[conversationId\] : undefined\)\)/)
     expect(s).toContain('const EMPTY_ROWS: BackgroundTaskRow[] = []')
+    expect(s).toContain('const EMPTY_AGENT_ROWS: BackgroundAgentTaskRow[] = []')
+    expect(s).toMatch(/useBackgroundTasksStore\(\(s\) => \(conversationId \? s\.agentsByConversation\[conversationId\] : undefined\)\)/)
     expect(s).not.toContain('Object.values')
   })
 

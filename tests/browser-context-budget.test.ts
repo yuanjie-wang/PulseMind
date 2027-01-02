@@ -76,16 +76,20 @@ describe('browser tool context budget', () => {
 // always-on registry is 22 tools, 18,497 chars — still inside the frozen
 // 19.6K cap (set at 17,810 + 10% when the lazy wave landed). Set at the SUM,
 // not per tool — one tool may need a long protocol line while another stays
-// terse.
+// terse. 2026-12-31 第二刀: code_index joins always-on (read-tier, cheap
+// schema) — 23 tools. 2027-01-01 unified sub-agent prompt: create_sub_plan joins
+// the shared always-on table (visible to every role; execution-gated) — 24 tools,
+// 22,027 chars; cap re-frozen at +10% (24.2K). 2027-01-02: git_worktree_list/add
+// turn gated (按需加载) — back to 22 always-on tools.
 describe('always-on tool definitions — wire-size budget', () => {
   const wire = (t: (typeof BUILT_IN_TOOLS)[number]): string =>
     JSON.stringify({ name: t.name, description: t.description, input_schema: t.input_schema })
 
-  it('the always-on set (gated tools excluded) is exactly 22 tools under 19.6K characters projected', () => {
+  it('the always-on set (gated tools excluded) is exactly 22 tools under 24.2K characters projected', () => {
     const alwaysOn = BUILT_IN_TOOLS.filter((t) => t.availability !== 'gated')
     expect(alwaysOn.length).toBe(22)
     const total = alwaysOn.reduce((sum, t) => sum + wire(t).length, 0)
-    expect(total).toBeLessThan(19_600)
+    expect(total).toBeLessThan(24_200)
   })
 })
 
@@ -113,7 +117,8 @@ describe('resident tools block — what collectEnabledTools ships', () => {
       tm,
     )
     const total = tools.reduce((sum, t) => sum + JSON.stringify({ name: t.name, description: t.description, input_schema: t.input_schema }).length, 0)
-    expect(total).toBeLessThan(21_800)
+    // 24 always-on + call + index rows measured 23,960 after create_sub_plan.
+    expect(total).toBeLessThan(26_400)
   })
 
   it('the `call` schema itself stays small — it rides every request (measured 562)', () => {

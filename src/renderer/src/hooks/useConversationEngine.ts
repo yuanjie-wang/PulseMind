@@ -12,12 +12,11 @@ import type { HooksConfig } from '../types/hooks'
 import { applySessionEvent, freshSessionState, seedSessionState, type SessionState } from '../../../shared/agent-session/mirror'
 import { useSessionFileChangesStore } from '../stores/sessionFileChangesStore'
 import type { SessionFileChange } from '../../../shared/agent-protocol'
-import { useBackgroundTasksStore, backgroundTaskLabel } from '../stores/backgroundTasksStore'
+import { useBackgroundTasksStore, backgroundTaskLabel, type BackgroundAgentTaskRow } from '../stores/backgroundTasksStore'
 import { usePopoutWatchStore, isPoppedOut } from '../stores/popoutWatchStore'
 import { useConvLightsStore, statusToLight } from '../stores/convLightsStore'
 import { usePreviewPaneStore } from '../stores/previewPaneStore'
 import type { CompactionEvent } from '../../../shared/agent-protocol'
-import type { SummonedExpert } from '../../../shared/expert-context'
 import { isBackgroundNoticeText } from '../../../shared/background-notice'
 import { SYNC_COALESCE_MS } from '../agent/engine/engine-constants'
 
@@ -104,12 +103,6 @@ export interface SessionEngineHandle {
   /** 自定义 `/` 命令（含 /init）的原始调用；one-turn 展示标记，prepareTurn
    *  消费进用户消息 text 块的 commandInvocation（模型仍读展开后的 text）。 */
   setTurnCommandInvocation(invocation: string | null): void
-  /** @-summon (召唤专家): the same ask carrying the turn's expert roster. One
-   *  name delegates to that expert (whose conclusion comes back verbatim as the
-   *  turn's own answer), several enter plan mode. Main decides which — the
-   *  renderer only reports who was mentioned. `forcedSkills` is the turn's
-   *  $-pinned skills, riding the same ask. */
-  startSummonedLoop(userMessage: string, experts: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null): Promise<void>
   approveTool(toolUseId: string, alwaysAllow?: boolean): void
   rejectTool(toolUseId: string): void
   killTool(toolUseId: string): void
@@ -236,6 +229,11 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   // 失败臂（ask 的 catch 已把 error 状态写进镜像）也清，错误态由 welcome 门
   // 的 isError 分支接管。
   const [pendingAsks, setPendingAsks] = useState<Record<string, boolean>>({})
+  // workspaceDir / workspaceDangling live on the ref-held mirror; bumping this
+  // counter after an async resolution or a local rebind re-renders the host so
+  // getWorkspaceDir() consumers (composer picker, workbench, preview) see the
+  // new value immediately instead of waiting for the next event.
+  const [, setWorkspaceRevision] = useState(0)
   const clearPendingAsk = useCallback((convId: string) => {
     setPendingAsks((prev) => {
       if (!prev[convId]) return prev
@@ -261,6 +259,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
           // 悬空工作区随 create 回报（worktree parity，2026-12-16）：存在与否
           // 都写——重复 ensure 时旧值不能残留。
           fresh.workspaceDangling = r?.workspaceDangling
+          setWorkspaceRevision((n) => n + 1)
         })
         .catch(() => { /* session create failures surface via ask */ })
       st = fresh
@@ -269,14 +268,13 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   }, [])
 
   const makeHandle = useCallback((convId: string, st: SessionState): SessionEngineHandle => {
-    // One ask path, two entry points: a normal loop and the @-summon roster
-    // (main picks the engine method off its length). forcedSkills rides the
-    // same ask — the turn's $-pinned skills, staged main-side like knowledgeBase.
-    const ask = (content: string, summon?: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
+    // forcedSkills rides the ask — the turn's $-pinned skills, staged main-side
+    // like knowledgeBase.
+    const ask = (content: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) => {
       // 空文本在主进程不会成回合（prepareTurn 早退），挂 pending 会永远等不到
       // 回声——只对真会开跑的 ask 记「在飞」。
       if (content.trim()) setPendingAsks((prev) => (prev[convId] ? prev : { ...prev, [convId]: true }))
-      return window.electronAPI.agentSessionAsk(convId, content, summon, knowledgeBase, forcedSkills).catch((err: unknown) => {
+      return window.electronAPI.agentSessionAsk(convId, content, knowledgeBase, forcedSkills).catch((err: unknown) => {
         // A failed ask (session creation blew up, profile missing, …) must be
         // visible in the conversation, not swallowed as an unhandled rejection
         // — that silence is how a dead first message used to look like nothing.
@@ -340,7 +338,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // The main-side hydrate loads the persisted plan alongside history.
     },
     startLoop(userMessage: string, knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
-      return ask(userMessage, undefined, knowledgeBase, forcedSkills)
+      return ask(userMessage, knowledgeBase, forcedSkills)
     },
     setTurnImages(blocks: ImageBlock[]) {
       void window.electronAPI.agentSessionEngineCall(convId, 'setTurnImages', [blocks])
@@ -350,9 +348,6 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     },
     setTurnCommandInvocation(invocation: string | null) {
       void window.electronAPI.agentSessionEngineCall(convId, 'setTurnCommandInvocation', [invocation])
-    },
-    startSummonedLoop(userMessage: string, experts: SummonedExpert[], knowledgeBase?: { id: string; name: string } | null, forcedSkills?: string[] | null) {
-      return ask(userMessage, experts, knowledgeBase, forcedSkills)
     },
     approveTool: (toolUseId, alwaysAllow) => { void window.electronAPI.agentSessionEngineCall(convId, 'approveTool', [toolUseId, alwaysAllow === true]) },
     rejectTool: (toolUseId) => { void window.electronAPI.agentSessionEngineCall(convId, 'rejectTool', [toolUseId]) },
@@ -461,6 +456,29 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     }, since >= SYNC_COALESCE_MS ? 0 : SYNC_COALESCE_MS - since)
   }, [flushActiveSync])
 
+  /** Sidebar badge count = live background exec pids + live background
+   *  sub-agent/plan ledger rows. All three writers (tool_status diff,
+   *  background_task exit, background_agents snapshot) go through this one
+   *  fold so one class of task never overwrites the other's count. */
+  const syncBgRunningCount = useCallback((sessionId: string) => {
+    const pids = bgPidsRef.current.get(sessionId)?.size ?? 0
+    const agents = useBackgroundTasksStore.getState().agentsByConversation[sessionId]?.length ?? 0
+    useConvLightsStore.getState().setRunningCount(sessionId, pids + agents)
+  }, [])
+
+  /** Rehydrate the live background agent/plan rows when a conversation is
+   *  opened (main keeps them in the engine ledger; renderer events alone would
+   *  miss rows started before this window attached). */
+  const pullBackgroundAgents = useCallback((convId: string) => {
+    void window.electronAPI.agentSessionEngineCall(convId, 'getBackgroundAgentTasks', [])
+      .then((list) => {
+        if (!Array.isArray(list)) return
+        useBackgroundTasksStore.getState().setAgentTasks(convId, list as BackgroundAgentTaskRow[])
+        syncBgRunningCount(convId)
+      })
+      .catch(() => { /* no live session / old host */ })
+  }, [syncBgRunningCount])
+
   // ── Global session event subscription ──
   useEffect(() => {
     // History-summary poll throttle: this refresh rode EVERY mirrored event
@@ -484,13 +502,23 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
         pids?.delete(data.pid)
         // 悬浮面板的行同步退场（PLAN-background-tasks D）：与计数同一拍。
         useBackgroundTasksStore.getState().remove(sessionId, data.pid)
-        useConvLightsStore.getState().setRunningCount(sessionId, pids?.size ?? 0)
+        syncBgRunningCount(sessionId)
         // 未看本会话 → 亮既有未读绿点（「后台任务完成了」是「回合完成了」的
         // 同族信号）。本会话正被看着时不亮——投递编排负责播报。
         if (activeEngineIdRef.current !== sessionId) {
           useConvLightsStore.getState().keepOrMarkUnread(sessionId)
         }
         onBackgroundTaskExitRef.current?.(sessionId, data.pid, data.code)
+        // 粘性回执翻转（2026-12-29）：exit 在镜像门前 return，fold 里的块翻转
+        // （mirror.ts background_task case：摘死 pid、落真实退出码）必须在这
+        // 里补跑——不然 CommandCard 的「后台运行中」行与 kill 钮永远挂着死
+        // pid。本窗口没有镜像（popout 驱动的 exec）就无事可做；活跃会话把
+        // React 同步与翻转同一拍冲出去。
+        const stBg = statesRef.current.get(sessionId)
+        if (stBg && applySessionEvent(stBg, data) && activeEngineIdRef.current === sessionId) {
+          pendingSyncRef.current = { sessionId, st: stBg }
+          flushActiveSync()
+        }
         return
       }
       // ── new user turn → drop the previous turn's preview baselines ──
@@ -507,6 +535,17 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       // the ask, the main window shows the 工作区 tree).
       if (data.type === 'file_turn_start') {
         useSessionFileChangesStore.getState().setTurnStart(sessionId, data.turnStart ?? [])
+        return
+      }
+      // ── background agent/plan ledger snapshot (M3) ──
+      // Handled BEFORE the mirror gate: this is transport-only UI state (no
+      // transcript fold), and every window sees the session's ledger even
+      // when it holds no mirror for it. The store drives the floating strip,
+      // the sidebar running badge, and the spawn card's live marker.
+      if (data.type === 'background_agents') {
+        const tasks = Array.isArray(data.tasks) ? data.tasks : []
+        useBackgroundTasksStore.getState().setAgentTasks(sessionId, tasks as BackgroundAgentTaskRow[])
+        syncBgRunningCount(sessionId)
         return
       }
       const st = statesRef.current.get(sessionId)
@@ -574,7 +613,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
           })
         }
         if (added) {
-          useConvLightsStore.getState().setRunningCount(sessionId, bgPidsRef.current.get(sessionId)?.size ?? 0)
+          syncBgRunningCount(sessionId)
         }
       }
 
@@ -659,6 +698,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
   const activateEngine = useCallback((convId: string) => {
     activeEngineIdRef.current = convId
     touchTimesRef.current.set(convId, Date.now())
+    pullBackgroundAgents(convId)
     // Opening the conversation is the read receipt: its 未读 light goes out.
     // Later completions judge 已读 against the new active id — watching a turn
     // finish stays dark, walking away and letting it finish lights green.
@@ -703,7 +743,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
       setEpochTarget(undefined)
       setTurnMs(undefined)
     }
-  }, [markConversationRead])
+  }, [markConversationRead, pullBackgroundAgents])
 
   /** Seed a mirror from a main-side snapshot WITHOUT touching React state —
    *  the caller orders this before activateEngine (whose rehydrate pushes the
@@ -835,6 +875,7 @@ export function useConversationEngine(options: UseConversationEngineOptions) {
     if (!st) return
     st.workspaceDir = dir
     st.workspaceDangling = undefined
+    setWorkspaceRevision((n) => n + 1)
   }, [])
 
   // ── Mirror eviction (MAX_CACHED_CONVERSATIONS, 12h-run memory bound) ──

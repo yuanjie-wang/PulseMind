@@ -4,6 +4,7 @@
  */
 import React from 'react'
 import { MessageGroup, type MessageActions } from './MessageGroup'
+import type { SurfaceActionPayload } from './surfaces/SurfaceCard'
 import { ExecutionSegment } from './ExecutionSegment'
 import { ENTER_ANIM } from './motion'
 import type { Segment } from './message-segments'
@@ -64,6 +65,8 @@ export interface SegmentViewProps {
    *  handler render the card without the button. */
   onPromoteTool?: (toolUseId: string) => void
   onRespondToTool?: (toolUseId: string, response: string) => void
+  /** PLAN-ui-surfaces: structured-card send channel (see MessageGroup). */
+  onSurfaceAction?: (payload: SurfaceActionPayload) => void
 }
 
 /** The open live segment: streaming thinking ('streaming-think') and streaming
@@ -90,6 +93,7 @@ export function SegmentView({
   onKillTool,
   onPromoteTool,
   onRespondToTool,
+  onSurfaceAction,
 }: SegmentViewProps): React.ReactElement {
   if (seg.type === 'execution') {
     return (
@@ -102,6 +106,7 @@ export function SegmentView({
         onRejectTool={onRejectTool}
         onKillTool={onKillTool ?? onRejectTool}
         onRespondToTool={onRespondToTool}
+        onSurfaceAction={onSurfaceAction}
         conversationId={conversationId}
         conversationTitle={conversationTitle}
         onOpenSubAgent={onOpenSubAgent}
@@ -125,6 +130,7 @@ export function SegmentView({
       onApproveTool={onApproveTool}
       onRejectTool={onRejectTool}
       onRespondToTool={onRespondToTool}
+      onSurfaceAction={onSurfaceAction}
       onKillTool={onKillTool ?? onRejectTool}
       onPromoteTool={onPromoteTool}
       conversationId={conversationId}
@@ -187,7 +193,15 @@ export const SegmentBlock = React.memo(function SegmentBlock({
 }): React.ReactElement {
   const anchorId = segmentAnchorId(seg)
   const highlighted = !!highlightedMsgId && highlightedMsgId === anchorId
-  const actionsVisible = actions !== 'none' && seg.type === 'single' && seg.live === undefined && seg.msg.role === 'assistant' && nextSeg?.type !== 'execution'
+  // ask 卡的直接前导文本段不挂动作行（user 2026-12-30「ask user 上方的消息块
+  // 尾部不应该出现小工具 bar」）：提问回合的版式是 [叙述文本 `__text`][ask 卡
+  // `__ask`]——同一条 assistant 消息被 groupMessages 拆成的前后两段，动作行
+  // （复制/收藏/分叉…）夹在文本与提问卡之间成了噪音。ask_user-only 消息本就
+  // 不挂（MessageGroup 的 every 门），它的前导文本段同理：紧随其后的 `__ask`
+  // 切片就是「回合出口是提问卡」的形态判据。回答之后也不恢复——提问卡不会
+  // 挪走，答完一题工具条突然冒出来同样奇怪。
+  const nextIsAskCard = nextSeg?.type === 'single' && nextSeg.msg.role === 'assistant' && nextSeg.msg.id.endsWith('__ask')
+  const actionsVisible = actions !== 'none' && seg.type === 'single' && seg.live === undefined && seg.msg.role === 'assistant' && nextSeg?.type !== 'execution' && !nextIsAskCard
   return (
     <div
       id={anchorId ? `chat-msg-${anchorId}` : undefined}

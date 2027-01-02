@@ -3,6 +3,7 @@
  * pump, stream-done await and idle-retry, extracted from AgentEngine.
  */
 import { MAX_EARLYSTOP_CONTINUATIONS, MAX_STREAM_IDLE_RETRIES, MAX_THINKING_ONLY_RETRIES, STREAM_IDLE_TIMEOUT_MARKERS, STREAM_DONE_WATCHDOG_MS, STREAM_DONE_WATCHDOG_ERROR, classifyTransportFailure } from './engine-constants'
+import { canFinalizeTools } from '../../llm/stop-reasons'
 import { hasTaskDoneSentinel, stripTaskDoneSentinel } from './task-sentinel'
 import { isContextOverflowRejection, parseContextOverflowLimit } from './context-estimate'
 import { IncrementalJsonTracker } from '../json-stream'
@@ -11,9 +12,10 @@ import { summarizeToolCall } from './context-compactor'
 import { generateMsgId, safeInvokeObserver } from '../agent-utils'
 import { stampTurnDuration } from './turn-clock'
 import { sessionCacheHitRate } from '../../../../shared/agent-session/message-stats'
+import { preExecutableFamily } from './tool-tiers'
 import type { AgentMessage, ContentBlock, ToolUseBlock } from '../../types/agent'
 import type { AgentEngineOptions } from '../AgentEngine'
-import type { EngineCore } from './engine-core'
+import type { EngineCore, PreExecHold } from './engine-core'
 
 interface PreparedRequest {
   apiUrl: string
@@ -41,6 +43,14 @@ export class StreamRunner {
       turnIndex: this.engine.currentTurnIndex ?? undefined,
     }
     let streamError: string | null = null
+    // 性能统计（2027-01-02）：单次请求的首字延迟与总耗时。时钟从真正发出
+    // apiFetchStream 的时刻起算（不含 prepareLoopRequest 的装配/压缩开销），
+    // 首个内容/思考/工具块到达即记首字；两者都不随回合墙钟 processingMs 混用。
+    let requestStartedAt = 0
+    let firstTokenAt: number | null = null
+    const markFirstToken = (): void => {
+      if (firstTokenAt === null) firstTokenAt = performance.now()
+    }
     let unsubChunk: () => void
     let unsubError: () => void
     let unsubDone: () => void
@@ -52,9 +62,17 @@ export class StreamRunner {
 
     try {
       this.engine.currentRequestId = requestId
+      // 流式预执行台账的入口清扫（2026-12-31）：旧请求已 done 的条目摘除
+      // （executor 已结算、结果要么已重放要么已随 abort 蒸发，无人再读）；
+      // 在途条目刻意留下——它们的迟到结算要被捕获进 hold（hold 即锚点，
+      // 见 EngineCore.preExecCaptures 的注释），在更晚的入口被扫掉。
+      for (const [id, entry] of this.engine.preExecCaptures) {
+        if (entry.hold.done && entry.requestId !== requestId) this.engine.preExecCaptures.delete(id)
+      }
 
       const dispatcher = opts.adapter.createStreamParser({
         onContentBlockStart: (index, blockData) => {
+          markFirstToken()
           const { type, id, name } = blockData
           if (type === 'text') { this.engine.currentAssistantBlocks[index] = { type: 'text', text: '' } }
           else if (type === 'thinking') { this.engine.currentAssistantBlocks[index] = { type: 'thinking', thinking: (blockData as any).thinking || '', signature: (blockData as any).signature || undefined } }
@@ -66,6 +84,7 @@ export class StreamRunner {
           }
         },
         onContentBlockDelta: (index, delta) => {
+          markFirstToken()
           const block = this.engine.currentAssistantBlocks[index]
           if (!block) return
           if (delta.type === 'text_delta' && block.type === 'text') {
@@ -82,7 +101,10 @@ export class StreamRunner {
             const tracker = this.engine.jsonAccumulators.get(index)
             if (tracker) {
               const r = tracker.push(delta.partial_json || '')
-              if (r.justCompleted) block.input = r.value as Record<string, unknown>
+              if (r.justCompleted) {
+                block.input = r.value as Record<string, unknown>
+                this.maybePreExecute(block, requestId)
+              }
             }
           }
           this.engine.streamingBlocks = this.engine.currentAssistantBlocks.filter((b): b is ContentBlock => b !== undefined)
@@ -124,6 +146,13 @@ export class StreamRunner {
           if (this.engine.currentRequestId === requestId) this.engine.currentRequestId = null
 
           const elapsedMs = this.engine.requestStartTime > 0 ? Math.round(performance.now() - this.engine.requestStartTime) : 0
+          // 单次请求性能口径（2027-01-02）：requestMs = 发出 → 流结束；
+          // ttftMs = 发出 → 首个内容/思考/工具块。互补于 elapsedMs/processingMs
+          // 的回合语义，绝不互相覆盖。
+          const requestMs = requestStartedAt > 0 ? Math.max(0, Math.round(performance.now() - requestStartedAt)) : undefined
+          const ttftMs = requestStartedAt > 0 && firstTokenAt !== null && requestMs !== undefined
+            ? Math.max(0, Math.min(requestMs, Math.round(firstTokenAt - requestStartedAt)))
+            : undefined
           const rawBlocks = this.engine.currentAssistantBlocks.filter((b): b is ContentBlock => b !== undefined)
           // Fallback: some models (e.g. deepseek-v4-flash via the opencode zen/go
           // gateway) drift into Codex/Claude-Code style `<invoke name=...>` XML
@@ -159,12 +188,34 @@ export class StreamRunner {
           }
           const blocks = extracted.blocks
           const convertedInvoke = extracted.converted
+
+          // 非法完成原因(content_filter / 未知 / null / pause_turn / refusal 等)
+          // 下不 finalize 工具调用(2026-12-31, OpenCode 2.7 PR #75446 同款):
+          // 这些调用从未被一个「干净的完成」确认,参数可能半截——丢弃 tool_use
+          // 块,文本/思考照常落盘。max_tokens 除外:那条路保留块并由
+          // handleMaxTokensResponse 补合成截断结果(模型据此重试),是已钉的
+          // 设计,此处不动。非法完成原因下也不派发(见下方派发门)。
+          let discardedUnconfirmed = 0
+          if (!canFinalizeTools(stopReason) && stopReason !== 'max_tokens') {
+            const kept = blocks.filter((b) => b.type !== 'tool_use')
+            discardedUnconfirmed = blocks.length - kept.length
+            if (discardedUnconfirmed > 0) {
+              console.warn(
+                `[AgentEngine] discarded ${discardedUnconfirmed} unconfirmed tool call(s) — stop=${stopReason ?? 'null'}`
+              )
+            }
+            // 原地改写(extracted.blocks 与此处 blocks 是同一引用)——文本/思考块保留
+            blocks.length = 0
+            blocks.push(...kept)
+          }
           const assistantMsg: AgentMessage = {
             id: generateMsgId(),
             role: 'assistant',
             contentBlocks: blocks,
             createdAt: new Date().toISOString(),
             processingMs: elapsedMs,
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(requestMs !== undefined ? { requestMs } : {}),
             inputTokens: usage?.inputTokens,
             outputTokens: usage?.outputTokens,
             promptCacheHitTokens: usage?.promptCacheHitTokens
@@ -218,9 +269,31 @@ export class StreamRunner {
 
           // Execute tools even when the model finished with end_turn/stop but we
           // recovered XML `<invoke>` calls — otherwise they'd sit unexecuted.
-          if ((stopReason === 'tool_use' || convertedInvoke) && toolUses.length > 0) {
+          // 但只在合法完成原因上派发（2026-12-31，OpenCode 2.7 PR #75446）：非法
+          // 原因（max_tokens / content_filter / null / 未知）下 convertedInvoke 也
+          // 不再绕过——上面已把 tool_use 块剥掉，这里再兜一层（max_tokens 分支
+          // 在下方用合成截断结果收尾）。
+          // 总闸（conv_20261227 sub_…l8ad7zi 复盘）：整个工具批跑在 onStreamComplete
+          // 这个适配器回调里——批内任何一层逃逸的异常都死在无人接的 promise 上，
+          // 引擎就地冻结成无标志僵尸（无请求/无工具/无构建，watchdog 10 分钟后才
+          // 结算，且当时 renderer console 被 cap 吞掉连一条线索都不剩）。异常只允
+          // 许有一种出口：大声结算（spawned → error 信封回父，主引擎 → 错误卡可重试）。
+          if (canFinalizeTools(stopReason) && (stopReason === 'tool_use' || convertedInvoke) && toolUses.length > 0) {
             this.engine.thinkingOnlyRetries = 0
-            await this.engine.handleToolUseResponse(toolUses)
+            try {
+              await this.engine.handleToolUseResponse(toolUses)
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err)
+              console.error('[AgentEngine] tool cascade rejected:', message)
+              try {
+                this.engine.getHost().logDiagnostic?.('ToolCascade', `conv=${this.engine.opts.conversationId} stop=${stopReason} error=${message}`)
+              } catch { /* no host installed (bare engine) — the console line stands */ }
+              if (!this.engine.isCancelled) {
+                this.engine.agentStatus = { status: 'error', error: `工具批处理内部错误：${message}` }
+                this.engine.notify()
+                this.engine.resolveCompletionIfSpawned('error')
+              }
+            }
             return
           }
 
@@ -241,7 +314,7 @@ export class StreamRunner {
           // A bare <<TASK_DONE>> round is a deliberate completion declaration
           // (possibly text-less after the strip) — NOT a degenerate thinking
           // round; it closes the turn below without a re-issue.
-          if (toolUses.length === 0 && !hasVisibleText && !hasTaskDone) {
+          if (toolUses.length === 0 && !hasVisibleText && !hasTaskDone && discardedUnconfirmed === 0) {
             if (this.engine.thinkingOnlyRetries < MAX_THINKING_ONLY_RETRIES) {
               this.engine.thinkingOnlyRetries += 1
               console.warn(`[AgentEngine] thinking-only round (stop=${stopReason}, no text/tool_use) — re-issuing (${this.engine.thinkingOnlyRetries}/${MAX_THINKING_ONLY_RETRIES})`)
@@ -366,7 +439,10 @@ export class StreamRunner {
 
       // console.log(`[AgentEngine] POST body: ${(resolvedBody as any).messages?.length ?? 0} messages`)
 
-      await this.engine.getHost().apiFetchStream(requestId, apiUrl, { method: 'POST', headers, body: resolvedBody as string | object, profileId: this.engine.opts.profileId, ...hookIdentity })
+      // Non-wire dump policy metadata: fork sub-agent dumps are sampled/capped.
+      // 性能计时起点：就在请求真正发出前（不含 prepareLoopRequest）。
+      requestStartedAt = performance.now()
+      await this.engine.getHost().apiFetchStream(requestId, apiUrl, { method: 'POST', headers, body: resolvedBody as string | object, profileId: this.engine.opts.profileId, ...hookIdentity, agentRole: this.engine.opts.sessionRole === 'subagent' ? 'subagent' : 'main' })
 
       // A dead request (steer/stop/retry/dispose aborted it) exits HERE: its
       // ERROR event was a dead letter above, and the invoke resolved normally —
@@ -534,5 +610,41 @@ export class StreamRunner {
       this.engine.notify()
     }
 
+  }
+
+  /** 流式工具预执行（2026-12-31）：并行读族的参数 JSON 在流中闭合的瞬间
+   *  （justCompleted ⟹ JSON.parse 已成功，onContentBlockStop 的同串重解析
+   *  必然幂等）提前交给 executor 跑——执行与剩余生成时间重叠，派发时由
+   *  execution-flow.settlePreExecuted 复用结果、按 addToolResult 正常路径
+   *  重放结算。fire-and-forget：结算被捕获分支拦进 hold，任何守卫不满足
+   *  → 什么都不做（派发时照旧跑）。 */
+  private maybePreExecute(block: ToolUseBlock, requestId: string): void {
+    if (this.engine.opts.streamingPreExec === false) return
+    if (this.engine.isCancelled) return
+    if (!block.id) return
+    const family = preExecutableFamily(block)
+    if (!family) return
+    if (this.engine.preExecCaptures.has(block.id)) return
+    const hold: PreExecHold = { done: false, content: '', isError: false }
+    const promise = family === 'read'
+      ? this.engine.toolExecutor.execReadOnlyTools([block])
+      : family === 'page-read'
+        ? this.engine.toolExecutor.execPageReadTools([block])
+        : family === 'webfetch'
+          ? this.engine.toolExecutor.execWebFetch(block)
+          : this.engine.toolExecutor.execOtherTool(block)
+    this.engine.preExecCaptures.set(block.id, { requestId, hold, promise })
+    // executor 家族方法自吞每工具错误；能逃到这里的只有框架级异常——转成
+    // 该工具的 error hold（派发时照常重放落一条 error result），绝不让它
+    // 变成无人接的 rejection（conv_20261227 僵尸引擎教训：fire-and-forget
+    // 必须大声结算）。
+    promise.catch((err: unknown) => {
+      console.error('[AgentEngine] pre-exec failed:', block.name, err instanceof Error ? err.message : err)
+      if (!hold.done) {
+        hold.done = true
+        hold.content = `Error: ${err instanceof Error ? err.message : 'pre-execution failed'}`
+        hold.isError = true
+      }
+    })
   }
 }

@@ -21,16 +21,18 @@ import { SkillKeywordAgent, SkillSelectionAgent, HistorySummaryAgent } from './o
 import { safeInvoke, safeInvokeObserver, getLoopIterationLimit, generateMsgId, type SubAgentResult, type SpawnSubAgentConfig, type SubAgentHandle } from './agent-utils'
 import { buildSystemPrompt } from './system-prompt-builder'
 import type { ExpertRuntimeContext } from '../../../shared/types/expert'
-import { normalizeSummonedExperts, type SummonState, type SummonedExpert } from '../../../shared/expert-context'
 import type { SandboxApprovalMode } from '../../../shared/sandbox/policy'
+import type { WorkMode } from '../../../shared/work-mode'
 import type { PageContext } from '../../../shared/agent-protocol'
 import type { PipelineContract } from '../../../shared/workflow/contract'
 import type { StageFinishConfig } from '../../../shared/workflow/finish-tool'
+import type { SurfaceDescriptor } from '../../../shared/ui-surface/types'
 import { PlanManager } from './plan-manager'
 import { migrateLinearPlan } from '../../../shared/plan/graph'
 import { ensureCache } from './mcp-cache'
 import { ToolExecutor, UI_PREVIEW_MAX } from './tool-executors'
 import { SpawnManager } from './engine/spawn-manager'
+import { SubagentRunner } from './engine/subagent-runner'
 import { collectEnabledTools, buildToolProtocols } from './engine/tool-collection'
 import { persistUnsavedToolResults } from './engine/memory-extraction'
 import { ExecutionFlow } from './engine/execution-flow'
@@ -50,8 +52,9 @@ import { TurnToolSteer } from './engine/script-steering'
 import type { CompactionEvent, SessionFileChange } from '../../../shared/agent-protocol/payloads'
 import type { SessionFileChangesSnapshot } from '../../../shared/agent-session/file-changes'
 import { cumulativeCompactionStats } from '../../../shared/agent-session/compaction-stats'
-import type { EngineCore } from './engine/engine-core'
+import type { EngineCore, PreExecExec } from './engine/engine-core'
 import type { LazyCandidateSet } from './engine/lazy-candidates'
+import type { BackgroundNotice, BackgroundTaskHostApi, BackgroundTaskRecord, BackgroundTaskStatus, BackgroundTaskKind } from '../../../shared/types/background-tasks'
 
 // ── Tool-result guardrail ─────────────────────────────────────────────
 // Every tool result funnels through addToolResult; executors do NOT truncate
@@ -137,6 +140,11 @@ export interface AgentEngineOptions {
    *  because only the main side knows which profile this conversation is
    *  actually pinned to (settings.activeProfileId can differ). */
   vision?: boolean
+  /** 流式工具预执行开关（2026-12-31）：并行读族的工具调用参数 JSON 在流中
+   *  闭合的瞬间提前开跑，执行与剩余生成时间重叠，派发时复用结果。缺席/
+   *  undefined = 开（缺省）；显式 false = 关（write/exec 与 serial 组任何
+   *  情况下都不预执行——那是 M1 steer「丢弃在途 tool_use」语义的前提）。 */
+  streamingPreExec?: boolean
   myName: string
   soul: string
   yourName: string
@@ -144,6 +152,11 @@ export interface AgentEngineOptions {
   toolManager: ToolManager
   skillManager: SkillManager
   workspaceDir?: string
+  /** All workspaces of the bound project (multi-workspace, 2026-12-31):
+   *  active workspaceDir first, then the project's additional dirs. Relative
+   *  paths still resolve against workspaceDir; the list feeds the prompt's
+   *  project-workspace section, spawn env and multi-root tools (code_index). */
+  workspaceDirs?: string[]
   /** The bound project's identity (2026-09-18 项目概述). The session manager
    *  reads it fresh at create AND at every refreshOptions, so an overview
    *  edited mid-conversation lands on the very next request. Rendered into
@@ -175,6 +188,16 @@ export interface AgentEngineOptions {
    *  (tool studio) that pins its own — nothing here can answer a hold,
    *  so it must not hold. */
   approvalMode?: SandboxApprovalMode
+  /** 计划模式（2026-12-31）：true = 只读规划。所有写/执行类工具在
+   *  execution-flow 的派发层被硬拦截（不进审批梯子），提示词在 state block
+   *  注入只读协议。按会话从 conversations.plan_mode 解析（session-manager）；
+   *  子代理经 opts 展开继承同一门禁。与 approvalMode 正交。 */
+  planMode?: boolean
+  /** 工作模式（2027-01-01）：靠提示词引导的行为档位。'auto'/缺席 = 不注入
+   *  任何模式提示（与无该功能逐字节等价）；'quality'/'speed' = 每回合
+   *  stateBlock（及 spawn 分支）注入对应口号段。按会话从
+   *  conversations.work_mode 解析（session-manager）；子代理经 opts 展开继承。 */
+  workMode?: WorkMode
   locale?: 'zh' | 'en'
   conversationId?: string
   /** The session this engine's expert budget belongs to. A sub-agent is its own
@@ -194,9 +217,10 @@ export interface AgentEngineOptions {
    *  EMPTY ARRAY = no skill may be used. An expert pack's 可用技能 lands here
    *  via applyExpertContext. */
   allowedSkills?: string[]
-  /** @-summoned expert config pack: composed instructions + allowed capability.
-   *  Replaces the basic persona section in the system prompt (see
-   *  system-prompt-builder) and narrows tools/skills/connectors. */
+  /** Create-time internal assistant pack (derived sessions such as the form
+   *  and tool assistants): composed instructions + allowed capability.
+   *  Replaces the basic persona section in the system prompt and narrows
+   *  tools/skills/connectors. Ordinary conversations never carry one. */
   expert?: ExpertRuntimeContext
   systemPromptAppendix?: string
   /** Replace the built system prompt wholesale (derived sessions such as the
@@ -241,6 +265,37 @@ export interface AgentEngineOptions {
    *  的工具表（普通会话没有这个字段，工具表逐字节不变），并把调用结果记为
    *  本阶段的结算依据。唯一注入点是 pipeline-engine 的 createSession。 */
   stageFinish?: StageFinishConfig
+  /** Session role contract (PLAN-subagent-unification M1): main / subagent /
+   *  derived. Derived also falls out of systemPromptOverride for legacy callers. */
+  sessionRole?: 'main' | 'subagent' | 'derived'
+  /** Execution-time policy for sub-agents (explore). Never narrows the schema. */
+  policy?: { explore?: boolean }
+  /** Fixed wire prefix for fork sub-agents (M2): when present the engine does
+   *  not re-collect tools or rebuild the core prompt/session-context. */
+  fixedPrefix?: FixedPrefix
+  /** Isolated sub-agent session-context reuse (M2): parent snapshot bytes when
+   *  the workspace matches, so the leading message also caches. */
+  sessionContextOverride?: string | null
+}
+
+export interface FixedPrefix {
+  systemPrompt: string
+  tools: unknown[]
+  sessionContext: string | null
+}
+
+/** Last actual request prefix (PLAN-subagent-unification M1/M2): recorded by
+ *  prepareLoopRequest WITHOUT stateBlock. Shallow refs only on the hot path;
+ *  fork dispatches deep-copy this once. */
+export interface PrefixSnapshotRecord {
+  snapshotId: number
+  /** Root session id this snapshot belongs to (seed root_conversation_id). */
+  prefixRoot: string
+  prefixKey: string
+  systemPrompt: string
+  tools: any[]
+  sessionContext: string | null
+  finalMessages: AgentMessage[]
 }
 
 // ── AgentEngine Callbacks ───────────────────────────────────────────
@@ -481,6 +536,13 @@ export class AgentEngine implements EngineCore {
   }
   /** @internal */
   pendingToolIds = new Set<string>()
+  /** @internal 流式工具预执行的捕获台账（EngineCore.preExecCaptures 注释）。
+   *  stream-runner 每次 run() 入口换新 Map。 */
+  preExecCaptures: Map<string, PreExecExec> = new Map()
+  /** @internal 提问不停车（EngineCore.parkedAskIds 注释）。 */
+  parkedAskIds: Set<string> = new Set()
+  /** @internal 并行窗口内已应答的 ask id。 */
+  parkedAskAnsweredIds: Set<string> = new Set()
   /** @internal */
   isAutoExecuting = false
   /** @internal */
@@ -516,6 +578,16 @@ export class AgentEngine implements EngineCore {
   completionPromise?: Promise<SubAgentResult>
   /** @internal */
   spawnSystemPrompt?: string
+  /** @internal Last request prefix snapshot — fork source, shallow refs. */
+  prefixSnapshot: PrefixSnapshotRecord | null = null
+  private prefixSnapshotSeq = 0
+  /** M2 fork tail-only persistence: inherited prefix size and seed readiness
+   *  set by SpawnManager from the runner config. */
+  inheritedMessageCount = 0
+  forkSeedId?: string
+  forkSeedReady?: Promise<string | null>
+  contextMode: 'isolated' | 'fork' = 'isolated'
+  forkDowngradeReason?: string
   /** True ONLY for engines running inside a spawn dispatch (spawn-manager sets
    *  it alongside spawnSystemPrompt). spawnSystemPrompt itself is NOT a spawn
    *  discriminator: every derived/pinned session — the three assistants —
@@ -525,6 +597,10 @@ export class AgentEngine implements EngineCore {
   isSpawnedSubAgent = false
   /** @internal Conversation-list title of a spawned sub-agent. */
   spawnTitle?: string
+  /** @internal Background plan dispatch bridge (M3). */
+  dispatchSubagentTask = (spec: import('./engine/subagent-runner').SubagentTaskSpec) => this.subagentRunner.dispatch(spec)
+  /** @internal True when this sub-agent was dispatched in background mode. */
+  runsInBackground = false
   private spawnSystemPromptAppendix?: string
   /** @internal */
   onSpawnProgress?: (summary: string) => void
@@ -543,13 +619,25 @@ export class AgentEngine implements EngineCore {
    *  spawnManager.followUpCompleted 唤醒同一个引擎带全部上下文继续。内存换
    *  发现成本：每条目是一个完整引擎（含消息历史），帽 5 个即封顶。 */
   /** @internal */
-  completedSubAgents = new Map<string, { engine: AgentEngine; title: string }>()
+  completedSubAgents = new Map<string, { engine: AgentEngine; title: string; bytes?: number }>()
   /** 后台任务完成唤醒（2026-10-28）：main 在后台子进程 exit 的同一拍经
    *  session-manager 推进本队列；prepareLoopRequest 构建下一次请求时渲染进
    *  state block 的 `## Background Tasks` 节并清空——一次性指针消息，模型
    *  无须记得轮询 exec_logs。同 pid 只保留最新一条。 */
   /** @internal */
-  backgroundNotices: Array<{ pid: number; code: number | null; command?: string }> = []
+  backgroundNotices: BackgroundNotice[] = []
+  /** @internal Background sub-agent engines (M3): survive foreground turn stop;
+   *  only session dispose/cancel settles them. */
+  backgroundSubAgents = new Map<string, AgentEngine>()
+  /** @internal Running/recent background agent/plan ledger mirror (M3). */
+  backgroundAgentTasks = new Map<string, BackgroundTaskRecord>()
+  private backgroundLedgerLoaded = false
+  /** @internal Cancellation closures per background ledger task id. */
+  private backgroundAbortHandlers = new Map<string, () => void>()
+  /** @internal Ledger task id → subConversationId aliases (2027-01-02): notices
+   *  and state blocks expose both ids; a model that echoes the ledger id as
+   *  spawn_agent's agentId still reaches the warm sub-agent registry. */
+  private backgroundTaskAgentAlias = new Map<string, string>()
   /** 后台命令名台账（PLAN-background-tasks D）：三条后台化路径（`background:true`
    *  spawn、运行中转后台的 auto/approve 两路）在 pid 落地的同一拍把构建出的
    *  命令串记进这里——exit 时 enqueueBackgroundNotice 从中取走，合成通知与
@@ -575,23 +663,221 @@ export class AgentEngine implements EngineCore {
   enqueueBackgroundNotice = (pid: number, code: number | null): void => {
     const command = this.backgroundCommands.get(pid)
     this.backgroundCommands.delete(pid)
+    // 回执翻转的引擎半边（2026-12-29 Windows 实报）：后台块结算是 spawn 拍的
+    // exitCode=0 + backgroundPid=pid，真实退出此刻才知道。只翻渲染端镜像不够
+    // ——回合终态 sweep 清 registry 后的全量重发以引擎块为事实源，会把 fold
+    // 翻好的 exitCode 踩回 0、持久化也会把「运行中 pid」写回 DB。引擎块原地
+    // 翻（引擎侧就地改块是既有惯例，identity 纪律管的是出线镜像）；pid 摘除
+    // 不伤 killTool——pid 已死，kill 钮随镜像翻转消失，exec_kill 工具通道不
+    // 依赖块字段。
+    for (const msg of this.messages) {
+      for (const block of msg.contentBlocks) {
+        if (block.type !== 'tool_use') continue
+        const tu = block as { backgroundPid?: number; exitCode?: number | null }
+        if (tu.backgroundPid !== pid) continue
+        delete tu.backgroundPid
+        tu.exitCode = code ?? -1
+      }
+    }
     this.backgroundNotices = this.backgroundNotices.filter((n) => n.pid !== pid)
     this.backgroundNotices.push(command ? { pid, code, command } : { pid, code })
     while (this.backgroundNotices.length > 10) this.backgroundNotices.shift()
+    this.notify()
   }
-  /** @internal Tool-use id of the spawn_agent call the last startDelegatedLoop
-   *  minted. It is the ONLY call whose expert result may be delivered verbatim
-   *  (the @-summon's whole point); a model-emitted spawn_agent never matches, so
-   *  its result keeps going through the envelope → summarize path. Cleared at
-   *  the start of every turn. */
-  private delegatedToolUseId: string | null = null
-  /** @internal The summoned expert's conclusion, waiting for continueLoop to
-   *  append it as this turn's own assistant message. Public on EngineCore so
-   *  the plan scheduler can yield to it (that verbatim close owns the turn). */
-  pendingVerbatimReply: string | null = null
-  /** @internal Multi-expert @-summon state (plan mode). Null outside such a
-   *  turn — see startPlanningLoop / buildSummonNudge. */
-  summon: SummonState | null = null
+
+  // ── Background agent/plan ledger (M3) ──────────────────────────
+  private backgroundRootId = (): string => this.opts.sessionRootId || this.opts.conversationId || 'session'
+
+  private backgroundHost(): BackgroundTaskHostApi {
+    try { return getHost() as unknown as BackgroundTaskHostApi } catch { return {} }
+  }
+
+  private hostUpsertBackground(rec: BackgroundTaskRecord, wake = false): void {
+    const host = this.backgroundHost()
+    try {
+      const p = host.backgroundTaskUpsert?.(rec)
+      if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(() => undefined)
+      if (wake) host.notifyBackgroundEvent?.(rec.rootConversationId)
+    } catch { /* mock host may lack ledger methods */ }
+  }
+
+  private pushAgentNotice(notice: BackgroundNotice): void {
+    this.backgroundNotices.push(notice)
+    while (this.backgroundNotices.length > 20) this.backgroundNotices.shift()
+    this.notify()
+  }
+
+  private noteBackgroundAgentAlias(taskId: string, subConversationId: string): void {
+    this.backgroundTaskAgentAlias.delete(taskId)
+    this.backgroundTaskAgentAlias.set(taskId, subConversationId)
+    while (this.backgroundTaskAgentAlias.size > 200) {
+      const oldest = this.backgroundTaskAgentAlias.keys().next().value
+      if (oldest === undefined) break
+      this.backgroundTaskAgentAlias.delete(oldest)
+    }
+  }
+
+  /** @internal Resolve a raw agentId argument: follow-up registry keys are
+   *  subConversationIds; accept a background ledger task id as an alias. */
+  resolveSubAgentAgentId = (agentId: string): string =>
+    this.backgroundTaskAgentAlias.get(agentId) ?? agentId
+
+  backgroundTaskRegister = (task: {
+    id: string; kind: BackgroundTaskKind; title: string; status: BackgroundTaskStatus;
+    subConversationId?: string; planId?: string
+  }): void => {
+    const root = this.backgroundRootId()
+    const rec: BackgroundTaskRecord = {
+      id: task.id,
+      rootConversationId: root,
+      kind: task.kind,
+      title: task.title || 'Background task',
+      status: task.status,
+      subConversationId: task.subConversationId,
+      planId: task.planId,
+      createdAt: new Date().toISOString(),
+      result: {},
+    }
+    this.backgroundAgentTasks.set(rec.id, rec)
+    if (rec.subConversationId) this.noteBackgroundAgentAlias(rec.id, rec.subConversationId)
+    this.hostUpsertBackground(rec)
+    this.notify()
+  }
+
+  backgroundTaskUpdate = (id: string, patch: { status?: BackgroundTaskStatus; title?: string; subConversationId?: string; progress?: string }): void => {
+    const existing = this.backgroundAgentTasks.get(id)
+    if (!existing) return
+    const rec: BackgroundTaskRecord = {
+      ...existing,
+      ...(patch.status ? { status: patch.status } : {}),
+      ...(patch.title ? { title: patch.title } : {}),
+      ...(patch.subConversationId ? { subConversationId: patch.subConversationId } : {}),
+      ...(patch.progress ? { result: { ...(existing.result ?? {}), progress: patch.progress } } : {}),
+    }
+    this.backgroundAgentTasks.set(id, rec)
+    if (rec.subConversationId) this.noteBackgroundAgentAlias(rec.id, rec.subConversationId)
+    this.hostUpsertBackground(rec)
+    this.notify()
+  }
+
+  backgroundTaskBindAbort = (id: string, abort: () => void): void => {
+    this.backgroundAbortHandlers.set(id, abort)
+  }
+
+  /** Cancel one queued/running background ledger task (user action or session
+   *  teardown). Returns false when the id is not a live background task. */
+  cancelBackgroundTask = (id: string): boolean => {
+    const rec = this.backgroundAgentTasks.get(id)
+    if (!rec) return false
+    if (rec.kind === 'plan') {
+      const plan = this.planManager.plan
+      if (plan?.background && !plan.completed && `plan_${plan.id}` === id) {
+        return this.planScheduler.cancelBackgroundPlan()
+      }
+      this.backgroundTaskComplete(id, { status: 'aborted', detail: '后台计划已取消' })
+      return true
+    }
+    const abort = this.backgroundAbortHandlers.get(id)
+    if (!abort) return false
+    abort()
+    return true
+  }
+
+  backgroundTaskComplete = (id: string, patch: { status: BackgroundTaskStatus; detail?: string; result?: Record<string, unknown> }): void => {
+    this.backgroundAbortHandlers.delete(id)
+    const existing = this.backgroundAgentTasks.get(id)
+    const rec: BackgroundTaskRecord = {
+      id,
+      rootConversationId: existing?.rootConversationId ?? this.backgroundRootId(),
+      kind: existing?.kind ?? 'subagent',
+      title: existing?.title ?? 'Background task',
+      status: patch.status,
+      subConversationId: existing?.subConversationId,
+      planId: existing?.planId,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      result: { ...(existing?.result ?? {}), ...(patch.result ?? {}), ...(patch.detail ? { detail: patch.detail } : {}) },
+    }
+    this.backgroundAgentTasks.delete(id)
+    if (rec.kind === 'subagent') {
+      this.pushAgentNotice({
+        kind: 'subagent', id: rec.id, title: rec.title, status: patch.status,
+        ...(rec.subConversationId ? { agentId: rec.subConversationId } : {}),
+        ...(patch.detail ? { detail: patch.detail } : {}),
+      })
+    }
+    this.hostUpsertBackground(rec, rec.kind === 'subagent')
+    this.notify()
+  }
+
+  backgroundPlanComplete = (planId: string, title: string, status: 'completed' | 'failed' | 'needs_decision' | 'aborted', detail?: string): void => {
+    const id = `plan_${planId}`
+    this.backgroundAbortHandlers.delete(id)
+    const existing = this.backgroundAgentTasks.get(id)
+    const finalStatus: BackgroundTaskStatus = status === 'completed' ? 'completed' : status === 'aborted' ? 'aborted' : 'failed'
+    const rec: BackgroundTaskRecord = {
+      id,
+      rootConversationId: existing?.rootConversationId ?? this.backgroundRootId(),
+      kind: 'plan',
+      title: title || 'Background plan',
+      status: finalStatus,
+      planId,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      result: { ...(existing?.result ?? {}), ...(detail ? { detail } : {}), decision: status },
+    }
+    this.backgroundAgentTasks.delete(id)
+    this.pushAgentNotice({
+      kind: 'plan', id: rec.id, title: rec.title, status,
+      ...(detail ? { detail } : {}),
+    })
+    this.hostUpsertBackground(rec, true)
+    this.notify()
+  }
+
+  /** Register the plan row once when a background plan is created (visible in
+   *  the running list and survives restart as interrupted). */
+  backgroundTaskRegisterPlan = (planId: string, title: string): void => {
+    const id = `plan_${planId}`
+    if (this.backgroundAgentTasks.has(id)) return
+    const rec: BackgroundTaskRecord = {
+      id, rootConversationId: this.backgroundRootId(), kind: 'plan', title: title || 'Background plan',
+      status: 'running', planId, createdAt: new Date().toISOString(), result: {},
+    }
+    this.backgroundAgentTasks.set(id, rec)
+    this.hostUpsertBackground(rec)
+    this.notify()
+  }
+
+  /** Load the persisted ledger once per engine (restart recovery notices). */
+  private loadBackgroundLedger = async (): Promise<void> => {
+    if (this.backgroundLedgerLoaded) return
+    this.backgroundLedgerLoaded = true
+    const root = this.opts.conversationId
+    if (!root) return
+    const host = this.backgroundHost()
+    if (typeof host.backgroundTaskList !== 'function') return
+    let rows: BackgroundTaskRecord[] = []
+    try { rows = await host.backgroundTaskList(root) } catch { return }
+    for (const row of rows) {
+      if (row.status === 'queued' || row.status === 'running') {
+        this.backgroundAgentTasks.set(row.id, row)
+        continue
+      }
+      if (row.status === 'interrupted' && row.result?.notified !== true) {
+        this.pushAgentNotice({
+          kind: row.kind === 'plan' ? 'plan' : 'subagent',
+          id: row.id,
+          ...(row.subConversationId ? { agentId: row.subConversationId } : {}),
+          title: row.title,
+          status: 'interrupted',
+          detail: '该后台任务因应用重启被中断，无法恢复执行现场。',
+        })
+        const updated: BackgroundTaskRecord = { ...row, result: { ...(row.result ?? {}), notified: true } }
+        try { await host.backgroundTaskUpsert?.(updated) } catch { /* best-effort */ }
+      }
+    }
+  }
   /** G5: the caller (renderer send or hosted ask) stages the @知识库 scope
    *  here BEFORE startLoop; prepareTurn consumes it into
    *  opts.knowledgeBaseScope for exactly one turn, so a later send without an
@@ -662,6 +948,7 @@ export class AgentEngine implements EngineCore {
   /** @internal */
   toolExecutor: ToolExecutor
   private spawnManager = new SpawnManager(this)
+  private subagentRunner = new SubagentRunner(this)
   private streamRunner = new StreamRunner(this)
   /** Delegated-plan auto-scheduler (PLAN-plan-scheduler): kick() takes first
    *  refusal at drains, turn end and resume — see engine/plan-scheduler.ts.
@@ -917,7 +1204,7 @@ export class AgentEngine implements EngineCore {
     this.callbacks = callbacks || {}
     if (opts.allowedTools) this.allowedToolsSet = new Set(opts.allowedTools)
     if (opts.systemPromptAppendix) this.spawnSystemPromptAppendix = opts.systemPromptAppendix
-    if (opts.systemPromptOverride) this.spawnSystemPrompt = opts.systemPromptOverride
+    if (opts.systemPromptOverride && opts.sessionRole !== 'subagent') this.spawnSystemPrompt = opts.systemPromptOverride
     if (opts.allowedMcpServers) this.allowedMcpServersSet = new Set(opts.allowedMcpServers)
 
     // Initialise the shared cache (safe to call multiple times — no-op after first).
@@ -934,25 +1221,11 @@ export class AgentEngine implements EngineCore {
         this.savePlan(plan)
         this.callbacks.onPlanChanged?.(plan)
       },
-      // 多专家 @召唤的覆盖检查：create_plan 必须把每位被召唤的专家都派到节点上。
-      // A getter (not a snapshot) because the summons belongs to the CURRENT turn.
-      () => this.summon?.experts ?? [],
+      (plan) => {
+        if (plan.id) this.backgroundTaskRegisterPlan(plan.id, plan.objective)
+        this.planScheduler.kickBackground()
+      },
     )
-    // "The plan tooling has been used" is only true once a plan EXISTS: an
-    // advance_plan that errors with "No active plan" still reaches
-    // notifyPlanChange (updates persist and notify unconditionally), and
-    // letting that retire the nudge would leave a multi-expert summons with no
-    // plan at all — the very turn the nudge exists to correct.
-    // M3 (review 2026-09-18): `engaged` means "a plan was created FOR THIS
-    // summons" — not "some plan exists". planManager.plan survives across
-    // turns, so an advance_plan erroring against the PREVIOUS turn's plan
-    // (notifyPlanChange fires even from the catch) or a spawn mapped onto it
-    // used to retire the nudge while the summoned experts never got a node.
-    // Only a plan that is not the one this turn started with may engage.
-    this.planManager.onMutated = () => {
-      if (!this.summon || !this.planManager.plan) return
-      if (this.planManager.plan !== (this.summon.planAtStart ?? null)) this.summon.engaged = true
-    }
 
     this.toolExecutor = new ToolExecutor(
       opts,
@@ -966,13 +1239,12 @@ export class AgentEngine implements EngineCore {
       // silent while every one of those budgets was dropped and addToolResult
       // fell back to the 4K default (head+tail truncation on every large
       // read).
-      (id, content, isError, imageData, maxTokens) => this.addToolResult(id, content, isError, imageData, maxTokens),
+      (id, content, isError, imageData, maxTokens, ui) => this.addToolResult(id, content, isError, imageData, maxTokens, ui),
       () => this.notify(),
       (pid) => { this.executingProcessId = pid },
       (config) => this.spawnSubAgent(config),
       () => this.planManager.plan,
       (ref, subConvId) => this.planManager.linkNodeSession(ref, subConvId),
-      (toolUseId, text) => this.deliverExpertConclusion(toolUseId, text),
       (ref, attemptId) => this.planManager.beginNodeExecution(ref, attemptId),
       (ref, attemptId, status, subConvId) => this.planManager.updateNodeExecution(ref, attemptId, status, subConvId),
       () => this.countRoundSpawnCalls(),
@@ -987,6 +1259,7 @@ export class AgentEngine implements EngineCore {
     // 续聊回调（2026-10-28）：executor 的 followUpSubAgent 字段由此接线到本
     // 引擎的 spawn-manager 注册表——晚接线（parentPlanMerge 同款）而非再加一
     // 个位置参数，构造参数序列已经太长。
+    this.toolExecutor.subagentRunner = this.subagentRunner
     this.toolExecutor.followUpSubAgent = (subConvId, task) => this.followUpSubAgent(subConvId, task)
     // 后台命令名台账的接线（PLAN-background-tasks D）：晚接线而非再加位置
     // 参数（followUpSubAgent 同款）——executor 在 pid 落地的同一拍把命令记进
@@ -1110,10 +1383,9 @@ export class AgentEngine implements EngineCore {
         this.opts = { ...opts, contextLength: this.contextWindowReaim }
       }
     }
-    // The expert pack rides the bag wholesale (refreshOptions re-attaches it
-    // WITH its mirror fields), so the one derived piece living outside opts
-    // must be re-derived here when the key is present — the same rule
-    // applyExpertContext applies, minus its change-detection no-op.
+    // The internal assistant pack rides the bag wholesale (refreshOptions
+    // re-attaches it WITH its mirror fields), so the one derived piece living
+    // outside opts must be re-derived here when the key is present.
     if (opts.allowedMcpServers !== undefined) {
       this.allowedMcpServersSet = new Set(opts.allowedMcpServers)
     }
@@ -1129,28 +1401,6 @@ export class AgentEngine implements EngineCore {
     this.opts = { ...this.opts, allowedTools: undefined }
   }
 
-  /** Swap the @-summoned expert config pack at runtime. Expert state lives on
-   *  opts (single source of truth for the prompt builder and for the tool
-   *  collection, which reads the allowed* whitelists); the pack's 可用技能 /
-   *  可用连接器 narrow the session's skill and connector sets while it is
-   *  bound, and unbinding restores the unrestricted session. There is no prompt
-   *  cache to invalidate: the prompt is rebuilt on every request and the expert
-   *  is part of its invariant core, so the next loop picks up the new role by
-   *  construction. Called by session-manager before each ask — cheap no-op when
-   *  nothing moved. */
-  applyExpertContext(next: ExpertRuntimeContext | null): void {
-    const expertChanged = JSON.stringify(this.opts.expert ?? null) !== JSON.stringify(next ?? null)
-    if (!expertChanged) return
-
-    this.opts.expert = next ?? undefined
-    // 白名单原样透传：数组（含空数组）= 只允许这些，undefined = 不限制。
-    // 空数组绝不能塌成 undefined——那会把「一个都不许用」退化成「全都可用」。
-    this.opts.allowedSkills = next?.allowedSkills
-    this.opts.allowedMcpServers = next?.allowedMcpServers
-    this.allowedMcpServersSet = this.opts.allowedMcpServers ? new Set(this.opts.allowedMcpServers) : undefined
-    console.log(`[AgentEngine] expert context ${next ? `→ ${next.id}` : 'cleared'}`)
-  }
-
   /** Dispose — cleanup all listeners and sub-agents */
   dispose(): void {
     this.isCancelled = true
@@ -1161,9 +1411,22 @@ export class AgentEngine implements EngineCore {
       getHost().apiAbortStream(this.currentRequestId)
       this.currentRequestId = null
     }
-    this.executionFlow.settleSubAgentTree(this)
-    releaseQueuedSubAgents(subAgentBudgetKey(this.opts))
+    this.executionFlow.settleSubAgentTree(this, true)
+    releaseQueuedSubAgents(subAgentBudgetKey(this.opts), { includeBackground: true })
     this.resolveCompletionIfSpawned('aborted')
+    // A background plan row has no runner waiting to settle it on teardown —
+    // close it honestly so a reopened conversation never sees a running ghost.
+    if (this.planManager.plan?.background && !this.planManager.plan.completed) {
+      const p = this.planManager.plan
+      if (p.id) this.backgroundPlanComplete(p.id, p.objective, 'aborted', '会话已关闭')
+    }
+    for (const t of [...this.backgroundAgentTasks.values()]) {
+      if (t.status === 'queued' || t.status === 'running') {
+        const abort = this.backgroundAbortHandlers.get(t.id)
+        if (abort) abort()
+        else this.backgroundTaskComplete(t.id, { status: 'aborted', detail: '会话已关闭' })
+      }
+    }
     this.planManager.plan = null
   }
 
@@ -1243,6 +1506,23 @@ export class AgentEngine implements EngineCore {
     // 新回合并发各开一条循环（两条循环写同一份转写，sendStagedNow 注释里那口锅）。
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
     this.isCancelled = false
+    // 提问不停车（2027-01-01）：纯 ask 挂起（pending 全是 ask_user 块）上来的
+    // 新消息不开「打断」，开并行窗口——ask id 移交 parkedAskIds 寄存器，本轮
+    // 批尾记账与收尾三态都由它接管（EngineCore.parkedAskIds 注释）。混合批
+    // （pending 里混着 held 审批块）维持现状打断语义（诚实边界）：两类重停面
+    // 的收尾分化 v1 不做。
+    if (this.agentStatus.status === 'awaiting_user_input' && this.pendingToolIds.size > 0) {
+      const askIds = new Set<string>()
+      let allAsk = true
+      for (const id of this.pendingToolIds) {
+        if (this.findToolUseBlock(id)?.name === 'ask_user') askIds.add(id)
+        else allAsk = false
+      }
+      if (allAsk) {
+        this.parkedAskIds = askIds
+        this.parkedAskAnsweredIds = new Set()
+      }
+    }
     this.pendingToolIds = new Set()
     // 新回合从零开始：上一次 finish 的「立即收回合」标记不得跨回合生效
     // （结算记录 stageFinishRecord 保留——阶段结算发生在回合结束之后）。
@@ -1280,11 +1560,6 @@ export class AgentEngine implements EngineCore {
     // exit a previous turn took (review_20261005 P2-08 claimed a skipped reset
     // that the current control flow does not have).
     this.streamIdleRetries = 0
-    // Per-turn @-summon state belongs to the turn that opened it: a new send
-    // starts with no delegated call to close verbatim and no summons to honor.
-    this.delegatedToolUseId = null
-    this.pendingVerbatimReply = null
-    this.summon = null
     // The staged @知识库 scope belongs to the turn the caller is about to
     // open; an explicit null (no mention this send) unscopes too.
     this.opts.knowledgeBaseScope = this.stagedKnowledgeBaseScope
@@ -1342,111 +1617,6 @@ export class AgentEngine implements EngineCore {
   }
 
   /**
-   * @-summon delegation (召唤专家 → spawn_agent): the mentioned expert runs the
-   * task as a sub-agent instead of the conversation re-binding its identity.
-   * The user's message is followed by a deterministic spawn_agent tool_use
-   * block — byte-for-byte the shape a model-emitted delegation carries — and
-   * dispatched through handleToolUseResponse, so every piece of the spawn
-   * machinery applies unchanged: the parallel-slot limiter, live progress
-   * lines, the sub-conversation link on the card, and stop/pause handling.
-   * The expert's conclusion is NOT re-summarized: `delegatedToolUseId` names
-   * this call, so execSpawnAgent's delivery reaches continueLoop's verbatim
-   * close and the expert's own text becomes the assistant message
-   * (用户裁定 2026-09-17:「能不能在主对话中直接输出专家的结论」). On failure the
-   * normal envelope → parent path still applies, because a failure report is
-   * what the user needs there, not raw partial output.
-   */
-  startDelegatedLoop = async (userMessage: string, subAgentId: string): Promise<void> => {
-    // Guard BEFORE prepareTurn: a delegation without an expert id is a caller
-    // bug, and aborting after it would strand an appended user message.
-    if (!subAgentId.trim()) return
-    const text = await this.prepareTurn(userMessage)
-    if (text === null) return
-    console.log(`[AgentEngine] startDelegatedLoop: model=${this.opts.model} → spawn_agent ${subAgentId}`)
-    const spawnCall: ToolUseBlock = {
-      id: `toolu_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-      type: 'tool_use',
-      name: 'spawn_agent',
-      input: { subAgentId, task: text },
-      status: 'pending'
-    }
-    this.delegatedToolUseId = spawnCall.id
-    this.messages = [...this.messages, {
-      id: generateMsgId(),
-      role: 'assistant',
-      contentBlocks: [spawnCall],
-      createdAt: new Date().toISOString()
-    }]
-    this.agentStatus = { status: 'executing', toolUseId: spawnCall.id }
-    this.notify()
-    await this.handleToolUseResponse([spawnCall])
-  }
-
-  /**
-   * 多专家 @召唤 → 计划模式（用户裁定 2026-09-17:「当@多个专家，能不能进入plan模式，
-   * 为多个专家分配任务」）。The turn opens like any other — the @ tokens stay in
-   * the user's message (2026-10-09: mention text is message content too) — and
-   * the summons ALSO rides the per-turn state block as a brief that makes the
-   * plan the turn's shape: create_plan with every summoned expert assigned,
-   * dispatch the READY set in one parallel batch, settle with advance_plan,
-   * synthesize at the end.
-   * Two mechanisms make it binding rather than advisory: create_plan refuses a
-   * plan that leaves a summoned expert unassigned, and a turn that ends without
-   * a plan is re-issued once (execution-flow's nudge). The engine still plans
-   * with the model's own rounds — it never writes the DAG itself — because the
-   * split into nodes is exactly the judgement the experts' tasks depend on.
-   */
-  startPlanningLoop = async (userMessage: string, experts: readonly SummonedExpert[]): Promise<void> => {
-    const roster = normalizeSummonedExperts(experts)
-    // Guard BEFORE prepareTurn, like startDelegatedLoop: a summons with no
-    // expert is a caller bug, and bailing after it would strand the message.
-    if (roster.length === 0) return
-    // One expert is the delegation path — routed here rather than left to the
-    // caller so the two entry points cannot disagree about a one-name roster.
-    if (roster.length === 1) return this.startDelegatedLoop(userMessage, roster[0].id)
-    const text = await this.prepareTurn(userMessage)
-    if (text === null) return
-    this.summon = { experts: roster, nudged: false, engaged: false, planAtStart: this.planManager.plan }
-    console.log(`[AgentEngine] startPlanningLoop: model=${this.opts.model} → plan mode for ${roster.map((e) => e.id).join(', ')}`)
-    await this.continueLoop()
-  }
-
-  /**
-   * @internal 单专家 @召唤的结论原文交付 — called by execSpawnAgent with the
-   * finished expert's text. Accepted only when the id is the delegation THIS
-   * engine dispatched: a model-emitted spawn_agent (or any other turn) gets a
-   * `false` back and keeps the ordinary result envelope. Accepted text is
-   * appended by continueLoop as the turn's own assistant message, so no second
-   * LLM round touches it — that round is precisely the information loss the
-   * user reported.
-   */
-  private deliverExpertConclusion = (toolUseId: string, text: string): boolean => {
-    if (!this.delegatedToolUseId || toolUseId !== this.delegatedToolUseId) return false
-    if (!text.trim()) return false
-    this.pendingVerbatimReply = text
-    return true
-  }
-
-  /**
-   * @internal One corrective re-issue for a multi-expert @召唤 whose turn ended
-   * without a plan (the model answered in its own words instead of planning).
-   * Returns true when the caller must NOT close the turn: an engine-held turn
-   * that is about to be re-issued. Bounded to a single nudge — `nudged` is set
-   * here, so the second turn end closes normally even if the model ignores
-   * both the brief and the correction. Fired from ExecutionFlow's turn end, so
-   * the turn's own bookkeeping (clock, status) stays with the one place that
-   * owns it.
-   */
-  nudgeSummonIfUnplanned = (): boolean => {
-    const summon = this.summon
-    if (!summon || summon.nudged || summon.engaged || this.isCancelled) return false
-    summon.nudged = true
-    console.log(`[AgentEngine] summons unanswered — re-issuing the turn once (${summon.experts.map((e) => e.id).join(', ')})`)
-    setTimeout(() => { void this.continueLoop() }, 0)
-    return true
-  }
-
-  /**
    * Todo closure gate (2026-11-12, user: 任务已完成但 todo list 未更新;
    * same-day second ruling: 未完成却光说话就停要持续循环,不是一次配额).
    * `todo_write`'s settle discipline was prompt-only — the engine closed the
@@ -1484,7 +1654,7 @@ export class AgentEngine implements EngineCore {
       delay: 0
     }
     this.notify()
-    setTimeout(() => { void this.continueLoop() }, 0)
+    setTimeout(() => { this.continueLoopDetached('todo-nudge') }, 0)
     return true
   }
 
@@ -1522,25 +1692,6 @@ export class AgentEngine implements EngineCore {
       return
     }
 
-    // 单专家 @召唤的收尾：专家自己的结论就是这一轮的答复。Appending it as the
-    // assistant message and ending the turn IS the summon — one more LLM round
-    // could only re-summarize it, which is the information loss the user
-    // reported. It runs before the loop-count check on purpose: no request is
-    // issued, so nothing is consumed from the loop budget.
-    if (this.pendingVerbatimReply !== null) {
-      const text = this.pendingVerbatimReply
-      this.pendingVerbatimReply = null
-      this.messages = [...this.messages, {
-        id: generateMsgId(),
-        role: 'assistant',
-        contentBlocks: [{ type: 'text', text }],
-        createdAt: new Date().toISOString()
-      }]
-      this.notify()
-      this.handleEndTurnResponse(null)
-      return
-    }
-
     // Reconcile orphaned tool_use blocks (interrupted tool executions) before
     // EVERY request. resumeExecution / stream-idle retry / sub-agent loops jump
     // straight here, bypassing startLoop's reconciliation. Without this, a
@@ -1550,7 +1701,7 @@ export class AgentEngine implements EngineCore {
 
     this.loopCount += 1
     if (this.loopCount > this.maxLoopCount) {
-      if (this.spawnSystemPrompt) {
+      if (this.isSpawnedSubAgent) {
         // A spawned expert that reaches its own loop limit errors out and
         // SETTLES its completion (PLAN-parallel-experts T8, L12). The silent
         // `+50` renewal was the main agent's self-extend semantics; on an
@@ -1598,6 +1749,32 @@ export class AgentEngine implements EngineCore {
     } finally {
       this.prepareLoopInProgress = false
     }
+  }
+
+  /** Detached (fire-and-forget) continuation for batch tails. continueLoop's
+   *  REQUEST path has its own try/catch, but a rejection in the PRE-build
+   *  segment (drainPendingSteers, a guard throw) escapes as an unhandled
+   *  rejection: the engine freezes with no flags set — no request, no pending
+   *  tool, no progress — and only the 10-min watchdog ever notices
+   *  (conv_20261227 sub_…l8ad7zi: frozen right after a script result; the
+   *  renderer console that would have carried any clue was cap-blind that
+   *  window). A tail continuation must therefore be LOUD: log through the
+   *  uncapped diagnostic sink and settle the spawn as an error so the parent's
+   *  wave moves on instead of parking forever. */
+  continueLoopDetached = (where: string): void => {
+    // Promise.resolve(...): the wrapper must be immune to what continueLoop
+    // returns — a stub (or a future refactor) returning undefined must degrade
+    // to "nothing to catch", never explode inside the wrapper itself.
+    Promise.resolve(this.continueLoop()).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err)
+      console.error(`[AgentEngine] continueLoop(${where}) rejected:`, message)
+      try {
+        getHost().logDiagnostic?.('LoopContinuation', `conv=${this.opts.conversationId} where=${where} error=${message}`)
+      } catch { /* no host installed (bare engine in tests) — the console line stands */ }
+      this.agentStatus = { status: 'error', error: `内部续跑失败（${where}）：${message}` }
+      this.notify()
+      if (this.isSpawnedSubAgent) this.resolveCompletionIfSpawned('error')
+    })
   }
 
   // ── Image data fill (PLAN-0.5.3 二) ────────────────────────────────────
@@ -1699,8 +1876,9 @@ export class AgentEngine implements EngineCore {
     // ── Tools (before the prompt: the protocols section is built from the SAME
     // final toolset that ships as schemas, so the prompt never describes a tool
     // the request does not carry) ──────────────────────────────────────────
-    const enabledTools = await collectEnabledTools(this, toolManager)
-    const toolProtocols = buildToolProtocols(enabledTools)
+    const fixedPrefix = opts.fixedPrefix ?? this.opts.fixedPrefix
+    const enabledTools = fixedPrefix ? fixedPrefix.tools : await collectEnabledTools(this, toolManager)
+    const toolProtocols = fixedPrefix ? undefined : buildToolProtocols(enabledTools)
 
     // ── Build the prompt: invariant core + per-turn state ─────────
     // The split is a prefix-cache contract, not a formatting choice. DeepSeek
@@ -1729,8 +1907,10 @@ export class AgentEngine implements EngineCore {
     // pointer names exec_logs as the recovery channel if the model misses it.
     // A build failure loses the notice (degrades to exec_logs polling — the
     // pre-feature status quo); the log tail is never the source of truth here.
+    const isSubagentRoleEarly = opts.sessionRole === 'subagent' || this.opts.sessionRole === 'subagent'
+    if (!isSubagentRoleEarly) await this.loadBackgroundLedger()
     const backgroundNotices = this.backgroundNotices.length > 0
-      ? this.backgroundNotices.map((n) => (n.command ? { pid: n.pid, code: n.code, command: n.command } : { pid: n.pid, code: n.code }))
+      ? this.backgroundNotices.map((n) => ({ ...n }))
       : undefined
     // Still-RUNNING background tasks (PLAN-background-tasks E #3): the ledger
     // name rides the same per-turn volatile channel as the finished notices —
@@ -1740,9 +1920,10 @@ export class AgentEngine implements EngineCore {
     // pre-restart tasks never pass through the engine's backgroundCommands
     // map, so the old engine-local view silently hid them.
     const runningMap = new Map<number, { pid: number; name: string; startedAt?: number }>()
+    const isSubagent = opts.sessionRole === 'subagent' || (this.opts.sessionRole === 'subagent')
     try {
       const host = getHost() as unknown as { execList?: () => Promise<Array<{ pid: number; name: string; startedAt?: number; alive: boolean }>> }
-      if (typeof host.execList === 'function') {
+      if (!isSubagent && typeof host.execList === 'function') {
         const listed = await host.execList()
         if (Array.isArray(listed)) {
           for (const row of listed) {
@@ -1756,28 +1937,43 @@ export class AgentEngine implements EngineCore {
         }
       }
     } catch { /* old host without execList — fall back to the engine ledger below */ }
-    const engineOnlyEntries = [...this.backgroundCommands.entries()].filter(([pid]) => !runningMap.has(pid))
+    const engineOnlyEntries = isSubagent ? [] : [...this.backgroundCommands.entries()].filter(([pid]) => !runningMap.has(pid))
     if (engineOnlyEntries.length > 0) {
       const checked = await Promise.all(engineOnlyEntries.map(async ([pid, name]) => ({ pid, name, alive: await getHost().execAlive(pid) })))
       for (const t of checked) {
         if (t.alive) runningMap.set(t.pid, { pid: t.pid, name: t.name })
       }
     }
-    const runningBackgroundTasks = runningMap.size > 0 ? [...runningMap.values()] : undefined
+    const agentRunning = isSubagent ? [] : [...this.backgroundAgentTasks.values()]
+      .filter((t) => t.status === 'queued' || t.status === 'running')
+      .map((t) => ({
+        kind: 'agent' as const,
+        id: t.id,
+        ...(t.subConversationId ? { agentId: t.subConversationId } : {}),
+        taskKind: t.kind,
+        title: t.title,
+        status: t.status,
+        startedAt: Date.parse(t.createdAt) || Date.now(),
+        progress: typeof t.result?.progress === 'string' ? t.result.progress : undefined,
+      }))
+    const runningBackgroundTasks = runningMap.size > 0 || agentRunning.length > 0
+      ? [...runningMap.values(), ...agentRunning]
+      : undefined
     const spResult = await buildSystemPrompt({
       opts,
-      spawnSystemPrompt: this.spawnSystemPrompt,
-      spawnSystemPromptAppendix: this.spawnSystemPromptAppendix,
+      spawnSystemPrompt: isSubagent ? undefined : this.spawnSystemPrompt,
+      spawnSystemPromptAppendix: isSubagent ? undefined : this.spawnSystemPromptAppendix,
       messages: this.messages,
       plan: this.planManager.plan,
-      summon: this.summon,
-      forcedSkills: this.opts.forcedSkills ?? null,
+      forcedSkills: isSubagent ? null : this.opts.forcedSkills ?? null,
       toolProtocols,
       continuationNudge,
-      backgroundNotices,
-      runningBackgroundTasks,
-      handoffNotice: this.extensionHandoffNotice || undefined,
-      scriptSteerNote: this.pendingScriptSteerNote ?? undefined,
+      backgroundNotices: isSubagent ? undefined : backgroundNotices,
+      runningBackgroundTasks: isSubagent ? undefined : runningBackgroundTasks,
+      handoffNotice: isSubagent ? undefined : this.extensionHandoffNotice || undefined,
+      scriptSteerNote: isSubagent ? undefined : this.pendingScriptSteerNote ?? undefined,
+      fixedSystemPrompt: fixedPrefix?.systemPrompt,
+      fixedSessionContext: fixedPrefix ? fixedPrefix.sessionContext : (opts.sessionContextOverride !== undefined ? opts.sessionContextOverride : undefined),
     })
     if (backgroundNotices) this.backgroundNotices = []
     // 一次性小结随 build 消费（continuationNudge 同款取舍：本回合的流层重试
@@ -1911,6 +2107,20 @@ export class AgentEngine implements EngineCore {
       (cut?.cut ? ` [${cut.strategies.join('+')}]` : ''),
     )
     const finalMessages = pipelineMessages
+    // PrefixSnapshot (M1): shallow refs only — no serialization/hash/deep copy
+    // on the request hot path. Fork reads it once at dispatch time.
+    const prefixRoot = opts.sessionRootId || opts.conversationId || 'session'
+    const snapshotId = ++this.prefixSnapshotSeq
+    const prefixOwner = opts.conversationId || prefixRoot
+    this.prefixSnapshot = {
+      snapshotId,
+      prefixRoot,
+      prefixKey: `${prefixRoot}:${prefixOwner}:${snapshotId}`,
+      systemPrompt,
+      tools: enabledTools,
+      sessionContext: spResult.sessionContext,
+      finalMessages,
+    }
 
     // ── Compaction event: the pass is otherwise invisible ──
     // A cut names its own steps (DirectCutResult.strategies), so there is no
@@ -2056,7 +2266,7 @@ export class AgentEngine implements EngineCore {
     // Log request payload for debugging (full detail for spawned sub-agents).
     // DEV-gated: see DEBUG_REQUEST_LOGS — this is per tool-loop iteration.
     if (DEBUG_REQUEST_LOGS) {
-      if (this.spawnSystemPrompt) {
+      if (this.isSpawnedSubAgent) {
         console.log('=== [SpawnedAgent] FULL SYSTEM PROMPT ===')
         console.log(systemPrompt)
         console.log('=== [SpawnedAgent] API MESSAGES ===')
@@ -2084,7 +2294,9 @@ export class AgentEngine implements EngineCore {
 
 //    console.log('[AgentEngine] POST', apiUrl, { model: opts.model, max_tokens: opts.maxTokens, msgCount: this.messages.length, tools: enabledTools.map(t => t.name), provider: opts.adapter.provider })
 
-    // beforeLlmCall hook (skip for spawned agents)
+    // beforeLlmCall hook: inherited by sub-agents too (PLAN-subagent-unification
+    // risk 2 — the hook may rewrite the request; running it on both sides keeps
+    // post-hook prefix bytes consistent). Only derived prompt overrides skip it.
     let resolvedBody = body
     if (!this.spawnSystemPrompt) {
       const beforeLlmCallCtx = await safeInvoke(opts.hooks?.beforeLlmCall, { body, messages: this.messages }, 'beforeLlmCall')
@@ -2132,10 +2344,12 @@ export class AgentEngine implements EngineCore {
   steer = async (text: string, images?: ImageBlock[]): Promise<SteerOutcome> => {
     const trimmed = (text ?? '').trim()
     const phase = this.agentStatus.status
-    // 工具执行期 / 重试等待期的转向（PLAN-mid-stream-steer M2，2026-12-13）：
-    // 不 abort 在飞的工具批或重试链——那样会白烧掉已完成的工作。4K clip 与
-    // gateTurnImages 与流中转向同源，入缓冲后由下一个循环边界铸成 user 消息
-    // （drainPendingSteers）。返回 buffered 让 UI 提示「工具完成后生效」。
+    // 工具执行期 / 重试等待期的转向（PLAN-mid-stream-steer M2，2026-12-13；
+    // 加速三刀 C 2027-01-01 起在飞前台命令不再等自然退出——见分支内注释）：
+    // MCP/webfetch/browser/script 无 abort seam，维持自有超时自然结束；串行组
+    // 里尚未跑到的工具照常跑。4K clip 与 gateTurnImages 与流中转向同源，入缓冲
+    // 后由批尾提前到达的循环边界铸成 user 消息（drainPendingSteers）。返回
+    // buffered 让 UI 提示「工具完成后生效」。
     if (phase === 'executing' || phase === 'retrying') {
       if (!trimmed) return { ok: false, reason: 'empty' }
       const queueClipped = trimmed.length > MAX_USER_INPUT_CHARS
@@ -2145,6 +2359,15 @@ export class AgentEngine implements EngineCore {
       this.pendingSteers.push(queuedImages.length > 0
         ? { text: queueClipped, images: queuedImages }
         : { text: queueClipped })
+      // steer-into-batch（加速三刀 C，2027-01-01）：在飞的前台命令不再拖到
+      // 自然退出——kill → 转向文案结算（cleanup 的 kill→settle→unbind 次序
+      // 照旧）。提前结算让 pendingToolIds 提前排干、批尾提前到达，continueLoop
+      // 顶部的 drain 天然把转向注入下一轮（无需新续环通道）。重试链/串行组里
+      // 尚未跑到的工具不受影响（isAutoExecuting 闸防双续环）。
+      this.executionFlow.cleanup({
+        outputMarker: '[interrupted by steering]',
+        resultText: 'Command execution was interrupted by user steering — the new instruction follows.',
+      })
       return { ok: true, buffered: true }
     }
     // Phase guard: any other non-streaming status keeps today's semantics —
@@ -2270,7 +2493,7 @@ export class AgentEngine implements EngineCore {
   spawnSubAgent = (config: SpawnSubAgentConfig): Promise<SubAgentHandle> => this.spawnManager.spawnSubAgent(config)
   /** agentId 续聊的父侧路由（2026-10-28）：注册表在 spawn-manager 上。 */
   followUpSubAgent = (subConvId: string, task: string): SubAgentHandle | null =>
-    this.spawnManager.followUpCompleted(subConvId, task)
+    this.spawnManager.followUpCompleted(this.resolveSubAgentAgentId(subConvId), task)
   /** 续聊的子侧入口：同一引擎带全部消息历史醒来——追加一条 user 追问消息，
    *  重置回合机器后继续循环（startSpawnLoop 的续用形：不重建消息、不重置
    *  spawn 身份；系统提示词原样保留，续聊与首轮同契约）。 */
@@ -2287,7 +2510,7 @@ export class AgentEngine implements EngineCore {
     }]
     this.opts.adapter.reconcileMessages?.(this.messages)
     this.turnClock.start()
-    this.continueLoop()
+    this.continueLoopDetached('followUp')
   }
   startSpawnLoop = (config: SpawnSubAgentConfig): void => this.spawnManager.startSpawnLoop(config)
   resolveCompletionIfSpawned = (status: SubAgentResult['status']): void => this.spawnManager.resolveCompletionIfSpawned(status)
@@ -2414,7 +2637,7 @@ export class AgentEngine implements EngineCore {
     this.loopCount = 0
     this.agentStatus = { status: 'idle' }
     this.notify()
-    setTimeout(() => this.continueLoop(), 0)
+    setTimeout(() => this.continueLoopDetached('extendLoop'), 0)
   }
 
   /** The user responded to an ask_user prompt */
@@ -2453,7 +2676,24 @@ export class AgentEngine implements EngineCore {
   }
 
   /** @internal */
-  addToolResult = (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number): void => {
+  addToolResult = (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number, ui?: SurfaceDescriptor): void => {
+    // 流式预执行捕获分支（2026-12-31）：预执行窗口内 executor 的结算在此落袋
+    // ——不落转写（assistant 消息此刻还没 append，先落会产生悬空 tool_result
+    // 的 wire 违规）、不碰 pendingToolIds、不触发 loop 尾巴；execution-flow
+    // 在派发时按本函数的正常路径重放（预算/守卫/标记恰好各应用一次）。
+    // steer/stop 之后旧请求的迟到结算走同一条分支、被捕获进自己的 hold 永不
+    // 投递（hold 即锚点——丢弃面严格等于预执行管线自己启动的执行，见
+    // EngineCore.preExecCaptures 的注释），无需任何猜测式守卫。
+    const hold = this.preExecCaptures.get(toolUseId)?.hold
+    if (hold && !hold.done) {
+      hold.done = true
+      hold.content = content
+      hold.isError = isError
+      hold.imageData = imageData
+      hold.maxTokens = maxTokens
+      hold.ui = ui
+      return
+    }
     // Global guardrail (see MAX_TOOL_RESULT_TOKENS above): results over the
     // caller's budget are head+tail truncated and the full text is offloaded to
     // ~/.pulsemind/tmp/trunc/ for the model to `read` back; errors ride the
@@ -2497,7 +2737,7 @@ export class AgentEngine implements EngineCore {
       // state — the doubled garbled assistant message (ask_user chip answered
       // twice, user report 2026-09-20). Only a duplicate that was STILL
       // pending — the batch is genuinely waiting on it — may close the loop.
-      if (this.pendingToolIds.delete(toolUseId) && this.pendingToolIds.size === 0 && !this.isAutoExecuting) this.continueLoop()
+      if (this.pendingToolIds.delete(toolUseId) && this.pendingToolIds.size === 0 && !this.isAutoExecuting) this.continueLoopDetached('addToolResult.straggler')
       return
     }
 
@@ -2555,6 +2795,11 @@ export class AgentEngine implements EngineCore {
       const blocks = [...owner.contentBlocks]
       blocks[idx] = resultBlock
       this.messages = msgs.map(m => m === owner ? { ...owner, contentBlocks: blocks } : m)
+      // epoch base 共享旧消息对象——原位替换产出新对象，base 区的 stale 占位符
+      // 会让后续请求永远读不到真实答案（提问不停车 2027-01-01 实锤：并行窗口
+      // 首轮 build 冻结时占位符已在）。改写位在 base 区 → 重冻结。
+      const rewritten = this.messages.find(m => m.contentBlocks.includes(resultBlock))
+      if (rewritten) this.compactor.noteMessageRewrite(rewritten)
     } else if (isToolResultCollector) {
       (lastMsg as AgentMessage).contentBlocks = [...lastMsg.contentBlocks, resultBlock]
       this.messages = [...msgs]
@@ -2582,12 +2827,29 @@ export class AgentEngine implements EngineCore {
         for (const b of msg.contentBlocks) {
           if (b.type === 'tool_use' && b.id === toolUseId) {
             ;(b as ToolUseBlock).output = text.slice(0, UI_PREVIEW_MAX)
+            // PLAN-ui-surfaces: the declarative card rides the SAME in-place
+            // mirror channel as `output` — an unpriced runtime mutation (the
+            // block token memo ignores status/output/ui edits) that the
+            // session-manager tool_status diff ships to remote mirrors by
+            // signature, and content_blocks persistence replays after restart.
+            if (ui !== undefined) (b as ToolUseBlock).ui = ui
           }
         }
       }
     }
 
+    // 提问不停车（2027-01-01）：并行窗口内的 ask 应答——合成占位符已在上文
+    // 原位替换、块已落 completed，这里只记账早退：tail 的 continueLoop 会被
+    // 并行流式的再入场守卫吞掉（双循环源头），续跑/重停的裁决权归
+    // handleEndTurnResponse 的收尾三态。
+    if (this.parkedAskIds.has(toolUseId)) {
+      this.parkedAskAnsweredIds.add(toolUseId)
+      return
+    }
     this.pendingToolIds.delete(toolUseId)
+    // 已停/已暂停（isCancelled）时只记账、不推进回合：迟到的 MCP/shell 结果
+    // 不得翻转 awaiting_continue 或触发调度器续延（显式 resume 会清旗）。
+    if (this.isCancelled) return
     // 阶段完成协议（2026-11-11）：本批已有合法 finish_stage，且这是最后一个
     // 落地结果（同批的异步命令/审批释放之后）——回合在此结束，不再起 LLM 轮。
     // 先于调度器的拒绝：finish 是阶段级终止信号。
@@ -2605,7 +2867,7 @@ export class AgentEngine implements EngineCore {
         this.agentStatus = { status: 'streaming' }
         this.notify()
       }
-      this.continueLoop()
+      this.continueLoopDetached('addToolResult.tail')
     } else {
       // Mid-drain chaining (2026-09-30, 「不应该浪费槽」): a spawn result that
       // lands while its batch-mates still run settles immediately and its

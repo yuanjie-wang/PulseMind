@@ -75,19 +75,27 @@ const names = async (opts: Partial<AgentEngineOptions> = {}): Promise<string[]> 
   (await collectEnabledTools(deps(opts), fullToolManager())).map((t) => t.name)
 
 describe('the sub-agent tool boundary (v2 R2)', () => {
-  it('a spawned toolset drops create_plan / advance_plan / spawn_agent; the main engine keeps them', async () => {
-    const sub = await names({ spawnedToolset: true })
-    for (const denied of SUB_AGENT_DENY_TOOLS) expect(sub).not.toContain(denied)
+  it('a spawned toolset keeps visible schemas for create_plan / advance_plan / spawn_agent; execution guards refuse them', async () => {
+    // M1 shared-prefix contract: schema is byte-identical across roles; the
+    // boundary is execution-time capabilityRejection, not schema filtering.
+    const { capabilityRejection, MAIN_ONLY_TOOLS } = await import('../src/renderer/src/agent/engine/tool-policy')
+    const sub = await names({ sessionRole: 'subagent' })
+    for (const denied of SUB_AGENT_DENY_TOOLS) expect(sub).toContain(denied)
     expect(sub).toContain('read')
 
     const main = await names({})
     for (const denied of SUB_AGENT_DENY_TOOLS) expect(main).toContain(denied)
+    expect([...MAIN_ONLY_TOOLS].sort()).toEqual([...SUB_AGENT_DENY_TOOLS].sort())
+    for (const name of MAIN_ONLY_TOOLS) {
+      expect(capabilityRejection(name, { sessionRole: 'subagent' })).toContain('not available to a sub-agent')
+      expect(capabilityRejection(name, { sessionRole: 'main' })).toBeNull()
+    }
   })
 
   it('todo_write is NOT denied — a sub-agent keeps its own direct list (2026-10-26)', async () => {
     // Reversal of the 2026-10-25 join (user: 允许子代理用todo_write): the list
     // lives in the sub-engine's own PlanManager, invisible to the parent plan.
-    const sub = await names({ spawnedToolset: true })
+    const sub = await names({ sessionRole: 'subagent' })
     expect(sub).toContain('todo_write')
   })
 
@@ -100,22 +108,25 @@ describe('the sub-agent tool boundary (v2 R2)', () => {
 })
 
 describe('create_sub_plan: sub-agent-only, splittable-node-only (v2 R6)', () => {
-  it('present only when opts.spawnPlanSplit is set (and never on a main engine)', async () => {
-    const armed = await names({ spawnedToolset: true, spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } })
+  it('is visible in the shared schema everywhere but executable only by a splittable plan-node sub-agent', async () => {
+    const armed = await names({ sessionRole: 'subagent', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } })
     expect(armed).toContain('create_sub_plan')
 
-    const unarmedSub = await names({ spawnedToolset: true })
-    expect(unarmedSub).not.toContain('create_sub_plan')
+    // Shared tool table (M1): visible everywhere so S/T stay byte-identical;
+    // the execution gate keys on role + spawnPlanSplit.
+    const { capabilityRejection } = await import('../src/renderer/src/agent/engine/tool-policy')
+    const unarmedSub = await names({ sessionRole: 'subagent' })
+    expect(unarmedSub).toContain('create_sub_plan')
+    expect(capabilityRejection('create_sub_plan', { sessionRole: 'subagent' }) ?? '').toContain('splittable plan node')
+    expect(capabilityRejection('create_sub_plan', { sessionRole: 'subagent', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } })).toBeNull()
 
     const main = await names({ spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } as never })
-    // Even with the opt somehow present, a non-spawned toolset carries no
-    // sub-plan tool — the merge door keys on the opt, the SEMANTICS on the
-    // bridge; a main engine has neither wired.
-    expect(main).not.toContain('create_sub_plan')
+    expect(main).toContain('create_sub_plan')
+    expect(capabilityRejection('create_sub_plan', { sessionRole: 'main', spawnPlanSplit: { nodeRef: 'n1', attemptId: 'a1' } })).toContain('main agent')
   })
 
-  it('the tool definition is not in the desktop registry', () => {
-    expect(BUILT_IN_TOOLS.map(t => t.name)).not.toContain('create_sub_plan')
+  it('the tool definition lives in the shared desktop registry', () => {
+    expect(BUILT_IN_TOOLS.map(t => t.name)).toContain('create_sub_plan')
     expect(SUB_PLAN_BUILT_IN_TOOLS.map(t => t.name)).toEqual(['create_sub_plan'])
   })
 })
@@ -157,8 +168,8 @@ describe('the narrow parent-plan bridge on real engines (v2 R6)', () => {
     })
     const sub = engine.activeSubAgents.get(handle.id)!
 
-    // The opts carry both the boundary and the bridge constants.
-    expect(sub.opts.spawnedToolset).toBe(true)
+    // The opts carry the subagent role and the bridge constants.
+    expect(sub.opts.sessionRole).toBe('subagent')
     expect(sub.opts.spawnPlanSplit).toEqual({ nodeRef: 'n1', attemptId: 'attempt_parent' })
 
     // The sub-agent splits through its executor; the PARENT plan grows.
@@ -204,11 +215,11 @@ describe('the narrow parent-plan bridge on real engines (v2 R6)', () => {
 })
 
 describe('the executor boundary guard (out-of-schema hallucination)', () => {
-  it('execSpawnAgent refuses on a spawned toolset before any dispatch', async () => {
+  it('execSpawnAgent refuses on a subagent role before any dispatch', async () => {
     const { execSpawnAgent } = await import('../src/renderer/src/agent/executors/spawn-tool')
     const captured: Array<{ content: string; isError: boolean }> = []
     const ex = {
-      opts: { conversationId: 'conv_guard', spawnedToolset: true },
+      opts: { conversationId: 'conv_guard', sessionRole: 'subagent' },
       notify: () => {},
       addToolResult: (_id: string, content: string, isError: boolean) => { captured.push({ content, isError }) },
     } as unknown as import('../src/renderer/src/agent/executors/context').ToolExecContext
@@ -218,7 +229,7 @@ describe('the executor boundary guard (out-of-schema hallucination)', () => {
 
     expect(t.exitCode).toBe(-1)
     expect(captured[0].isError).toBe(true)
-    expect(captured[0].content).toContain('子代理不能再派生子代理')
-    expect(captured[0].content).toContain('create_sub_plan')
+    expect(captured[0].content).toContain('spawn_agent is not available to a sub-agent')
+    expect(captured[0].content).toContain('leaf execution units')
   })
 })

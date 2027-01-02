@@ -8,12 +8,14 @@ import { getCachedMcpServers } from '../mcp-cache'
 import { addTruncatedResults, validateToolParams } from './result-ingestion'
 import { unwrapLazyCalls } from './lazy-call'
 import { generateMsgId, classifyStopReason } from '../agent-utils'
-import type { ToolUseBlock, ContentBlock, AgentMessage } from '../../types/agent'
+import type { ToolUseBlock, ContentBlock, AgentMessage, ToolResultBlock } from '../../types/agent'
 import { buildCommandFromSkillInput, detectShellFileWrite, shellFileWriteRejection } from '../command-builder'
 import { installTypeOf } from '../executors/install-tool'
 import { safeInvoke, safeInvokeObserver, editToolTargetPaths } from '../agent-utils'
-import { TOOL_PARAM_LIMITS, MAX_LIVE_OUTPUT_CHARS } from './engine-constants'
+import { TOOL_PARAM_LIMITS, MAX_LIVE_OUTPUT_CHARS, EXEC_AUTO_BACKGROUND_MS } from './engine-constants'
 import { READ_TIER_TOOLS, WRITE_TIER_TOOLS, tierOfTool } from './tool-tiers'
+import { isPlanModeBlockedTool, planModeBlockedToolMessage } from './plan-mode'
+import { capabilityRejection } from './tool-policy'
 import { isPageTool } from '../../../../shared/agent-protocol/page-tools'
 import { STAGE_FINISH_TOOL } from '../../../../shared/workflow/finish-tool'
 import { backgroundStartNote } from '../../../../shared/background-notice'
@@ -22,11 +24,11 @@ import { requiresApproval } from '../../../../shared/sandbox/policy'
 import { isProjectInstructionsPath } from '../system-prompt-builder'
 import type { SandboxToolTier } from '../../../../shared/sandbox/policy'
 import { commandAllowlistKey, commandMatchesAllowlist } from '../../../../shared/sandbox/command-allowlist'
-import { registerForegroundExec, unregisterForegroundExec } from '../executors/foreground-exec'
+import { registerForegroundExec, unregisterForegroundExec, armAutoBackground } from '../executors/foreground-exec'
 import type { EngineCore } from './engine-core'
 import type { PulseHost } from '../host/types'
 import { releaseQueuedSubAgents, subAgentBudgetKey } from './subagent-limiter'
-import { stampTurnDuration } from './turn-clock'
+import { stampTurnDuration, isWaitingOnUserStatus } from './turn-clock'
 import { beginTerminalSpan } from '../terminal-span'
 
 /** Built-in tools that only look — the 'read' tier, never gated.
@@ -57,6 +59,27 @@ function swapToolUseBlock(messages: AgentMessage[], oldBlock: ToolUseBlock, newB
   }
 }
 
+/** 提问不停车（2027-01-01）收尾三态的判定助手：该 tool_use 是否已有**真实**
+ *  结果（reconcile 合成的 `_synthetic` 占位不算——真答案落地时会原位替换掉它）。
+ *  只读扫描，end-turn 每挂起 id 跑一次，转录量级下可忽略。 */
+function hasRealToolResult(messages: AgentMessage[], toolUseId: string): boolean {
+  for (const msg of messages) {
+    for (const b of msg.contentBlocks) {
+      if (b.type === 'tool_result' && b.tool_use_id === toolUseId && (b as ToolResultBlock)._synthetic !== true) return true
+    }
+  }
+  return false
+}
+
+function findToolUseBlockIn(messages: AgentMessage[], toolUseId: string): ToolUseBlock | null {
+  for (const msg of messages) {
+    for (const b of msg.contentBlocks) {
+      if (b.type === 'tool_use' && b.id === toolUseId) return b as ToolUseBlock
+    }
+  }
+  return null
+}
+
 export class ExecutionFlow {
   constructor(private engine: EngineCore) {}
 
@@ -64,7 +87,7 @@ export class ExecutionFlow {
    *  A sub-agent run is unattended, so it holds nothing at all. */
   private heldTiers(): Set<SandboxToolTier> {
     const held = new Set<SandboxToolTier>()
-    if (this.engine.spawnSystemPrompt) return held
+    if (this.engine.spawnSystemPrompt || this.engine.isSpawnedSubAgent || this.engine.opts.sessionRole === 'subagent') return held
     // The fallback is deliberately 'auto', NOT DEFAULT_APPROVAL_MODE: it covers
     // engines with NO user to answer a hold (a sub-agent inheriting an unset
     // parent / a derived session that pins its own level — see
@@ -76,7 +99,26 @@ export class ExecutionFlow {
     return held
   }
 
-  cleanup(): void {
+  /** 计划模式下被硬拦截的调用 id 集（非计划模式为空集）。标记阶段与派发
+   *  阶段共用这一谓词——同审批梯子分区「两处永不失配」的契约：计划模式的
+   *  拦截不是等待审批，而是立即结算为 blocked 错误结果，因此既不能进
+   *  heldTools，也不能（在 always-ask 下）被审批梯子扣留 park。子代理同样
+   *  受门禁（与 heldTiers 不同，这里不因 spawnSystemPrompt 跳过）。 */
+  private planBlockedIds(tools: ToolUseBlock[]): Set<string> {
+    const ids = new Set<string>()
+    if (!this.engine.opts.planMode) return ids
+    for (const t of tools) if (isPlanModeBlockedTool(t.name)) ids.add(t.id)
+    return ids
+  }
+
+  /** 缺省的打断措辞（stop/pause 等既有语义不变）。steer-into-batch（加速三刀
+   *  C）传入 steer 专属文案——模型读到「被转向中断」才知道新指令在下面。 */
+  static readonly DEFAULT_INTERRUPT = {
+    outputMarker: '[killed by user]',
+    resultText: 'Command execution was terminated before exit (killed by session cleanup).',
+  }
+
+  cleanup(interrupt: { outputMarker: string; resultText: string } = ExecutionFlow.DEFAULT_INTERRUPT): void {
     // Order is kill → settle → unbind, and each step is load-bearing
     // (2026-10-24 harness review B7): the killed process's exit event arrives
     // asynchronously over IPC, so a cleanup that unbound the terminal listeners
@@ -105,9 +147,9 @@ export class ExecutionFlow {
       if (block && block.status === 'running') {
         block.status = 'completed'
         block.exitCode = -1
-        block.output = `${block.output || ''}\n[killed by user]`.trimStart()
+        block.output = `${block.output || ''}\n${interrupt.outputMarker}`.trimStart()
         this.engine.notify()
-        this.engine.addToolResult(killedToolUseId, 'Command execution was terminated before exit (killed by session cleanup).', true)
+        this.engine.addToolResult(killedToolUseId, interrupt.resultText, true)
       }
     }
   }
@@ -130,6 +172,31 @@ export class ExecutionFlow {
       if (targetBlock) break
     }
     if (!targetBlock) { this.engine.agentStatus = { status: 'error', error: 'Tool use block not found' }; this.engine.notify(); return }
+
+    const capabilityFailure = capabilityRejection(targetBlock.name, this.engine.opts)
+    if (capabilityFailure) {
+      targetBlock.status = 'completed'
+      targetBlock.exitCode = -1
+      if (isWaitingOnUserStatus(this.engine.agentStatus.status)) this.engine.agentStatus = { status: 'streaming' }
+      this.engine.addToolResult(toolUseId, capabilityFailure, true)
+      this.engine.notify()
+      return
+    }
+
+    // 计划模式门禁（2026-12-31）：这次调用可能是在切到计划模式之前被审批梯子
+    // 扣留的。切到计划模式后放行不得执行改文件/执行类工具——按计划模式的硬
+    // 拦截结算（同 dispatch 的 blocked 臂），旧审批卡不能绕过门禁。
+    if (this.engine.opts.planMode && isPlanModeBlockedTool(targetBlock.name)) {
+      targetBlock.status = 'completed'
+      targetBlock.exitCode = -1
+      // addToolResult 的批尾会清掉 pending 并续跑下一轮；先把停车的
+      // awaiting_approval 解掉，否则 continueLoop 早退（stop/cancel）时界面会
+      // 一直挂着一张已结算的旧审批卡（同 ask_user 回答后的等待态翻转）。
+      if (isWaitingOnUserStatus(this.engine.agentStatus.status)) this.engine.agentStatus = { status: 'streaming' }
+      this.engine.addToolResult(toolUseId, planModeBlockedToolMessage(targetBlock.name), true)
+      this.engine.notify()
+      return
+    }
 
     targetBlock.status = 'running'; this.engine.notify()
     this.engine.agentStatus = { status: 'executing', toolUseId }; this.engine.notify()
@@ -347,8 +414,11 @@ export class ExecutionFlow {
       // the task name into the engine's ledger (PLAN-background-tasks D).
       registerForegroundExec(toolUseId, {
         processId,
-        promote: () => { this.promoteReleasedTool(toolUseId, resolvedCommand) },
+        promote: (reason = 'user') => { this.promoteReleasedTool(toolUseId, resolvedCommand, reason) },
       })
+      // 自动转后台（加速三刀 A「5 秒规则」）：与自动路径同款定时器——审批
+      // 放行的长命令同样不该卡死回合；reason 透传给 note 措辞（auto ≠ 手动）。
+      armAutoBackground(toolUseId, EXEC_AUTO_BACKGROUND_MS)
     } catch (err) {
       span.stop()
       targetBlock.status = 'completed'; targetBlock.exitCode = -1; targetBlock.output = `Error: ${err instanceof Error ? err.message : 'Failed'}`
@@ -366,7 +436,7 @@ export class ExecutionFlow {
    *  addToolResult's tail continue the loop exactly as an exit would. Returns
    *  false when this tool is not the engine's in-flight released command (the
    *  auto path owns the registry hit in that case). */
-  promoteReleasedTool = (toolUseId: string, command?: string): boolean => {
+  promoteReleasedTool = (toolUseId: string, command?: string, reason: 'user' | 'auto' = 'user'): boolean => {
     const processId = this.engine.executingProcessId
     const ownedToolUseId = this.engine.executingToolUseId
     if (!processId || ownedToolUseId !== toolUseId) return false
@@ -391,7 +461,7 @@ export class ExecutionFlow {
           this.engine.registerBackgroundCommand(promoted.pid, String(rawInput?.name || command || rawInput?.command || ''))
           block.exitCode = 0
           block.backgroundPid = promoted.pid
-          const note = backgroundStartNote(promoted.pid, 'promoted')
+          const note = backgroundStartNote(promoted.pid, reason === 'auto' ? 'auto' : 'promoted')
           block.output = note
           this.engine.addToolResult(toolUseId, note, false)
         } else {
@@ -432,6 +502,13 @@ export class ExecutionFlow {
       this.engine.notify()
       this.engine.addToolResult(toolUseId, updated, false)
       return
+    }
+    // Background spawn_agent card: kill = cancel the live ledger task bound to
+    // its sub-conversation (the tool block itself settled at spawn time).
+    if (block && block.name === 'spawn_agent' && block.subConvId) {
+      const task = [...(this.engine.backgroundAgentTasks?.values() ?? [])]
+        .find((t) => t.subConversationId === block.subConvId && (t.status === 'queued' || t.status === 'running'))
+      if (task && this.engine.cancelBackgroundTask?.(task.id)) return
     }
     if (this.engine.executingProcessId) { getHost().killCommand(this.engine.executingProcessId); this.engine.executingProcessId = null; this.engine.executingToolUseId = null }
     this.cleanup()
@@ -506,7 +583,7 @@ export class ExecutionFlow {
     // Resume takes the scheduler first (PLAN-plan-scheduler): a live attempt
     // owns the turn (true → nothing re-issued here, that attempt's drain
     // re-kicks), otherwise the ordinary continuation runs.
-    setTimeout(() => { if (!this.engine.planScheduler.kick()) this.engine.continueLoop() }, 0)
+    setTimeout(() => { if (!this.engine.planScheduler.kick()) this.engine.continueLoopDetached('resume') }, 0)
   }
 
   /** Fully stop execution — 确认条的「停止任务」（dispose 走同一结算）。与
@@ -521,6 +598,10 @@ export class ExecutionFlow {
       getHost().apiAbortStream(this.engine.currentRequestId)
       this.engine.currentRequestId = null
     }
+    // 提问不停车（2027-01-01）：并行窗口随停止作废——ask 卡维持转录现状，
+    // 登记不清会让迟到的应答走进已作废窗口的记账分支。
+    this.engine.parkedAskIds.clear()
+    this.engine.parkedAskAnsweredIds.clear()
     this.cleanup()
     if (this.engine.executingProcessId) { getHost().killCommand(this.engine.executingProcessId); this.engine.executingProcessId = null }
     this.settleSubAgentTree(this.engine)
@@ -555,13 +636,21 @@ export class ExecutionFlow {
    * 照样泄漏。子引擎的 cancelLoop 是冻结（委托 pauseExecution，递归冻它自己的
    * 子树）且幂等，被遍历第二次时是安全的 no-op。
    */
-  settleSubAgentTree(engine: EngineCore): void {
+  settleSubAgentTree(engine: EngineCore, includeBackground = false): void {
     for (const subEngine of [...engine.activeSubAgents.values()]) {
       subEngine.cancelLoop()
-      this.settleSubAgentTree(subEngine)
+      this.settleSubAgentTree(subEngine, includeBackground)
       subEngine.resolveCompletionIfSpawned('aborted')
     }
     engine.activeSubAgents.clear()
+    if (includeBackground && engine.backgroundSubAgents) {
+      for (const subEngine of [...engine.backgroundSubAgents.values()]) {
+        subEngine.cancelLoop()
+        this.settleSubAgentTree(subEngine, true)
+        subEngine.resolveCompletionIfSpawned('aborted')
+      }
+      engine.backgroundSubAgents.clear()
+    }
   }
 
 
@@ -588,16 +677,6 @@ export class ExecutionFlow {
   }
 
   /** Whether a tool's resolved command carries a prefix from that allowlist. */
-  /** Sub-agent boundary (PLAN-plan-split v2 R2): a spawned sub-agent must not
-   *  plan, settle or delegate. Collection hides the schemas; this catches an
-   *  out-of-schema hallucinated call, since dispatch is by NAME. */
-  private subAgentDeniedTool(t: ToolUseBlock): void {
-    t.exitCode = -1
-    t.status = 'completed'
-    this.engine.addToolResult(t.id, '子代理无权使用该工具：创建/推进计划与派生子代理都属于主 Agent。请完成你自己的节点工作并如实报告；若任务超出能力，使用 create_sub_plan（如可用）。', true)
-    this.engine.notify()
-  }
-
   private commandAllowlisted(t: ToolUseBlock, allowlist: string[]): boolean {
     if (allowlist.length === 0) return false
     // script（PLAN-code-mode）不走 shell 命令构造——它自己的白名单键是常量
@@ -645,8 +724,73 @@ export class ExecutionFlow {
     return out
   }
 
+  /** 派发侧的预执行结算（2026-12-31）：await 流中已启动的 executor promise
+   *  （参数闭合时可能仍在途），然后把捕获的 hold 按 addToolResult 正常路径
+   *  重放——为什么结果必须等到这里才能落地，见 EngineCore.preExecCaptures
+   *  的注释。hold 未 done 的异常形态（executor 结算了却没经过 addToolResult）
+   *  摘掉条目回落正常执行，保证结果一定落地。返回**本方法已重放**的 id 集合：
+   *  调用方据此把已重放的调用从 executor 的 fresh 名单里滤出（条目在 settle
+   *  内部即被摘除，事后读 map 判不了，必须用返回值）。 */
+  private async settlePreExecuted(tools: ToolUseBlock[]): Promise<Set<string>> {
+    const captures = this.engine.preExecCaptures
+    const handled = new Set<string>()
+    if (captures.size === 0) return handled
+    for (const t of tools) {
+      const entry = captures.get(t.id)
+      if (!entry) continue
+      try {
+        await entry.promise
+      } catch (err) {
+        // 钩子侧的 .catch 已把框架级异常写进 hold；这里只兜 promise 链本身的意外。
+        console.warn('[AgentEngine] pre-exec promise rejected at dispatch:', err instanceof Error ? err.message : err)
+      }
+      captures.delete(t.id)
+      if (!entry.hold.done) {
+        console.warn(`[AgentEngine] pre-exec hold unsettled for ${t.name} (${t.id}) — falling back to normal dispatch`)
+        continue
+      }
+      handled.add(t.id)
+      this.engine.addToolResult(t.id, entry.hold.content, entry.hold.isError, entry.hold.imageData, entry.hold.maxTokens, entry.hold.ui)
+    }
+    return handled
+  }
+
   /** Categorize and execute tool_use blocks. Shared by normal path and oversized-param skip path. */
   private async dispatchToolExecution(tools: ToolUseBlock[]): Promise<void> {
+    // 统一能力守卫（PLAN-subagent-unification M1）：main-only 工具、create_sub_plan
+    // 能力、explore 只读策略在进入审批/槽位/计划修改之前立即结算失败，零副作用。
+    const rejected: ToolUseBlock[] = []
+    for (const t of tools) {
+      const reason = capabilityRejection(t.name, this.engine.opts)
+      if (reason) rejected.push(t)
+    }
+    if (rejected.length > 0) {
+      const rejectedIds = new Set(rejected.map(t => t.id))
+      for (const t of rejected) {
+        t.status = 'completed'
+        t.exitCode = -1
+        this.engine.addToolResult(t.id, capabilityRejection(t.name, this.engine.opts) || 'Tool not permitted.', true)
+      }
+      tools = tools.filter(t => !rejectedIds.has(t.id))
+      this.engine.notify()
+    }
+    // 计划模式门禁（2026-12-31）：被拦截的调用在进入任何执行器/审批分区前
+    // 先结算为带指引的错误结果（addToolResult 在 isAutoExecuting 下不提前续跑，
+    // 批尾闸门照旧各应用一次）。标记阶段已把它们排除在 heldTools 外；这里
+    // 再滤一次是「梯子与执行器永不失配」的第二道保险（oversized 等旁路共用）。
+    if (this.engine.opts.planMode) {
+      const blocked = tools.filter(t => isPlanModeBlockedTool(t.name))
+      if (blocked.length > 0) {
+        const blockedIds = new Set(blocked.map(t => t.id))
+        for (const t of blocked) {
+          t.status = 'completed'
+          t.exitCode = -1
+          this.engine.addToolResult(t.id, planModeBlockedToolMessage(t.name), true)
+        }
+        tools = tools.filter(t => !blockedIds.has(t.id))
+        this.engine.notify()
+      }
+    }
     const readOnlyTools = tools.filter(t => READ_TIER_TOOLS.has(t.name))
     const writeEditTools = tools.filter(t => WRITE_TIER_TOOLS.has(t.name))
     // Page tools are their own family (PLAN-browser-extension §3.4.2.1): they
@@ -712,8 +856,16 @@ export class ExecutionFlow {
             })
           ))
         : null
-      if (readOnlyTools.length > 0) await this.engine.toolExecutor.execReadOnlyTools(readOnlyTools)
-      if (pageReadTools.length > 0) await this.engine.toolExecutor.execPageReadTools(pageReadTools)
+      // 流式预执行复用点（2026-12-31；2027-01-01 加速三刀 B 扩到 serial 组）：
+      // 有 capture 条目的调用已由流中钩子提前跑（或正在跑）——这里 await 其
+      // executor promise，把捕获的 hold 按 addToolResult 正常路径重放（此刻块
+      // 已在转录、pending 已置，预算/自动标记/批尾闸门恰好各应用一次）；settle
+      // 返回已重放的 id 集合，fresh 名单据此滤出（settle 内部已摘条目，事后读
+      // map 判不了）。
+      const settledReads = await this.settlePreExecuted(readOnlyTools)
+      if (readOnlyTools.length > 0) await this.engine.toolExecutor.execReadOnlyTools(readOnlyTools.filter(t => !settledReads.has(t.id)))
+      const settledPages = await this.settlePreExecuted(pageReadTools)
+      if (pageReadTools.length > 0) await this.engine.toolExecutor.execPageReadTools(pageReadTools.filter(t => !settledPages.has(t.id)))
       // Same partition the marking stage used: protected-path writes never
       // auto-run (they wait on the ladder), and a spawned sub-agent's are
       // settled as flat rejections — its ladder can never release them.
@@ -745,8 +897,9 @@ export class ExecutionFlow {
       if (!held.has('exec') && gatedMcpTools.length > 0) for (const t of gatedMcpTools) await this.engine.toolExecutor.execMCPTool(t)
       if (!held.has('exec')) for (const t of installMcpTools) await this.engine.toolExecutor.execInstall(t)
       const webfetchTools = systemTools.filter((t) => t.name === 'webfetch')
-      const webfetchBatch = webfetchTools.length > 0
-        ? Promise.all(webfetchTools.map((t) => this.engine.toolExecutor.execWebFetch(t)))
+      const settledFetches = await this.settlePreExecuted(webfetchTools)
+      const webfetchBatch = webfetchTools.filter(t => !settledFetches.has(t.id)).length > 0
+        ? Promise.all(webfetchTools.filter(t => !settledFetches.has(t.id)).map((t) => this.engine.toolExecutor.execWebFetch(t)))
         : null
       for (const t of systemTools) {
         if (t.name === 'spawn_agent' || t.name === 'webfetch') continue // started concurrently above
@@ -763,14 +916,10 @@ export class ExecutionFlow {
         else if (t.name === 'install') await this.engine.toolExecutor.execInstall(t)
         else if (t.name === 'browser') await this.engine.toolExecutor.execBrowser(t)
         else if (t.name === 'create_plan') {
-          // Sub-agent boundary (v2 R2): the schema is denied at collection;
-          // this catches an out-of-schema hallucinated call (dispatch is by NAME).
-          if (this.engine.opts.spawnedToolset) this.subAgentDeniedTool(t)
-          else await this.engine.planManager.execCreatePlan(t)
+          await this.engine.planManager.execCreatePlan(t)
         }
         else if (t.name === 'advance_plan') {
-          if (this.engine.opts.spawnedToolset) this.subAgentDeniedTool(t)
-          else await this.engine.planManager.execAdvancePlan(t)
+          await this.engine.planManager.execAdvancePlan(t)
         }
         else if (t.name === 'todo_write') {
           // 2026-10-26 (user: 允许子代理用todo_write): no spawnedToolset guard —
@@ -782,9 +931,13 @@ export class ExecutionFlow {
         else if (t.name === 'create_sub_plan') await this.engine.toolExecutor.execCreateSubPlan(t)
       }
       if (webfetchBatch) await webfetchBatch
-      if (memoryTools.length > 0) for (const t of memoryTools) await this.engine.toolExecutor.execOtherTool(t)
+      // serial 读组的预执行消费（加速三刀 B）：webfetch/procRead/memory 三处
+      // 同一模式——settle 已重放的 id，fresh 名单照旧走原 executor。
+      const settledMemory = await this.settlePreExecuted(memoryTools)
+      if (memoryTools.length > 0) for (const t of memoryTools.filter(t => !settledMemory.has(t.id))) await this.engine.toolExecutor.execOtherTool(t)
       if (knowledgeTools.length > 0) for (const t of knowledgeTools) await this.engine.toolExecutor.execOtherTool(t)
-      if (procReadTools.length > 0) for (const t of procReadTools) await this.engine.toolExecutor.execOtherTool(t)
+      const settledProcRead = await this.settlePreExecuted(procReadTools)
+      if (procReadTools.length > 0) for (const t of procReadTools.filter(t => !settledProcRead.has(t.id))) await this.engine.toolExecutor.execOtherTool(t)
       if (stageFinishTools.length > 0) for (const t of stageFinishTools) await this.engine.toolExecutor.execOtherTool(t)
       if (autoOther.length > 0) { for (const t of autoOther) await this.engine.toolExecutor.execOtherTool(t) }
       if (spawnBatch) await spawnBatch
@@ -811,7 +964,7 @@ export class ExecutionFlow {
       this.engine.notify()
       // Synthetic error results landed — one batch by the same pacing contract.
       this.engine.recordToolBatchComplete()
-      this.engine.continueLoop()
+      this.engine.continueLoopDetached('toolUse.truncated')
       return
     }
 
@@ -850,7 +1003,7 @@ export class ExecutionFlow {
         // 口径；混批由下方 dispatchToolExecution 收尾的那一次打点覆盖。
         this.engine.notify()
         this.engine.recordToolBatchComplete()
-        if (!this.engine.planScheduler.kick()) this.engine.continueLoop()
+        if (!this.engine.planScheduler.kick()) this.engine.continueLoopDetached('toolUse.rejected-batch')
         return
       }
     }
@@ -909,37 +1062,45 @@ export class ExecutionFlow {
           this.engine.notify()
         }
       } else if (!this.engine.planScheduler.kick()) {
-        this.engine.continueLoop()
+        this.engine.continueLoopDetached('toolUse.oversized')
       }
       return
     }
 
-    const readOnlyTools = toolUses.filter(t => READ_TIER_TOOLS.has(t.name))
-    const writeEditTools = toolUses.filter(t => WRITE_TIER_TOOLS.has(t.name))
-    const askUserTools = toolUses.filter(t => t.name === 'ask_user')
+    // 计划模式门禁（标记阶段，2026-12-31）：被拦截的调用不进入任何分类 /
+    // 审批梯子（写/exec 工具在 always-ask 下会被扣留并 park awaiting_approval；
+    // 计划模式里它们必须立即结算为 blocked 错误，不等人批）。toolUseBlocks 与
+    // pendingToolIds 仍登记全量（派发阶段结算 blocked 后自然清空驱动续跑）。
+    const planBlockedIds = this.planBlockedIds(toolUses)
+    const capabilityRejectedIds = new Set(toolUses.filter(t => capabilityRejection(t.name, this.engine.opts) != null).map(t => t.id))
+    const runnableToolUses = toolUses.filter(t => !planBlockedIds.has(t.id) && !capabilityRejectedIds.has(t.id))
+
+    const readOnlyTools = runnableToolUses.filter(t => READ_TIER_TOOLS.has(t.name))
+    const writeEditTools = runnableToolUses.filter(t => WRITE_TIER_TOOLS.has(t.name))
+    const askUserTools = runnableToolUses.filter(t => t.name === 'ask_user')
     // Page tools: reads never wait, writes wait per their own tier
     // (`page_execute_js` = 'exec', the rest = 'write').
-    const pageTools = toolUses.filter(t => isPageTool(t.name))
+    const pageTools = runnableToolUses.filter(t => isPageTool(t.name))
     const pageWriteTools = pageTools.filter(t => tierOfTool(t.name) !== 'read')
     const isSystemTool = (name: string): boolean => name === 'install' || name === 'pick_skill' || name === 'pick_tool' || name === 'spawn_agent' || name === 'create_plan' || name === 'advance_plan' || name === 'todo_write' || name === 'create_sub_plan' || name === 'webfetch' || name === 'browser'
     // install(type=mcp) 挂 exec 档（audit 2026-10-10 #1，同 dispatch 侧注释）：
     // 注册完立即拉起 stdio 进程，信任组曾让它在自主模式下绕过 exec 审批。
     const isInstallMcp = (t: ToolUseBlock): boolean => t.name === 'install' && installTypeOf(t) === 'mcp'
-    const installMcpTools = toolUses.filter(isInstallMcp)
-    const systemTools = toolUses.filter(t => isSystemTool(t.name) && !isInstallMcp(t))
+    const installMcpTools = runnableToolUses.filter(isInstallMcp)
+    const systemTools = runnableToolUses.filter(t => isSystemTool(t.name) && !isInstallMcp(t))
     const isMemoryTool = (name: string): boolean => MEMORY_GROUP_TOOL_NAMES.includes(name)
-    const memoryTools = toolUses.filter(t => isMemoryTool(t.name))
+    const memoryTools = runnableToolUses.filter(t => isMemoryTool(t.name))
     const isKnowledgeTool = (_name: string): boolean => false  // knowledge_read 已退役（E8）：知识读取走 read 绝对路径（read 组）
-    const knowledgeTools = toolUses.filter(t => isKnowledgeTool(t.name))
+    const knowledgeTools = runnableToolUses.filter(t => isKnowledgeTool(t.name))
     // experience_read/experience_save 已退役（2026-11-12 经验 SKILL 化）：见上方
     // dispatch 侧同款注释——审批路由由 memory 组承担，不再单列。
     const isMCPTool = (name: string): boolean => this.engine.mcpToolOwner.has(name)
-    const mcpApprovalTools = toolUses.filter(t => isMCPTool(t.name) && this.mcpRequiresApproval(t.name))
-    const mcpTools = toolUses.filter(t => isMCPTool(t.name))
+    const mcpApprovalTools = runnableToolUses.filter(t => isMCPTool(t.name) && this.mcpRequiresApproval(t.name))
+    const mcpTools = runnableToolUses.filter(t => isMCPTool(t.name))
     const pageHeldTools = pageWriteTools.filter(t => requiresApproval(this.engine.opts.approvalMode ?? 'auto', tierOfTool(t.name)))
     // finish_stage 不进 otherTools：它是阶段完成协议，派发侧独立成组（永不
     // 上梯子），这里若漏掉排除，always-ask 下它会被当成普通工具扣留。
-    const otherTools = toolUses.filter(t => !readOnlyTools.includes(t) && !writeEditTools.includes(t) && !pageTools.includes(t) && !systemTools.includes(t) && !memoryTools.includes(t) && !knowledgeTools.includes(t) && !mcpTools.includes(t) && !installMcpTools.includes(t) && t.name !== 'ask_user' && t.name !== 'exec_logs' && t.name !== 'exec_list' && t.name !== STAGE_FINISH_TOOL)
+    const otherTools = runnableToolUses.filter(t => !readOnlyTools.includes(t) && !writeEditTools.includes(t) && !pageTools.includes(t) && !systemTools.includes(t) && !memoryTools.includes(t) && !knowledgeTools.includes(t) && !mcpTools.includes(t) && !installMcpTools.includes(t) && t.name !== 'ask_user' && t.name !== 'exec_logs' && t.name !== 'exec_list' && t.name !== STAGE_FINISH_TOOL)
 
     // The approval ladder decides what waits: at 'always-ask' shell / ungrouped
     // / gated MCP calls and file writes all wait; 'auto' (自主模式) and
@@ -999,7 +1160,7 @@ export class ExecutionFlow {
     // header) until its own executor's entry mark flips it to 'running'
     // (loading). The blanket-'running' marking this replaced made every
     // batch-mate wear the executing glyph while actually waiting its turn.
-    for (const t of toolUses) if (!heldIds.has(t.id)) t.status = 'queued'
+    for (const t of toolUses) if (!heldIds.has(t.id) && !this.engine.preExecCaptures.has(t.id)) t.status = 'queued'
     // What the ladder holds stays pending until the user approves it.
     for (const t of heldTools) t.status = 'pending'
     this.engine.notify()
@@ -1007,10 +1168,17 @@ export class ExecutionFlow {
     await this.dispatchToolExecution(toolUses)
 
     this.engine.isAutoExecuting = false
-    // Report progress for spawned agents after each tool execution batch
-    if (this.engine.onSpawnProgress && this.engine.spawnSystemPrompt) {
+    // Report progress for spawned agents after each tool execution batch.
+    // 进度上报是装饰性的（conv_20261227 sub_…l8ad7zi 复盘）：它跨进父引擎的
+    // notify 链——在那里抛异常会死在批尾 continueLoop 之前，引擎就地冻结成
+    // 无标志僵尸（watchdog 10 分钟后才结算）。进度永远不值得这个代价。
+    if (this.engine.onSpawnProgress && (this.engine.isSpawnedSubAgent || this.engine.opts.sessionRole === 'subagent')) {
       const completed = toolUses.filter(t => t.status === 'completed').length
-      this.engine.onSpawnProgress(`子代理进度: [${completed}/${toolUses.length}] ${toolUses.map(t => t.name).join(', ')}`)
+      try {
+        this.engine.onSpawnProgress(`子代理进度: [${completed}/${toolUses.length}] ${toolUses.map(t => t.name).join(', ')}`)
+      } catch (err) {
+        console.warn('[AgentEngine] spawn progress reporting failed (ignored):', err instanceof Error ? err.message : err)
+      }
     }
 
     // ── Sub-agent ask_user fail-fast ──────────────────────────────────
@@ -1029,7 +1197,7 @@ export class ExecutionFlow {
         t.status = 'completed'
       }
       this.engine.isAutoExecuting = false
-      if (this.engine.pendingToolIds.size === 0) this.engine.continueLoop()
+      if (this.engine.pendingToolIds.size === 0) this.engine.continueLoopDetached('toolUse.ask-drained')
       else { this.engine.agentStatus = { status: 'completed' }; this.engine.notify(); this.engine.resolveCompletionIfSpawned('completed') }
       this.engine.notify()
       safeInvokeObserver(opts.hooks?.afterLlmCall, { messages: this.engine.messages, stopReason: 'tool_use', status: this.engine.agentStatus }, 'afterLlmCall')
@@ -1059,7 +1227,7 @@ export class ExecutionFlow {
           // owns the turn): status is `executing` and the batch's own drain
           // re-enters here — painting `completed` over it would report the turn
           // finished while experts are still running.
-          this.engine.continueLoop()
+          this.engine.continueLoopDetached('toolUse.batch-tail')
         }
       } else if (this.engine.planScheduler.kick({ midDrain: true })) {
         // Chained attempts (2026-09-30) are still registered in the pending
@@ -1122,18 +1290,11 @@ export class ExecutionFlow {
     // 打点同款批同款计数（review_20260930 中2：此前同形状一个计一个不计）。
     this.engine.recordToolBatchComplete()
     safeInvokeObserver(this.engine.opts.hooks?.afterLlmCall, { messages: this.engine.messages, stopReason: 'max_tokens', status: { status: 'streaming' } }, 'afterLlmCall')
-    this.engine.continueLoop()
+    this.engine.continueLoopDetached('maxTokens.continue')
   }
 
   /** @internal */
   handleEndTurnResponse(stopReason: string | null): void {
-    // 多专家 @召唤（计划模式）：a turn that ends with no plan is re-issued ONCE —
-    // the summoned experts have not been asked to work yet, so the user's request
-    // is still unanswered. Returning here keeps the turn OPEN: no `completed`
-    // status, the clock keeps running, and afterSession is not fired for a turn
-    // that will continue. The bound lives in the engine (`nudged`), so a model
-    // that ignores both the brief and this correction closes normally next time.
-    if (this.engine.nudgeSummonIfUnplanned()) return
     // Plan scheduler (PLAN-plan-scheduler): a turn that stops with the plan
     // still open is not a stopping point — a delivered wave settles and the
     // READY set dispatches here, keeping the turn OPEN (true = do NOT close,
@@ -1154,7 +1315,7 @@ export class ExecutionFlow {
     // awaiting_extension，缓冲原样留给 extendLoop/resume——这里照样 return，
     // 不上 completed，时钟不收。
     if (this.engine.drainPendingSteers()) {
-      void this.engine.continueLoop()
+      this.engine.continueLoopDetached('steer-drain')
       return
     }
     // 正常收口也盖 NOW-marker（2026-11-18）：走到这里回合必关——三个续发门
@@ -1183,6 +1344,49 @@ export class ExecutionFlow {
     // 唯一需要能在日志里数出来的形态：它不是「模型选择收尾」，是输出预算耗尽。
     if (stop === 'max_tokens') {
       console.warn(`[AgentEngine] turn closed by max_tokens — output truncated (msgs=${this.engine.messages.length}, toolRounds=${this.engine.toolRoundsThisTurn})`)
+    }
+    // ── 提问不停车三态收尾（2027-01-01）── 位于四个续发门之后：门保持回合开
+    // 的路径（召唤 nudge / 调度器 kick / todo 收口 / steer-drain）优先照旧；
+    // 走到这里并行回合必关，但 parkedAskIds 挂着时「关」分两形态：
+    //   · 仍有未答（块无真实 tool_result）→ 重停：ask id 回归 pendingToolIds
+    //     （后续应答走现行 awaiting flip + tail 主路），状态回 awaiting_user_input，
+    //     提示条/输入锁/尾部否决随状态一起回来；
+    //   · 全部已答（窗口中经卡片应答，占位符已原位替换）→ 续跑：答案驱动下一轮，
+    //     模型读到真实回答继续原任务（与纯挂起应答的 tail 同语义，只是轮次由
+    //     收尾派发——窗口中的 tail 早退过，见 addToolResult）。
+    //   · 无并行窗口 → 落到下方照旧 completed。
+    // 两条新路径都不调 schedulePostTurnCompaction：回合语义仍在继续（续跑/
+    // 重停后的下一轮终点自会走正常的 completed 收口）。
+    if (this.engine.parkedAskIds.size > 0) {
+      const stillOpen: ToolUseBlock[] = []
+      for (const id of this.engine.parkedAskIds) {
+        if (this.engine.parkedAskAnsweredIds.has(id)) continue
+        if (hasRealToolResult(this.engine.messages, id)) continue
+        const block = findToolUseBlockIn(this.engine.messages, id)
+        if (block) stillOpen.push(block)
+      }
+      if (stillOpen.length > 0) {
+        this.engine.pendingToolIds = new Set(stillOpen.map(t => t.id))
+        this.engine.parkedAskIds = new Set()
+        this.engine.parkedAskAnsweredIds = new Set()
+        stampTurnDuration(this.engine.messages, this.engine.turnClock, stop)
+        this.engine.agentStatus = { status: 'awaiting_user_input', tools: stillOpen }
+        try {
+          this.engine.notify()
+          safeInvokeObserver(this.engine.opts.hooks?.afterLlmCall, { messages: this.engine.messages, stopReason, status: this.engine.agentStatus }, 'afterLlmCall')
+          safeInvokeObserver(this.engine.opts.hooks?.afterSession, { messages: this.engine.messages, status: this.engine.agentStatus }, 'afterSession')
+        } catch (err) {
+          console.warn('[AgentEngine] turn-end notify/hook failed (repark continues):', err)
+        }
+        return
+      }
+      // 全部已答 → 续跑。并行回合的运行段照常盖章（时钟随后空闲——续跑轮不计
+      // 时长，诚实边界），NOW-marker 已在上面清过。
+      this.engine.parkedAskIds = new Set()
+      this.engine.parkedAskAnsweredIds = new Set()
+      stampTurnDuration(this.engine.messages, this.engine.turnClock, stop)
+      this.engine.continueLoopDetached('parkedAsk.resume')
+      return
     }
     this.engine.agentStatus = { status: 'completed', stopReason: stop }
     try {

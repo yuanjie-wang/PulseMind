@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { join, basename } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from 'electron'
-import { dumpLlmRequest, dumpLlmResponse, summarizeResponseUsage, LLM_DUMP_DIR, LLM_DUMP_MAX_FILES, LLM_DUMP_MAX_AGE_MS } from '../src/main/llm/request-dump'
+import { dumpLlmRequest, dumpLlmResponse, summarizeResponseUsage, resetLlmDumpSubagentSampling, LLM_DUMP_DIR, LLM_DUMP_MAX_FILES, LLM_DUMP_MAX_AGE_MS, LLM_DUMP_SUBAGENT_SAMPLE_RATE, LLM_DUMP_SUBAGENT_MAX_PER_SESSION, LLM_DUMP_SUBAGENT_MAX_TOTAL } from '../src/main/llm/request-dump'
 import { performLlmStream, performSimpleFetch } from '../src/main/ipc/api-proxy.handler'
 
 const HOME = process.env.HOME as string
@@ -559,4 +559,65 @@ describe('LLM dump wiring (performSimpleFetch)', () => {
     expect(dumpFiles().length + responseFiles().length).toBe(before)
     server.close()
   }, 20_000)
+})
+
+
+describe('sub-agent request dump sampling (PLAN-subagent-unification nonfunctional 6)', () => {
+  beforeEach(() => {
+    rmSync(LLM_DUMP_DIR, { recursive: true, force: true })
+    resetLlmDumpSubagentSampling()
+    setPackaged(false)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    resetLlmDumpSubagentSampling()
+    setPackaged(false)
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the first request plus every Nth, capped per sub-agent session, and never writes orphan responses', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 20; i++) {
+      const id = `api_sub_${i}`
+      const file = await dumpLlmRequest({
+        requestId: id, url: 'u', method: 'POST', body: `{"i":${i}}`,
+        agentRole: 'subagent', sessionId: 'sub_session_1',
+      })
+      if (file) ids.push(id)
+    }
+    // First is always kept (real cache verdict needs it), then every Nth until the per-session cap.
+    expect(ids[0]).toBe('api_sub_1')
+    expect(ids.slice(1).every((_, idx) => Number(_.replace('api_sub_', '')) % LLM_DUMP_SUBAGENT_SAMPLE_RATE === 0)).toBe(true)
+    expect(ids).toHaveLength(LLM_DUMP_SUBAGENT_MAX_PER_SESSION)
+    expect(dumpFiles()).toHaveLength(LLM_DUMP_SUBAGENT_MAX_PER_SESSION)
+
+    // A skipped request has requestFile null — its response is dropped too.
+    await dumpLlmResponse({ requestId: 'api_sub_2', requestFile: null, status: '200', body: 'data: {"x":1}', agentRole: 'subagent' })
+    expect(responseFiles()).toHaveLength(0)
+
+    // A kept request pairs with its response normally.
+    resetLlmDumpSubagentSampling()
+    rmSync(LLM_DUMP_DIR, { recursive: true, force: true })
+    const kept = await dumpLlmRequest({
+      requestId: 'api_pair_sub', url: 'u', method: 'POST', body: '{"ok":1}',
+      agentRole: 'subagent', sessionId: 'sub_pair',
+    })
+    expect(kept).not.toBeNull()
+    await dumpLlmResponse({ requestId: 'api_pair_sub', requestFile: kept, status: '200', body: 'data: {"ok":1}', agentRole: 'subagent' })
+    expect(responseFiles()).toHaveLength(1)
+  })
+
+  it('caps total sub-agent dumps per process while main-agent dumps stay unlimited by the cap', async () => {
+    for (let i = 0; i < LLM_DUMP_SUBAGENT_MAX_TOTAL + 3; i++) {
+      await dumpLlmRequest({
+        requestId: `api_sub_total_${i}`, url: 'u', method: 'POST', body: `{"i":${i}}`,
+        agentRole: 'subagent', sessionId: `sub_session_${i}`,
+      })
+    }
+    expect(dumpFiles()).toHaveLength(LLM_DUMP_SUBAGENT_MAX_TOTAL)
+    for (let i = 0; i < 5; i++) {
+      await dumpLlmRequest({ requestId: `api_main_${i}`, url: 'u', method: 'POST', body: `{"m":${i}}`, agentRole: 'main', sessionId: 'main_1' })
+    }
+    expect(dumpFiles().filter(n => n.includes('api_main_')).length).toBe(5)
+  })
 })

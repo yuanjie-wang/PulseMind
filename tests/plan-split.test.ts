@@ -459,7 +459,7 @@ describe('execCreateSubPlanTool: the tool channel through the bridge', () => {
   function makeToolContext(opts: { spawnPlanSplit?: { nodeRef: string; attemptId: string }; createSubPlan?: NonNullable<ToolExecContext['createSubPlan']> }) {
     const captured: Captured[] = []
     const ex = {
-      opts: { conversationId: 'conv_tool', maxTokens: 1024, ...(opts.spawnPlanSplit ? { spawnPlanSplit: opts.spawnPlanSplit } : {}) },
+      opts: { conversationId: 'conv_tool', maxTokens: 1024, sessionRole: 'subagent', ...(opts.spawnPlanSplit ? { spawnPlanSplit: opts.spawnPlanSplit } : {}) },
       notify: () => {},
       addToolResult: (_id: string, content: string, isError: boolean) => { captured.push({ content, isError }) },
       ...(opts.createSubPlan ? { createSubPlan: opts.createSubPlan } : {}),

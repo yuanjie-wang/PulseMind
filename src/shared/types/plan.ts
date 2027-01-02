@@ -1,7 +1,7 @@
 /**
  * Plan DAG model (PLAN-plan-dag). A plan is a dependency graph of nodes; the
  * ready set — pending nodes whose dependencies are all completed — is what the
- * main agent fans out to expert sub-agents in parallel.
+ * main agent fans out to sub-agents in parallel.
  *
  * Stored statuses are the only truth: 'ready' and 'blocked' are DERIVED
  * (shared/plan/graph.ts) and never persisted, so storage and derivation cannot
@@ -34,8 +34,6 @@ export interface PlanNode {
   execution?: PlanNodeExecution
   /** Prerequisite node ids — internal form; the tool protocol carries 1-based indexes. */
   dependsOn: string[]
-  /** Expert id this node is delegated to (spawn_agent's subAgentId); undefined = a general sub-agent. */
-  assignee?: string
   /** Assistant message that settled this node — PlanPanel jumps here. */
   msgId?: string
   /** One-line outcome note from advance_plan; shown in snapshots and the panel. */
@@ -73,6 +71,8 @@ export interface PlanNode {
   /** The sub-agent's self-declared outcome (E4) — advisory DATA for the
    *  downstream reader, never plan state: delivery still settles completed. */
   declaredStatus?: 'success' | 'partial' | 'failed'
+  /** M2: context mode requested for this node's sub-agent (absent = plan default / isolated). */
+  mode?: 'isolated' | 'fork'
 }
 
 export interface Plan {
@@ -81,7 +81,7 @@ export interface Plan {
   completed: boolean
   /** Migration discriminator: a persisted plan without this field is linear v1. */
   version: 2
-  /** delegated (default): ready nodes spawn to experts; direct: the main agent executes them itself. */
+  /** delegated (default): ready nodes spawn to sub-agents; direct: the main agent executes them itself. */
   mode?: 'direct' | 'delegated'
   /** The node the main agent is working on NOW (todo_write's in_progress mark,
    *  direct mode only). One at a time; cleared when the node settles or drops
@@ -93,4 +93,8 @@ export interface Plan {
    *  Minted at create/migrate, lazily on legacy plans by PlanManager at
    *  dispatch (which always saves the plan). Absent on plans never dispatched. */
   id?: string
+  /** M2: optional default context mode for nodes without their own mode. */
+  defaultMode?: 'isolated' | 'fork'
+  /** M3: background plan — scheduler keeps dispatching without owning the parent turn. */
+  background?: boolean
 }

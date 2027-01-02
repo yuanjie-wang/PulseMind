@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Dropdown, Popover, Tooltip } from 'antd'
+import { Button, Dropdown, Modal, Popover, Tooltip } from 'antd'
 import {
   PlusOutlined,
   FolderOutlined,
   FileOutlined,
   DownOutlined,
   CloseOutlined,
-  UserOutlined,
   LockOutlined,
   ThunderboltOutlined,
   UnlockOutlined,
@@ -15,6 +14,11 @@ import {
   LoadingOutlined,
   CheckOutlined,
   ExclamationCircleOutlined,
+  ReadOutlined,
+  EditOutlined,
+  DashboardOutlined,
+  SafetyCertificateOutlined,
+  RocketOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { ContextRing } from './ContextRing'
@@ -30,19 +34,25 @@ import { VoiceGuideCard } from '../settings/VoiceGuideCard'
 import { usePendingMessageStore, type StagedMessage } from '../../stores/pendingMessageStore'
 import { useInputDraftStore, type ComposerDraft } from '../../stores/inputDraftStore'
 import type { LlmProfile } from '../../types/settings'
-import type { ExpertProfile } from '../../../../shared/types/expert'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
 import { DEFAULT_APPROVAL_MODE, toSandboxApprovalMode } from '../../../../shared/sandbox/policy'
+import type { WorkMode } from '../../../../shared/work-mode'
+import { WORK_MODES } from '../../../../shared/work-mode'
 import { modelLabel } from '../../../../shared/agent-protocol'
 import { voiceShortcutLabel } from '../../utils/shortcut-display'
 import { fileUrlToPath, mergeAttachments, isImageFile } from '../../utils/quick-attach'
 import { isImageFilePath } from '../../../../shared/types/agent'
-import { MAX_TURN_IMAGES } from '../../agent/engine/engine-constants'
+import { MAX_TURN_IMAGES, MAX_USER_INPUT_CHARS } from '../../agent/engine/engine-constants'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { normalizePathInput } from '../../../../shared/path-input'
 import { notify, notifyFailure } from '../../utils/notify'
 import { BUILTIN_CHAT_COMMANDS, loadChatCommands, type ChatCommand } from '../../agent/chat-commands'
+import { isSopGraduatedSkill } from '../../skills/types'
 import { GitBranchButton } from './GitBranchButton'
+import { useProjectStore } from '../../stores/projectStore'
+import { useNewTaskStore } from '../../stores/newTaskStore'
+import { projectWorkspaceDirs } from '../../../../shared/types/project'
+import { basenameOfPath } from '../../../../shared/workspace-path'
 import { PRESS_CLASS, PRESS_ROW_CLASS } from '../common/press'
 import { FONT_SIZE, FONT_WEIGHT, RADIUS } from '../../theme/tokens'
 
@@ -56,6 +66,11 @@ export type SendAck = { ok: boolean }
  *  `{ ok: false }` 才把草稿留在输入框里。 */
 const didSend = (ack: void | SendAck): boolean => ack == null || ack.ok
 
+/** 粘贴超过 composer 字帽即转附件（attachTextPaste）。帽内粘贴照旧进框；
+ *  超帽粘贴今天会被 CLIPPED 丢尾，转附件是零丢失替代。不设行数维度——
+ *  帽本身已约束输入框体量，OpenCode 的 200 行规则服务于无帽输入框。 */
+const PASTE_ATTACH_CHARS = MAX_USER_INPUT_CHARS
+
 /** Approval levels, most restrictive first — the order the dropdown lists them
  *  in. The icons follow the ladder: a closed padlock (全部确认) → a bolt
  *  (自主模式, goes straight through) → an open padlock (完全访问, the jail itself
@@ -66,6 +81,20 @@ const APPROVAL_LEVELS: Array<{ mode: SandboxApprovalMode; icon: React.ReactNode 
   { mode: 'auto', icon: <ThunderboltOutlined style={{ fontSize: 14 }} /> },
   { mode: 'no-sandbox', icon: <UnlockOutlined style={{ fontSize: 14 }} /> },
 ]
+
+/** 计划模式藏进授权菜单（2027-01-01 user 裁定）：不再是页脚独立按钮，
+ *  而是权限列表底部的一行胶囊开关（与授权等级正交——计划模式只禁写/执行，
+ *  余下工具仍按授权等级走）。菜单项 key 只作点击路由，不进 selectedKeys。 */
+const PLAN_MODE_MENU_KEY = '__plan_mode__'
+
+/** 工作模式（2027-01-01）：三选一（自动/质量优先/速度优先）。独立工具条
+ *  按钮 + 专属浮层（与授权档位同款两行菜单项），不再塞进授权下拉——两者是
+ *  正交轴，合在一张菜单里既高又乱。 */
+const WORK_MODE_ICONS: Record<WorkMode, React.ReactNode> = {
+  auto: <DashboardOutlined style={{ fontSize: 14 }} />,
+  quality: <SafetyCertificateOutlined style={{ fontSize: 14 }} />,
+  speed: <RocketOutlined style={{ fontSize: 14 }} />,
+}
 
 /** 自主模式 (the 'auto' level) drops the approval ladder entirely: tool calls
  *  run unannounced, which is the one setting here that cannot be undone after
@@ -79,13 +108,13 @@ const APPROVAL_LEVELS: Array<{ mode: SandboxApprovalMode; icon: React.ReactNode 
 export const UNRESTRICTED_COLOR = 'var(--pm-warn)'
 export const NO_SANDBOX_COLOR = 'var(--pm-error)'
 
-/** The composer's trigger popup: `/` commands, `@` experts, `$` skills — one
- *  list, sectioned in this fixed order; the typed trigger only decides which
+/** The composer's trigger popup: `/` commands and `$` skills — one list,
+ *  sectioned in this fixed order; the typed trigger only decides which
  *  section the list opens on. */
-type TriggerKind = 'command' | 'expert' | 'skill'
+type TriggerKind = 'command' | 'skill'
 type TriggerRow = { key: string; title: string; description?: string; select: () => void }
 type TriggerSection = { kind: TriggerKind; rows: TriggerRow[] }
-const TRIGGER_SECTION_ORDER: TriggerKind[] = ['command', 'expert', 'skill']
+const TRIGGER_SECTION_ORDER: TriggerKind[] = ['command', 'skill']
 
 /** The 授权 button's colour: only the unrestricted level is tinted; the rest keep
  *  the muted grey every other text button in the footer uses (which also beats
@@ -129,6 +158,8 @@ function InputAreaImpl({
   steerPhase,
   isAwaitingApproval,
   isAwaitingInput,
+  parallelInputAllowed,
+  pendingAskInView,
   hasMessages,
   topSlot,
   hidden,
@@ -149,10 +180,12 @@ function InputAreaImpl({
   sendBlocked,
   onSendBlocked,
   sendAccentHue,
-  boundExpertId,
-  onUnbindExpert,
   approvalMode,
   onChangeApprovalMode,
+  planMode,
+  onChangePlanMode,
+  workMode,
+  onChangeWorkMode,
   gitProjectId,
   workspaceDir,
   conversationId,
@@ -177,6 +210,14 @@ function InputAreaImpl({
   steerPhase?: boolean
   isAwaitingApproval: boolean
   isAwaitingInput: boolean
+  /** 提问不停车（2027-01-01）：纯 ask 挂起（转录里没有 held 审批块）时为
+   *  true——输入框解锁，自由输入开并行回合。混合批（含 held）保持锁。
+   *  ChatView 按「awaiting 且转录无 'pending' 态 tool_use 块」计算传入。 */
+  parallelInputAllowed?: boolean
+  /** 待答提问卡已在视区内（2026-12-30）：为 true 时不出「有一个问题等你回答」
+   *  条——卡片就在眼前，条子是噪音。由 ChatView 的 IntersectionObserver 算，
+   *  滚走即翻回 false。只门提示条，isAwaitingInput 的输入框锁不受影响。 */
+  pendingAskInView?: boolean
   hasMessages: boolean
   /** Optional strip rendered just above the composer (plan status, etc.).
    *  Absent = nothing rendered — non-chat reuse stays untouched. */
@@ -223,7 +264,7 @@ function InputAreaImpl({
    *  'inline' lays it out in place (welcome view's flex column). */
   layout?: 'floating' | 'inline'
   /** Overrides the status-derived placeholder (reuse sites whose input is not
-   *  a chat turn, e.g. the expert editor's form filler). */
+   *  a chat turn, e.g. a form filler). */
   placeholder?: string
   /** Focus the composer on mount. Defaults to the chat rule (only while the
    *  conversation is empty); pass false when the view has a form to work in. */
@@ -244,11 +285,6 @@ function InputAreaImpl({
    *  the chat view is reshown, or a fresh project preselected into the
    *  new-task state — signals through this token instead. */
   focusToken?: string | number
-  /** Expert bound to the active conversation (legacy @-summon binding; new
-   *  summons delegate via spawn_agent and never bind); shows the chip. */
-  boundExpertId?: string
-  /** Clear the bound expert (chip ×). */
-  onUnbindExpert?: () => void
   /** Git branch picker. `gitProjectId` is the project binding — the picker
    *  resolves the project's own directory from it and stays hidden for plain
    *  conversations. `workspaceDir` is the fallback cwd when the project list
@@ -265,6 +301,16 @@ function InputAreaImpl({
   approvalMode?: SandboxApprovalMode
   /** Pick a different level. */
   onChangeApprovalMode?: (mode: SandboxApprovalMode) => void
+  /** 计划模式（只读规划）：开启后写/执行类工具在执行层被拦下，模型只读调研
+   *  并在回复正文给出计划。按会话持久化（conversations.plan_mode）。 */
+  planMode?: boolean
+  /** 切换计划/执行模式。缺省 = 不显示开关（复用宿主）。 */
+  onChangePlanMode?: (enabled: boolean) => void
+  /** 工作模式（2027-01-01）：靠提示词引导的行为档位（auto/quality/speed）。
+   *  按会话持久化（conversations.work_mode）；缺省 = 'auto'。 */
+  workMode?: WorkMode
+  /** 切换工作模式。缺省 = 不显示菜单行（复用宿主）。 */
+  onChangeWorkMode?: (mode: WorkMode) => void
   /** Open the model management surface (设置 → 模型设置). Provided only by
    *  hosts that can navigate there — absent = the menu carries no entry. */
   onManageModels?: () => void
@@ -274,8 +320,10 @@ function InputAreaImpl({
   features?: {
     attachments?: boolean
     modelPicker?: boolean
-    experts?: boolean
     authorization?: boolean
+    /** 计划/执行模式开关（计划模式，2026-12-31）。缺省只在完整聊天形态出现：
+     *  复用宿主（routine run / form assist / tool studio）不显示。 */
+    planMode?: boolean
     /** Git 分支按钮。只有宿主传了 gitProjectId（绑定项目的会话）才显示；
      *  复用宿主不传 features 时默认开，但仍需 gitProjectId 才落地。 */
     gitBranch?: boolean
@@ -345,16 +393,72 @@ function InputAreaImpl({
   // what it exposes.
   const showAttachments = features?.attachments ?? features === undefined
   const showModelPicker = features?.modelPicker ?? features === undefined
-  const showExperts = features?.experts ?? features === undefined
   const showSkills = features?.skills ?? features === undefined
   const showCommands = features?.commands ?? features === undefined
   // Hoisted: the trigger popup's command rows read their descriptions through t.
   const { t } = useTranslation()
   const showAuthorization = (features?.authorization ?? features === undefined) && onChangeApprovalMode !== undefined
+  const showPlanMode = (features?.planMode ?? features === undefined) && onChangePlanMode !== undefined
+  const showWorkMode = onChangeWorkMode !== undefined
   // Only project-bound conversations have a git repo to speak for; the plain
   // timestamped workspace deliberately shows nothing.
   const showGitBranch = (features?.gitBranch ?? features === undefined) && !!gitProjectId
   const showVoice = features?.voice ?? features === undefined
+  // ── Multi-workspace switcher ──
+  // The project owns a primary workspace plus optional extras; a conversation
+  // (or the welcome draft) may switch its ACTIVE workspace between them. The
+  // picker only appears when the project actually has more than one, and rides
+  // the same project-list snapshot the rest of the composer reads.
+  const composerProject = useProjectStore((s) => {
+    if (!gitProjectId || gitProjectId === 'default') return undefined
+    return s.projects.find((p) => p.id === gitProjectId)
+  })
+  useEffect(() => {
+    if (gitProjectId && gitProjectId !== 'default' && !useProjectStore.getState().loaded) {
+      void useProjectStore.getState().reload()
+    }
+  }, [gitProjectId])
+  const draftWorkspaceDir = useNewTaskStore((s) => (conversationId ? null : s.workspaceDir))
+  const workspaceChoices = composerProject ? projectWorkspaceDirs(composerProject) : []
+  const activeWorkspaceDir = conversationId
+    ? (workspaceDir ?? composerProject?.workspaceDir ?? '')
+    : (draftWorkspaceDir ?? composerProject?.workspaceDir ?? '')
+  const showWorkspaceSwitch =
+    (features?.gitBranch ?? features === undefined) &&
+    Boolean(gitProjectId) &&
+    gitProjectId !== 'default' &&
+    workspaceChoices.length > 1
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false)
+  const chooseWorkspace = useCallback(async (dir: string): Promise<void> => {
+    if (!dir || dir === activeWorkspaceDir || switchingWorkspace) return
+    if (isRequesting) {
+      const allowed = await new Promise<boolean>((resolve) => {
+        Modal.confirm({
+          title: t('chatView.workspaceSwitch.runningTitle'),
+          content: t('chatView.workspaceSwitch.runningBody'),
+          okText: t('chatView.workspaceSwitch.runningOk'),
+          cancelText: t('common.cancel'),
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        })
+      })
+      if (!allowed) return
+    }
+    setSwitchingWorkspace(true)
+    try {
+      if (conversationId) {
+        await window.electronAPI.setConversationWorkspaceDir(conversationId, dir)
+        onWorkspaceResolved?.(dir)
+      } else {
+        useNewTaskStore.getState().setWorkspaceDir(dir)
+      }
+      notify.success(t('chatView.workspaceSwitch.switched', { name: basenameOfPath(dir) || dir }))
+    } catch (err) {
+      notify.error(t('chatView.workspaceSwitch.failed', { message: err instanceof Error ? err.message : String(err) }))
+    } finally {
+      setSwitchingWorkspace(false)
+    }
+  }, [activeWorkspaceDir, switchingWorkspace, isRequesting, t, conversationId, onWorkspaceResolved])
   // 麦克风 hover 提示里的快捷键展示（⌥V mac / Alt+V 其余平台）。
   const voiceShortcut = voiceShortcutLabel()
   // 草稿初值：有槽位就从槽位恢复（切回该会话时重建的实例拿回上次的内容），
@@ -580,23 +684,11 @@ function InputAreaImpl({
     if (shouldAutoFocus) composerRef.current?.focus()
   }, [focusToken, shouldAutoFocus])
 
-  // ── Expert config pack state ──
-  // Enabled experts power both the @-selector and the bound-expert chip.
-  // Loaded once per mount; the list only changes in the capability center.
-  const [experts, setExperts] = useState<ExpertProfile[]>([])
-  useEffect(() => {
-    window.electronAPI
-      .expertList?.()
-      .then(setExperts)
-      .catch(() => {})
-  }, [])
-  const summonableExperts = useMemo(() => experts.filter((e) => e.enabled ?? true), [experts])
-  const boundExpert = experts.find((e) => e.id === boundExpertId)
-
   // ── Skill list ($-popup) ──
-  // Loaded once per mount like the experts above: the disk list (built-ins are
-  // seeded there too) minus the authoritative 显式关闭名单 — 2026-11-04 缺省开
-  // 启裁定, so absence from disabledSkills means enabled.
+  // Loaded once per mount: the disk list (built-ins are seeded there too)
+  // minus the authoritative 显式关闭名单 — 2026-11-04 缺省开启裁定, so
+  // absence from disabledSkills means enabled. SOP 毕业技能（旧 skills/sop-*
+  // 残留）不进 $ 候选——2027-01-01 用户「输入 $ 不期望看见 SOP」。
   const [skills, setSkills] = useState<Array<{ name: string; description: string }>>([])
   useEffect(() => {
     if (!showSkills) return
@@ -605,7 +697,7 @@ function InputAreaImpl({
         const disabled = new Set(prefs?.disabledSkills ?? [])
         setSkills(
           defs
-            .filter((d) => d.name && !disabled.has(d.name))
+            .filter((d) => d.name && !disabled.has(d.name) && !isSopGraduatedSkill({ definition: d }))
             .map((d) => ({ name: d.name, description: d.description ?? '' }))
             .sort((a, b) => a.name.localeCompare(b.name)),
         )
@@ -630,18 +722,16 @@ function InputAreaImpl({
     }
   }, [showCommands, slashActive, workspaceDir, gitProjectId])
 
-  // ── Trigger popup: `/` commands · `@` experts · `$` skills ──
-  // ONE list, three sections (用户 2026-11-08: 三类合并为一个列表分类展示，定位
+  // ── Trigger popup: `/` commands and `$` skills ──
+  // ONE list, two sections (用户 2026-11-08: 合并为一个列表分类展示，定位
   // 于用户输入的那一类). `/` only arms at the very start of the box and only
-  // while the command token is still being typed (no whitespace yet); `@` and
-  // `$` arm at a word start, the query running to the end of the text. When
-  // several are armed the RIGHTMOST trigger wins — it is the one the caret is
-  // in, and it decides which section the list opens on. An empty query lists
-  // every section (so a `/` can still pick an expert — each row writes its OWN
-  // token); once the user types further, only the triggered section remains,
-  // filtered by exact name PREFIX. Selecting writes the token; sending the raw
-  // text works too — useChatController resolves `/init` `/compact` `@name`
-  // `$name` on submit, so the popup is pure assistance.
+  // while the command token is still being typed (no whitespace yet); `$`
+  // arms at a word start, the query running to the end of the text. When both
+  // are armed the RIGHTMOST trigger wins. An empty query lists every section;
+  // once the user types further, only the triggered section remains, filtered
+  // by exact name PREFIX. Selecting writes the token; sending the raw text
+  // works too — useChatController resolves `/init` `/compact` `$name` on
+  // submit, so the popup is pure assistance.
   const [mentionNavIdx, setMentionNavIdx] = useState(0)
   const mentionPopupRef = useRef<HTMLDivElement | null>(null)
   const notDismissed = inputValue !== mentionDismissedValue
@@ -650,11 +740,10 @@ function InputAreaImpl({
     return idx >= 0 && (idx === 0 || /\s/.test(inputValue[idx - 1])) ? idx : -1
   }
   const slashIdx = showCommands && notDismissed && inputValue.startsWith('/') && !/\s/.test(inputValue) ? 0 : -1
-  const atIdx = showExperts && notDismissed ? wordStartIdx('@') : -1
   const dollarIdx = showSkills && notDismissed ? wordStartIdx('$') : -1
-  const triggerIdx = Math.max(slashIdx, atIdx, dollarIdx)
+  const triggerIdx = Math.max(slashIdx, dollarIdx)
   const triggerKind: TriggerKind | null =
-    triggerIdx < 0 ? null : triggerIdx === atIdx ? 'expert' : triggerIdx === dollarIdx ? 'skill' : 'command'
+    triggerIdx < 0 ? null : triggerIdx === dollarIdx ? 'skill' : 'command'
   const triggerQuery = triggerIdx >= 0 ? inputValue.slice(triggerIdx + 1).trim().toLowerCase() : ''
 
   /** Insert a mention token in place of the trigger tail and park the result
@@ -693,12 +782,6 @@ function InputAreaImpl({
             }
           })
       }
-      if (kind === 'expert') {
-        if (!showExperts) return []
-        return summonableExperts
-          .filter((e) => byPrefix(e.name))
-          .map((e) => ({ key: `expert:${e.id}`, title: `@${e.name}`, description: e.description || undefined, select: () => insertTriggerToken(`@${e.name}`) }))
-      }
       if (!showSkills) return []
       return skills
         .filter((s) => byPrefix(s.name))
@@ -709,7 +792,7 @@ function InputAreaImpl({
     // insertTriggerToken closes over inputValue/triggerIdx, both covered by
     // the explicit inputValue dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerKind, triggerQuery, skills, summonableExperts, commands, inputValue, showCommands, showExperts, showSkills, t])
+  }, [triggerKind, triggerQuery, skills, commands, inputValue, showCommands, showSkills, t])
   const triggerRows = useMemo(() => triggerSections.flatMap((s) => s.rows), [triggerSections])
   const popupOpen = triggerRows.length > 0
   // Flat index of the triggered section's first row — where the highlight
@@ -789,7 +872,10 @@ function InputAreaImpl({
   // 待办提示条（2026-12-22）：有命令在等审批、或有问题在等回答时，输入框上方
   // 出一条可点的提示。审批按钮只在转写流里——长任务滚上去之后，用户看到的是
   // 一个「不能输入的输入框」，不知道应用在等什么（user 实报的困惑点）。
-  const hasPendingStrip = isAwaitingApproval || isAwaitingInput
+  // 待答提问卡已在视区内时不打扰（2026-12-30）：条子只服务「问题在屏幕外」
+  // 的场景；审批条不受此门（user 只裁了提问卡）。isAwaitingInput 的输入框锁
+  // 在 isInputDisabled 独立生效，可见性不改变它。
+  const hasPendingStrip = isAwaitingApproval || (isAwaitingInput && !pendingAskInView)
   // The above-card slot's persistent content (caller's topSlot + the staged
   // strip + the pending strip) — see onAboveCardReserve. Height is re-reported
   // on every resize (rows staged/removed, plan strip appearing, width-driven
@@ -823,7 +909,10 @@ function InputAreaImpl({
   // 现在审批期间输入框保持可用：可以继续打字，回车把消息排进暂存队列（与
   // 生成中的排队同一通道，审批通过、本回合结束后自动发送），上方另有一条
   // 「有一条命令等待你的审批 · 前往」把人指回审批条。
-  const isInputDisabled = isAwaitingInput
+  // 提问不停车（2027-01-01）：纯 ask 挂起再解锁一层——自由输入经引擎的并行
+  // 窗口开独立回合（答案照旧走提问卡，两不耽误）。混合批（含 held 审批块）
+  // 保持锁：混合重停面的收尾分化 v1 不做（引擎侧同门）。
+  const isInputDisabled = isAwaitingInput && !parallelInputAllowed
 
   const activeProfile = profiles?.find((p) => p.id === activeProfileId)
   // Through the shared helper (the extension panel's 模型下拉 uses it too): one
@@ -841,6 +930,32 @@ function InputAreaImpl({
   // same default, so the button cannot print a level the engine won't run.
   const approvalLabel = toSandboxApprovalMode(approvalMode) ?? DEFAULT_APPROVAL_MODE
   const approvalHint = t('chatView.approval.tooltip', { level: t(`chatView.approval.${approvalLabel}`) })
+  const planModeActive = planMode === true
+  const planModeLabel = t(`chatView.planMode.${planModeActive ? 'plan' : 'execute'}`)
+  const workModeValue: WorkMode = workMode ?? 'auto'
+  // 权限菜单的受控开合 + 计划模式胶囊点击时保持菜单不收起（2027-01-01
+  // user 反馈「点击切换按钮后浮窗不要消失」）：antd Dropdown 在 menu onClick
+  // 后会经 onOpenChange(false) 收起，置位后在这一次关闭回调里吞掉它。
+  const [approvalMenuOpen, setApprovalMenuOpen] = useState(false)
+  const keepApprovalMenuOpenRef = useRef(false)
+  // 工作模式菜单同理受控：选中不同档位后先让勾位更新渲染，再延迟收起浮层
+  // （2027-01-02 user：先改变勾的位置，再将菜单消失）。
+  const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false)
+  const keepWorkModeMenuOpenRef = useRef(false)
+  const workModeCloseTimerRef = useRef<number | null>(null)
+  // 其余工具条下拉的展开态只服务箭头翻转（2027-01-02 user：展开后箭头换向）。
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const caretStyle = (open: boolean, marginLeft = 4): React.CSSProperties => ({
+    fontSize: 11,
+    color: 'var(--pm-text-faint)',
+    marginLeft,
+    transition: 'transform 150ms ease',
+    transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+  })
+  useEffect(() => () => {
+    if (workModeCloseTimerRef.current !== null) window.clearTimeout(workModeCloseTimerRef.current)
+  }, [])
 
   // 已压缩 chip 已退役（user 2026-11-21：压缩信息只在 ContextRing 浮窗里展示，
   // 外层不再占一行宽度）—— lastCompaction 仍透传给 ContextRing，那里出
@@ -1018,9 +1133,31 @@ function InputAreaImpl({
     }
   }
 
+  /** 超长文本粘贴 → 附件（OpenCode 2.7 的 paste→attachment 语义）。超过
+   *  composer 字帽的粘贴今天会被 CLIPPED 丢尾——正文落 tmp/paste/ 后走既有
+   *  附件 chips，[file:] ref 随消息上线、内容由模型 read 自取，零丢失；框内
+   *  留一行出处说明（chips 只挂在发送区，用户需要知道粘贴去了哪）。存盘失败
+   *  回落默认文本粘贴（帽照截），最坏情况 = 改动前。 */
+  const attachTextPaste = async (text: string): Promise<void> => {
+    try {
+      const saved = await window.electronAPI.saveTextPaste(text)
+      if (saved.success && saved.path) {
+        await addAttachments([saved.path])
+        const marker = t('chatInput.pasteAttached', { name: getFileName(saved.path) })
+        setInputValue((prev) => (prev.trim() ? `${prev}\n${marker}` : marker))
+        setMentionDismissedValue(null)
+        return
+      }
+      console.log('[quick-attach] saveTextPaste rejected paste', saved)
+    } catch (err) {
+      console.log('[quick-attach] saveTextPaste failed', err)
+    }
+  }
+
   /** Quick-attach paste: file clipboard content and a bare `file://` URL
-   *  become chips; anything else is left alone (the plain-text paste of
-   *  today). Sender's non-slot TextArea does NOT preventDefault for us, so
+   *  become chips; an oversized plain-text paste becomes an attachment too
+   *  (see attachTextPaste); anything else is left alone (the plain-text paste
+   *  of today). Sender's non-slot TextArea does NOT preventDefault for us, so
    *  each intercepting branch must — otherwise the text still lands at the
    *  caret next to the chip it was meant to become. */
   const handlePaste = (e: React.ClipboardEvent<HTMLElement>): void => {
@@ -1032,10 +1169,16 @@ function InputAreaImpl({
       void addQuickFiles(files)
       return
     }
-    const path = fileUrlToPath(cd?.getData('text/plain') ?? '')
+    const text = cd?.getData('text/plain') ?? ''
+    const path = fileUrlToPath(text)
     if (path) {
       e.preventDefault()
       void addAttachments([path])
+      return
+    }
+    if (text.length > PASTE_ATTACH_CHARS) {
+      e.preventDefault()
+      void attachTextPaste(text)
     }
   }
 
@@ -1466,7 +1609,9 @@ function InputAreaImpl({
           (isAwaitingApproval
             ? t('chatView.sender.approving')
             : isAwaitingInput
-              ? t('chatView.sender.awaitingInput')
+              ? parallelInputAllowed
+                ? t('chatView.sender.parallelInput')
+                : t('chatView.sender.awaitingInput')
               : canSteer
                 ? t('chatView.sender.steer')
                 : isStreaming
@@ -1693,9 +1838,8 @@ function InputAreaImpl({
                         {/* Section header: title + what a pick of this kind
                             DOES, ABOVE its rows — the 定位 effect scrolls this
                             header to the top, so the legend is in view the
-                            moment the trigger opens the list. Experts: one
-                            answers in their own words, several become a plan.
-                            Skills: pinned for this message only. */}
+                            moment the trigger opens the list. Skills: pinned
+                            for this message only. */}
                         <div
                           data-trigger-section={section.kind}
                           style={{
@@ -1705,23 +1849,10 @@ function InputAreaImpl({
                           }}
                         >
                           <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--pm-text-secondary)' }}>
-                            {t(
-                              section.kind === 'command'
-                                ? 'chatView.command.title'
-                                : section.kind === 'skill'
-                                  ? 'chatView.skill.title'
-                                  : 'chatView.expert.summonTitle',
-                            )}
+                            {t(section.kind === 'command' ? 'chatView.command.title' : 'chatView.skill.title')}
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--pm-text-muted)', lineHeight: 1.6 }}>
-                            {section.kind === 'expert' ? (
-                              <>
-                                <div>{t('chatView.expert.summonHintOne')}</div>
-                                <div>{t('chatView.expert.summonHintMany')}</div>
-                              </>
-                            ) : (
-                              <div>{t(section.kind === 'command' ? 'chatView.command.hint' : 'chatView.skill.hint')}</div>
-                            )}
+                            <div>{t(section.kind === 'command' ? 'chatView.command.hint' : 'chatView.skill.hint')}</div>
                           </div>
                         </div>
                         {section.rows.map((row) => {
@@ -1785,38 +1916,8 @@ function InputAreaImpl({
           )
         }
         header={
-          boundExpert || hasAttachments || quotes.length > 0 ? (
+          hasAttachments || quotes.length > 0 ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 4, padding: '5px 0 0 5px' }}>
-              {/* Bound-expert chip: the conversation's summoned expert config pack. */}
-              {boundExpert && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    background: 'var(--pm-pill)',
-                    border: '1px solid var(--pm-border-veil-weak)',
-                    borderRadius: 12,
-                    padding: '2px 6px',
-                    fontSize: 12,
-                    maxWidth: 220,
-                  }}
-                  title={boundExpert.description || boundExpert.name}
-                >
-                  <span style={{ fontSize: 13, lineHeight: 1 }}>
-                    <UserOutlined style={{ fontSize: 11, color: 'var(--pm-text-secondary)' }} />
-                  </span>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{boundExpert.name}</span>
-                  <span
-                    className={PRESS_CLASS}
-                    onClick={onUnbindExpert}
-                    style={{ cursor: 'pointer', color: 'var(--pm-text-muted)', padding: '0 2px', flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
-                    title={t('chatView.expert.unbind')}
-                  >
-                    <CloseOutlined style={{ fontSize: 12 }} />
-                  </span>
-                </span>
-              )}
               {selectedFolders.map((fp, i) => (
                 <span
                   key={`f-${i}`}
@@ -1989,6 +2090,18 @@ function InputAreaImpl({
             {showAuthorization && (
               <Dropdown
                 trigger={['click']}
+                open={approvalMenuOpen}
+                onOpenChange={(open) => {
+                  if (open) {
+                    setApprovalMenuOpen(true)
+                    return
+                  }
+                  if (keepApprovalMenuOpenRef.current) {
+                    keepApprovalMenuOpenRef.current = false
+                    return
+                  }
+                  setApprovalMenuOpen(false)
+                }}
                 // selectable + selectedKeys is what marks the active level; the
                 // level itself is the item key.
                 menu={{
@@ -1998,41 +2111,121 @@ function InputAreaImpl({
                   // minWidth keeps a long locale from squeezing the second line
                   // into a ragged three-line block.
                   style: { minWidth: 268 },
-                  items: APPROVAL_LEVELS.map(({ mode, icon }) => ({
-                    key: mode,
-                    icon,
-                    label: (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                          padding: '2px 0',
-                          lineHeight: 1.35,
-                          whiteSpace: 'normal',
-                        }}
-                      >
-                        <span>{t(`chatView.approval.${mode}`)}</span>
-                        <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>
-                          {t(`chatView.approval.desc.${mode}`)}
+                  items: [
+                    ...APPROVAL_LEVELS.map(({ mode, icon }) => ({
+                      key: mode,
+                      icon,
+                      label: (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                            padding: '2px 0',
+                            lineHeight: 1.35,
+                            whiteSpace: 'normal',
+                          }}
+                        >
+                          <span>{t(`chatView.approval.${mode}`)}</span>
+                          <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>
+                            {t(`chatView.approval.desc.${mode}`)}
+                          </span>
                         </span>
-                      </span>
-                    ),
-                    // Tinted on the item, so icon and label inherit one colour in
-                    // the open list — 自主模式 (amber) and 完全访问 (red) are
-                    // recognisable before they are picked, not only once in force.
-                    // 全部确认 keeps antd's menu colour: the tint marks the two
-                    // unattended levels, it is not a menu theme.
-                    style:
-                      mode === 'no-sandbox'
-                        ? { color: NO_SANDBOX_COLOR }
-                        : mode === 'auto'
-                          ? { color: UNRESTRICTED_COLOR }
-                          : undefined,
-                  })),
+                      ),
+                      // Tinted on the item, so icon and label inherit one colour in
+                      // the open list — 自主模式 (amber) and 完全访问 (red) are
+                      // recognisable before they are picked, not only once in force.
+                      // 全部确认 keeps antd's menu colour: the tint marks the two
+                      // unattended levels, it is not a menu theme.
+                      style:
+                        mode === 'no-sandbox'
+                          ? { color: NO_SANDBOX_COLOR }
+                          : mode === 'auto'
+                            ? { color: UNRESTRICTED_COLOR }
+                            : undefined,
+                    })),
+                    ...(showPlanMode
+                      ? [
+                          { type: 'divider' as const },
+                          {
+                            key: PLAN_MODE_MENU_KEY,
+                            label: (
+                              <span
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 16,
+                                  padding: '2px 0',
+                                  lineHeight: 1.35,
+                                  whiteSpace: 'normal',
+                                }}
+                              >
+                                <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    {planModeActive ? (
+                                      <ReadOutlined style={{ fontSize: 14 }} />
+                                    ) : (
+                                      <EditOutlined style={{ fontSize: 14 }} />
+                                    )}
+                                    <span>{t('chatView.planMode.label')}</span>
+                                  </span>
+                                  <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>
+                                    {t(`chatView.planMode.desc.${planModeActive ? 'plan' : 'execute'}`)}
+                                  </span>
+                                </span>
+                                {/* 胶囊开关：行本身可点（antd menu item），胶囊只作
+                                    视觉与 aria-switch 读数，避免嵌套按钮双触发。 */}
+                                <span
+                                  data-plan-mode-switch=""
+                                  role="switch"
+                                  aria-checked={planModeActive}
+                                  aria-label={planModeLabel}
+                                  style={{
+                                    flex: 'none',
+                                    width: 28,
+                                    height: 16,
+                                    borderRadius: 999,
+                                    background: planModeActive ? 'var(--pm-link)' : 'var(--pm-fill)',
+                                    position: 'relative',
+                                    transition: 'background 150ms ease',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      position: 'absolute',
+                                      top: 2,
+                                      left: planModeActive ? 14 : 2,
+                                      width: 12,
+                                      height: 12,
+                                      borderRadius: '50%',
+                                      background: '#fff',
+                                      boxShadow: '0 1px 2px rgba(0, 0, 0, 0.25)',
+                                      transition: 'left 150ms ease',
+                                    }}
+                                  />
+                                </span>
+                              </span>
+                            ),
+                            style: planModeActive ? { color: 'var(--pm-link)' } : undefined,
+                          },
+                        ]
+                      : []),
+                  ],
                   selectable: true,
                   selectedKeys: [approvalLabel],
-                  onClick: ({ key }) => onChangeApprovalMode?.(key as SandboxApprovalMode),
+                  onClick: ({ key }) => {
+                    if (key === PLAN_MODE_MENU_KEY) {
+                      // 保持权限浮窗打开：吞掉本次 onOpenChange(false)，并加
+                      // 一拍兜底复位，避免该回调缺席时把下一次外部点击吞掉。
+                      keepApprovalMenuOpenRef.current = true
+                      setTimeout(() => { keepApprovalMenuOpenRef.current = false }, 0)
+                      onChangePlanMode?.(!planModeActive)
+                      return
+                    }
+                    setApprovalMenuOpen(false)
+                    onChangeApprovalMode?.(key as SandboxApprovalMode)
+                  },
                 }}
               >
                 <Button
@@ -2050,7 +2243,142 @@ function InputAreaImpl({
                       breakpoint, leaving an icon-only button whose colour (the
                       自主模式 amber) and tooltip still name the level. */}
                   <span className="pm-collapse-compact">{t(`chatView.approval.${approvalLabel}`)}</span>
-                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 11, color: 'var(--pm-text-faint)', marginLeft: 4 }} />
+                  <DownOutlined className="pm-collapse-compact" style={caretStyle(approvalMenuOpen)} />
+                </Button>
+              </Dropdown>
+            )}
+            {showWorkMode && (
+              <Dropdown
+                trigger={['click']}
+                open={workModeMenuOpen}
+                onOpenChange={(open) => {
+                  if (open) {
+                    setWorkModeMenuOpen(true)
+                    return
+                  }
+                  if (keepWorkModeMenuOpenRef.current) {
+                    keepWorkModeMenuOpenRef.current = false
+                    return
+                  }
+                  setWorkModeMenuOpen(false)
+                }}
+                menu={{
+                  style: { minWidth: 0, width: 140 },
+                  items: WORK_MODES.map((m) => ({
+                    key: m,
+                    icon: WORK_MODE_ICONS[m],
+                    label: (
+                      <span
+                        data-work-mode-option={m}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                        }}
+                      >
+                        <span>{t(`chatView.workMode.${m}`)}</span>
+                        {workModeValue === m && (
+                          <CheckOutlined data-work-mode-check={m} style={{ fontSize: 12 }} />
+                        )}
+                      </span>
+                    ),
+                  })),
+                  selectable: true,
+                  selectedKeys: [workModeValue],
+                  onClick: ({ key }) => {
+                    const mode = key as WorkMode
+                    if (mode === workModeValue) {
+                      setWorkModeMenuOpen(false)
+                      return
+                    }
+                    keepWorkModeMenuOpenRef.current = true
+                    onChangeWorkMode?.(mode)
+                    if (workModeCloseTimerRef.current !== null) {
+                      window.clearTimeout(workModeCloseTimerRef.current)
+                    }
+                    workModeCloseTimerRef.current = window.setTimeout(() => {
+                      workModeCloseTimerRef.current = null
+                      keepWorkModeMenuOpenRef.current = false
+                      setWorkModeMenuOpen(false)
+                    }, 180)
+                  },
+                }}
+              >
+                <Button
+                  size="small"
+                  type="text"
+                  className="pm-chat-work-mode"
+                  icon={WORK_MODE_ICONS[workModeValue]}
+                  title={`${t('chatView.workMode.label')} · ${t(`chatView.workMode.${workModeValue}`)}`}
+                  aria-label={`${t('chatView.workMode.label')} · ${t(`chatView.workMode.${workModeValue}`)}`}
+                  style={{ fontSize: 12, color: 'var(--pm-text-secondary)' }}
+                >
+                  <span className="pm-collapse-compact">{t(`chatView.workMode.${workModeValue}`)}</span>
+                  <DownOutlined className="pm-collapse-compact" style={caretStyle(workModeMenuOpen)} />
+                </Button>
+              </Dropdown>
+            )}
+            {showWorkspaceSwitch && composerProject && (
+              <Dropdown
+                trigger={['click']}
+                open={workspaceMenuOpen}
+                onOpenChange={setWorkspaceMenuOpen}
+                menu={{
+                  style: { minWidth: 240 },
+                  items: workspaceChoices.map((dir) => {
+                    const isPrimary = dir === composerProject.workspaceDir
+                    return {
+                      key: dir,
+                      label: (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                            padding: '2px 0',
+                            lineHeight: 1.35,
+                            whiteSpace: 'normal',
+                            maxWidth: 320,
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span>{basenameOfPath(dir) || dir}</span>
+                            {isPrimary && (
+                              <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>
+                                {t('chatView.workspaceSwitch.primary')}
+                              </span>
+                            )}
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--pm-text-muted)', wordBreak: 'break-all' }}>{dir}</span>
+                        </span>
+                      ),
+                    }
+                  }),
+                  selectable: true,
+                  selectedKeys: activeWorkspaceDir ? [activeWorkspaceDir] : [],
+                  onClick: ({ key }) => {
+                    void chooseWorkspace(key)
+                  },
+                }}
+              >
+                <Button
+                  size="small"
+                  type="text"
+                  className="pm-chat-workspace"
+                  loading={switchingWorkspace}
+                  icon={<FolderOutlined style={{ fontSize: 14 }} />}
+                  title={activeWorkspaceDir ? `${t('chatView.workspaceSwitch.label')} · ${activeWorkspaceDir}` : t('chatView.workspaceSwitch.label')}
+                  aria-label={t('chatView.workspaceSwitch.label')}
+                  style={{ fontSize: 12, color: 'var(--pm-text-secondary)' }}
+                >
+                  <span
+                    className="pm-collapse-compact"
+                    style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
+                    {basenameOfPath(activeWorkspaceDir) || activeWorkspaceDir}
+                  </span>
+                  <DownOutlined className="pm-collapse-compact" style={caretStyle(workspaceMenuOpen)} />
                 </Button>
               </Dropdown>
             )}
@@ -2084,6 +2412,8 @@ function InputAreaImpl({
             {showModelPicker && (
               <Dropdown
                 trigger={['click']}
+                open={modelMenuOpen}
+                onOpenChange={setModelMenuOpen}
                 // selectable + selectedKeys，与上面的授权下拉同一套机制：打开的
                 // 列表标出下一条消息真正会用的模型（activeProfileId 就是
                 // effectiveProfileId 的解析结果——pin > column > 上次使用 >
@@ -2122,7 +2452,7 @@ function InputAreaImpl({
                   >
                     {activeModelLabel}
                   </span>
-                  <DownOutlined className="pm-collapse-compact" style={{ fontSize: 11, color: 'var(--pm-text-faint)' }} />
+                  <DownOutlined className="pm-collapse-compact" style={caretStyle(modelMenuOpen, 0)} />
                   <RobotOutlined className="pm-collapse-only" style={{ fontSize: 14 }} />
                 </Button>
               </Dropdown>

@@ -14,10 +14,10 @@
  */
 import type { ToolManager } from '../../tools/ToolManager'
 import { BUILTIN_CATEGORY_SUMMARIES, BUILTIN_LAZY_NOTES } from '../../tools/builtin-gate'
-import { PAGE_BUILT_IN_TOOLS, SUB_AGENT_DENY_TOOLS, SUB_PLAN_BUILT_IN_TOOLS } from '../../tools/built-in-tools'
+import { PAGE_BUILT_IN_TOOLS } from '../../tools/built-in-tools'
 import type { AgentEngineOptions } from '../AgentEngine'
 import { STAGE_FINISH_TOOL, buildStageFinishTool } from '../../../../shared/workflow/finish-tool'
-import { ensureCache, getCachedExpertProfiles, getCachedMcpServers, refreshMcpServers } from '../mcp-cache'
+import { ensureCache, getCachedMcpServers, refreshMcpServers } from '../mcp-cache'
 import { registerToolDescriptions } from '../../components/chat/tool-descriptions'
 import { collectLazyCandidates, lazyMcpOwnerMap, sessionDiscoversMcp, type LazyCandidateSet } from './lazy-candidates'
 import { buildLazyCallTool } from './lazy-call'
@@ -70,29 +70,6 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
 
   let enabledTools = toolManager.getEnabledTools().map((t) => t.definition)
 
-  // ── Sub-agent tool boundary (PLAN-plan-split v2 R2, user ruling 2026-09-29) ──
-  // A spawned sub-agent plans nothing, settles nothing and delegates nothing:
-  // create_plan / advance_plan (private-plan scratch, invisible to the parent)
-  // and spawn_agent (nested dispatch — the recursive fan-out the slot limiter
-  // could only BOUND) are removed at the source. The executors keep matching
-  // early-return guards: collection hides the schema, the guard catches an
-  // out-of-schema hallucinated call (dispatch is by NAME).
-  if (deps.opts.spawnedToolset) {
-    enabledTools = enabledTools.filter((t) => !SUB_AGENT_DENY_TOOLS.includes(t.name))
-  }
-
-  // ── Sub-agent-only growth channel: create_sub_plan (v2 R6) ──
-  // One-way door like the page_* family above: merged ONLY for a spawned
-  // engine (spawnedToolset) dispatched for a SPLITTABLE plan node —
-  // `opts.spawnPlanSplit` carries the bridge constants (nodeRef + attemptId)
-  // its executor needs to reach the PARENT plan through spawn-manager's
-  // callback. Both flags together: a sub-agent-only tool must never leak into
-  // a main-engine toolset, however the opts were assembled.
-  if (deps.opts.spawnedToolset && deps.opts.spawnPlanSplit) {
-    const known = new Set(enabledTools.map((t) => t.name))
-    enabledTools = [...enabledTools, ...SUB_PLAN_BUILT_IN_TOOLS.filter((t) => !known.has(t.name))]
-  }
-
   // ── Hosted page tools: only while a browser client is bound (M2.4) ──
   // The page_* family is extension-only and NOT in the tool registry at all
   // (2026-09-20: 「页面系列工具是仅给插件用的，不用在这里管理」— the capability
@@ -116,7 +93,7 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
   //   - pick_tool's index rows (below) and `call`'s unwrap target;
   //   - the display registry, so a lazy tool's card still finds its label.
   const mcpDiscovery = sessionDiscoversMcp({
-    pinnedPrompt: !!deps.spawnSystemPrompt,
+    pinnedPrompt: !!deps.opts.systemPromptOverride,
     hasToolWhitelist: !!deps.allowedToolsSet,
     hasServerWhitelist: !!deps.allowedMcpServersSet,
   })
@@ -126,7 +103,7 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
     mcpServers: getCachedMcpServers(),
     allowedToolsSet: deps.allowedToolsSet,
     allowedMcpServersSet: deps.allowedMcpServersSet,
-    spawnedToolset: deps.opts.spawnedToolset === true,
+    spawnedToolset: false,
     mcpDiscovery,
   })
   deps.lazyCandidates = lazyCandidates
@@ -139,7 +116,7 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
   if (skillManager) {
     const pickSkillIdx = enabledTools.findIndex((t) => t.name === 'pick_skill')
     if (pickSkillIdx !== -1) {
-      // Expert/spawn skill whitelist: `undefined` = no restriction, an EMPTY
+      // Spawn skill whitelist: `undefined` = no restriction, an EMPTY
       // ARRAY = no skill is allowed (mirrors allowedTools/allowedMcpServers).
       const allowedSkills = deps.opts.allowedSkills
       const allowedSkillSet = allowedSkills ? new Set(allowedSkills) : null
@@ -151,30 +128,6 @@ export async function collectEnabledTools(deps: ToolCollectionDeps, toolManager:
           description: `${enabledTools[pickSkillIdx].description} Available skills: ${skillNames}.`,
         }
       }
-    }
-  }
-
-  // ── Sub-agent list (injected into spawn_agent description) ──────────
-  const spawnAgentIdx = enabledTools.findIndex((t) => t.name === 'spawn_agent')
-  if (spawnAgentIdx !== -1) {
-    try {
-      const profiles = getCachedExpertProfiles()
-      const available = profiles.filter((p: any) => p.enabled ?? true)
-      if (available.length > 0) {
-        const listStr = available
-          .map((p: any) => {
-            // Prefer the curated one-liner; fall back to a persona snippet.
-            const blurb = p.description?.trim() || p.basePrompt?.slice(0, 120).replace(/\n/g, ' ')
-            return `- **${p.name}** (ID: \`${p.id}\`)${blurb ? ': ' + blurb : ''}`
-          })
-          .join('\n')
-        enabledTools[spawnAgentIdx] = {
-          ...enabledTools[spawnAgentIdx],
-          description: `${enabledTools[spawnAgentIdx].description}\n\nAvailable experts:\n${listStr}`,
-        }
-      }
-    } catch {
-      /* non-critical */
     }
   }
 

@@ -40,7 +40,7 @@ const forkBody = (): string => {
 describe('分叉：DB 层契约', () => {
   it('源会话行直读全列（hydrate 不带的那批）', () => {
     expect(forkBody()).toMatch(
-      /SELECT title, type, project_id, workspace_dir, expert_id, approval_mode, profile_id,\s*summary, keywords, history_summary, history_summary_frontier\s*\n\s*FROM conversations WHERE id = \? AND deleted_at IS NULL/,
+      /SELECT title, type, project_id, workspace_dir, approval_mode, profile_id, plan_mode, work_mode,\s*summary, keywords, history_summary, history_summary_frontier, fork_seed_id\s*\n\s*FROM conversations WHERE id = \? AND deleted_at IS NULL/,
     )
   })
 
@@ -75,9 +75,9 @@ describe('分叉：DB 层契约', () => {
     expect(body).toContain('keepSummary ? mappedFrontier : null')
   })
 
-  it('复制的是「对话语境」：审批/模型/项目/专家绑定随行', () => {
+  it('复制的是「对话语境」：审批/模型/项目随行', () => {
     const body = forkBody()
-    for (const col of ['project_id', 'workspace_dir', 'expert_id', 'approval_mode', 'profile_id', 'summary', 'keywords']) {
+    for (const col of ['project_id', 'workspace_dir', 'approval_mode', 'profile_id', 'plan_mode', 'work_mode', 'summary', 'keywords']) {
       expect(body).toContain(col)
     }
   })
@@ -97,7 +97,7 @@ describe('分叉：DB 层契约', () => {
     // （2026-12-17 实锤）；compressed_ids 引用源会话的消息 id，随行只会悬空。
     expect(body).not.toMatch(/INSERT INTO messages[\s\S]{0,300}input_tokens/)
     expect(body).not.toMatch(/INSERT INTO messages[\s\S]{0,300}compressed_ids/)
-    expect(body).toContain('m.liked, m.favorited, m.processing_ms, m.auto_summary')
+    expect(body).toContain('m.liked ?? 0, m.favorited ?? 0, m.processing_ms, m.auto_summary ?? 0')
   })
 
   it('边界修补：纯 tool_result 后随消息并入，悬空 tool_use 剥块、剥空弃整条', () => {

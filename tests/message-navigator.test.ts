@@ -1,4 +1,5 @@
-// ── 定位我的消息：悬浮导航组的纯逻辑 + 接线扫描（PLAN-message-navigator）──
+// @vitest-environment jsdom
+// ── 定位我的消息：悬浮导航组的纯逻辑 + 接线扫描 + 弹层挂载（PLAN-message-navigator）──
 //
 // 交互第二轮（用户裁定 2026-10-04）：第一轮的搜索浮层否决，改为悬浮按钮
 // 组——回到底部（输入区水平居中上方）+ 上/下一条用户消息步进对（右侧），
@@ -11,13 +12,31 @@
 //     层），node 环境注入桩 rect 即可直驱——布局事实仍是桩，被钉的是决策
 //     逻辑（居中参照、边缘最近、懒加载边界的 up 回落）；
 //   - 接线（统一跳转 effect 双源、topSlot 组合、回到底部重接跟随）按源码
-//     扫描断言——这些是「顺序/位置不变量」，挂载测试看不到。
+//     扫描断言——这些是「顺序/位置不变量」，挂载测试看不到；
+//   - 消息列表弹层（2026-12-31 user ruling）的开关面是真实 DOM 行为，jsdom
+//     真挂驱动：点列表钮开、点条目跳转并收起、外部按下/Esc 收起、显隐翻面
+//     不复活旧 open 态。
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentMessage } from '../src/renderer/src/types/agent'
-import { listUserPrompts, measureStepTarget, type UserPromptAnchor } from '../src/renderer/src/components/chat/message-navigator'
+import {
+  listUserPrompts,
+  measureStepTarget,
+  measureCurrentPromptIndex,
+  promptPreview,
+  PROMPT_PREVIEW_CAP,
+  type UserPromptAnchor,
+} from '../src/renderer/src/components/chat/message-navigator'
+import { MessageNavControls } from '../src/renderer/src/components/chat/MessageNavigator'
+import { TranslationProvider } from '../src/renderer/src/i18n/useTranslation'
+
+const flush = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve()
+}
 
 const ROOT = join(__dirname, '..')
 
@@ -46,6 +65,18 @@ describe('listUserPrompts — 哪些消息算「我发送的」', () => {
     expect(anchors.map((a) => a.id)).toEqual(['u1', 'u2', 'u3'])
   })
 
+  it('后台任务完成通知（[[background-notice]] 合成消息）不进消息历史列表（2026-12-31 user 实报）', () => {
+    // deliverBackgroundNotice 的合成 user 消息：首个 text 块带 marker 前缀，
+    // marker 之下是给模型的明细段——列表既不能把它当用户消息，也不能把
+    // 明细段当预览。
+    const anchors = listUserPrompts([
+      msg('u1', 'user', '第一个需求'),
+      msg('bn1', 'user', '[[background-notice]] 后台任务已完成：npm run dev（成功）\n\n先前转入后台运行的命令已结束：\n\n- pid=42「npm run dev」退出码 0'),
+      msg('u2', 'user', '第二个需求'),
+    ])
+    expect(anchors.map((a) => a.id)).toEqual(['u1', 'u2'])
+  })
+
   it('纯附件消息（文本即 [file:]/[folder:] 引用）照列；全空消息不列', () => {
     const anchors = listUserPrompts([
       msg('u1', 'user', '[file:/tmp/a.log] [folder:/tmp/b]'),
@@ -59,6 +90,36 @@ describe('listUserPrompts — 哪些消息算「我发送的」', () => {
     const anchors = listUserPrompts([msg('abc__staged', 'user', 'hello')])
     expect(anchors[0].id).toBe('abc__staged')
     expect(anchors[0].anchorId).toBe('abc')
+  })
+})
+
+describe('listUserPrompts / promptPreview — 消息列表弹层的预览文本（2026-12-31）', () => {
+  it('锚点带单行预览：取首个非空 text 块，空白折叠为单空格', () => {
+    const anchors = listUserPrompts([
+      {
+        ...msg('u1', 'user', ''),
+        contentBlocks: [
+          { type: 'text', text: '   ' },
+          { type: 'text', text: '  第一行\n第二行\t缩进  ' },
+        ],
+      },
+      msg('u2', 'user', '[file:/tmp/a.log] [folder:/tmp/b]'),
+    ])
+    expect(anchors[0].text).toBe('第一行 第二行 缩进')
+    // 纯附件引用消息（步进谓词照列的那类）预览即引用行本身
+    expect(anchors[1].text).toBe('[file:/tmp/a.log] [folder:/tmp/b]')
+  })
+
+  it('promptPreview：帽内原样，超帽截断加省略号', () => {
+    expect(promptPreview('短消息')).toBe('短消息')
+    const long = 'a'.repeat(PROMPT_PREVIEW_CAP + 50)
+    const out = promptPreview(long)
+    expect(out).toBe(`${'a'.repeat(PROMPT_PREVIEW_CAP)}…`)
+    expect(out.length).toBe(PROMPT_PREVIEW_CAP + 1)
+    // 帽值本身可传参覆盖（默认 PROMPT_PREVIEW_CAP）
+    expect(promptPreview('abcdef', 3)).toBe('abc…')
+    // 全空白输入折叠为空串（理论上不出现：谓词要求有非空 text 块）
+    expect(promptPreview('  \n\t ')).toBe('')
   })
 })
 
@@ -93,11 +154,11 @@ function withViewport(rects: Record<string, StepRect | null>, run: () => void): 
 
 describe('measureStepTarget — 视口实测选目标', () => {
   const anchors: UserPromptAnchor[] = [
-    { id: 'u1', anchorId: 'u1' },
-    { id: 'u2', anchorId: 'u2' },
-    { id: 'u3', anchorId: 'u3' },
-    { id: 'u4', anchorId: 'u4' },
-    { id: 'u5', anchorId: 'u5' },
+    { id: 'u1', anchorId: 'u1', text: '一' },
+    { id: 'u2', anchorId: 'u2', text: '二' },
+    { id: 'u3', anchorId: 'u3', text: '三' },
+    { id: 'u4', anchorId: 'u4', text: '四' },
+    { id: 'u5', anchorId: 'u5', text: '五' },
   ]
 
   it('视口内有可见用户消息：目标 = 最接近视口中心那条的同向邻位', () => {
@@ -155,6 +216,41 @@ describe('measureStepTarget — 视口实测选目标', () => {
   })
 })
 
+describe('measureCurrentPromptIndex — 列表弹层的「当前条」（2026-12-31）', () => {
+  const anchors: UserPromptAnchor[] = [
+    { id: 'u1', anchorId: 'u1', text: '一' },
+    { id: 'u2', anchorId: 'u2', text: '二' },
+    { id: 'u3', anchorId: 'u3', text: '三' },
+    { id: 'u4', anchorId: 'u4', text: '四' },
+    { id: 'u5', anchorId: 'u5', text: '五' },
+  ]
+
+  it('视口内有可见用户消息：取最接近视口中心那条（不分方向）', () => {
+    withViewport({ u2: { top: 300, bottom: 360 }, u3: { top: 380, bottom: 440 }, u4: { top: 700, bottom: 760 } }, () => {
+      // u3 的元素中心 410 最接近视口中心 400
+      expect(measureCurrentPromptIndex(anchors)).toBe(2)
+    })
+  })
+
+  it('视口内无可见：取刚越过任一边缘最近的一条（上/下都算）', () => {
+    // u1 越过顶边 40px、u4 越过底边 100px → 顶边的 u1 更近
+    withViewport({ u1: { top: -100, bottom: -40 }, u4: { top: 900, bottom: 960 } }, () => {
+      expect(measureCurrentPromptIndex(anchors)).toBe(0)
+    })
+    // 反过来：底边更近 → u4
+    withViewport({ u1: { top: -500, bottom: -440 }, u4: { top: 850, bottom: 910 } }, () => {
+      expect(measureCurrentPromptIndex(anchors)).toBe(3)
+    })
+  })
+
+  it('一条都没挂载 / 空清单：-1（无标记，列表按会话顺序原样展示）', () => {
+    withViewport({}, () => {
+      expect(measureCurrentPromptIndex(anchors)).toBe(-1)
+    })
+    expect(measureCurrentPromptIndex([])).toBe(-1)
+  })
+})
+
 describe('接线扫描 — ChatView × 悬浮导航组', () => {
   const chatView = readFileSync(join(ROOT, 'src/renderer/src/components/layout/ChatView.tsx'), 'utf8')
   // PLAN-layout-modes：composer 的 topSlot 交付点（InputArea 挂载）随抽取搬进
@@ -198,8 +294,9 @@ describe('接线扫描 — ChatView × 悬浮导航组', () => {
     // 已挂载锚的前一条（未挂载历史，宿主扩窗兜底）；一条都没挂载回落末条
     expect(nav).toContain('targetIdx = mountedSeen ? firstMountedIdx - 1 : prompts.length - 1')
     expect(nav).toContain('const past = dir === -1 ? -rect.bottom : rect.top - window.innerHeight')
-    // 组件不再自带算法：四处调用（置灰重算 up/down + 两个点击处理器）吃同一份
-    expect(controls).toContain("import { measureStepTarget, type UserPromptAnchor } from './message-navigator'")
+    // 组件不再自带算法：四处调用（置灰重算 up/down + 两个点击处理器）吃同一份；
+    // 列表弹层的「当前条」走同层的 measureCurrentPromptIndex（2026-12-31）
+    expect(controls).toContain("import { measureStepTarget, measureCurrentPromptIndex, type UserPromptAnchor } from './message-navigator'")
     expect(controls).not.toContain('export function measureStepTarget')
     expect(controls.match(/measureStepTarget\(prompts/g)?.length).toBe(4)
   })
@@ -248,7 +345,9 @@ describe('接线扫描 — ChatView × 悬浮导航组', () => {
     expect(controls).toContain('maxWidth: COMPOSER_MAX_WIDTH')
     expect(controls).toContain("margin: '0 auto'")
     expect(controls).toContain("pointerEvents: 'none'")
-    expect(controls.match(/pointerEvents: 'auto'/g)?.length).toBe(2)
+    // 三个 auto：回到底部圆钮 + 药丸 + 列表弹层面板（2026-12-31）——根框
+    // 透明于指针，可点面逐簇恢复
+    expect(controls.match(/pointerEvents: 'auto'/g)?.length).toBe(3)
     // 药丸 right: 0（贴卡框右缘 = 卡片右缘），不再是对不齐的任意常数
     expect(controls).toMatch(/position: 'absolute',\s*\n\s*right: 0,/)
   })
@@ -315,5 +414,278 @@ describe('接线扫描 — ChatView × 悬浮导航组', () => {
     expect(chatView).not.toContain('MessageNavigatorPanel')
     // 步进对只在有用户消息时渲染；回到底部不依赖用户消息
     expect(controls).toContain('prompts.length > 0')
+  })
+
+  it('步进对中间的消息列表钮与弹层（2026-12-31 user ruling）', () => {
+    // 列表钮夹在 prev/next 之间：列表图标 + 探测钩 + 展开态（图标钮纪律：
+    // Tooltip + aria-label，不用原生 title——design-ladder 的既有裁定，
+    // 那边有 AST 扫描兜底）；≥2 条用户消息才渲染（同日二裁：一条就没得
+    // 定位，单条回落原 prev|next 布局）
+    expect(controls).toContain('<OrderedListOutlined />')
+    expect(controls).toContain('data-nav-list=""')
+    expect(controls).toContain('aria-expanded={listOpen}')
+    expect(controls).toContain("t('chatView.navigator.list')")
+    expect(controls).toContain('prompts.length > 1')
+    // 面板与条目的探测钩；面板锚在药丸上方（32 + 8 缝），是药丸的兄弟而
+    // 非子节点——药丸 overflow hidden 会裁掉子节点
+    expect(controls).toContain('data-prompt-list=""')
+    expect(controls).toContain('data-prompt-idx=')
+    expect(controls).toMatch(/bottom: 40,/)
+  })
+
+  it('弹层关闭面：外部 mousedown（capture）+ Esc + 显隐翻面收起；条目点击先收起再跳转', () => {
+    // capture 才收得到转写区/弹层内层滚动容器里的按下；翻面收起是因为组件
+    // 只 return null 并不卸载，open 态留着会在下次滚上来时无声复活；清单
+    // 缩到 ≤1 条同收（列表钮此时都不渲染，面板不能悬着）
+    expect(controls).toContain("document.addEventListener('mousedown', onDocMouseDown, true)")
+    expect(controls).toContain("if (e.key === 'Escape') setListOpen(false)")
+    expect(controls).toContain('if (!visible || prompts.length <= 1) setListOpen(false)')
+    expect(controls).toMatch(/setListOpen\(false\)\s*\n\s*onJumpPrompt\(/)
+  })
+
+  it('列表「当前条」高亮 + 滚到面板竖向居中，与步进共用同一套视口参照', () => {
+    const nav = readFileSync(join(ROOT, 'src/renderer/src/components/chat/message-navigator.ts'), 'utf8')
+    expect(nav).toContain('export function measureCurrentPromptIndex')
+    expect(controls).toContain('measureCurrentPromptIndex(prompts)')
+    // 居中走 scrollTop 数学：scrollIntoView 会把外层转写滚动容器一起拖动
+    // （组件注释只提这个名字，钉调用形态）
+    expect(controls).not.toContain('scrollIntoView(')
+    expect(controls).toContain('panel.scrollTop = Math.max(0, item.offsetTop')
+  })
+
+  it('消息列表的文案两 locale 同步', () => {
+    const zh = readFileSync(join(ROOT, 'src/renderer/src/i18n/locales/zh.ts'), 'utf8')
+    const en = readFileSync(join(ROOT, 'src/renderer/src/i18n/locales/en.ts'), 'utf8')
+    expect(zh).toContain("list: '消息列表'")
+    expect(en).toContain("list: 'Message list'")
+  })
+})
+
+// ── 消息列表弹层的真实 DOM 行为（2026-12-31，jsdom 真挂）──
+// createElement 而非 JSX——vitest 对 .ts 走 esbuild，JSX 不解析（同
+// ui-surface-render 的挂载模式）。jsdom 的视口里没有任何 chat-msg-* 锚，
+// 「当前条」测算恒 -1——被钉的是开关面（开/条目跳转/外部关/Esc/翻面），
+// 不是居中几何（那在纯逻辑层用桩 rect 直驱）。
+
+describe('MessageNavControls 挂载 — 消息列表弹层', () => {
+  const prompts: UserPromptAnchor[] = [
+    { id: 'u1', anchorId: 'u1', text: '第一个需求' },
+    { id: 'u2', anchorId: 'u2', text: '第二个需求' },
+    { id: 'u3', anchorId: 'u3', text: '第三个需求' },
+  ]
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation(() => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} })),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  interface Nav {
+    root: Root
+    container: HTMLElement
+    onJump: ReturnType<typeof vi.fn>
+    render: (visible: boolean) => Promise<void>
+    unmount: () => Promise<void>
+  }
+
+  async function mountNav(initialVisible = true, list: UserPromptAnchor[] = prompts): Promise<Nav> {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const onJump = vi.fn()
+    const render = async (visible: boolean, withList: UserPromptAnchor[] = list) => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            TranslationProvider,
+            { initialLocale: 'zh' },
+            React.createElement(MessageNavControls, {
+              visible,
+              prompts: withList,
+              onJumpToBottom: () => {},
+              onJumpPrompt: onJump,
+            }),
+          ),
+        )
+        await flush()
+      })
+    }
+    await render(initialVisible)
+    return {
+      root,
+      container,
+      onJump,
+      render,
+      unmount: async () => {
+        await act(async () => {
+          root.unmount()
+          await flush()
+        })
+        container.remove()
+      },
+    }
+  }
+
+  it('visible=false 不渲染任何件；visible=true 药丸带列表钮（夹在 prev/next 之间）', async () => {
+    const nav = await mountNav(false)
+    try {
+      expect(nav.container.querySelector('[data-nav-list]')).toBeNull()
+      await nav.render(true)
+      const btn = nav.container.querySelector('[data-nav-list]') as HTMLButtonElement
+      expect(btn).not.toBeNull()
+      expect(btn.getAttribute('aria-label')).toBe('消息列表')
+      expect(btn.getAttribute('aria-expanded')).toBe('false')
+      // 面板初始收起
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('点列表钮弹面板：条目按会话顺序、预览文案来自锚点', async () => {
+    const nav = await mountNav()
+    try {
+      const btn = nav.container.querySelector('[data-nav-list]') as HTMLButtonElement
+      await act(async () => {
+        btn.click()
+        await flush()
+      })
+      const panel = nav.container.querySelector('[data-prompt-list]') as HTMLElement
+      expect(panel).not.toBeNull()
+      expect(btn.getAttribute('aria-expanded')).toBe('true')
+      const items = panel.querySelectorAll('[data-prompt-idx]')
+      expect(items).toHaveLength(3)
+      expect(items[0].textContent).toContain('第一个需求')
+      expect(items[1].textContent).toContain('第二个需求')
+      expect(items[2].textContent).toContain('第三个需求')
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('点条目：上抛 onJumpPrompt(id) 且面板收起', async () => {
+    const nav = await mountNav()
+    try {
+      await act(async () => {
+        ;(nav.container.querySelector('[data-nav-list]') as HTMLButtonElement).click()
+        await flush()
+      })
+      const second = nav.container.querySelector('[data-prompt-idx="1"]') as HTMLButtonElement
+      await act(async () => {
+        second.click()
+        await flush()
+      })
+      expect(nav.onJump).toHaveBeenCalledTimes(1)
+      expect(nav.onJump).toHaveBeenCalledWith('u2')
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('面板外的 mousedown 收起；面板内/列表钮上的按下不收', async () => {
+    const nav = await mountNav()
+    try {
+      const btn = nav.container.querySelector('[data-nav-list]') as HTMLButtonElement
+      await act(async () => {
+        btn.click()
+        await flush()
+      })
+      // 列表钮上的按下不收（真实顺序里 mousedown 先于 click 的 toggle；
+      // 豁免面 = 按钮 + 面板，靠 contains 判定）
+      await act(async () => {
+        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).not.toBeNull()
+      // 条目上的按下不收（点击完成前 mousedown 不会先关掉面板）
+      const item = nav.container.querySelector('[data-prompt-idx="0"]') as HTMLElement
+      await act(async () => {
+        item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).not.toBeNull()
+      // 宿主容器空白处（面板/按钮之外）的按下收起
+      await act(async () => {
+        nav.container.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('Esc 收起弹层', async () => {
+    const nav = await mountNav()
+    try {
+      await act(async () => {
+        ;(nav.container.querySelector('[data-nav-list]') as HTMLButtonElement).click()
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).not.toBeNull()
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('visible 翻 false 收起弹层；翻回 true 不复活旧 open 态', async () => {
+    const nav = await mountNav(true)
+    try {
+      await act(async () => {
+        ;(nav.container.querySelector('[data-nav-list]') as HTMLButtonElement).click()
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).not.toBeNull()
+      // 滚回底部（visible=false）：组件 return null 且 open 态被收起
+      await nav.render(false)
+      expect(nav.container.querySelector('[data-nav-list]')).toBeNull()
+      // 再滚上来：弹层保持收起，不无声复活
+      await nav.render(true)
+      expect(nav.container.querySelector('[data-nav-list]')).not.toBeNull()
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('只有一条用户消息：列表钮不渲染，药丸回落 prev|next 布局（user 2026-12-31）', async () => {
+    const nav = await mountNav(true, prompts.slice(0, 1))
+    try {
+      expect(nav.container.querySelector('[data-nav-list]')).toBeNull()
+      expect(nav.container.querySelector('[aria-label="消息列表"]')).toBeNull()
+      // 步进对仍在（上一条/下一条的 aria-label 各一枚）
+      expect(nav.container.querySelector('[aria-label="上一条我的消息"]')).not.toBeNull()
+      expect(nav.container.querySelector('[aria-label="下一条我的消息"]')).not.toBeNull()
+    } finally {
+      await nav.unmount()
+    }
+  })
+
+  it('清单缩到 ≤1 条：打开中的弹层收起，列表钮随之消失', async () => {
+    const nav = await mountNav(true)
+    try {
+      await act(async () => {
+        ;(nav.container.querySelector('[data-nav-list]') as HTMLButtonElement).click()
+        await flush()
+      })
+      expect(nav.container.querySelector('[data-prompt-list]')).not.toBeNull()
+      // 会话里只剩一条用户消息（如重发/删减后）：面板收起 + 钮不渲染
+      await nav.render(true, prompts.slice(0, 1))
+      expect(nav.container.querySelector('[data-prompt-list]')).toBeNull()
+      expect(nav.container.querySelector('[data-nav-list]')).toBeNull()
+    } finally {
+      await nav.unmount()
+    }
   })
 })

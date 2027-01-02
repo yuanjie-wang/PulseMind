@@ -225,8 +225,10 @@ describe('plan scheduler integration — upstream results reach the sub-agent', 
     // the invariant expert/capability half, nothing volatile in front of the
     // tool schemas (user ruling 2026-09-25).
     expect(taskMessages['调研']).toContain('## 你的任务')
-    expect(prompts['调研']).not.toContain('## 你的任务')
-    expect(prompts['前端']).not.toContain('调研产出')
+    // M1 unified prefix: no separate spawn prompt; the task/upstream rides the
+    // first user message only (systemPrompt is undefined on the config).
+    expect(prompts['调研'] ?? '').not.toContain('## 你的任务')
+    expect(prompts['前端'] ?? '').not.toContain('调研产出')
 
     // The root has no dependencies → no section.
     expect(taskMessages['调研']).not.toContain('## 前序节点处理结果')

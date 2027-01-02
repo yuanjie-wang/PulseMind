@@ -227,7 +227,7 @@ describe('/new send-path wiring (source scan)', () => {
   it('sits after /compact and before the /init rewrite and the mention parses', () => {
     expect(block.length).toBeGreaterThan(0)
     expect(ctrl.indexOf("activeCommand?.name === 'compact'")).toBeLessThan(ctrl.indexOf("activeCommand?.name === 'new'"))
-    expect(ctrl.indexOf("activeCommand?.name === 'new'")).toBeLessThan(ctrl.indexOf('parseExpertMentions(content'))
+    expect(ctrl.indexOf("activeCommand?.name === 'new'")).toBeLessThan(ctrl.indexOf('parseSkillMentions(content'))
   })
 
   it('picks the same kind: browser task → browser form, project → that project preselected, else chat', () => {
@@ -336,35 +336,34 @@ describe('formatForcedSkillsForPrompt', () => {
 describe('forcedSkills per-turn wiring (source scan)', () => {
   it('the ask chain carries forcedSkills through all five stations', () => {
     expect(read('src/shared/types/electron-bridge.ts')).toMatch(/agentSessionAsk: \([^)]*forcedSkills\?: string\[\] \| null\)/)
-    expect(read('src/preload/index.ts')).toContain('AGENT_SESSION_ASK, sessionId, content, summon, knowledgeBase, forcedSkills')
+    expect(read('src/preload/index.ts')).toContain('AGENT_SESSION_ASK, sessionId, content, knowledgeBase, forcedSkills')
     expect(read('src/main/ipc/agent-session.handler.ts')).toContain(
-      'agentSessionManager.ask(sessionId, content, undefined, summon, knowledgeBase, forcedSkills)',
+      'agentSessionManager.ask(sessionId, content, undefined, knowledgeBase, forcedSkills)',
     )
     expect(read('src/main/agent/session-manager.ts')).toContain('entry.engine.setForcedSkills(forcedSkills ?? null)')
-    expect(read('src/renderer/src/hooks/useConversationEngine.ts')).toContain('agentSessionAsk(convId, content, summon, knowledgeBase, forcedSkills)')
+    expect(read('src/renderer/src/hooks/useConversationEngine.ts')).toContain('agentSessionAsk(convId, content, knowledgeBase, forcedSkills)')
   })
 
   it('prepareTurn consumes the staged pins for exactly one turn and the state block renders them', () => {
     const engine = read('src/renderer/src/agent/AgentEngine.ts')
     expect(engine).toContain('this.opts.forcedSkills = this.stagedForcedSkills')
     expect(engine).toContain('this.stagedForcedSkills = null')
-    expect(engine).toContain('forcedSkills: this.opts.forcedSkills ?? null')
+    expect(engine).toContain('forcedSkills: isSubagent ? null : this.opts.forcedSkills ?? null')
     expect(read('src/renderer/src/agent/system-prompt-builder.ts')).toContain('formatForcedSkillsForPrompt(forcedSkills ?? null)')
   })
 
-  it('the send path rewrites /init, parses $ after experts, chains claimed spans and passes the pins', () => {
+  it('the send path rewrites /init, parses $ skills, chains claimed spans and passes the pins', () => {
     const ctrl = read('src/renderer/src/hooks/useChatController.ts')
     expect(ctrl).toContain("activeCommand?.name === 'init'")
     expect(ctrl).toContain("buildInitPrompt(commandArgument(content, 'init'))")
     expect(ctrl).toContain("activeCommand?.kind === 'prompt'")
     expect(ctrl).toContain('expandCommandTemplate(activeCommand.template, commandArgument(content, activeCommand.name))')
     expect(ctrl).toContain('loadChatCommands({')
-    expect(ctrl.indexOf('parseExpertMentions(content')).toBeLessThan(ctrl.indexOf('parseSkillMentions(content'))
     expect(ctrl.indexOf('parseSkillMentions(content')).toBeLessThan(ctrl.indexOf('parseKnowledgeBaseMention(content'))
-    expect(ctrl).toContain('[...mentions.spans, ...skillMentions.spans]')
+    expect(ctrl).toContain('parseKnowledgeBaseMention(content, bases, skillMentions.spans)')
     expect(ctrl).toContain("t('chatView.skill.needTask')")
     expect(ctrl).toContain('startLoop(content, knowledgeBase, forcedSkills)')
-    expect(ctrl).toContain('startSummonedLoop(content, mentioned, knowledgeBase, forcedSkills)')
+    expect(ctrl).not.toContain('startSummonedLoop')
     // /compact stays intercepted BEFORE the /init rewrite — it is never a turn.
     expect(ctrl.indexOf("activeCommand?.name === 'compact'")).toBeLessThan(ctrl.indexOf("activeCommand?.name === 'init'"))
   })
@@ -373,11 +372,10 @@ describe('forcedSkills per-turn wiring (source scan)', () => {
 describe('composer trigger popup (source scan)', () => {
   const inputArea = read('src/renderer/src/components/chat/InputArea.tsx')
 
-  it('arms on /, @ and $ with the rightmost trigger winning', () => {
+  it('arms on / and $ with the rightmost trigger winning', () => {
     expect(inputArea).toContain("inputValue.startsWith('/')")
-    expect(inputArea).toContain("wordStartIdx('@')")
     expect(inputArea).toContain("wordStartIdx('$')")
-    expect(inputArea).toContain('Math.max(slashIdx, atIdx, dollarIdx)')
+    expect(inputArea).toContain('Math.max(slashIdx, dollarIdx)')
   })
 
   it('loads commands through the async loader and skills from disk minus the disabled list', () => {
@@ -404,7 +402,7 @@ describe('composer trigger popup (source scan)', () => {
   })
 
   it('one sectioned list: empty query shows every section, a typed query keeps only the triggered one', () => {
-    expect(inputArea).toContain("const TRIGGER_SECTION_ORDER: TriggerKind[] = ['command', 'expert', 'skill']")
+    expect(inputArea).toContain("const TRIGGER_SECTION_ORDER: TriggerKind[] = ['command', 'skill']")
     expect(inputArea).toContain('const kinds: TriggerKind[] = q ? [triggerKind] : TRIGGER_SECTION_ORDER')
     expect(inputArea).toContain('data-trigger-section={section.kind}')
   })

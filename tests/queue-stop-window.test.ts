@@ -67,6 +67,8 @@ function makeTransport() {
   const sessions = new Map<string, Entry>()
   ;(transport as unknown as { sessions: Map<string, Entry> }).sessions = sessions
   ;(transport as unknown as Record<string, unknown>).refreshConversationApproval = () => {}
+  ;(transport as unknown as Record<string, unknown>).refreshConversationPlanMode = () => {}
+  ;(transport as unknown as Record<string, unknown>).refreshConversationWorkMode = () => {}
   ;(transport as unknown as Record<string, unknown>).refreshExpertContext = async () => {}
   ;(transport as unknown as Record<string, unknown>).ensureEntry = async (id: string) => {
     const entry = sessions.get(id)
@@ -80,7 +82,7 @@ function makeTransport() {
 }
 
 /** Let every pending microtask chain (ask dispatch, wake, decline) settle. */
-const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('stop landing on a loop-queue-parked ask (review_20260923 M1)', () => {
   it('the parked ask declines its wake: no startTurn, the slot is handed to the next waiter', async () => {

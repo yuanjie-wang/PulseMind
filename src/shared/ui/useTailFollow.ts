@@ -34,7 +34,11 @@ export function useTailFollow(getEl: () => TailFollowTarget | null, opts: TailFo
   const [follow] = useState(() =>
     createTailFollow(() => getRef.current(), {
       ...opts,
+      // onFollowingChange always runs the latest closure; shouldSnap is the same
+      // kind of dynamic policy (the ask-card gate flips with agentStatus), so it
+      // routes through optsRef too instead of being a creation-time tunable.
       onFollowingChange: (following) => optsRef.current.onFollowingChange?.(following),
+      shouldSnap: () => optsRef.current.shouldSnap?.() !== false,
     }),
   )
 

@@ -275,8 +275,9 @@ describe('ChatBody wiring (2026-11-28)', () => {
     // user「由 segment 替代时会有抖动的过程」：首个 token 那一帧上方已经长出新的
     // segment/assistant 行，占位行若还留着收高 260ms，徽章就被顶下再浮回来。
     // 「换位」（有替代行）与「收场」（停住/收口/重试，没有替代行）必须分叉。
+    // 2026-12-30 prettier 收成单行（行宽装得下），钉表达式语义不再钉换行位置。
     expect(body).toContain(
-      "const placeholderHandedOff =\n    !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'",
+      "const placeholderHandedOff = !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'",
     )
     expect(body).toContain('const renderPlaceholder = awaitingFirstOutput || (shownPlaceholder && !placeholderHandedOff)')
     // 换位臂不排计时器：镜面立即清零（渲染门同帧已关，行不会多留一帧）。

@@ -16,7 +16,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TurnDeliverablesCard } from '../src/renderer/src/components/chat/TurnDeliverablesCard'
+import { TurnDeliverablesCard, rowStatTarget } from '../src/renderer/src/components/chat/TurnDeliverablesCard'
 import { deliverableGlyph, KIND_GLYPH, MAX_EXT_GLYPH_LENGTH } from '../src/renderer/src/components/chat/DeliverableRows'
 import { detectFileKind } from '../src/shared/preview/file-kind'
 import { SegmentBlock } from '../src/renderer/src/components/chat/SegmentView'
@@ -274,6 +274,89 @@ describe('Placement — the card mounts above the action toolbar', () => {
       expect(segment!.contains(cardEl)).toBe(true)
     } finally {
       await mounted.unmount()
+    }
+  })
+})
+
+describe('TurnDeliverablesCard — 已删除文件不进卡（2027-01-02）', () => {
+  const writeMsgs = (base: string, names: string[]): AgentMessage[] => [
+    {
+      id: 'm-w', role: 'assistant', createdAt: AT,
+      contentBlocks: names.map((n, i) => ({
+        type: 'tool_use', id: `w${i}`, name: 'write', input: { file_path: `${base}/${n}`, content: 'x' }
+      }))
+    },
+    {
+      id: 'm-r', role: 'user', createdAt: AT,
+      contentBlocks: names.map((_, i) => ({ type: 'tool_result', tool_use_id: `w${i}`, content: 'ok' }))
+    }
+  ]
+  const stat = { size: 1, birthtime: AT, mtime: AT, isDirectory: false }
+
+  it('rowStatTarget skips unprobeable spellings (relative without workspace / tilde), keeps absolute', () => {
+    expect(rowStatTarget('/ws/a.md', '/ws')).toBe('/ws/a.md')
+    expect(rowStatTarget('a.md', '/ws')).toBe('/ws/a.md')
+    expect(rowStatTarget('a.md', undefined)).toBeNull()
+    expect(rowStatTarget('~/a.md', '/ws')).toBeNull()
+  })
+
+  it('filters missing rows and updates the header count; all-missing renders no card', async () => {
+    const getFileStat = vi.fn(async (p: string) => (p === '/ws-card-keep/alive.md' ? stat : null))
+    vi.stubGlobal('electronAPI', { getFileStat })
+    const mounted = await mount(
+      React.createElement(TurnDeliverablesCard, {
+        deliverable: collectDeliverables(writeMsgs('/ws-card-keep', ['alive.md', 'gone.md'])),
+        conversationId: 'conv_1',
+        workspaceDir: '/ws-card-keep'
+      })
+    )
+    try {
+      await act(async () => { await flush() })
+      const card = mounted.container.querySelector('[data-testid="turn-deliverables"]')!
+      expect(card).not.toBeNull()
+      const rows = card.querySelectorAll('[data-testid="turn-deliverables-row"]')
+      expect(rows).toHaveLength(1)
+      expect(rows[0].textContent).toContain('alive.md')
+      expect(card.textContent).not.toContain('gone.md')
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  it('all rows missing → the card renders nothing at all', async () => {
+    vi.stubGlobal('electronAPI', { getFileStat: vi.fn(async () => null) })
+    const mounted = await mount(
+      React.createElement(TurnDeliverablesCard, {
+        deliverable: collectDeliverables(writeMsgs('/ws-card-gone', ['a.md', 'b.md'])),
+        conversationId: 'conv_1',
+        workspaceDir: '/ws-card-gone'
+      })
+    )
+    try {
+      await act(async () => { await flush() })
+      expect(mounted.container.querySelector('[data-testid="turn-deliverables"]')).toBeNull()
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  it('stat rejects → fail-open keeps the row (never hide a deliverable on an IPC hiccup)', async () => {
+    vi.stubGlobal('electronAPI', { getFileStat: vi.fn(async () => { throw new Error('ipc down') }) })
+    const mounted = await mount(
+      React.createElement(TurnDeliverablesCard, {
+        deliverable: collectDeliverables(writeMsgs('/ws-card-flaky', ['keep.md'])),
+        conversationId: 'conv_1',
+        workspaceDir: '/ws-card-flaky'
+      })
+    )
+    try {
+      await act(async () => { await flush() })
+      const rows = mounted.container.querySelectorAll('[data-testid="turn-deliverables-row"]')
+      expect(rows).toHaveLength(1)
+      expect(rows[0].textContent).toContain('keep.md')
+    } finally {
+      await mounted.unmount()
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI
     }
   })
 })

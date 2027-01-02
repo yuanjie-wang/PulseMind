@@ -88,6 +88,44 @@ describe('engine backgroundNotices queue', () => {
     for (let pid = 10; pid < 25; pid++) engine.enqueueBackgroundNotice(pid, 0)
     expect(engine.backgroundNotices.length).toBeLessThanOrEqual(10)
   })
+
+  it('flips the settled engine block: pid dropped, real exit code stamped (2026-12-29)', () => {
+    // 引擎半边的回执翻转：块结算是 spawn 拍的 exitCode=0 + backgroundPid；
+    // 真实退出经 enqueueBackgroundNotice 落块——没有这一步，回合终态 sweep
+    // 的全量重发以引擎块为事实源，会把渲染端 fold 翻好的 exitCode 踩回 0，
+    // 持久化也会把「运行中 pid」写回 DB。
+    const noop = () => Promise.resolve([] as unknown[])
+    setHost({
+      getSettings: () => Promise.resolve({ locale: 'zh' }),
+      onMcpServersChanged: noop, onSkillsChanged: noop, mcpListServers: noop,
+      expertList: noop, getSkillPreferences: noop,
+    } as never)
+    const engine = new AgentEngine({
+      apiKey: '', baseURL: 'https://example.invalid', model: 'test-model', maxTokens: 512,
+      myName: '', soul: '', yourName: '', adapter: {} as never,
+      toolManager: new ToolManager(), skillManager: new SkillManager(),
+      conversationId: 'conv_bg_flip',
+    })
+    const block = (pid?: number) => ({
+      type: 'tool_use' as const, id: `t${pid ?? 'x'}`, name: 'exec', status: 'completed' as const,
+      input: {}, exitCode: 0, ...(pid ? { backgroundPid: pid } : {}),
+    })
+    engine.messages = [{
+      id: 'a1', role: 'assistant', createdAt: 'now',
+      contentBlocks: [block(4242), block(5150), block()],
+    }]
+    engine.enqueueBackgroundNotice(4242, 0)
+    engine.enqueueBackgroundNotice(5150, null) // signal death → -1
+
+    const blocks = engine.messages[0].contentBlocks as Array<{ id: string; backgroundPid?: number; exitCode?: number | null }>
+    expect(blocks.find((b) => b.id === 't4242')).toEqual({ type: 'tool_use', id: 't4242', name: 'exec', status: 'completed', input: {}, exitCode: 0 })
+    expect('backgroundPid' in (blocks.find((b) => b.id === 't5150') ?? {})).toBe(false)
+    expect(blocks.find((b) => b.id === 't5150')?.exitCode).toBe(-1)
+    // 无 pid 的块与别的 pid 的块不被打扰
+    expect(blocks.find((b) => b.id === 'tx')?.exitCode).toBe(0)
+    expect(blocks.find((b) => b.id === 'tx')).not.toHaveProperty('backgroundPid')
+    expect('backgroundPid' in (blocks.find((b) => b.id === 't4242') ?? {})).toBe(false)
+  })
 })
 
 // ── wiring 扫描：三个环节的连接处 ────────────────────────────────────────────
@@ -124,8 +162,9 @@ describe('background wake-up wiring', () => {
     // Three dispatch sites — each must call the helper, never re-inline the text.
     const tools = read('renderer/src/agent/executors/domain-tools.ts')
     expect(tools).toContain("backgroundStartNote(pid, 'started')")
-    expect(tools).toContain("backgroundStartNote(promoted.pid, 'promoted')")
-    expect(read('renderer/src/agent/engine/execution-flow.ts')).toContain("backgroundStartNote(promoted.pid, 'promoted')")
+    // 加速三刀 A（2027-01-01）：note kind 按 promote reason 三档（started/promoted/auto）
+    expect(tools).toContain("backgroundStartNote(promoted.pid, outcome === 'auto' ? 'auto' : 'promoted')")
+    expect(read('renderer/src/agent/engine/execution-flow.ts')).toContain("backgroundStartNote(promoted.pid, reason === 'auto' ? 'auto' : 'promoted')")
     expect(tools).not.toContain('This result is immediate')
   })
 })

@@ -89,6 +89,10 @@ export type ProbeOutcome =
   | 'server'
   | 'http'
   | 'network'
+  /** The main-process SSRF gate refused the URL (private address that no
+   *  configured provider points at) — distinct from a network failure so the
+   *  hint can say "save the provider first", not "check the address". */
+  | 'blocked'
   | 'timeout'
 
 export interface ProbeResult {
@@ -116,6 +120,9 @@ export function classifyProbeError(message: string): { outcome: ProbeOutcome; ht
     if (code >= 500) return { outcome: 'server', httpStatus: code }
     return { outcome: 'http', httpStatus: code }
   }
+  // The SSRF gate's rejection is a policy answer, not a connectivity answer —
+  // collapsing it into 'network' told the user to re-type a correct URL.
+  if (/SSRF 拦截/.test(message)) return { outcome: 'blocked' }
   return { outcome: 'network' }
 }
 

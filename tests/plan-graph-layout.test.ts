@@ -159,10 +159,10 @@ describe('layoutPlanGraph', () => {
     expect(layout.edges.filter(e => e.to === '__end__')).toHaveLength(1)
   })
 
-  it('exposes node metadata for rendering (status, assignee, jump anchor)', () => {
+  it('exposes node metadata for rendering (status, jump anchor)', () => {
     const plan = createPlanDag('ship', [
       { description: 'a' },
-      { description: 'b', dependsOn: [1], assignee: 'fe' },
+      { description: 'b', dependsOn: [1] },
     ])
     plan.nodes[0].status = 'completed'
     plan.nodes[0].msgId = 'msg-1'
@@ -170,8 +170,6 @@ describe('layoutPlanGraph', () => {
     const first = layout.nodes.find(n => n.id === 'n1')!
     expect(first.status).toBe('completed')
     expect(first.msgId).toBe('msg-1')
-    const second = layout.nodes.find(n => n.id === 'n2')!
-    expect(second.assignee).toBe('fe')
     const edge = layout.edges[0]
     expect(edge.fromStatus).toBe('completed')
   })

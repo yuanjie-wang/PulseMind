@@ -99,6 +99,10 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     sig: "(branch, cwd?, baseRef?, path?) → { path, branch }（新分支；省略 path 落在默认基目录 <repo>.worktrees/<slug>，显式 path 须在该基目录内；写/提交直接用返回的 path）",
     example: "const wt = await agent.git.worktreeAdd('feat/exp'); await agent.workspace.write(`${wt.path}/notes.md`, '…')",
   },
+  'http.fetch': {
+    sig: "(url, { method?, headers?, body?, timeoutMs? }?) → 响应正文文本（与 webfetch 同通道：SSRF 校验、30s 默认超时、50MB 帽；失败 throw）",
+    example: "const text = await agent.http.fetch('https://example.com/api.json'); return JSON.parse(text).items.slice(0, 5)",
+  },
   'mcp.listServers': {
     sig: "() → [{ id, name, status, requireApproval, tools: [{ name, description }] }]（只有 status === 'connected' 可调）",
     example: 'const servers = await agent.mcp.listServers()',
@@ -120,7 +124,7 @@ export const SCRIPT_SIGNATURES: Record<string, ScriptSignature> = {
     example: 'const docs = await agent.documentation.list()',
   },
   'documentation.get': {
-    sig: "(name) → 该域手册全文（'workspace'|'shell'|'git'|'mcp'|'patterns'|'recipes'）",
+    sig: "(name) → 该域手册全文（'workspace'|'shell'|'git'|'http'|'mcp'|'patterns'|'recipes'）",
     example: "await agent.documentation.get('shell')",
   },
   help: {

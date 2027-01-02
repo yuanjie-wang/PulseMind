@@ -36,7 +36,7 @@ const TOOL_LABELS: Record<string, string> = {
   knowledge_read: '阅读知识',
   experience_read: '读取经验',
   experience_save: '保存经验',
-  spawn_agent: '召唤专家',
+  spawn_agent: '子代理',
   create_plan: '制定计划',
   advance_plan: '更新计划',
   todo_write: '更新任务清单',

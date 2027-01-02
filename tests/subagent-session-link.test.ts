@@ -84,7 +84,7 @@ describe('the spawn card opens the one sub-agent session view', () => {
       [MESSAGE_GROUP, 'onOpenSubAgent={onOpenSubAgent}', 1],
       [EXECUTION_SEGMENT, 'onOpenSubAgent={props.onOpenSubAgent}', 1],
       [SEGMENT_VIEW, 'onOpenSubAgent={onOpenSubAgent}', 2], // execution + single block
-      [CHAT_VIEW, 'onOpenSubAgent={onOpenSubAgent}', 1],
+      [CHAT_VIEW, 'onOpenSubAgent={onOpenSubAgent}', 2], // message stream + background strip
       [APP, 'onOpenSubAgent={onOpenSubAgent}', 1],
     ]
     for (const [path, expr, times] of hops) {
@@ -122,6 +122,7 @@ describe('the spawn card opens the one sub-agent session view', () => {
 
     expect(mentioned).toEqual([
       'renderer/src/App.tsx',
+      'renderer/src/components/chat/BackgroundTasksStrip.tsx',
       'renderer/src/components/chat/ExecutionSegment.tsx',
       'renderer/src/components/chat/MessageGroup.tsx',
       'renderer/src/components/chat/SegmentView.tsx',

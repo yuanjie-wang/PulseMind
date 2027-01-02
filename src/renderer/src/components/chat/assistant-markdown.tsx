@@ -20,6 +20,7 @@ import React, { useRef } from 'react'
 import { XMarkdown, type XMarkdownProps } from '@ant-design/x-markdown'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { MARKDOWN_TASK_LIST_COMPONENTS } from './MarkdownTaskList'
 import { useLatexConfig } from './lazy-latex'
 import { createTextThrottle, STREAM_PARSE_MIN_INTERVAL } from './stream-throttle'
 
@@ -53,7 +54,7 @@ const MarkdownOnce = React.memo(
         // (local files and screenshots in an answer) and the live path did not —
         // unifying the two chains without it would strip that renderer the
         // moment a paragraph lands.
-        components={{ code: CodeBlock, img: LocalImage }}
+        components={{ code: CodeBlock, img: LocalImage, ...MARKDOWN_TASK_LIST_COMPONENTS }}
         config={config}
       />
     )

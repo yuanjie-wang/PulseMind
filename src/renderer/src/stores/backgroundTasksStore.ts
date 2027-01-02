@@ -21,13 +21,55 @@ export interface BackgroundTaskRow {
   startedAt: number
 }
 
+/** Live background sub-agent / plan ledger row (PLAN-subagent-unification M3).
+ *  Mirrors BackgroundTaskRecord but only the fields the floating strip needs:
+ *  queued/running rows only, removed by the next ledger snapshot on settle. */
+export interface BackgroundAgentTaskRow {
+  id: string
+  kind: 'subagent' | 'plan-node' | 'plan'
+  title: string
+  status: string
+  result?: Record<string, unknown>
+  subConversationId?: string
+  planId?: string
+  createdAt?: string
+}
+
+/** Workspace code-index build row (2027-01-02：索引构建从工作区页签条搬进
+ *  后台任务条，与 exec/子代理同一悬浮面). Index builds are project-scoped,
+ *  not conversation-scoped, so these rows live in a single global slice —
+ *  every conversation's strip sees the same workspace index task. Only live
+ *  builds and failures are tasks; coverage caveats (unsupported/oversize/cap)
+ *  are reported by code_index query notes, not as a permanent background pill. */
+export interface CodeIndexTaskRow {
+  root: string
+  label: string
+  state: 'scanning' | 'error'
+  scanPhase?: 'walking' | 'scanning' | 'resolving'
+  filesDone?: number
+  filesTotal?: number
+  currentFile?: string | null
+  error?: string
+}
+
 interface BackgroundTasksState {
   byConversation: Record<string, BackgroundTaskRow[]>
+  /** Live background sub-agent/plan rows keyed by root conversation. The same
+   *  event-driven ledger that feeds the strip; kept alongside exec rows so
+   *  ChatView/sidebar presence and the transcript card marker share one
+   *  renderer source of truth. */
+  agentsByConversation: Record<string, BackgroundAgentTaskRow[]>
+  /** Global workspace index-build rows (see CodeIndexTaskRow). */
+  indexTasks: CodeIndexTaskRow[]
   /** Upsert one row per session (dedupe by pid — the same pid's duplicate
    *  diff / replay must not stack rows). */
   upsert: (conversationId: string, row: BackgroundTaskRow) => void
   /** The process exited (background_task exit event): forget the row. */
   remove: (conversationId: string, pid: number) => void
+  /** Replace the live background sub-agent/plan snapshot for one conversation. */
+  setAgentTasks: (conversationId: string, tasks: BackgroundAgentTaskRow[]) => void
+  /** Replace the workspace index-build rows (polled from code-index:status). */
+  setIndexTasks: (tasks: CodeIndexTaskRow[]) => void
   /** The conversation's mirror was evicted: forget its rows. */
   drop: (conversationId: string) => void
 }
@@ -52,8 +94,29 @@ export function backgroundTaskLabel(blockInput: unknown, toolName: string): stri
   return toolName
 }
 
+/** The strip row label when seeding from the main-side ownership table
+ *  (conversation re-open, 2026-12-29): the table stores `name || command` as
+ *  one string, so the live rows' name/command split is not available — one
+ *  command-shaped truncation covers both. */
+export function backgroundTaskLabelFromList(text: string): string {
+  return truncate(text, 64)
+}
+
+const normalizeAgentTask = (task: BackgroundAgentTaskRow): BackgroundAgentTaskRow => ({
+  id: String(task.id ?? ''),
+  kind: task.kind === 'plan' || task.kind === 'plan-node' ? task.kind : 'subagent',
+  title: String(task.title ?? ''),
+  status: String(task.status ?? 'running'),
+  ...(task.result ? { result: task.result } : {}),
+  ...(task.subConversationId ? { subConversationId: task.subConversationId } : {}),
+  ...(task.planId ? { planId: task.planId } : {}),
+  ...(task.createdAt ? { createdAt: task.createdAt } : {}),
+})
+
 export const useBackgroundTasksStore = create<BackgroundTasksState>()((set) => ({
   byConversation: {},
+  agentsByConversation: {},
+  indexTasks: [],
 
   upsert: (conversationId, row) =>
     set((s) => {
@@ -80,11 +143,32 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>()((set) => (
       return { byConversation }
     }),
 
+  setAgentTasks: (conversationId, tasks) =>
+    set((s) => {
+      const next = tasks.map(normalizeAgentTask)
+      const prev = s.agentsByConversation[conversationId]
+      if (JSON.stringify(prev ?? []) === JSON.stringify(next)) return s
+      const agentsByConversation = { ...s.agentsByConversation }
+      if (next.length === 0) delete agentsByConversation[conversationId]
+      else agentsByConversation[conversationId] = next
+      return { agentsByConversation }
+    }),
+
+  setIndexTasks: (tasks) =>
+    set((s) => {
+      if (JSON.stringify(s.indexTasks) === JSON.stringify(tasks)) return s
+      return { indexTasks: tasks }
+    }),
+
   drop: (conversationId) =>
     set((s) => {
-      if (!(conversationId in s.byConversation)) return s
-      const next = { ...s.byConversation }
-      delete next[conversationId]
-      return { byConversation: next }
+      const hasExec = conversationId in s.byConversation
+      const hasAgents = conversationId in s.agentsByConversation
+      if (!hasExec && !hasAgents) return s
+      const byConversation = { ...s.byConversation }
+      delete byConversation[conversationId]
+      const agentsByConversation = { ...s.agentsByConversation }
+      delete agentsByConversation[conversationId]
+      return { byConversation, agentsByConversation }
     }),
 }))

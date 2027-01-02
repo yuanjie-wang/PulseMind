@@ -11,7 +11,6 @@
  */
 import type { ToolUseBlock, AgentMessage } from '../types/agent'
 import type { Plan, PlanNode, PlanNodeExecutionStatus } from '../../../shared/types/plan'
-import type { SummonedExpert } from '../../../shared/expert-context'
 import {
   beginNodeExecution,
   mergeSplitProposal as applySplitMerge,
@@ -42,18 +41,10 @@ export class PlanManager {
     private notify: () => void,
     private getMessages: () => AgentMessage[],
     private onPlanChange?: (plan: Plan | null) => void,
-    /** 当前回合被 @召唤的专家（多专家召唤 → 计划模式）。A getter, not a snapshot:
-     *  the summons belongs to the turn, and create_plan is where it is enforced. */
-    private getSummonedExperts?: () => SummonedExpert[],
+    private onBackgroundPlanCreated?: (plan: Plan) => void,
   ) { }
 
-  /** Fired on every real plan mutation (a create, a settle, a node link) — the
-   *  engine reads it as "the plan tooling has been used in this turn", which is
-   *  what retires the multi-expert summons nudge. */
-  onMutated?: () => void
-
   private notifyPlanChange(): void {
-    this.onMutated?.()
     this.onPlanChange?.(this.plan)
   }
 
@@ -88,18 +79,39 @@ export class PlanManager {
 
   /** Record a node's delivered report file (PLAN-plan-exchange E3) — CAS on
    *  attemptId like recordNodeHandoff: a straggler from a superseded retry
-   *  cannot stamp the newer attempt's node. declaredStatus is advisory data
-   *  for downstream readers, never plan state. */
+   *  cannot stamp the newer attempt's node. reportPath is absent for inline
+   *  terminal nodes (no file was written; the reply is the report) — their
+   *  declaredStatus still lands. declaredStatus is advisory data for
+   *  downstream readers, never plan state. */
   recordNodeReport(
-    ref: string | number, attemptId: string, reportPath: string, declaredStatus?: 'success' | 'partial' | 'failed',
+    ref: string | number, attemptId: string, reportPath: string | undefined, declaredStatus?: 'success' | 'partial' | 'failed',
   ): boolean {
     const plan = this.plan
-    if (!plan || !attemptId || !reportPath) return false
+    if (!plan || !attemptId) return false
     const node = resolveNodeRef(plan, ref)
     if (!node || node.execution?.attemptId !== attemptId) return false
     if (node.reportPath === reportPath && node.declaredStatus === declaredStatus) return false
     node.reportPath = reportPath
     node.declaredStatus = declaredStatus
+    this.notifyPlanChange()
+    return true
+  }
+
+  /** User/session cancel of a background plan: stop active executions and
+   *  close the plan so it can never be re-kicked or block a new create_plan. */
+  cancelBackgroundPlan(): boolean {
+    const plan = this.plan
+    if (!plan || !plan.background || plan.completed) return false
+    for (const node of plan.nodes) {
+      if (node.execution && (node.execution.status === 'queued' || node.execution.status === 'running')) {
+        node.execution = { ...node.execution, status: 'stopped' }
+      }
+      if (node.status === 'pending' || node.status === 'blocked') {
+        node.status = 'skipped'
+        node.summary = node.summary ?? '已取消'
+      }
+    }
+    plan.completed = true
     this.notifyPlanChange()
     return true
   }
@@ -190,59 +202,54 @@ export class PlanManager {
   }
 
   /** Tool steps arrive as plain strings (weak model / legacy form → a chain)
-   *  or as {description, depends_on, assignee} objects (the DAG form). A
+   *  or as {description, depends_on, report_spec} objects (the DAG form). A
    *  string chains to its predecessor: the v1 ordered list IS the dependency
    *  order, so legacy callers keep serial semantics. */
   private static normalizeSteps(input: unknown): RawPlanNode[] {
     const arr = Array.isArray(input) ? input : []
     return arr.map((s, i) => {
       if (typeof s === 'string') return { description: s, ...(i > 0 ? { dependsOn: [i] } : {}) }
-      const o = (s ?? {}) as { description?: unknown; depends_on?: unknown; assignee?: unknown; report_spec?: unknown }
+      const o = (s ?? {}) as { description?: unknown; depends_on?: unknown; report_spec?: unknown; mode?: unknown }
       const dependsOn = Array.isArray(o.depends_on)
         ? o.depends_on.map(d => Number(d)).filter(d => Number.isFinite(d))
         : undefined
+      const stepMode = o.mode === 'fork' || o.mode === 'isolated' ? o.mode : undefined
       return {
         description: String(o.description ?? ''),
         ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
-        ...(o.assignee ? { assignee: String(o.assignee) } : {}),
         ...(o.report_spec ? { reportSpec: String(o.report_spec) } : {}),
+        ...(stepMode ? { mode: stepMode } : {}),
       }
     })
-  }
-
-  /** 多专家 @召唤的覆盖检查：每位被召唤的专家都必须成为某个节点的 assignee。
-   *  A plain chat turn has no summons and skips this entirely. Enforced HERE
-   *  rather than in prose because the failure is otherwise silent: the model
-   *  returns a plan, the user believes their experts were assigned, and one of
-   *  them simply never appears. The error goes back as a tool_result the model
-   *  can act on inside the same loop — which is also why it names who is
-   *  missing AND who is already covered. */
-  private assertSummonCoverage(plan: Plan): void {
-    const summoned = this.getSummonedExperts?.() ?? []
-    if (summoned.length === 0) return
-    const assigned = new Set(plan.nodes.map(n => n.assignee).filter((a): a is string => !!a))
-    const missing = summoned.filter(e => !assigned.has(e.id))
-    if (missing.length === 0) return
-    const covered = summoned.filter(e => assigned.has(e.id)).map(e => e.name)
-    throw new Error(
-      `The user summoned ${summoned.length} expert(s) by @-mention and EACH of them must own at least one node — missing: ${missing.map(e => `${e.name} (id: ${e.id})`).join(', ')}.` +
-      (covered.length > 0 ? ` Already assigned: ${covered.join(', ')}.` : '') +
-      ' Rewrite the steps so every summoned expert appears as an `assignee` (the node description is their assignment), then call create_plan again.'
-    )
   }
 
   async execCreatePlan(t: ToolUseBlock): Promise<void> {
     t.status = 'running'; this.notify()
     try {
       const objective = String(t.input?.objective || '')
-      const next = createPlanDag(objective, PlanManager.normalizeSteps(t.input?.steps))
-      // Coverage first, assignment second: a rejected plan must leave the live
-      // one (and the summons it may already satisfy) untouched.
-      this.assertSummonCoverage(next)
+      const modeRaw = String(t.input?.mode || '').trim()
+      if (modeRaw && modeRaw !== 'isolated' && modeRaw !== 'fork') {
+        throw new Error(`Unknown mode "${modeRaw}" — supported values are "isolated" (default) and "fork".`)
+      }
+      const defaultMode = modeRaw === 'fork' || modeRaw === 'isolated' ? modeRaw : undefined
+      const background = t.input?.background === true
+      if (background && this.plan && !this.plan.completed) {
+        throw new Error('A plan is already active — close it before starting a background plan.')
+      }
+      if (this.plan && !this.plan.completed && this.plan.background && !background) {
+        throw new Error('A background plan is still running — wait for its completion notice or settle it before creating a foreground plan.')
+      }
+      const next = createPlanDag(objective, PlanManager.normalizeSteps(t.input?.steps), 'delegated', { defaultMode, background })
       this.plan = next
       this.notifyPlanChange()
-      this.addToolResult(t.id, formatPlanSnapshot(this.plan, { action: 'create' }), false)
+      const snap = formatPlanSnapshot(this.plan, { action: 'create' })
+      this.addToolResult(t.id, background ? `${snap}\n\n**Background plan:** the scheduler is dispatching nodes in the background; this turn is free to continue.` : snap, false)
       t.exitCode = 0
+      if (background) {
+        try { this.onBackgroundPlanCreated?.(next) } catch (err) {
+          console.warn('[PlanManager] background plan start failed:', err)
+        }
+      }
     } catch (err) {
       this.addToolResult(t.id, `Error: ${err instanceof Error ? err.message : 'create_plan failed'}`, true)
       t.exitCode = -1
@@ -252,18 +259,11 @@ export class PlanManager {
 
   /** todo_write (the direct-mode channel): the model's full todo list, applied
    *  through reconcileTodo — append new entries, soft-skip retired pendings,
-   *  never touch settled ones. Routing is enforced HERE, not in prose: a
-   *  summons means delegation (create_plan), a live delegated plan means the
-   *  DAG owns this conversation until it closes. */
+   *  never touch settled ones. A live delegated plan means the DAG owns this
+   *  conversation until it closes. */
   async execTodoWrite(t: ToolUseBlock): Promise<void> {
     t.status = 'running'; this.notify()
     try {
-      const summoned = this.getSummonedExperts?.() ?? []
-      if (summoned.length > 0) {
-        throw new Error(
-          `The user summoned ${summoned.length} expert(s) — that work is DELEGATED. Build the assignment DAG with create_plan (every summoned expert owns a node) instead of a todo list.`,
-        )
-      }
       if (this.plan && (this.plan.mode ?? 'delegated') !== 'direct' && !this.plan.completed) {
         throw new Error('A delegated plan is active — settle it (or close it with advance_plan action="finish") before opening a todo list.')
       }

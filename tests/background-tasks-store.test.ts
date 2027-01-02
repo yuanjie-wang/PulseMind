@@ -6,10 +6,10 @@
  * pid 退场、镜像驱逐按会话整组退场。组件层（条子的展开/轮询）不在这里测。
  */
 import { describe, expect, it, beforeEach } from 'vitest'
-import { useBackgroundTasksStore, backgroundTaskLabel } from '../src/renderer/src/stores/backgroundTasksStore'
+import { useBackgroundTasksStore, backgroundTaskLabel, backgroundTaskLabelFromList } from '../src/renderer/src/stores/backgroundTasksStore'
 
 const reset = (): void => {
-  useBackgroundTasksStore.setState({ byConversation: {} })
+  useBackgroundTasksStore.setState({ byConversation: {}, agentsByConversation: {}, indexTasks: [] })
 }
 
 describe('backgroundTasksStore', () => {
@@ -52,6 +52,27 @@ describe('backgroundTasksStore', () => {
     expect(useBackgroundTasksStore.getState().byConversation.conv2).toHaveLength(1)
   })
 
+  it('setIndexTasks replaces the global workspace index rows and dedupes identical snapshots', () => {
+    const { setIndexTasks } = useBackgroundTasksStore.getState()
+    const rows = [
+      {
+        root: '/w/proj',
+        label: 'proj',
+        state: 'scanning' as const,
+        scanPhase: 'scanning' as const,
+        filesDone: 3,
+        filesTotal: 10,
+      },
+    ]
+    setIndexTasks(rows)
+    const first = useBackgroundTasksStore.getState().indexTasks
+    expect(first).toEqual(rows)
+    setIndexTasks([...rows])
+    expect(useBackgroundTasksStore.getState().indexTasks).toBe(first)
+    setIndexTasks([])
+    expect(useBackgroundTasksStore.getState().indexTasks).toEqual([])
+  })
+
   describe('backgroundTaskLabel — the display name off the tool block', () => {
     it('prefers the model-supplied short name over the command', () => {
       expect(backgroundTaskLabel({ name: '前端构建', command: 'npm run build' }, 'exec')).toBe('前端构建')
@@ -77,6 +98,60 @@ describe('backgroundTasksStore', () => {
       expect(backgroundTaskLabel({ query: 'SELECT 1' }, 'search')).toBe('SELECT 1')
       expect(backgroundTaskLabel({}, 'some_skill')).toBe('some_skill')
       expect(backgroundTaskLabel(undefined, 'exec')).toBe('exec')
+    })
+  })
+
+  it('setAgentTasks replaces a session snapshot, dedupes identical updates, and clears on empty', () => {
+    const { setAgentTasks } = useBackgroundTasksStore.getState()
+    const tasks = [
+      {
+        id: 'task_1',
+        kind: 'subagent' as const,
+        title: '整理笔记',
+        status: 'running',
+        subConversationId: 'sub_1',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        result: { progress: '子代理进度: [1/2] read' },
+      },
+    ]
+    setAgentTasks('conv1', tasks)
+    const first = useBackgroundTasksStore.getState().agentsByConversation.conv1
+    expect(first).toEqual(tasks)
+    // same snapshot -> same state reference (event replays must not rerender)
+    setAgentTasks('conv1', tasks)
+    expect(useBackgroundTasksStore.getState().agentsByConversation.conv1).toBe(first)
+    // settle -> empty snapshot drops the key (strip presence flips off)
+    setAgentTasks('conv1', [])
+    expect(useBackgroundTasksStore.getState().agentsByConversation.conv1).toBeUndefined()
+  })
+
+  it('drop clears both exec rows and live agent rows for the conversation', () => {
+    const { upsert, setAgentTasks, drop } = useBackgroundTasksStore.getState()
+    upsert('conv1', { pid: 100, label: 'a', startedAt: 1 })
+    setAgentTasks('conv1', [{ id: 'task_1', kind: 'subagent', title: 'job', status: 'running' }])
+    setAgentTasks('conv2', [{ id: 'task_2', kind: 'plan', title: 'plan', status: 'running' }])
+    drop('conv1')
+    expect(useBackgroundTasksStore.getState().byConversation.conv1).toBeUndefined()
+    expect(useBackgroundTasksStore.getState().agentsByConversation.conv1).toBeUndefined()
+    expect(useBackgroundTasksStore.getState().agentsByConversation.conv2).toHaveLength(1)
+  })
+
+  describe('backgroundTaskLabelFromList — the re-open seeding label (ownership table)', () => {
+    it('stores name || command as one string — command-shaped truncation covers both', () => {
+      expect(backgroundTaskLabelFromList('npm run build')).toBe('npm run build')
+      expect(backgroundTaskLabelFromList('  前端构建  ')).toBe('前端构建')
+    })
+
+    it('truncates to 64 and keeps only the first line', () => {
+      const label = backgroundTaskLabelFromList(`node server.js ${'x'.repeat(200)}`)
+      expect(label.length).toBeLessThanOrEqual(64)
+      expect(label.endsWith('…')).toBe(true)
+      expect(backgroundTaskLabelFromList('line1\nline2')).toBe('line1')
+    })
+
+    it('an empty string still yields a usable (short) label, not a crash', () => {
+      const label = backgroundTaskLabelFromList('')
+      expect(typeof label).toBe('string')
     })
   })
 })

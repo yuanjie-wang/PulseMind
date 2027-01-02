@@ -5,6 +5,7 @@ import type { SandboxApprovalMode } from '../sandbox/policy'
 import type { Plan } from '../types/plan'
 import type { ExpertProfile } from '../types/expert'
 import type { StageFinishConfig } from '../workflow/finish-tool'
+import type { SurfaceDescriptor } from '../ui-surface/types'
 
 // ── hello ────────────────────────────────────────────────────────────
 
@@ -92,6 +93,11 @@ export interface AgentSessionCreateOptions {
   tabKey?: string
   projectId?: string
   workspaceDir?: string
+  /** All workspaces of the owning project (primary + extras). The active
+   *  `workspaceDir` resolves relative paths/cwd; every dir in this list joins
+   *  the write jail and the workbench. Absent = the manager resolves the bound
+   *  project's list at creation; spawn children inherit it from the parent. */
+  workspaceDirs?: string[]
   /** Full system-prompt replacement for derived sessions. */
   systemPromptOverride?: string
   /** Tool allowlist for the session; omitted = every enabled tool. */
@@ -406,7 +412,7 @@ export type AgentEventData =
   /** In-place tool_use block mutations (status/exitCode/output, and the spawn
    *  link — subConvId/planNodeId — which is written at dispatch time and has no
    *  other carrier) — diffed, only changed entries. */
-  | { type: 'tool_status'; updates: Array<{ messageId: string; toolUseId: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number }> }
+  | { type: 'tool_status'; updates: Array<{ messageId: string; toolUseId: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number; /** PLAN-ui-surfaces: the declarative card mirror rides the same diff as `output` (small, capped — see shared/ui-surface/types). */ ui?: SurfaceDescriptor }> }
   /** In-place MESSAGE-level stat mutations, diffed for the same reason and with
    *  the same shape discipline as `tool_status`: the turn's wall clock is
    *  stamped onto the last assistant message when the turn ends, i.e. after
@@ -414,7 +420,7 @@ export type AgentEventData =
    *  deliver it — and the chat showed the answer's own LLM round instead of the
    *  task's duration (user feedback 2026-09-16). This supersedes the vestigial
    *  `usage` member, which had no emitter and could not address a message. */
-  | { type: 'message_stats'; updates: Array<{ messageId: string; processingMs?: number; inputTokens?: number; outputTokens?: number; promptCacheHitTokens?: number }> }
+  | { type: 'message_stats'; updates: Array<{ messageId: string; processingMs?: number; ttftMs?: number; requestMs?: number; inputTokens?: number; outputTokens?: number; promptCacheHitTokens?: number }> }
   | { type: 'streaming_blocks'; blocks: unknown[] }
   | { type: 'token'; blockType: 'text' | 'thinking'; text: string }
   | { type: 'block_start'; blockType: 'text' | 'thinking' | 'tool_use'; toolName?: string }
@@ -440,6 +446,10 @@ export type AgentEventData =
    *  state block, invisible to UI). `code` is the process's exit status;
    *  null = killed/unobservable. */
   | { type: 'background_task'; phase: 'exit'; pid: number; code: number | null }
+  /** Live queued/running background sub-agent + plan ledger rows (M3): the
+   *  authoritative snapshot pushed on every ledger state transition so the
+   *  UI updates event-driven instead of polling. */
+  | { type: 'background_agents'; tasks: Array<{ id: string; kind: 'subagent' | 'plan-node' | 'plan'; title: string; status: string; result?: Record<string, unknown>; subConversationId?: string; planId?: string; createdAt?: string }> }
   /** A new user turn started (main cleared the conversation's preview
    *  baselines). Renderer previews drop cached bases so the next agent edit
    *  diffs against the state at this user message, not the session start. */

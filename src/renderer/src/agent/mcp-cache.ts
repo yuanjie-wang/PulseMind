@@ -1,7 +1,7 @@
 import { getHost } from './host'
 import type { PulseHost } from './host/types'
 /**
- * Reactive MCP + sub-agent + skill-preferences cache.
+ * Reactive MCP + skill-preferences cache.
  *
  * Initialised on first import (lazily, at the first AgentEngine construction),
  * then kept up-to-date via onMcpServersChanged / onSkillsChanged events.
@@ -11,12 +11,10 @@ import type { PulseHost } from './host/types'
 
 import type { MCPManagedServer } from '../types/electron'
 import type { SkillPreferences } from '../skills/types'
-import type { ExpertProfile } from '../../../shared/types/expert'
 
 // ── State ────────────────────────────────────────────────────────────
 
 let mcpServers: MCPManagedServer[] = []
-let expertProfiles: ExpertProfile[] = []
 let skillPrefs: SkillPreferences = { enabledSkills: [], skillKeywords: {} }
 let ready = false
 let unsubs: (() => void)[] = []
@@ -42,9 +40,7 @@ function safeMcpListServers(): Promise<MCPManagedServer[]> {
 
 // ── Change notification ──────────────────────────────────────────────
 // A cache a renderer reads synchronously needs a signal, because the fetch
-// always lands AFTER the first paint: a component resolving 执行者 names from
-// getCachedExpertProfiles() paints once with nothing and would otherwise show
-// the raw id forever. Components subscribe via useSyncExternalStore.
+// always lands AFTER the first paint. Components subscribe via useSyncExternalStore.
 const listeners = new Set<() => void>()
 
 export function subscribeCache(fn: () => void): () => void {
@@ -61,9 +57,6 @@ function emitCacheChange(): void {
 function refetchMcp(): void {
   safeMcpListServers().then(data => { mcpServers = data; emitCacheChange() }).catch(() => {})
 }
-function refetchSubAgents(): void {
-  getHost().expertList().then(data => { expertProfiles = data; emitCacheChange() }).catch(() => {})
-}
 function refetchSkillPrefs(): void {
   getHost().getSkillPreferences().then(data => { skillPrefs = data; emitCacheChange() }).catch(() => {})
 }
@@ -79,7 +72,6 @@ export function ensureCache(): Promise<void> {
   unsubs.push(
     getHost().onMcpServersChanged(() => {
       refetchMcp()
-      refetchSubAgents()
     }),
     getHost().onSkillsChanged(refetchSkillPrefs),
   )
@@ -87,7 +79,6 @@ export function ensureCache(): Promise<void> {
   // Initial fetch — return a promise so callers can wait for cache readiness
   initPromise = Promise.all([
     safeMcpListServers().then(data => { mcpServers = data }).catch(() => {}),
-    getHost().expertList().then(data => { expertProfiles = data }).catch(() => {}),
     getHost().getSkillPreferences().then(data => { skillPrefs = data }).catch(() => {}),
   ]).then(() => { emitCacheChange() })
   return initPromise
@@ -98,7 +89,6 @@ export function disposeCache(): void {
   unsubs = []
   ready = false
   mcpServers = []
-  expertProfiles = []
   skillPrefs = { enabledSkills: [], skillKeywords: {} }
   emitCacheChange()
 }
@@ -112,10 +102,6 @@ export function getCachedMcpServers(): MCPManagedServer[] {
 /** Force-refresh the cached MCP server list and return when done. */
 export function refreshMcpServers(): Promise<void> {
   return safeMcpListServers().then(data => { mcpServers = data; emitCacheChange() }).catch(() => {})
-}
-
-export function getCachedExpertProfiles(): ExpertProfile[] {
-  return expertProfiles
 }
 
 export function getCachedSkillPrefs(): SkillPreferences {

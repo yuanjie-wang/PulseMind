@@ -7,15 +7,29 @@
 import { AgentEngine, type AgentEngineOptions } from '../AgentEngine'
 import type { SubAgentResult, SpawnSubAgentConfig, SubAgentHandle } from '../agent-utils'
 import { agentMessagesToConversation } from '../../utils/message-utils'
+import type { AgentMessage } from '../../types/agent'
+import type { ConversationPersistMeta } from '../../../../shared/types/conversation'
 import { getLoopIterationLimit } from '../agent-utils'
 import { getHost } from '../host'
 import { worktreeSlug } from '../../../../shared/worktree-base'
 import type { EngineCore } from './engine-core'
 
 /** 续聊注册表的 LRU 帽（2026-10-28 续聊原语）：每条目是一个完整子引擎（含
- *  全部消息历史）——帽必须小，5 个已是「最近几轮专家」的合理驻留面。进程
+ *  全部消息历史）——帽必须小，8 个覆盖一轮 6 路并行检视并留余量（帽 5 与
+ *  并行上限 5 同值，6 路批次的第一个完成后必被淘汰，2027-01-02 实撞）。进程
  *  重启清空（引擎不入库；跨重启续聊=重水化，前瞻未做）。 */
-export const SUB_AGENT_FOLLOWUP_KEEP = 5
+export const SUB_AGENT_FOLLOWUP_KEEP = 8
+
+/** Weighted LRU budget for the warm-engine registry (PLAN-subagent-unification
+ *  nonfunctional gate): each retained child carries its whole transcript, so a
+ *  handful of long-context children can outgrow the count cap. Evict oldest
+ *  entries until both the count and the estimated JSON-byte total fit; the
+ *  newest entry is always kept so the latest follow-up still resolves. */
+export const SUB_AGENT_FOLLOWUP_MAX_BYTES = 2_000_000
+
+function estimateRetainedEngineBytes(engine: AgentEngine): number {
+  try { return JSON.stringify(engine.messages).length } catch { return 0 }
+}
 
 export class SpawnManager {
   private _lastSpawnProgressAt = 0
@@ -26,7 +40,7 @@ export class SpawnManager {
 
   /** Push a live progress line to the parent engine's UI (sub-agents only). Throttled to 800ms except forced transition updates. */
   reportProgress(msg: string, force = false): void {
-    if (!this.engine.onSpawnProgress || !this.engine.spawnSystemPrompt) return
+    if (!this.engine.onSpawnProgress || (!this.engine.isSpawnedSubAgent && this.engine.opts.sessionRole !== 'subagent')) return
     const now = Date.now()
     if (!force && now - this._lastSpawnProgressAt < 800) return
     this._lastSpawnProgressAt = now
@@ -36,7 +50,7 @@ export class SpawnManager {
 
   async spawnSubAgent(config: SpawnSubAgentConfig): Promise<SubAgentHandle> {
     const id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
-    const subConvId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+    const subConvId = config.subConvId || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
 
     // 落树软隔离（worktree parity，2026-12-16，user 裁定软隔离）：config.worktree
     // 时先建树再铸子引擎。建树/绑定/注册任何一步失败都放弃隔离、带 note 照常
@@ -62,42 +76,28 @@ export class SpawnManager {
       // and gets three fresh slots (and a nested spawn starts another three)
       // instead of sharing the parent's three.
       sessionRootId: this.engine.opts.sessionRootId || this.engine.opts.conversationId,
-      hooks: undefined,
-      // 专家拿不到页面工具（PLAN-parallel-experts T9，第二轮裁定 ④：不给）：
-      // 专家继承父会话的 hostedAvailable=true，但注册表只绑定被 ws 客户端 ask
-      // 过的会话，专家的会话没人绑定——每次 page_* 调用都必然报「当前会话没有
-      // 连接的浏览器客户端」，是纯噪声加一次白跑的 LLM 轮。关掉入口比留着
-      // 必然失败的出口好。「专家驱动页面」要注册表支持子会话绑定，另立项。
-      hostedAvailable: false,
-      // The sub-agent runs its own prompt wholesale and must never inherit the
-      // parent session's @-summoned expert pack (its prompt override AND its
-      // capability whitelists) through the spread. The DELEGATED pack's own
-      // 可用技能 / 可用连接器 travel explicitly via config instead — the spawned
-      // engine enforces them exactly like a @-summoned expert.
-      // 可用技能 / 可用连接器 travel explicitly via config instead — the spawned
-      // engine enforces them exactly like a @-summoned expert. Passed through
-      // as-is: an empty array means "none allowed", undefined means "no
-      // restriction" (a general sub-agent with no expert pack).
-      // undefined = no restriction (a general sub-agent with no expert pack);
-      // the explore 预设 (spawn-tool.ts) passes its read-only whitelist here —
-      // subOpts.allowedTools → the engine's allowedToolsSet → tool-collection's
-      // whitelist filter, which also turns that sub-engine's MCP discovery off.
-      allowedTools: config.allowedTools,
-      allowedMcpServers: config.allowedMcpServers,
-      allowedSkills: config.allowedSkills,
+      // PLAN-subagent-unification 风险 2：beforeLlmCall 是可能改写请求头的
+      // 前缀钩子，父级有则子代理同跑（其余会话生命周期钩子仍不继承，避免
+      // 子代理误触记忆/会话结算）。主进程 llm-request 脚本本来就对所有请求跑。
+      hooks: this.engine.opts.hooks?.beforeLlmCall
+        ? { beforeLlmCall: this.engine.opts.hooks.beforeLlmCall }
+        : undefined,
+      // 统一契约（PLAN-subagent-unification M1）：子代理不再抹掉影响前缀的
+      // 字段（allowedTools/allowedMcpServers/allowedSkills/platformInfo/locale/
+      // hostedAvailable/... 全部继承父级），schema 与父级逐字节一致；角色差异
+      // 走 sessionRole + 执行期守卫与状态块。
+      sessionRole: 'subagent' as const,
+      ...(config.policy ? { policy: config.policy } : {}),
+      ...(config.fixedPrefix ? { fixedPrefix: config.fixedPrefix } : {}),
+      ...(config.sessionContextOverride !== undefined ? { sessionContextOverride: config.sessionContextOverride } : {}),
+      ...(config.allowedMcpServers !== undefined ? { allowedMcpServers: config.allowedMcpServers } : {}),
+      ...(config.allowedSkills !== undefined ? { allowedSkills: config.allowedSkills } : {}),
       systemPromptOverride: undefined,
       expert: undefined,
       // 阶段完成协议（2026-11-11）：finish_stage 是阶段会话自己的结算信号，绝不下放
       // 给子代理——子引擎记下的契约没人读（session-manager 只读阶段引擎），模型却
       // 会因「子代理说完成了」把整个阶段当成收工，阶段侧只能靠文本兜底重纠正。
       stageFinish: undefined,
-      // Sub-agent tool boundary (PLAN-plan-split v2 R2): the toolset drops
-      // SUB_AGENT_DENY_TOOLS (create_plan / advance_plan / spawn_agent).
-      // Every spawn gets this — the ruling covers the general sub-agent,
-      // expert packs and plan-node spawns alike.
-      spawnedToolset: true,
-      // v2 R6/R7: ONLY a splittable plan-node spawn arms create_sub_plan —
-      // the opt is both the toolset gate and the bridge constants' carrier.
       ...(config.planSplit ? { spawnPlanSplit: { nodeRef: config.planSplit.nodeRef, attemptId: config.planSplit.attemptId } } : {}),
     }
 
@@ -125,17 +125,29 @@ export class SpawnManager {
       }
     }
 
-    // Set spawn state (consumed by continueLoop). 落树隔离时给子引擎的提示词
-    // 补一段工作区语境——红线措辞与 git-tools 格式化器同一套（不得宣称已
-    // 合并/已删除），让它知道自己的产出在哪棵树上等用户审查。
-    engine.spawnSystemPrompt = worktree
-      ? `${config.systemPrompt}\n\n[Worktree] 你在自己的 git worktree 中工作：${worktree.path}（分支 ${worktree.branch}）。改动只落进这棵树；合并或删除 worktree 是用户动作（Worktree 管理），完成后如实报告，绝不宣称已合并/已删除。`
-      : config.systemPrompt
-    // The one true spawn discriminator (see the field's comment on AgentEngine):
-    // the assistants share spawnSystemPrompt via their pinned override, but only
-    // a spawned agent lacks a user channel for ask_user to park on.
+    // 统一契约：子代理不再拥有独立 systemPrompt；worktree 语境写进任务消息
+    // （M2 起 fork 的 sessionContext 必须保持与父级一致，派发特有说明只进
+    // 任务消息/状态块尾部）。红线措辞与 git-tools 格式化器同一套。
+    if (worktree) {
+      const note = `\n\n[Worktree] 你在自己的 git worktree 中工作：${worktree.path}（分支 ${worktree.branch}）。改动只落进这棵树；合并或删除 worktree 是用户动作（Worktree 管理），完成后如实报告，绝不宣称已合并/已删除。`
+      const msgs = config.initialMessages.map(m => ({ ...m }))
+      let appended = false
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role !== 'user') continue
+        const blocks = msgs[i].contentBlocks.map(b => b.type === 'text' ? { ...b, text: b.text + note } : b)
+        msgs[i] = { ...msgs[i], contentBlocks: blocks }
+        appended = true
+        break
+      }
+      if (appended) config = { ...config, initialMessages: msgs }
+    }
     engine.isSpawnedSubAgent = true
+    engine.runsInBackground = config.background === true
     engine.spawnTitle = config.title
+    engine.contextMode = config.contextMode ?? 'isolated'
+    engine.inheritedMessageCount = config.inheritedMessageCount ?? 0
+    if (config.forkSeedId) engine.forkSeedId = config.forkSeedId
+    if (config.seedReady) engine.forkSeedReady = config.seedReady
     engine.onSpawnProgress = config.onProgress
     engine.completionPromise = new Promise<SubAgentResult>((resolve) => {
       engine.resolveCompletion = resolve
@@ -166,6 +178,7 @@ export class SpawnManager {
       detachSaver()
       detachWatchdog()
       this.engine.activeSubAgents.delete(id)
+      this.engine.backgroundSubAgents?.delete(id)
     }
     // 清理让出一个宏任务（worktree parity 刀引入 async spawn 后的时序不变量）：
     // 0 轮上限的 spawn 在 spawnSubAgent 的同步段就结算，cleanup 若跑微任务，
@@ -189,11 +202,12 @@ export class SpawnManager {
       ...(worktreeNote ? { worktreeNote } : {}),
       get messages() { return engine.messages },
       get agentStatus() { return engine.agentStatus },
-      abort: () => engine.cancelLoop(),
+      abort: () => engine.stopExecution(),
       waitForCompletion: () => engine.completionPromise!,
     }
 
-    this.engine.activeSubAgents.set(id, engine)
+    if (engine.runsInBackground) this.engine.backgroundSubAgents?.set(id, engine)
+    else this.engine.activeSubAgents.set(id, engine)
     return handle
   }
 
@@ -253,7 +267,7 @@ export class SpawnManager {
     // its final answer and read in the node's 子代理会话, so the clock starts
     // with the kick-off message exactly as it does for a user's send.
     this.engine.turnClock.start()
-    this.engine.continueLoop()
+    this.engine.continueLoopDetached('startSpawnLoop')
   }
 
   /** Resolve the spawn completion promise if this is a spawned agent. */
@@ -262,11 +276,19 @@ export class SpawnManager {
   retainCompleted(subConvId: string, engine: AgentEngine, title?: string): void {
     const registry = this.engine.completedSubAgents
     registry.delete(subConvId)
-    registry.set(subConvId, { engine, title: title || 'Sub-agent' })
-    while (registry.size > SUB_AGENT_FOLLOWUP_KEEP) {
+    const bytes = estimateRetainedEngineBytes(engine)
+    registry.set(subConvId, { engine, title: title || 'Sub-agent', bytes })
+    let totalBytes = 0
+    for (const entry of registry.values()) totalBytes += entry.bytes ?? 0
+    while (
+      registry.size > SUB_AGENT_FOLLOWUP_KEEP
+      || (registry.size > 1 && totalBytes > SUB_AGENT_FOLLOWUP_MAX_BYTES)
+    ) {
       const oldest = registry.keys().next().value
       if (oldest === undefined) break
+      const removed = registry.get(oldest)
       registry.delete(oldest)
+      totalBytes -= removed?.bytes ?? 0
     }
   }
 
@@ -287,13 +309,15 @@ export class SpawnManager {
     if (engine.pendingToolIds.size > 0 || engine.currentRequestId) return null
     this.engine.completedSubAgents.delete(subConvId)
     const id = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
-    this.engine.activeSubAgents.set(id, engine)
+    if (engine.runsInBackground) this.engine.backgroundSubAgents?.set(id, engine)
+    else this.engine.activeSubAgents.set(id, engine)
     const detachSaver = attachSubConversationSaver(engine, subConvId)
     const detachWatchdog = attachSubAgentWatchdog(engine, subConvId)
     const cleanup = (): void => {
       detachSaver()
       detachWatchdog()
       this.engine.activeSubAgents.delete(id)
+      this.engine.backgroundSubAgents?.delete(id)
     }
     engine.completionPromise = new Promise<SubAgentResult>((resolve) => {
       engine.resolveCompletion = resolve
@@ -308,7 +332,7 @@ export class SpawnManager {
       subConvId,
       get messages() { return engine.messages },
       get agentStatus() { return engine.agentStatus },
-      abort: () => engine.cancelLoop(),
+      abort: () => engine.stopExecution(),
       waitForCompletion: () => engine.completionPromise!,
     }
     return handle
@@ -317,18 +341,28 @@ export class SpawnManager {
   /** Resolve the spawn completion promise if this is a spawned agent. */
   resolveCompletionIfSpawned(status: SubAgentResult['status']): void {
     if (!this.engine.resolveCompletion) return
-    const outputTokens = this.engine.messages.reduce((sum, m) => sum + (m.outputTokens || 0), 0)
+    const inherited = this.engine.inheritedMessageCount ?? 0
+    const ownTail = this.engine.contextMode === 'fork' && inherited > 0
+      ? this.engine.messages.slice(inherited)
+      : this.engine.messages
+    // Token statistics count only the child's own tail (the fork prefix is
+    // the parent's bill, not the sub-agent's).
+    const outputTokens = ownTail.reduce((sum, m) => sum + (m.outputTokens || 0), 0)
 
-    // Save conversation for token usage statistics
     const convId = this.engine.opts.conversationId
     if (convId && this.engine.messages.length > 0) {
       const firstText = this.engine.messages[0]?.contentBlocks?.find(b => b.type === 'text')?.text || ''
-      // Prefer the explicit spawn title: the kick-off message is now the whole
-      // task paragraph, which makes a poor (multi-line) list label — firstText
-      // only covers a config that supplied no title at all.
       const title = this.engine.spawnTitle || firstText || 'Sub-agent'
-      const conv = agentMessagesToConversation(this.engine.messages, convId, title)
-      getHost().saveConversation(conv).catch(err =>
+      // Tail-only persistence for fork children: await seed readiness before
+      // writing own rows; if the seed failed, fall back to a full append so
+      // the transcript never loses its prefix.
+      void resolveTailPersistence(this.engine).then(({ msgs, meta }) => {
+        if (msgs.length === 0) return
+        const conv = agentMessagesToConversation(msgs, convId, title)
+        return meta
+          ? getHost().appendConversationMessages(convId, title, conv.messages, meta)
+          : getHost().appendConversationMessages(convId, title, conv.messages)
+      }).catch(err =>
         console.warn('[AgentEngine] Failed to save sub-agent conversation:', err)
       )
     }
@@ -344,7 +378,17 @@ export class SpawnManager {
     // 结算仍是 'completed'（spawn-tool 18 处分支一律不动），但信封与卡片据此
     // 标注「可能不完整」。
     const stopReason = this.engine.agentStatus.status === 'completed' ? this.engine.agentStatus.stopReason : undefined
-    this.engine.resolveCompletion({ messages: this.engine.messages, status, outputTokens, subConversationId: convId ?? undefined, error, stopReason })
+    this.engine.resolveCompletion({
+      messages: this.engine.messages,
+      status,
+      outputTokens,
+      subConversationId: convId ?? undefined,
+      error,
+      stopReason,
+      contextMode: this.engine.contextMode ?? 'isolated',
+      forkDowngradeReason: this.engine.forkDowngradeReason,
+      inheritedMessageCount: inherited,
+    })
     this.engine.resolveCompletion = undefined
     // completionPromise deliberately stays: a settled promise is inert, and an
     // expert that settles while spawnSubAgent is still on its synchronous path
@@ -370,6 +414,35 @@ export const SUB_WATCHDOG_STALL = 10 * 60_000
  *  Advancing unconditionally (the old shape) made ONE transient failure
  *  permanently drop that window — conv_20260930091135 lost both stuck
  *  sub-agents' final rounds this way, silently, via the swallowed rejection. */
+interface TailPersistence {
+  msgs: AgentMessage[]
+  meta?: ConversationPersistMeta
+}
+
+/** Resolve which messages are safe to persist for a spawned engine: fork
+ *  children wait for their seed id and persist only the own tail; a failed
+ *  seed falls back to the full message list (no half-referenced transcript). */
+async function resolveTailPersistence(engine: EngineCore): Promise<TailPersistence> {
+  const inherited = engine.inheritedMessageCount ?? 0
+  if (engine.contextMode === 'fork' && inherited > 0) {
+    let seedId = engine.forkSeedId ?? null
+    if (!seedId && engine.forkSeedReady) {
+      try { seedId = await engine.forkSeedReady } catch { seedId = null }
+    }
+    if (seedId) {
+      engine.forkSeedId = seedId
+      return {
+        msgs: engine.messages.slice(inherited),
+        meta: { forkSeedId: seedId, inheritedMessageCount: inherited },
+      }
+    }
+  }
+  const meta = engine.forkSeedId
+    ? { forkSeedId: engine.forkSeedId, inheritedMessageCount: engine.inheritedMessageCount ?? 0 }
+    : undefined
+  return { msgs: engine.messages, meta }
+}
+
 export function attachSubConversationSaver(
   engine: EngineCore,
   subConvId: string,
@@ -378,17 +451,26 @@ export function attachSubConversationSaver(
   let savedCount = 0
   let saveInFlight = false
   const saveTimer = setInterval(() => {
-    const msgs = engine.messages
-    if (saveInFlight || msgs.length <= savedCount) return
-    const fromIdx = Math.max(0, savedCount - SUB_SAVE_TAIL)
-    const conv = agentMessagesToConversation(msgs.slice(fromIdx), subConvId, 'Sub-agent')
+    if (saveInFlight || engine.messages.length <= savedCount) return
     saveInFlight = true
-    host.appendConversationMessages(subConvId, 'Sub-agent', conv.messages)
-      .then(() => { savedCount = Math.max(savedCount, msgs.length) })
-      .catch((err: unknown) => {
-        console.warn(`[SpawnManager] sub-agent save failed for ${subConvId} (will retry):`, err instanceof Error ? err.message : err)
-      })
-      .finally(() => { saveInFlight = false })
+    void (async () => {
+      const { meta } = await resolveTailPersistence(engine)
+      const ownStart = meta ? (meta.inheritedMessageCount ?? 0) : 0
+      const totalNow = engine.messages.length
+      const baseline = Math.max(ownStart, savedCount)
+      if (totalNow <= baseline) {
+        savedCount = Math.max(savedCount, totalNow)
+        return
+      }
+      const fromIdx = Math.max(ownStart, baseline - SUB_SAVE_TAIL)
+      const title = engine.spawnTitle || 'Sub-agent'
+      const conv = agentMessagesToConversation(engine.messages.slice(fromIdx), subConvId, title)
+      if (meta) await host.appendConversationMessages(subConvId, title, conv.messages, meta)
+      else await host.appendConversationMessages(subConvId, title, conv.messages)
+      savedCount = Math.max(savedCount, totalNow)
+    })().catch((err: unknown) => {
+      console.warn(`[SpawnManager] sub-agent save failed for ${subConvId} (will retry):`, err instanceof Error ? err.message : err)
+    }).finally(() => { saveInFlight = false })
   }, SUB_SAVE_INTERVAL)
   return () => clearInterval(saveTimer)
 }
@@ -449,10 +531,32 @@ export function attachSubAgentWatchdog(
       return
     }
     if (Date.now() - lastLiveness < stallMs) return
-    console.error(`[SpawnManager] sub-agent ${subConvId} stalled ${Math.round(stallMs / 60_000)}min with no in-flight request, no pending tools and no progress — settling as error`)
+    // Forensics ride the settle (conv_20261227 sub_…l8ad7zi 复盘): the freeze
+    // left NO trace — renderer console forwarding was cap-blind that window,
+    // so the only evidence was this envelope. The line below answers the first
+    // question any stall post-mortem asks (which round, last block shape, what
+    // the flags read) through logDiagnostic — the sink ContextCalibration
+    // proves stayed ALIVE through that very window, i.e. not subject to the
+    // console cap.
+    const lastMessage = engine.messages[engine.messages.length - 1]
+    const forensics = [
+      `conv=${subConvId}`,
+      `round=${typeof engine.loopCount === 'number' ? engine.loopCount : '?'}`,
+      `msgs=${engine.messages.length}`,
+      `last=${lastMessage?.role ?? '?'}:${(lastMessage?.contentBlocks ?? []).map(b => b.type).join('+') || '?'}`,
+      `status=${engine.agentStatus?.status ?? '?'}`,
+      `pendingTools=${engine.pendingToolIds.size}`,
+      `inflightReq=${engine.currentRequestId ? 'yes' : 'no'}`,
+      `building=${engine.prepareLoopInProgress ? 'yes' : 'no'}`,
+      `autoExec=${engine.isAutoExecuting ? 'yes' : 'no'}`,
+    ].join(' ')
+    console.error(`[SpawnManager] sub-agent ${subConvId} stalled ${Math.round(stallMs / 60_000)}min with no in-flight request, no pending tools and no progress — settling as error. ${forensics}`)
+    try {
+      getHost().logDiagnostic?.('SubAgentWatchdog', `stall settle ${forensics}`)
+    } catch { /* no host installed (bare engine in tests) — the console line stands */ }
     engine.isCancelled = true
     engine.abortController?.abort()
-    engine.agentStatus = { status: 'error', error: `子代理超过 ${Math.round(stallMs / 60_000)} 分钟无任何产出且无在途请求/工具，疑似内部卡死，已自动结算（可基于子会话已有进度重试）。` }
+    engine.agentStatus = { status: 'error', error: `子代理超过 ${Math.round(stallMs / 60_000)} 分钟无任何产出且无在途请求/工具，疑似内部卡死，已自动结算（可基于子会话已有进度重试）。[第 ${typeof engine.loopCount === 'number' ? engine.loopCount : '?'} 轮后停摆，证据见 logs/main.log]` }
     engine.notify()
     engine.resolveCompletionIfSpawned('error')
   }, intervalMs)

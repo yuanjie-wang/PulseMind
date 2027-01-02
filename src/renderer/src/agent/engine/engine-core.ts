@@ -10,7 +10,7 @@
 // passing data through method parameters over widening this surface.
 
 import type { AgentMessage, AgentStatus, ContentBlock, ImageBlock, SteerOutcome, ToolUseBlock } from '../../types/agent'
-import type { SubAgentResult } from '../agent-utils'
+import type { SubAgentResult, SpawnSubAgentConfig, SubAgentHandle } from '../agent-utils'
 import type { AgentEngine, AgentEngineOptions } from '../AgentEngine'
 import type { ToolExecutor } from '../tool-executors'
 import type { PlanManager } from '../plan-manager'
@@ -20,6 +20,38 @@ import type { IncrementalJsonTracker } from '../json-stream'
 import type { LazyCandidateSet } from './lazy-candidates'
 import type { TurnClock } from './turn-clock'
 import type { PulseHost } from '../host/types'
+import type { SurfaceDescriptor } from '../../../../shared/ui-surface/types'
+import type { BackgroundTaskRecord, BackgroundTaskStatus } from '../../../../shared/types/background-tasks'
+
+/** 流式工具预执行（2026-12-31）的捕获条目。参数 JSON 在流中闭合的瞬间，
+ *  stream-runner 把并行读族的调用提前交给 executor 跑；executor 的结算终站
+ *  addToolResult 在此窗口被捕获分支拦下——结果存进 hold，不落转写（assistant
+ *  消息此刻还没 append，先落会产生悬空 tool_result 的 wire 违规）、不碰
+ *  pendingToolIds、不触发 loop 尾巴。真正的结算在 onStreamComplete 派发之后，
+ *  由 execution-flow.settlePreExecuted 按正常路径重放（此刻块已在转录、
+ *  pending 已置，预算/自动标记/批尾闸门恰好各应用一次）。
+ *
+ *  **hold 即锚点**：steer/stop 之后旧请求的迟到结算被捕获进自己的 hold、
+ *  永不投递（派发只消费本次 toolUses 名单里的 id）——丢弃面严格等于「预执行
+ *  管线自己启动的执行」，不需要任何猜测式守卫。台账因此**不按 run() 整体
+ *  换新**：run() 入口只清扫「已 done 且属于旧请求」的条目，在途条目留着接住
+ *  迟到结算，随后在更晚的入口被扫掉。 */
+export interface PreExecHold {
+  done: boolean
+  content: string
+  isError: boolean
+  imageData?: string
+  maxTokens?: number
+  ui?: SurfaceDescriptor
+}
+export interface PreExecExec {
+  /** 登记这条预执行的请求——run() 入口的清扫按它区分新旧。 */
+  requestId: string
+  hold: PreExecHold
+  /** executor 家族调用的原始 promise（流中钩子 fire-and-forget）。派发侧
+   *  await 它之后再重放 hold——参数闭合时可能仍在途。 */
+  promise: Promise<void>
+}
 
 export interface EngineCore {
   // ── Conversation state ──
@@ -35,11 +67,6 @@ export interface EngineCore {
    *  took the turn (dispatched, or an attempt is live), so the caller must
    *  neither continueLoop nor close the turn; false = the ordinary LLM round. */
   planScheduler: PlanScheduler
-  /** A single-expert @-summon's conclusion awaiting delivery as the turn's own
-   *  assistant message (set by deliverExpertConclusion, consumed by
-   *  continueLoop). While set the scheduler yields — that verbatim close owns
-   *  the turn and must not be delayed behind a synthetic dispatch. */
-  pendingVerbatimReply: string | null
 
   // ── Request/loop state ──
   opts: AgentEngineOptions
@@ -114,6 +141,22 @@ export interface EngineCore {
    *  `evaluateRefillBreaker`. */
   compactTracking: CompactTracking
   pendingToolIds: Set<string>
+  /** 流式工具预执行的捕获台账（2026-12-31）：toolUseId → 在途/已捕获的读族
+   *  执行。stream-runner 钩子写入、execution-flow.settlePreExecuted 消费并
+   *  摘除；run() 入口只清扫旧请求的 done 条目（在途条目留着接迟到结算——
+   *  hold 即锚点，见 PreExecExec 的注释）。跨请求的条目 id 由供应方唯一
+   *  mint，永不碰撞。 */
+  preExecCaptures: Map<string, PreExecExec>
+  /** 提问不停车（2027-01-01）：ask_user 挂起期并行回合的登记。prepareTurn
+   *  在纯 ask 挂起上开并行窗口时，把 pendingToolIds 里的 ask id 移交进来
+   *  （寄存器权移交——并行回合的批尾记账不再被它们钉住）；收尾在
+   *  handleEndTurnResponse 三态处置：仍有未答 → 重停 awaiting_user_input
+   *  （id 回归 pendingToolIds，后续应答走现行 flip+tail 主路）；全部已答 →
+   *  续跑（答案驱动下一轮）。addToolResult 对窗口内应答只记账早退（tail 的
+   *  continueLoop 会被并行流式的再入场守卫吞掉——续跑权归回合收尾）。 */
+  parkedAskIds: Set<string>
+  /** 并行窗口内已应答的 ask id（addToolResult 记账，收尾消费）。 */
+  parkedAskAnsweredIds: Set<string>
   executingProcessId: string | null
   /** The tool_use id of the command `executingProcessId` runs — written next
    *  to the pid, so a cleanup that kills the process can settle THAT call's
@@ -143,13 +186,39 @@ export interface EngineCore {
   /** Settled sub-engines kept for spawn_agent `agentId` follow-up (2026-10-28
    *  续聊原语). spawn-manager's retainCompleted/followUpCompleted are the only
    *  writers — LRU capped at SUB_AGENT_FOLLOWUP_KEEP, cleared on restart. */
-  completedSubAgents: Map<string, { engine: AgentEngine; title: string }>
+  completedSubAgents: Map<string, { engine: AgentEngine; title: string; bytes?: number }>
   spawnSystemPrompt?: string
   spawnTitle?: string
   /** True only for an engine SpawnManager constructed as a child (NOT for a
    *  pinned prompt override landing in spawnSystemPrompt) — the plan
    *  scheduler's applicability gate rides on it, as does ask_user's fail-fast. */
   isSpawnedSubAgent: boolean
+  /** Last request prefix snapshot (AgentEngine records it for fork dispatch). */
+  prefixSnapshot?: import('../AgentEngine').PrefixSnapshotRecord | null
+  /** M2 fork persistence metadata (set by SpawnManager from runner config). */
+  inheritedMessageCount?: number
+  forkSeedId?: string
+  forkSeedReady?: Promise<string | null>
+  contextMode?: 'isolated' | 'fork'
+  forkDowngradeReason?: string
+  spawnSubAgent?: (config: SpawnSubAgentConfig) => Promise<SubAgentHandle>
+  followUpSubAgent?: (subConvId: string, task: string) => SubAgentHandle | null
+  /** M3 background ledger + plan notice hooks (optional on test doubles). */
+  backgroundTaskRegister?: (task: { id: string; kind: BackgroundTaskRecord['kind']; title: string; status: BackgroundTaskStatus; subConversationId?: string; planId?: string }) => void
+  backgroundTaskUpdate?: (id: string, patch: { status?: BackgroundTaskStatus; title?: string; subConversationId?: string; progress?: string }) => void
+  backgroundTaskComplete?: (id: string, patch: { status: BackgroundTaskStatus; detail?: string; result?: Record<string, unknown> }) => void
+  backgroundPlanComplete?: (planId: string, title: string, status: 'completed' | 'failed' | 'needs_decision' | 'aborted', detail?: string) => void
+  backgroundTaskRegisterPlan?: (planId: string, title: string) => void
+  /** Bind a cancellation closure for one background ledger task (M3). */
+  backgroundTaskBindAbort?: (id: string, abort: () => void) => void
+  /** Live background agent/plan ledger (AgentEngine owns the map). Exposed on
+   *  the core shape so execution-flow's killTool can resolve a background
+   *  spawn_agent tool block back to its ledger task and cancel it. */
+  backgroundAgentTasks?: Map<string, BackgroundTaskRecord>
+  cancelBackgroundTask?: (id: string) => boolean
+  dispatchSubagentTask?: (spec: import('./subagent-runner').SubagentTaskSpec) => Promise<import('./subagent-runner').SubagentDispatchOutcome>
+  backgroundSubAgents?: Map<string, AgentEngine>
+  runsInBackground?: boolean
   onSpawnProgress?: (summary: string) => void
   resolveCompletion?: (result: SubAgentResult) => void
   completionPromise?: Promise<SubAgentResult>
@@ -158,7 +227,7 @@ export interface EngineCore {
   notify: () => void
   notifyCoalesced: () => void
   notifyStreamingCoalesced: () => void
-  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number) => void
+  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number, ui?: SurfaceDescriptor) => void
   /** One completed tool batch (a model round whose tool results landed).
    *  Drives the refill breaker's rounds-since-drop counter. */
   recordToolBatchComplete: () => void
@@ -185,6 +254,10 @@ export interface EngineCore {
   epochTarget: number
   noteCopyCalibration: (measuredTokens: number) => void
   continueLoop: () => Promise<void>
+  /** Fire-and-forget continuation for batch tails: converts a pre-build
+   *  rejection into a loud settle instead of an unhandled rejection that
+   *  freezes the engine flag-less (conv_20261227 sub-agent stall). */
+  continueLoopDetached: (where: string) => void
   cancelLoop: () => void
   resumeExecution: () => void
   /** Freeze the turn (recursive: sub-engines freeze their own subtrees) without
@@ -209,10 +282,6 @@ export interface EngineCore {
    *  handleEndTurnResponse once the turn is closed. Skips spawned sub-agents,
    *  in-flight prewarms, and copies below the predictive prewarm line (T − Δ). */
   schedulePostTurnCompaction: () => void
-  /** 多专家 @召唤：the turn ended without a plan — one corrective re-issue is
-   *  owed. True means the caller must NOT close the turn (the engine is about
-   *  to re-run it). See AgentEngine.nudgeSummonIfUnplanned. */
-  nudgeSummonIfUnplanned: () => boolean
   /** Todo closure gate (2026-11-12): the turn did tool work but the live
    *  direct plan still carries pending entries — one closure re-issue is owed
    *  (blocked entries exempt). True means the caller must NOT close the turn.

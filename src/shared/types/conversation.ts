@@ -1,6 +1,7 @@
 import type { ContentBlock } from './agent'
 import type { SandboxApprovalMode } from '../sandbox/policy'
 import type { CompactionEvent } from '../agent-protocol/payloads'
+import type { WorkMode } from '../work-mode'
 
 export interface ConversationIndexEntry {
   id: string
@@ -16,11 +17,15 @@ export interface ConversationIndexEntry {
   projectId?: string
   /** Resolved working directory (PLAN-0.4.0 M8); absent until first session. */
   workspaceDir?: string
-  /** Summoned expert bound to this conversation (@-mention); absent when unbound. */
-  expertId?: string
   /** How this conversation gates tool calls; absent = never chosen ('auto').
    *  Approval is per conversation — a project policy has no say in it. */
   approvalMode?: SandboxApprovalMode
+  /** 计划模式：true = 只读规划（写/执行类工具被拦截，产出计划待用户批准）。
+   *  按会话持久化；缺席/false = 执行模式。 */
+  planMode?: boolean
+  /** 工作模式（2027-01-01）：靠提示词引导的行为档位。缺席 = 'auto'（不注入
+   *  任何模式提示）。只读字段——写入只走 setConversationWorkMode，upsert 不碰。 */
+  workMode?: WorkMode
   /** The LLM profile this conversation pinned itself to (composer's 模型下拉);
    *  absent = never chosen — the conversation follows the global default
    *  (`settings.activeProfileId`) and moves when the default moves. */
@@ -47,6 +52,20 @@ export interface ConversationForkResult {
   worktreeNote?: string
 }
 
+/** Optional metadata carried by an append (tail-only fork persistence M2). */
+export interface ConversationPersistMeta {
+  forkSeedId?: string
+  inheritedMessageCount?: number
+}
+
+/** Request to persist a fork prefix snapshot as a shared seed. */
+export interface SaveForkSeedRequest {
+  rootConversationId: string
+  prefixKey: string
+  sessionContext: string | null
+  finalMessages: unknown[]
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant'
@@ -56,6 +75,10 @@ export interface Message {
   liked?: boolean
   favorited?: boolean
   processingMs?: number
+  /** 首字延迟（ms，2027-01-02 性能统计）：请求发出 → 首个内容/思考/工具块。 */
+  ttftMs?: number
+  /** 单次请求耗时（ms）：请求发出 → 流结束。与 processingMs 的回合语义正交。 */
+  requestMs?: number
   inputTokens?: number
   outputTokens?: number
   /** Provider-reported prefix cache hits inside inputTokens (OpenAI
@@ -86,6 +109,14 @@ export interface Conversation {
    *  shared default 全部确认). Read-only here — writes go through
    *  setConversationApprovalMode, and upserts never touch the column. */
   approvalMode?: SandboxApprovalMode
+  /** 计划模式（只读规划，2026-12-31）：true = 本会话的工具执行层拦截写/执行
+   *  类调用。Read-only here — 写入只走 setConversationPlanMode，upserts 不碰
+   *  这一列。 */
+  planMode?: boolean
+  /** 工作模式（2027-01-01）：靠提示词引导的行为档位（auto/quality/speed）。
+   *  缺席 = 'auto'。Read-only here — 写入只走 setConversationWorkMode，upserts
+   *  不碰这一列。 */
+  workMode?: WorkMode
   /** The LLM profile this conversation pinned itself to; absent = follows the
    *  global default. Read-only here — writes go through
    *  setConversationProfile, and upserts never touch the column. */
@@ -94,6 +125,11 @@ export interface Conversation {
    *  带回，冷打开的环形浮窗据此恢复「压缩策略」行；写入只走
    *  setLastCompaction，保存路径不碰这一列。 */
   lastCompaction?: CompactionEvent
+  /** ForkSeed 指针（M2）：fork 子会话继承的前缀以共享压缩快照存储，行内
+   *  messages 只落自己的尾巴；读取时由组合 loader 拼回完整转录。 */
+  forkSeedId?: string
+  /** 尾巴起始下标（继承前缀的消息数）；普通会话缺席/0。 */
+  inheritedMessageCount?: number
 }
 
 export interface ToolResultBatchEntry {
@@ -127,8 +163,32 @@ export interface TokenStats {
 export interface UsageAnalytics {
   volume: TokenStats
   cache: UsageCacheAnalytics
+  performance: UsagePerformanceAnalytics
   script: UsageScriptRoi
   tools: UsageToolStats
+}
+
+/** 模型输出性能（2027-01-02）：数据源 messages.ttft_ms / request_ms /
+ *  output_tokens，按本地会话钉住的模型分组（conversations.profile_id）。
+ *  只统计带计时的新请求；旧行（两列 NULL）不进分母也不计数。 */
+export interface UsagePerformanceStats {
+  /** 带 request_ms 的请求数（窗口内）。 */
+  requests: number
+  /** Σ output_tokens（供应商上报口径，可能含推理 token）。 */
+  outputTokens: number
+  /** 平均首字延迟（ms）；无 ttft 样本时 null。 */
+  avgTtftMs: number | null
+  /** 平均单请求耗时（ms）；无样本时 null。 */
+  avgDurationMs: number | null
+  /** 生成阶段速度（tok/s）= Σoutput_tokens / Σ(request_ms - ttft_ms)；
+   *  无有效生成区间样本时 null。 */
+  tokensPerSecond: number | null
+}
+
+export interface UsagePerformanceAnalytics {
+  overall: UsagePerformanceStats
+  /** 按模型分组（会话 profile_id；name 缺席 → 渲染端「未知模型」）。 */
+  byProfile: Array<UsagePerformanceStats & { profileId: string | null; name: string }>
 }
 
 export interface CacheWindowTotals {

@@ -52,6 +52,8 @@ interface ExecutionSegmentProps {
   onRejectTool: (toolUseId: string) => void
   onKillTool: (toolUseId: string) => void
   onRespondToTool?: (toolUseId: string, response: string) => void
+  /** PLAN-ui-surfaces: structured-card send channel (see MessageGroup). */
+  onSurfaceAction?: (payload: import('./surfaces/SurfaceCard').SurfaceActionPayload) => void
   conversationId?: string
   conversationTitle?: string
   /** Open a spawn card's sub-conversation in the host's session view (see
@@ -434,6 +436,7 @@ export const ExecutionSegment = React.memo(function ExecutionSegment(props: Exec
               onRejectTool={props.onRejectTool}
               onKillTool={props.onKillTool}
               onRespondToTool={props.onRespondToTool}
+              onSurfaceAction={props.onSurfaceAction}
               conversationId={props.conversationId}
               conversationTitle={props.conversationTitle}
               onOpenSubAgent={props.onOpenSubAgent}

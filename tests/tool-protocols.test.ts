@@ -78,8 +78,8 @@ describe('tool protocols: enabled tools carry their manuals into the system prom
     const src = readFileSync('src/renderer/src/agent/AgentEngine.ts', 'utf8')
     // Non-vacuity: the wiring exists, exactly once, in the right order.
     expect(src.match(/collectEnabledTools\(this, toolManager\)/g)?.length).toBe(1)
-    const collect = src.indexOf('const enabledTools = await collectEnabledTools(this, toolManager)')
-    const build = src.indexOf('const toolProtocols = buildToolProtocols(enabledTools)')
+    const collect = src.indexOf('const enabledTools = fixedPrefix ? fixedPrefix.tools : await collectEnabledTools(this, toolManager)')
+    const build = src.indexOf('const toolProtocols = fixedPrefix ? undefined : buildToolProtocols(enabledTools)')
     const pass = src.indexOf('toolProtocols,')
     expect(collect).toBeGreaterThan(-1)
     expect(build).toBeGreaterThan(collect)

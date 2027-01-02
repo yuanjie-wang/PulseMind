@@ -27,11 +27,12 @@ const DONE_GREEN = '#4ec9b0'
 
 /** The row is a sibling of the CollapsibleToolBlock rows inside an expanded
  *  group, so it is built EXACTLY like one (user rulings 2026-10-25: same
- *  chrome, then COMPACT together — margin '2px 0', padding '3px 10px',
- *  lineHeight 1.4 head, lineHeight-1 glyph slot — bold 12px label, muted 12px
- *  summary, transparent resting background with the one-step hover fill. The
- *  only deltas vs a tool row: the chevron on the right edge, and the glyph
- *  slot moves spinner (streaming) → green check (settled). */
+ *  chrome, then COMPACT together — padding '3px 10px', lineHeight 1.4 head,
+ *  lineHeight-1 glyph slot — bold 12px label, muted 12px summary, transparent
+ *  resting background with the one-step hover fill. The only deltas vs a tool
+ *  row: the chevron on the right edge, and the glyph slot moves spinner
+ *  (streaming) → green check (settled). Vertical rhythm is a single-sided
+ *  marginBottom 4 (user 2027-01-01, same knife as CollapsibleToolBlock). */
 const HEAD: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -81,7 +82,10 @@ export function ThinkingBlockView({
   const preview = previewOf(block.thinking, streaming)
 
   return (
-    <div style={{ margin: '2px 0' }}>
+    // 单侧下边距（间距不均，user 2027-01-01）：与 CollapsibleToolBlock 同刀——
+    // '2px 0' 在块级兄弟间塌缩成 2px、在 MessageGroup flex 边界外保持 4px，
+    // 是「深度思考行与工具行间距不一致」的根源；只留 marginBottom 4 恒定 4px。
+    <div style={{ marginBottom: 4 }}>
       <div
         data-thinking-head=""
         onClick={() => setExpanded(!expanded)}
@@ -125,7 +129,7 @@ export function ThinkingBlockView({
 export function ThinkingRedactedRow(): React.ReactElement {
   const { t } = useTranslation()
   return (
-    <div style={{ margin: '2px 0' }}>
+    <div style={{ marginBottom: 4 }}>
       <div style={{ ...HEAD, cursor: 'default' }}>
         <span style={{ ...GLYPH, color: 'var(--pm-text-muted)' }}>
           <LockOutlined />

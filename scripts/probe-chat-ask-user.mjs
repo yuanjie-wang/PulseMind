@@ -403,6 +403,44 @@ const skipped = () => page.getByText('已由用户跳过', { exact: false })
   check('两题各留一条摘要', (await batch().getByText('已选择：', { exact: false }).count()) === 2)
 }
 
+// ── 7b. Free question switching (2026-12-30): light ‹/› pager ───────────
+// The batch card used to walk the questions in dispatch order only; unsettled
+// questions now step via a light ‹ x/y › pager in the header (the day's first
+// tab-chip cut was ruled too heavy). Re-drives the SAME two-question fixture —
+// the second card is independent (fresh blocks, same ids), so all queries
+// scope to `.last()`.
+{
+  console.log('== 一轮多问翻页切换 ==')
+  await page.evaluate(() => window.__askedBatch())
+  await page.waitForTimeout(300)
+
+  const batch2 = () => page.locator('[data-ask-batch]').last()
+  check('重驱动的第二批已并卡（页面上两张批卡）', (await page.locator('[data-ask-batch]').count()) === 2)
+  check('待答钩子在场（可见性门的观察对象）', (await batch2().getAttribute('data-ask-pending')) === '')
+  check('翻页器两枚箭头在场', (await batch2().locator('[data-ask-prev]').count()) === 1 && (await batch2().locator('[data-ask-next]').count()) === 1)
+  check('起点在第一题，‹ 置灰', await batch2().locator('[data-ask-prev]').isDisabled())
+
+  // Step forward: the second question's rows take over the pane.
+  await batch2().locator('[data-ask-next]').click()
+  await page.waitForTimeout(150)
+  check('切到第 2 题后其行可见', (await batch2().locator('button', { hasText: /^(要|不\s*要)$/ }).count()) === 2)
+  check('第 1 题的行已让位', (await batch2().locator('button', { hasText: /^(生\s*产|预\s*发)$/ }).count()) === 0)
+
+  // Answer OUT of order: the second question first.
+  const logBefore = await page.evaluate(() => window.__respondLog.length)
+  await batch2().locator('button', { hasText: /^(不\s*要)$/ }).click()
+  await page.waitForTimeout(200)
+  const log = await page.evaluate(() => window.__respondLog)
+  const last = log[log.length - 1]
+  check('乱序作答第 2 题上报', log.length === logBefore + 1 && last[0] === 'bq2' && last[1] === '不要', JSON.stringify(last))
+  check('第 2 题折为已选摘要', await batch2().getByText('已选择：不要').isVisible())
+  // Auto-advance falls back to the first unsettled question; one unsettled
+  // question remains so the pager is gone — same shape as a single-question card.
+  check('自动回落第 1 题的行', (await batch2().locator('button', { hasText: /^(生\s*产|预\s*发)$/ }).count()) === 2)
+  check('进度徽标回落第 1/2 题', await batch2().getByText('第 1/2 题').isVisible())
+  check('翻页器已隐藏（只剩一题）', (await batch2().locator('[data-ask-next]').count()) === 0)
+}
+
 // ── 8. Streaming thinking is a live strip, and it survives the commit ──
 // conv_20261025172138 卡死复盘: a reasoning round streamed 45,851 thinking
 // tokens over ~4 minutes while the transcript rendered NOTHING (the segment

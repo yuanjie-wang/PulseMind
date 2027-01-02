@@ -85,7 +85,6 @@ function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean
     setTurnImages: vi.fn(),
     setTurnAllowsOverInputCap: vi.fn(),
     setTurnCommandInvocation: vi.fn(),
-    startSummonedLoop: vi.fn(),
     startLoop: vi.fn(),
   }
   const conversations: any[] = []
@@ -146,7 +145,6 @@ function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean
     }),
     togglePin: vi.fn(),
     bumpConversation: vi.fn(),
-    updateConversationExpert: vi.fn(),
     updateConversationApproval: vi.fn(),
     updateConversationProfile: vi.fn(),
     addConversation: vi.fn((item: any) => { persistence.conversations.push(item) }),
@@ -155,7 +153,6 @@ function makeHarness(overrides: { apiKey?: string | null; savesEnabled?: boolean
     setActiveConversationKey: vi.fn(),
   }
   const api: Record<string, any> = {
-    expertList: vi.fn(async () => []),
     knowledgeListBases: vi.fn(async () => []),
     touchConversation: vi.fn(async () => true),
     setConversationProject: vi.fn(async () => {}),
@@ -230,7 +227,6 @@ describe('useChatController — send gating & slash commands', () => {
       const res = await m.controller.handleRequest('hello')
       expect(res).toEqual({ ok: false, reasonCode: 'no_api_key' })
       expect(m.handle.startLoop).not.toHaveBeenCalled()
-      expect(window.electronAPI.expertList).not.toHaveBeenCalled()
     } finally { await m.close() }
   })
 })
@@ -353,24 +349,14 @@ describe('useChatController — commands, mentions and materialization', () => {
     } finally { await m.close() }
   })
 
-  it('resolves @experts and $skills, refusing bare mentions without a task', async () => {
+  it('resolves $skills, refusing bare mentions without a task', async () => {
     const m = await mount()
     try {
       m.persistence.activeConversationKey = 'c1'
       m.persistence.convIdRef.current = 'c1'
       m.persistence.conversations = [{ key: 'c1', label: 'Existing' }]
       m.engine.activeEngineIdRef.current = 'c1'
-      m.api.expertList.mockResolvedValue([{ id: 'e1', name: 'Writer', enabled: true }])
       H.managers.skills = [{ enabled: true, definition: { name: 'office' } }]
-
-      expect(await m.controller.handleRequest('@Writer')).toEqual({ ok: false, reasonCode: 'summon_without_task' })
-      expect(H.message.warning).toHaveBeenCalledWith('chatView.expert.needTaskWithSummon')
-
-      expect(await m.controller.handleRequest('@Writer write it')).toEqual({ ok: true })
-      expect(m.handle.startSummonedLoop).toHaveBeenCalledWith(
-        '@Writer write it', [{ id: 'e1', name: 'Writer' }], null, [],
-      )
-      expect(m.handle.startLoop).not.toHaveBeenCalled()
 
       expect(await m.controller.handleRequest('$office')).toEqual({ ok: false, reasonCode: 'skill_without_task' })
       expect(H.message.warning).toHaveBeenCalledWith('chatView.skill.needTask')

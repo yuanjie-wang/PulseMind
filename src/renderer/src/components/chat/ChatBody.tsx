@@ -29,6 +29,7 @@ import type { AgentStatus, SteerOutcome } from '../../types/agent'
 import type { LlmProfile } from '../../types/settings'
 import type { CompactionEvent } from '../../../../shared/agent-protocol'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
+import type { WorkMode } from '../../../../shared/work-mode'
 import type { Segment } from './message-segments'
 import { getSegmentKey, liveTurnAwaitingFirstOutput } from './message-segments'
 import { DayDivider, dayDateFormatter, dayDividerLabel, opensNewDay, segmentDayKey } from './day-divider'
@@ -64,6 +65,17 @@ import { MESSAGE_COLUMN_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 // (Lives here now — both hosts' scrollers need it, and ChatView's welcome
 // region imports it from this module.)
 export const CHAT_SCROLLER_EDGE_GAP = 6
+
+/** 与转写列共轴的盒子（浮动 Composer 的对齐包装、welcome 的输入框/引导卡
+ *  包裹）共同的宽度声明：右侧让出滚动容器同款的边缘隙（CHAT_SCROLLER_EDGE_GAP）
+ *  + 细滚动条宽（--pm-scrollbar-gutter，启动时量出——utils/scrollbar-gutter.ts）。
+ *  滚动容器侧由 `scrollbar-gutter: stable` 把滚动条宽度恒定保留，两侧的
+ *  `margin: 0 auto` 才永远落在同一条中轴上（2026-12-30 user「输入区看着偏右」：
+ *  此前输入框以面板全宽居中，消息列以 (面板−边缘隙−滚动条) 居中，恒偏右
+ *  (6+滚动条)/2 ≈ 7px，且滚动条出现瞬间消息列还会横跳半个滚动条宽）。
+ *  改 CHAT_SCROLLER_EDGE_GAP 或换滚动条模式时，本式与三处滚动容器的
+ *  scrollbar-gutter 必须同进退——钉在 tests/composer-alignment.test.ts。 */
+export const COLUMN_ALIGNED_WIDTH = `calc(100% - ${CHAT_SCROLLER_EDGE_GAP}px - var(--pm-scrollbar-gutter, 0px))`
 
 /** Breathing room between the newest message's bottom and the top edge of the
  *  floating composer slot. The slot is measured, so this is NOT a guess at its
@@ -144,6 +156,15 @@ interface ChatBodyProps {
   hideComposer?: boolean
   /** messages.length > 0（首轮流式刚开始时可为 false——autoFocus 语义跟随它）。 */
   hasMessages: boolean
+  /** 待答提问卡已在视区内（2026-12-30）：ChatView 的 IntersectionObserver 算出
+   *  （盯 [data-ask-pending]），转发给两处 InputArea 门「有一个问题等你回答」
+   *  条——卡片在眼前时不出条。缺省 false = 条照常出（TranscriptView 复用宿主
+   *  等无 ChatView 观察者的形态不受影响）。 */
+  pendingAskInView?: boolean
+  /** 提问不停车（2027-01-01）：纯 ask 挂起解锁输入框（并行回合）。ChatView
+   *  按「awaiting 且转录无 'pending' 态 tool_use 块」计算，转发给两处
+   *  InputArea；缺省 false = 混合批/复用宿主维持现状锁。 */
+  parallelInputAllowed?: boolean
   /** 空转录的占位内容（浏览器任务：打开页面的静态开场）。只在没有任何
    *  segment 时渲染——消息一到就让位给转录，不参与滚动高度之外的布局。 */
   emptySlot?: React.ReactNode
@@ -169,12 +190,15 @@ interface ChatBodyProps {
    *  optional (a caller without history omits it and the ring drops the line). */
   cacheHit?: CacheHitRate
   lastCompaction?: CompactionEvent | null
-  activeExpertId?: string
-  /** 已绑会话的解绑回调（ChatView 的 handleUnbindExpert——参数已捕获）。 */
-  onUnbindExpert?: () => void
   sendAccentHue?: number
   approvalMode?: SandboxApprovalMode
   onChangeApprovalMode?: (mode: SandboxApprovalMode) => void
+  /** 计划模式（只读规划）：透传给两处 InputArea 的「计划/执行」开关。 */
+  planMode?: boolean
+  onChangePlanMode?: (enabled: boolean) => void
+  /** 工作模式（2027-01-01）：透传给两处 InputArea 的自动/质量优先/速度优先选择。 */
+  workMode?: WorkMode
+  onChangeWorkMode?: (mode: WorkMode) => void
   // ── narrow welcome ──
   greeting?: string | null
   taskMode: NewTaskMode
@@ -194,8 +218,7 @@ interface ChatBodyProps {
  *  小档一致（刻度只留主位）；转动复用 segment header 的 pulsemind-spin——
  *  动画定义仍然只此一份。`running`=false（等人冻结）指针停转，与冻结的数字
  *  同源。 */
-export
-function ChatBody({
+export function ChatBody({
   welcome,
   isRequesting,
   steerPhase,
@@ -227,6 +250,8 @@ function ChatBody({
   conversationId,
   hideComposer,
   hasMessages,
+  pendingAskInView,
+  parallelInputAllowed,
   emptySlot,
   navTopSlot,
   onLocatePending,
@@ -243,11 +268,13 @@ function ChatBody({
   fitLine,
   cacheHit,
   lastCompaction,
-  activeExpertId,
-  onUnbindExpert,
   sendAccentHue,
   approvalMode,
   onChangeApprovalMode,
+  planMode,
+  onChangePlanMode,
+  workMode,
+  onChangeWorkMode,
   greeting,
   taskMode,
   newTaskProjectId,
@@ -261,7 +288,9 @@ function ChatBody({
   const formatDate = useMemo(() => dayDateFormatter(locale), [locale])
   // Badge 共用 segment header 的圆环/淡入动画——keyframes 的模块副作用挂在
   // ChatView 的 SegmentBlock 链上，这里显式兜底（无 segment 的宿主也有动画）。
-  useEffect(() => { ensureSegmentKeyframes() }, [])
+  useEffect(() => {
+    ensureSegmentKeyframes()
+  }, [])
   // live 时长徽章的上间距按前驱自适应（2026-11-28 三刀起：执行段前紧贴、其他前驱
   // 保持 10px 常规留白，见徽章块的负外边距注释）。
   const prevIsExecutionSegment = renderedSegments.length > 0 && renderedSegments[renderedSegments.length - 1].type === 'execution'
@@ -274,8 +303,7 @@ function ChatBody({
   // 分不出「在等模型」与「在等你」。这些状态（停止 / 审批 / 提问 / 扩展）各自
   // 已经渲染自己的卡片，再写「正在思考中」就是谎话。
   const parkedOnUser = isWaitingOnUserStatus(agentStatus.status)
-  const awaitingFirstOutput =
-    turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying' && liveTurnAwaitingFirstOutput(renderedSegments)
+  const awaitingFirstOutput = turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying' && liveTurnAwaitingFirstOutput(renderedSegments)
 
   // ── 徽章退场（2026-11-28 四刀 user「消失时要带过渡动画」）──
   // 回合收口那一帧 `turnElapsedMs` 直接变 null，徽章块会整块瞬间消失。`shownMs`
@@ -310,8 +338,7 @@ function ChatBody({
   // 的三种收场（停住 / 收口 / 自动重试）才 linger；被内容替代时同帧卸载，
   // 新行正好顶住占位行的高度，净位移 ≈0（执行段的 8px 下边距由徽章块的负外边距
   // 抵掉，端到端只剩 ~2px，见下方 `prevIsExecutionSegment`）。
-  const placeholderHandedOff =
-    !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'
+  const placeholderHandedOff = !awaitingFirstOutput && turnElapsedMs != null && !parkedOnUser && agentStatus.status !== 'retrying'
   const [shownPlaceholder, setShownPlaceholder] = useState(awaitingFirstOutput)
   useEffect(() => {
     if (awaitingFirstOutput) {
@@ -342,9 +369,7 @@ function ChatBody({
   // 选中文字 → 引用 chip 挂到 Composer 上沿。InputArea 的引用是自己 state，
   // 外部只能靠一个 token 化的请求对象递进去（token 变了才消费一次，否则
   // 每次宿主重渲染都会重新插入同一段引用）。
-  const [quoteRequest, setQuoteRequest] = useState<{ token: number; text: string; conv: string | undefined } | null>(
-    null,
-  )
+  const [quoteRequest, setQuoteRequest] = useState<{ token: number; text: string; conv: string | undefined } | null>(null)
   const quoteTokenRef = useRef(0)
   const handleAskSelection = useCallback(
     (text: string) => {
@@ -363,6 +388,17 @@ function ChatBody({
    *  而不是在渲染期比对/清状态，是因为状态要能跨渲染存活——派生出来的这个
    *  值天然跟着 conversationId 变，换会话那一帧就已经是 null 了。 */
   const activeQuoteRequest = quoteRequest && quoteRequest.conv === conversationId ? quoteRequest : null
+
+  // 工作区编辑器选区右键 → 原生菜单「提问」（2027-01-01）：dispatcher 经
+  // CustomEvent 递来原文，与转录选区工具条共用同一条引用通道（quoteRequest）。
+  useEffect(() => {
+    const onAskSelection = (event: Event): void => {
+      const text = (event as CustomEvent<unknown>).detail
+      if (typeof text === 'string' && text.trim()) handleAskSelection(text)
+    }
+    window.addEventListener('pulsemind-ask-selection', onAskSelection)
+    return () => window.removeEventListener('pulsemind-ask-selection', onAskSelection)
+  }, [handleAskSelection])
 
   const [aboveCardReserve, setAboveCardReserve] = useState(0)
   // The composer card's own band (root padding + card height), measured by
@@ -435,7 +471,10 @@ function ChatBody({
             ]}
           />
         </div>
-        <div data-welcome-region style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', marginRight: CHAT_SCROLLER_EDGE_GAP }}>
+        <div
+          data-welcome-region
+          style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', marginRight: CHAT_SCROLLER_EDGE_GAP, scrollbarGutter: 'stable' }}
+        >
           <div style={{ margin: 'auto', textAlign: 'center', padding: '0 24px' }}>
             {greeting && <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--pm-text-strong)' }}>{greeting}</div>}
             <div style={{ marginTop: 6, fontSize: 12, color: 'var(--pm-text-quiet)' }}>{t('welcome.modeChat')}</div>
@@ -447,7 +486,7 @@ function ChatBody({
           <div
             ref={composerShakeRef}
             data-welcome-shake="composer"
-            style={{ flexShrink: 0, padding: '0 16px 12px', maxWidth: 1048, margin: '0 auto', width: '100%' }}
+            style={{ flexShrink: 0, padding: '0 16px 12px', maxWidth: 1048, margin: '0 auto', width: COLUMN_ALIGNED_WIDTH }}
           >
             <InputArea
               key={conversationId ?? 'new'}
@@ -464,6 +503,8 @@ function ChatBody({
               isStreaming={agentStatus.status === 'streaming'}
               isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
               isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
+              parallelInputAllowed={parallelInputAllowed}
+              pendingAskInView={pendingAskInView}
               hasMessages={false}
               onSendMessage={onSendMessage}
               onCancel={onCancel}
@@ -478,10 +519,14 @@ function ChatBody({
               lastCompaction={lastCompaction}
               approvalMode={approvalMode}
               onChangeApprovalMode={onChangeApprovalMode}
+              planMode={planMode}
+              onChangePlanMode={onChangePlanMode}
+              workMode={workMode}
+              onChangeWorkMode={onChangeWorkMode}
             />
           </div>
         ) : (
-          <div style={{ flexShrink: 0, padding: '0 16px 12px', maxWidth: 1048, margin: '0 auto', width: '100%' }}>
+          <div style={{ flexShrink: 0, padding: '0 16px 12px', maxWidth: 1048, margin: '0 auto', width: COLUMN_ALIGNED_WIDTH }}>
             <ApiKeyGuide compact />
           </div>
         )}
@@ -495,8 +540,10 @@ function ChatBody({
     )
   }
 
-  // ── transcript 形态：scroller + 横幅 + 浮动 composer（无自有包装——
-  //    fragment 直挂宿主的卡盒，浮动 Composer 的定位链与抽取前一致）。──
+  // ── transcript 形态：scroller + 横幅 + 浮动 composer。fragment 直挂宿主的
+  //    卡盒；浮动 Composer 的定位链仍经 InputArea 自己的 relative wrapper，
+  //    但外面多一层共轴宽度包装（InputArea 处的 data-pm-composer-align，
+  //    2026-12-30）——定位链与抽取前一致，宽度对齐滚动容器的内容盒。──
   return (
     <>
       <div
@@ -510,12 +557,16 @@ function ChatBody({
         // marginRight: CHAT_SCROLLER_EDGE_GAP — keeps the scrollbar clear of
         // the native resize border / the workbench pane's drag handle (see the
         // constant's note). 卡内同理（沉浸对话卡同款，滚动条与卡缘的既有关系）。
+        // scrollbarGutter: 'stable' — 滚动条宽度恒定保留（空转录也不塌），
+        // 内容列的中轴不再随滚动条出现横跳半个滚动条宽；浮动 composer 的
+        // 共轴包装（COLUMN_ALIGNED_WIDTH）按同一保留量收宽（2026-12-30）。
         style={{
           flex: 1,
           minHeight: 0,
           overflow: 'auto',
           overflowAnchor: 'none',
           marginRight: CHAT_SCROLLER_EDGE_GAP,
+          scrollbarGutter: 'stable',
         }}
       >
         <div style={{ height: 24 }} />
@@ -542,9 +593,10 @@ function ChatBody({
           // 日期分隔线（2026-12-22）：窗口内相邻两段跨了日历日才出一条（规则见
           // day-divider）；窗口首段的前一段不在切片里，不据此画线。
           const segDay = segmentDayKey(seg)
-          const divider = i > 0 && opensNewDay(segmentDayKey(renderedSegments[i - 1]), segDay)
-            ? <DayDivider label={dayDividerLabel(segDay as string, { t, formatDate })} inset={24} />
-            : null
+          const divider =
+            i > 0 && opensNewDay(segmentDayKey(renderedSegments[i - 1]), segDay) ? (
+              <DayDivider label={dayDividerLabel(segDay as string, { t, formatDate })} inset={24} />
+            ) : null
           const turn = turnPlacement.turnOf[abs]
           // 本轮产物卡等轮次完全落定（2026-10-25 用户裁定）：轮次未落定时最后一轮
           // 是 live 轮——文件行随 tool_result 逐个到齐，卡会跟着流式尾巴逐帧下坠、
@@ -633,7 +685,7 @@ function ChatBody({
                     padding: '0 10px',
                     overflow: 'hidden',
                     opacity: placeholderFading ? 0 : 1,
-                    transition: `opacity ${TURN_BADGE_FADE_MS}ms ease, height ${TURN_BADGE_FADE_MS}ms ease`
+                    transition: `opacity ${TURN_BADGE_FADE_MS}ms ease, height ${TURN_BADGE_FADE_MS}ms ease`,
                   }}
                 >
                   <div
@@ -646,7 +698,7 @@ function ChatBody({
                       animation: 'pulsemind-spin 1s linear infinite',
                       flexShrink: 0,
                       marginRight: 6,
-                      willChange: 'transform'
+                      willChange: 'transform',
                     }}
                   />
                   <span
@@ -658,7 +710,7 @@ function ChatBody({
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
-                      minWidth: 0
+                      minWidth: 0,
                     }}
                   >
                     {t('chatView.turnThinking')}
@@ -671,7 +723,7 @@ function ChatBody({
                   alignItems: 'center',
                   height: 34,
                   padding: '0 10px',
-                  overflow: 'hidden'
+                  overflow: 'hidden',
                 }}
               >
                 <TurnStopwatchIcon running={!isWaitingOnUserStatus(agentStatus.status)} />
@@ -680,14 +732,14 @@ function ChatBody({
                     fontSize: 13,
                     lineHeight: '22px',
                     color: 'var(--pm-text-muted)',
-                    animation: 'pulsemind-fade-in 0.25s ease-out'
+                    animation: 'pulsemind-fade-in 0.25s ease-out',
                   }}
                   data-pm-turn-elapsed
                 >
                   {/* 被用户按住时改口径（2026-11-28 五刀）：时钟冻结、图标已停，
                       文案还写「执行中」就是第三处谎话。与「任务已暂停」卡片对齐。 */}
                   {t(parkedOnUser ? 'chatView.turnElapsedPaused' : 'chatView.turnElapsed', {
-                    time: formatDurationHms(badgeMs, locale)
+                    time: formatDurationHms(badgeMs, locale),
                   })}
                 </span>
               </div>
@@ -785,50 +837,63 @@ function ChatBody({
           （TranscriptView 的复用宿主没有输入框，那里不传 onAsk）。 */}
       <SelectionToolbar containerRef={scrollRef} onAsk={handleAskSelection} />
 
-      <InputArea
-        key={conversationId ?? 'new'}
-        draftSlot={conversationId ?? 'new'}
-        hidden={hideComposer}
-        gitProjectId={gitProjectId}
-        workspaceDir={workspaceDir}
-        conversationId={conversationId}
-        onWorkspaceResolved={onWorkspaceResolved}
-        quoteRequest={activeQuoteRequest}
-        onQuoteConsumed={handleQuoteConsumed}
-        isRequesting={isRequesting}
-        isStreaming={agentStatus.status === 'streaming'}
-        steerPhase={steerPhase}
-        isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
-        isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
-        hasMessages={hasMessages}
-        topSlot={navTopSlot}
-        onLocatePending={onLocatePending}
-        onAboveCardReserve={setAboveCardReserve}
-        onCardBand={setComposerBand}
-        // No extra right inset: the host's reserve already ends the in-flow
-        // wrapper at the pane's left edge, and the composer is absolute
-        // INSIDE that wrapper — an inset here would deduct the pane twice.
-        onSendMessage={onSendMessage}
-        onSteer={onSteer}
-        onCancel={onCancel}
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        onSelectProfile={onSelectProfile}
-        onManageModels={onManageModels}
-        contextUsed={contextUsed}
-        contextLength={contextLength}
-        fitLine={fitLine}
-        cacheHit={cacheHit}
-        lastCompaction={lastCompaction}
-        boundExpertId={activeExpertId}
-        // The conversation's project keeps coloring the send button after the
-        // first message — the color belongs to the task, not to the welcome form.
-        sendAccentHue={sendAccentHue}
-        staging={staging}
-        onUnbindExpert={onUnbindExpert}
-        approvalMode={approvalMode}
-        onChangeApprovalMode={onChangeApprovalMode}
-      />
+      {/* 共轴包装（2026-12-30，user「输入区看着偏右」）：浮动 Composer 的定位
+          链到 InputArea 自己的 relative wrapper——原来以面板全宽居中，而消息列
+          在滚动容器的内容盒（右让 CHAT_SCROLLER_EDGE_GAP + scrollbar-gutter
+          恒定保留的滚动条宽）里居中，输入框因此恒偏右 ~7px。包装把自身宽度收
+          到同一个内容盒，InputArea 的 wrapper 作其块级子盒子自然跟随，两列重新
+          共轴。高度不受影响：Composer 根是 absolute，包装与本行原先的挂载点
+          一样是零高的列尾 flex 项。宽度公式见 COLUMN_ALIGNED_WIDTH。 */}
+      <div data-pm-composer-align style={{ width: COLUMN_ALIGNED_WIDTH }}>
+        <InputArea
+          key={conversationId ?? 'new'}
+          draftSlot={conversationId ?? 'new'}
+          hidden={hideComposer}
+          gitProjectId={gitProjectId}
+          workspaceDir={workspaceDir}
+          conversationId={conversationId}
+          onWorkspaceResolved={onWorkspaceResolved}
+          quoteRequest={activeQuoteRequest}
+          onQuoteConsumed={handleQuoteConsumed}
+          isRequesting={isRequesting}
+          isStreaming={agentStatus.status === 'streaming'}
+          steerPhase={steerPhase}
+          isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
+          isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
+          parallelInputAllowed={parallelInputAllowed}
+          pendingAskInView={pendingAskInView}
+          hasMessages={hasMessages}
+          topSlot={navTopSlot}
+          onLocatePending={onLocatePending}
+          onAboveCardReserve={setAboveCardReserve}
+          onCardBand={setComposerBand}
+          // No extra right inset: the host's reserve already ends the in-flow
+          // wrapper at the pane's left edge, and the composer is absolute
+          // INSIDE that wrapper — an inset here would deduct the pane twice.
+          onSendMessage={onSendMessage}
+          onSteer={onSteer}
+          onCancel={onCancel}
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          onSelectProfile={onSelectProfile}
+          onManageModels={onManageModels}
+          contextUsed={contextUsed}
+          contextLength={contextLength}
+          fitLine={fitLine}
+          cacheHit={cacheHit}
+          lastCompaction={lastCompaction}
+          // The conversation's project keeps coloring the send button after the
+          // first message — the color belongs to the task, not to the welcome form.
+          sendAccentHue={sendAccentHue}
+          staging={staging}
+          approvalMode={approvalMode}
+          onChangeApprovalMode={onChangeApprovalMode}
+          planMode={planMode}
+          onChangePlanMode={onChangePlanMode}
+          workMode={workMode}
+          onChangeWorkMode={onChangeWorkMode}
+        />
+      </div>
     </>
   )
 }

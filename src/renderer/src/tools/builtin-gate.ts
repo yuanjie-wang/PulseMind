@@ -23,7 +23,7 @@
  */
 
 export const BUILTIN_CATEGORY_SUMMARIES: Record<string, string> = {
-  git: 'Git operations: status, diff, log, commit, restore — branch/commit/merge workflows',
+  git: 'Git operations: status, diff, log, commit, restore, worktrees (list/create) — branch/commit/merge workflows',
   memory: 'Save a memory page about the user (searching is the direct tool recall)',
   // The office family split out of `file` (2026-11-08 分类裁定): `file` is the
   // always-on fs core; every office tool is lazy under `builtin:office`.

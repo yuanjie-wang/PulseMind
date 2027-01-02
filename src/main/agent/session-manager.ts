@@ -40,27 +40,25 @@ import { settingsStore } from '../storage/settings-store'
 import { toolPreferencesStore } from '../storage/tool-preferences-store'
 import { skillStore } from '../storage/skill-store'
 import { SKILLS_DIR, WORKSPACE_DIR } from '../storage'
-import { updateConversationOrigin, setConversationProject, getConversationProjectId, getConversationExpertId, getConversationApprovalMode, setConversationApprovalMode, getConversationProfileId, setConversationProfile, deriveConvType, listMemorySweepCandidates, getConversation, updateMessageStats, getLastCompaction, setLastCompaction, setConversationWorkspaceDir, getConversationWorkspaceDir, rebindConversationsFromWorkspaceDir as rebindConversationsInDb, addSessionWorktree, listSessionWorktrees, removeSessionWorktreePath } from '../storage/conversation.db'
+import { updateConversationOrigin, setConversationProject, getConversationProjectId, getConversationApprovalMode, setConversationApprovalMode, getConversationPlanMode, getConversationWorkMode, getConversationProfileId, setConversationProfile, deriveConvType, listMemorySweepCandidates, getConversation, updateMessageStats, getLastCompaction, setLastCompaction, setConversationWorkspaceDir, getConversationWorkspaceDir, rebindConversationsFromWorkspaceDir as rebindConversationsInDb, addSessionWorktree, listSessionWorktrees, removeSessionWorktreePath } from '../storage/conversation.db'
 import { judgeSweepCandidate, nextSweepDelayMs, sweepIntervalMs, SWEEP_ACTIVE_WINDOW_MS, SWEEP_BATCH_LIMIT, SWEEP_MIN_MESSAGES, SWEEP_MIN_DELTA } from '../../shared/memory-sweep'
 import { setMemorySweepTrigger, setSopDistillTrigger } from '../ipc/memory.handler'
 import { distillSop as runSopDistill, isSopDistilling } from './sop-runner'
-import { graduateSopExperiencePage } from './sop-skill'
 import { judgeSopCandidate, sortBySopPriority, SOP_SWEEP_BATCH } from '../../shared/sop-sweep'
 import { isLivePage } from '../../shared/memory-pages'
 import { listMemoryPages, recordSopFailedAttempt } from '../storage/memory-pages-store'
 import { migrateExperiencesToPages, listFlatMemoriesForMigration, fallbackFlatMemoryOps, applyFlatMemoryMigration } from '../services/memory-migration'
 import { resolveConversationWorkspace, ensureHostedConversationWorkspace, classifyWorkspaceDirStatus } from '../storage/conversation-workspace'
 import { projectStore } from '../storage/project-store'
-import { expertStore } from '../storage/expert-store'
 import { serverManager } from '../mcp/MCPServerManager'
-import { composeExpertInstructions, normalizeSummonedExperts, toExpertRefCatalogs, type ExpertRefCatalogs } from '../../shared/expert-context'
-import type { SummonedExpert } from '../../shared/expert-context'
+import { composeExpertInstructions, toExpertRefCatalogs, type ExpertRefCatalogs } from '../../shared/expert-context'
 import type { ExpertProfile, ExpertRuntimeContext } from '../../shared/types/expert'
 import type { PipelineContract } from '../../shared/workflow/contract'
 import type { StageFinishConfig } from '../../shared/workflow/finish-tool'
+import type { SurfaceDescriptor } from '../../shared/ui-surface/types'
 import { sessionSandbox, setSessionBackgroundExitListener, setSessionWorktreeGrantListener, type SessionSandboxContext } from '../sandbox/session-context'
 import { resolveRealTarget } from '../sandbox/real-path'
-import { svcReapBackgroundPids as reapBackgroundPids, svcReapSessionShells as reapSessionShells, svcExecLogs, svcIsBackgroundPidAlive } from '../services/terminal'
+import { svcReapBackgroundPids as reapBackgroundPids, svcReapSessionShells as reapSessionShells, svcExecLogs, svcIsBackgroundPidAlive, svcListBackground } from '../services/terminal'
 import { agentClientRegistry } from './client-registry'
 import { browserService } from '../browser/BrowserService'
 import { diffMessageStats, messageStatsSignature } from '../../shared/agent-session/message-stats'
@@ -71,13 +69,25 @@ import { setLoopIterationLimit } from '../../renderer/src/agent/agent-utils'
 import { setSubAgentParallelLimit } from '../../renderer/src/agent/engine/subagent-limiter'
 import { pickApprovalMode } from '../../shared/sandbox/policy'
 import type { SandboxApprovalMode } from '../../shared/sandbox/policy'
-import { DEFAULT_PROJECT_ID } from '../../shared/types/project'
+import { DEFAULT_PROJECT_ID, projectWorkspaceDirs } from '../../shared/types/project'
 import type { AppSettings, LlmProfile } from '../../shared/types/settings'
 import { getBundledRipgrepPath, getPlatformName } from '../services/platform-info'
 import { perfTime } from '../perf/perf-log'
 import { keepAwake } from '../system/keep-awake'
 import { rememberLastUsedApprovalMode, rememberLastUsedProfileId, seedLastUsedDefaults } from './last-used-defaults'
 import type { AgentEventData, PlanSnapshot, AgentSessionCreateOptions, PageContext, StatusToolInfo, StatusSnapshot, ModelState, CompactionEvent, SessionFileChange } from '../../shared/agent-protocol'
+
+/** Active working directory first, then every project workspace (deduped,
+ *  blank entries dropped). This is the list the write jail, prompt section and
+ *  workbench treat as "the session's workspaces". */
+function mergeWorkspaceDirs(active: string, ...lists: Array<readonly string[] | undefined>): string[] {
+  const out: string[] = []
+  for (const raw of [active, ...lists.flatMap((list) => list ?? [])]) {
+    const dir = typeof raw === 'string' ? raw.trim() : ''
+    if (dir && !out.includes(dir)) out.push(dir)
+  }
+  return out
+}
 
 interface Managers {
   toolManager: ToolManager
@@ -115,10 +125,9 @@ interface SessionEntry {
      *  原样重挂——阶段会话的 finish_stage 不会因设置刷新而消失。 */
     stageFinish?: StageFinishConfig
   }
-  /** Last expert context resolved by refreshExpertContext. refreshOptions
-   *  replaces the option bag wholesale, so the expert pack must be re-attached
-   *  there (a settings refresh mid-session must not silently strip the
-   *  @-summoned role). */
+  /** The create-time internal assistant pack (derived sessions such as the
+   *  form/tool assistants). refreshOptions replaces the option bag wholesale,
+   *  so this runtime context is re-attached there. */
   expertState?: ExpertRuntimeContext | null
 }
 
@@ -223,6 +232,43 @@ function builtinPageContextProvider(sessionId: string): () => PageContext | null
     const page = browserService.currentPageOf(sessionId)
     return page ? { url: page.url, title: page.title, source: 'builtin' } : null
   }
+}
+
+/**
+ * 死 pid 不上屏（2026-12-29，Windows 实报「卡片永远宣称后台运行中」）。
+ * tool_use 块上的 backgroundPid 随块持久化；diff 通道（emitToolStatusDiff）
+ * 早已用 svcIsBackgroundPidAlive 拦死 pid，但整卷消息载荷原样携带块对象——
+ * 重开/重载的镜像从 DB 拿回带 pid 的块，CommandCard 的「后台运行中」行和
+ * kill 钮对一个早已退出的进程永远成立。清洗只做在出线的载荷上：纯替换、
+ * 不动引擎块本身（引擎侧的 exec_kill 鉴权还读这个字段），判活与 diff 同一扇门。
+ * 无 pid 的块走 some() 短路，append 热路径上的常态是零分配。
+ */
+export function withoutDeadBackgroundPids(messages: AgentMessage[]): AgentMessage[] {
+  let out: AgentMessage[] | null = null
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    const blocks = msg.contentBlocks
+    if (!blocks?.length) continue
+    const carriesPid = blocks.some(
+      (b) => b.type === 'tool_use' && (b as { backgroundPid?: number }).backgroundPid != null,
+    )
+    if (!carriesPid) continue
+    let touched = false
+    const next = blocks.map((block) => {
+      if (block.type !== 'tool_use') return block
+      const pid = (block as { backgroundPid?: number }).backgroundPid
+      if (typeof pid !== 'number' || pid <= 0 || svcIsBackgroundPidAlive(pid)) return block
+      touched = true
+      const cleaned = { ...block } as typeof block
+      delete (cleaned as { backgroundPid?: number }).backgroundPid
+      return cleaned
+    })
+    if (touched) {
+      if (!out) out = messages.slice()
+      out[i] = { ...msg, contentBlocks: next }
+    }
+  }
+  return out ?? messages
 }
 
 /** Exported for the transport tests (`tests/turn-duration.test.ts`); the app
@@ -354,7 +400,7 @@ export class AgentSessionManagerImpl {
       // this session existed) would apply it as a truncation to empty and tear
       // its view down. Nothing to append means nothing to send.
       if (items.length > 0) {
-        this.emit(sessionId, { type: 'messages_append', fromIndex: lastLen, items: items as unknown[] })
+        this.emit(sessionId, { type: 'messages_append', fromIndex: lastLen, items: withoutDeadBackgroundPids(items) as unknown[] })
         // The append just delivered these messages' current stats, so record
         // them as sent: the diff below exists for what changes AFTER a message
         // is on the wire, and re-shipping the same numbers on every append
@@ -365,12 +411,12 @@ export class AgentSessionManagerImpl {
       }
     } else {
       // Truncation (regeneration/compaction) — ship the full list.
-      this.emit(sessionId, { type: 'messages', messages: messages as unknown[] })
+      this.emit(sessionId, { type: 'messages', messages: withoutDeadBackgroundPids(messages) as unknown[] })
       this.toolStatusRegistry.delete(sessionId)
       this.messageStatsRegistry.delete(sessionId)
     }
     if (messages.length >= lastLen && !replaced) {
-      const updates = messages.slice(0, lastLen).filter(message => previous.get(message.id) !== content.get(message.id))
+      const updates = withoutDeadBackgroundPids(messages.slice(0, lastLen).filter(message => previous.get(message.id) !== content.get(message.id)))
       if (updates.length > 0) this.emit(sessionId, { type: 'messages_update', items: updates })
     }
     this.messageContentRegistry.set(sessionId, content)
@@ -409,11 +455,11 @@ export class AgentSessionManagerImpl {
    */
   private emitToolStatusDiff(sessionId: string, messages: AgentMessage[]): void {
     const registry = this.toolStatusRegistry.get(sessionId) ?? new Map<string, string>()
-    const updates: Array<{ messageId: string; toolUseId: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number }> = []
+    const updates: Array<{ messageId: string; toolUseId: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number; ui?: SurfaceDescriptor }> = []
     for (const msg of messages) {
       for (const block of msg.contentBlocks ?? []) {
         if (block.type !== 'tool_use') continue
-        const tu = block as { id?: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number }
+        const tu = block as { id?: string; status?: string; exitCode?: number; output?: string; subConvId?: string; planNodeId?: string; backgroundPid?: number; ui?: SurfaceDescriptor }
         const key = `${msg.id}:${tu.id ?? ''}`
         const output = typeof tu.output === 'string' ? tu.output : undefined
         const cappedOutput = output && output.length > 200_000 ? output.slice(0, 200_000) : output
@@ -427,7 +473,11 @@ export class AgentSessionManagerImpl {
         // button read the mirror/DB copy); only the diff omits it.
         const bgAlive = typeof tu.backgroundPid === 'number' && tu.backgroundPid > 0 && svcIsBackgroundPidAlive(tu.backgroundPid)
         const shippedPid = bgAlive ? tu.backgroundPid : undefined
-        const signature = `${tu.status ?? ''}|${tu.exitCode ?? ''}|${cappedOutput ? cappedOutput.length : 0}|${cappedOutput ? cappedOutput.slice(-80) : ''}|${tu.subConvId ?? ''}|${tu.planNodeId ?? ''}|${shippedPid ?? ''}`
+        // PLAN-ui-surfaces: the card mirror rides the same diff — its presence
+        // is part of the signature so the first notify AFTER addToolResult's
+        // in-place mirror write ships it (the in-place write itself happens
+        // after that notify, exactly like `output`).
+        const signature = `${tu.status ?? ''}|${tu.exitCode ?? ''}|${cappedOutput ? cappedOutput.length : 0}|${cappedOutput ? cappedOutput.slice(-80) : ''}|${tu.subConvId ?? ''}|${tu.planNodeId ?? ''}|${shippedPid ?? ''}|${tu.ui ? 1 : 0}`
         if (registry.get(key) === signature) continue
         registry.set(key, signature)
         updates.push({
@@ -439,6 +489,7 @@ export class AgentSessionManagerImpl {
           subConvId: tu.subConvId,
           planNodeId: tu.planNodeId,
           ...(bgAlive ? { backgroundPid: tu.backgroundPid } : {}),
+          ...(tu.ui !== undefined ? { ui: tu.ui } : {}),
         })
       }
     }
@@ -471,6 +522,8 @@ export class AgentSessionManagerImpl {
       for (const u of updates) {
         updateMessageStats(u.messageId, {
           processingMs: u.processingMs,
+          ttftMs: u.ttftMs,
+          requestMs: u.requestMs,
           inputTokens: u.inputTokens,
           outputTokens: u.outputTokens,
           promptCacheHitTokens: u.promptCacheHitTokens,
@@ -697,12 +750,8 @@ export class AgentSessionManagerImpl {
    *  资格判定与排序的语义在 shared/sop-sweep.ts（vitest 直测）。 */
   private async runSopDistillSweep(experienceOn: boolean): Promise<number> {
     if (!experienceOn) return 0
-    // 自动 skill 毕业的补课臂：已是 SOP 态的经验页（升级前固化的、或上次写盘
-    // 失败的）在本轮对齐到 skills/；幂等——已毕业的直接被 core 跳过。
-    for (const sop of listMemoryPages('experience').filter((p) => isLivePage(p) && p.enabled !== false && p.maturity === 'sop')) {
-      const graduation = await graduateSopExperiencePage(sop)
-      if (!graduation.ok) console.warn(`[sop-sweep] graduation failed for ${sop.id}: ${graduation.error ?? 'unknown error'}`)
-    }
+    // 2027-01-01 用户裁定「不要复制到 skills/」：原自动 skill 毕业补课臂摘除——
+    // SOP 经验页只留在经验池（experience/<id>/EXPERIENCE.md + scripts/）。
     const now = Date.now()
     // 停用的经验不进自动固化（用户拨下开关 = 别为它跑无人值守会话）；退役页同排除
     //（园丁判它过时，固化代理不该再为它跑）；无源会话指针的页也排除——distillSop
@@ -1204,13 +1253,18 @@ export class AgentSessionManagerImpl {
     const boundProjectId = opts.projectId ?? getConversationProjectId(sessionId)
     let projectName: string | undefined
     let projectOverview: string | undefined
+    let projectWorkspaces: string[] = []
     if (boundProjectId && boundProjectId !== DEFAULT_PROJECT_ID) {
       const boundProject = await projectStore.get(boundProjectId).catch(() => null)
       if (boundProject) {
         projectName = boundProject.name
         projectOverview = boundProject.overview
+        projectWorkspaces = projectWorkspaceDirs(boundProject)
       }
     }
+    // The active workspace resolves relative paths/cwd; every project workspace
+    // joins the write jail and the workbench (multi-workspace project, 2026-12-31).
+    const workspaceDirs = mergeWorkspaceDirs(workspaceDir, opts.workspaceDirs, projectWorkspaces)
     // Approval precedence: an explicit per-session override (derived sessions
     // run unattended) > the conversation's own stored choice > the shared
     // default for a conversation that never chose (全部确认).
@@ -1262,10 +1316,17 @@ export class AgentSessionManagerImpl {
       knowledgeManager: managers.knowledgeManager,
       platformInfo: managers.platformInfo,
       workspaceDir,
+      workspaceDirs,
       projectName,
       projectOverview,
       skillsDir: SKILLS_DIR,
       approvalMode,
+      // 计划模式（2026-12-31）：按会话列解析；与 approvalMode 正交（只读门禁
+      // 在 execution-flow，不在审批梯子）。子代理经 spawn 的 opts 展开继承。
+      planMode: getConversationPlanMode(sessionId),
+      // 工作模式（2027-01-01）：按会话列解析（auto/quality/speed）；纯提示词
+      // 引导层，auto 不注入任何指令。子代理经 spawn 的 opts 展开继承。
+      workMode: getConversationWorkMode(sessionId),
       locale: settings.locale === 'en' ? 'en' : 'zh',
       // A derived session (prompt override) is not a user conversation: its
       // transcript must not feed the memory/experience pipeline.
@@ -1329,18 +1390,15 @@ export class AgentSessionManagerImpl {
     // session_worktrees and re-hydrated here (dead paths dropped), so continuing
     // the same conversation after a restart can still write its own tree.
     const persistedWorktreeDirs = await this.loadPersistedWorktreeDirs(sessionId)
-    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, approvalMode, execAllowlist: new Set(), backgroundPids: new Set(), worktreeDirs: persistedWorktreeDirs })
+    this.sandboxContexts.set(sessionId, { sessionId, workspaceDir, workspaceDirs, approvalMode, execAllowlist: new Set(), backgroundPids: new Set(), worktreeDirs: persistedWorktreeDirs })
     try { updateConversationOrigin(sessionId, opts.clientId ?? 'local', opts.tabKey) } catch { /* origin is best-effort */ }
     if (opts.projectId && opts.projectId !== DEFAULT_PROJECT_ID) {
       try { setConversationProject(sessionId, opts.projectId) } catch { /* best-effort */ }
     }
-    // The renderer binds the @-summoned expert before the first message lands —
-    // resolve it now so the very first loop already runs as the expert.
     const entry = this.sessions.get(sessionId)
-    // D16: the pinned pack's runtime context is entry state — refreshOptions
+    // The create-time internal assistant pack is entry state — refreshOptions
     // re-attaches it (with its mirror fields) on every option rebuild.
     if (entry && pinnedExpert) entry.expertState = pinnedExpert
-    if (entry) await this.refreshExpertContext(sessionId, entry)
   }
 
   /** Drop the create-time tool whitelist (extension→desktop handoff): a
@@ -1382,45 +1440,17 @@ export class AgentSessionManagerImpl {
     this.syncSandboxApprovalMode(sessionId, entry)
   }
 
-  /** Re-resolve the session's conversation-bound expert config pack (the
-   *  legacy @-summon binding — new summons delegate via spawn_agent instead,
-   *  but rows bound before that still run as the expert). Runs at session
-   *  creation and before every ask (next to refreshConversationApproval) so
-   *  unbinds take effect immediately; a deleted/disabled expert falls back to
-   *  an ordinary session. engine.applyExpertContext invalidates the
-   *  system-prompt cache when the expert changed. Derived prompt sessions
-   *  (tool studio etc.) and create-time expertProfile pins (D16, the
-   *  assistants) keep their pinned identity — a DB-bound expert never
-   *  applies to them. */
-  private async refreshExpertContext(sessionId: string, entry: SessionEntry): Promise<void> {
-    if (entry.pinned.expertProfile) {
-      // The pinned pack owns this session's expert identity for its whole
-      // life. Nothing to re-resolve: refreshOptions re-attaches the ctx and
-      // its mirror fields wholesale on every rebuild.
-      return
-    }
-    if (entry.pinned.systemPromptOverride) return
-    try {
-      const expertId = getConversationExpertId(sessionId)
-      if (!expertId && !entry.engine.opts.expert) return // ordinary session, nothing to do
-      let next: ExpertRuntimeContext | null = null
-      if (expertId) {
-        const profile = expertStore.getById(expertId)
-        if (profile && profile.enabled !== false) {
-          next = {
-            id: profile.id,
-            name: profile.name,
-            instructions: composeExpertInstructions(profile, this.resolveExpertRefCatalogs()),
-          }
-        } else {
-          console.warn(`[SessionManager] expert "${expertId}" missing or disabled — falling back to ordinary session`)
-        }
-      }
-      entry.engine.applyExpertContext(next)
-      entry.expertState = next
-    } catch (err) {
-      console.warn('[SessionManager] refreshExpertContext failed:', err)
-    }
+  /** 计划模式（2026-12-31）：每次 ask 前重读会话列，保证「批准计划 → 切回
+   *  执行模式 → 立刻续发」即使 refreshOptions 竞态也不会以旧模式跑；活会话
+   *  的秒切另走 refreshOptions（updateOptions 整包替换，那里同样带回 planMode）。 */
+  private refreshConversationPlanMode(sessionId: string, entry: SessionEntry): void {
+    entry.engine.opts.planMode = getConversationPlanMode(sessionId)
+  }
+
+  /** 工作模式（2027-01-01）：每次 ask 前重读会话列，与计划模式同一条刷新
+   *  纪律——活会话的秒切另走 refreshOptions（整包替换同样带回）。 */
+  private refreshConversationWorkMode(sessionId: string, entry: SessionEntry): void {
+    entry.engine.opts.workMode = getConversationWorkMode(sessionId)
   }
 
   /** 引用关系（常用技能 / 连接器）的目录：缺省不省略字段就退化成原始 id 注入，
@@ -1441,9 +1471,6 @@ export class AgentSessionManagerImpl {
    *  beyond the global concurrency cap queue FIFO. `pageContext` (the browser
    *  extension's current tab) is per-turn state: it rides on the engine opts
    *  and lands in the prompt's dynamic (non-cached) Current Page section.
-   *  `summon` (@-mention) is this turn's expert roster, and the ONE routing
-   *  rule lives in the engine: one name is a spawn_agent delegation delivered
-   *  verbatim, several enter plan mode. Absent/empty is a normal turn.
    *  `knowledgeBase` (PLAN-knowledge-groups G5) is this turn's @知识库 scope:
    *  staged onto the engine so prepareTurn makes it the turn's retrieval
    *  scope; null (no mention) unscopes. `forcedSkills` is this turn's
@@ -1455,14 +1482,14 @@ export class AgentSessionManagerImpl {
     sessionId: string,
     content: string,
     pageContext?: PageContext,
-    summon?: SummonedExpert[],
     knowledgeBase?: { id: string; name: string } | null,
     forcedSkills?: string[] | null,
     turnOptions?: { preservePreviewBaseline?: boolean },
   ): Promise<void> {
     const entry = await this.ensureEntry(sessionId)
     this.refreshConversationApproval(sessionId, entry)
-    await this.refreshExpertContext(sessionId, entry)
+    this.refreshConversationPlanMode(sessionId, entry)
+    this.refreshConversationWorkMode(sessionId, entry)
     entry.engine.opts.pageContext = pageContext
     entry.engine.setKnowledgeBaseScope(knowledgeBase ?? null)
     entry.engine.setForcedSkills(forcedSkills ?? null)
@@ -1506,10 +1533,7 @@ export class AgentSessionManagerImpl {
       this.emit(sessionId, { type: 'preview_baseline_reset' })
     }
     const sandboxCtx = this.sandboxContexts.get(sessionId)
-    const roster = normalizeSummonedExperts(summon)
-    const startTurn = () => roster.length > 0
-      ? entry.engine.startPlanningLoop(content, roster)
-      : entry.engine.startLoop(content)
+    const startTurn = () => entry.engine.startLoop(content)
     let turn: Promise<unknown>
     try {
       turn = Promise.resolve(sandboxCtx ? sessionSandbox.run(sandboxCtx, startTurn) : startTurn())
@@ -1608,7 +1632,7 @@ export class AgentSessionManagerImpl {
       ...epochTargetOf(this.sessions, sessionId),
     }
     return {
-      messages: entry.engine.messages,
+      messages: withoutDeadBackgroundPids(entry.engine.messages),
       status,
       streamingBlocks: entry.engine.streamingBlocks as unknown[],
       plan: entry.engine.plan ?? null,
@@ -1694,6 +1718,19 @@ export class AgentSessionManagerImpl {
       // getFileChanges the same way the initial pull does — the desktop client
       // builds its store from events alone and never snapshots.
       case 'getFileTurnStart': return entry.engine.getFileTurnStart()
+      // 悬浮条的重载播种（2026-12-29）：行原本只活在窗口内存 + 实时事件里，
+      // 重载/重开后的窗口永远等不到已跑任务的补发。清单走 ownership 表
+      // （svcListBackground），UI 只取 alive 行——死任务由快照侧的死 pid
+      // 清洗保持卡片诚实。
+      case 'getBackgroundTasks': return svcListBackground(sessionId)
+      // Background agent/plan ledger (M3): mirror of live queued/running rows
+      // for the floating strip + user cancel entry.
+      case 'getBackgroundAgentTasks':
+        return [...(entry.engine.backgroundAgentTasks?.values() ?? [])]
+          .filter((t) => t.status === 'queued' || t.status === 'running')
+          .map((t) => ({ ...t }))
+      case 'cancelBackgroundTask':
+        return entry.engine.cancelBackgroundTask?.(args[0] as string) ?? false
       // The 改动 tree's per-file diff pull (0.5.3 阶段 C 另一半): the ledger's
       // diff segments live in engine memory only — the `file_changes` event and
       // the snapshot stay counts-only — so the strip reads one file's session
@@ -1762,6 +1799,35 @@ export class AgentSessionManagerImpl {
    *  lands the moment the engine goes idle, regardless of what the UI does. */
   private deliverSweepTimer: NodeJS.Timeout
 
+  /** Immediate wakeup probe after a background task status change: only wakes
+   *  when the session is idle and notices are queued; streaming turns let the
+   *  engine drain notices into the next request's state block. */
+  notifyBackgroundTaskChanged(sessionId: string): void {
+    const entry = this.sessions.get(sessionId)
+    if (!entry) return
+    // M3 ledger snapshot (event-driven UI update): always push the current
+    // queued/running agent+plan rows on a ledger transition, even when there
+    // is no completion notice to wake the session for.
+    const liveAgentTasks = [...(entry.engine.backgroundAgentTasks?.values() ?? [])]
+      .filter((t) => t.status === 'queued' || t.status === 'running')
+      .map((t) => ({
+        id: t.id,
+        kind: t.kind,
+        title: t.title,
+        status: t.status,
+        ...(t.result ? { result: t.result } : {}),
+        ...(t.subConversationId ? { subConversationId: t.subConversationId } : {}),
+        ...(t.planId ? { planId: t.planId } : {}),
+        ...(t.createdAt ? { createdAt: t.createdAt } : {}),
+      }))
+    this.emit(sessionId, { type: 'background_agents', tasks: liveAgentTasks })
+    if (entry.engine.backgroundNotices.length === 0) return
+    if (isActiveStatus(entry.engine.agentStatus)) return
+    if (this.runningLoops >= this.maxConcurrentLoops) return
+    if (this.deliveringBackground.has(sessionId)) return
+    void this.deliverBackgroundNotice(sessionId).catch(() => { /* sweep retries later */ })
+  }
+
   /** Deliver every pending background-exit notice as ONE synthetic user turn
    *  (marker-prefixed, so the transcript renders it as a system line, never a
    *  user bubble). The notices STAY on the engine — its own request builder
@@ -1775,35 +1841,54 @@ export class AgentSessionManagerImpl {
     if (isActiveStatus(entry.engine.agentStatus)) return 'busy'
     if (this.runningLoops >= this.maxConcurrentLoops) return 'busy'
     this.deliveringBackground.add(sessionId)
+    let consumed: typeof entry.engine.backgroundNotices = []
     try {
-      const notices = [...entry.engine.backgroundNotices]
+      // Consume the queue synchronously before ask(): the synthetic turn
+      // carries the full notice, and leaving entries queued let a second wake
+      // trigger (progress upsert) pass the idle gate and deliver the same
+      // notice twice (observed 2027-01-02: duplicate [[background-notice]]
+      // user messages). A failed ask restores them for the periodic sweep.
+      consumed = entry.engine.backgroundNotices.splice(0, entry.engine.backgroundNotices.length)
+      const notices = [...consumed]
       const sandboxCtx = this.sandboxContexts.get(sessionId)
-      // 任务名（PLAN-background-tasks D）：引擎台账带来的命令首行，超长截到
-      // 60 列——首行汇总是给人看的，明细段（模型段）保留完整命令。
-      const nameOf = (n: { pid: number; command?: string }): string => {
+      const isAgentNotice = (n: { kind?: string }): boolean => n.kind === 'subagent' || n.kind === 'plan'
+      const nameOf = (n: { pid?: number; command?: string; title?: string }): string => {
+        if (typeof n.title === 'string' && n.title.trim()) return n.title.trim().slice(0, 60)
         const raw = typeof n.command === 'string' ? n.command.trim().split('\n', 1)[0] : ''
         return raw ? (raw.length > 60 ? `${raw.slice(0, 57)}...` : raw) : `pid=${n.pid}`
       }
-      const resultOf = (n: { code: number | null }): string =>
-        n.code === 0 ? '成功' : n.code === null ? '已结束' : `失败，退出码 ${n.code}`
+      const resultOf = (n: { code?: number | null; status?: string }): string => {
+        if (typeof n.status === 'string' && n.status) {
+          return n.status === 'completed' ? '完成' : n.status === 'failed' ? '失败' : n.status === 'aborted' ? '已取消' : n.status === 'interrupted' ? '已中断' : n.status === 'needs_decision' ? '需要决策' : n.status
+        }
+        return n.code === 0 ? '成功' : n.code === null ? '已结束' : `失败，退出码 ${n.code}`
+      }
       // 首行 = marker 行的唯一可见面：转录系统行只渲染 marker 后的第一行
       // （shared/background-notice.backgroundNoticeBody 取首行），所以「任务名
       // + 执行结果」必须全在这一行里；marker 之下的段是给模型的，不上屏。
       const summary = notices.map((n) => `${nameOf(n)}（${resultOf(n)}）`).join('、')
       const lines: string[] = []
       for (const n of notices) {
+        if (isAgentNotice(n)) {
+          const detail = typeof (n as { detail?: unknown }).detail === 'string' ? (n as { detail: string }).detail : ''
+          const agentId = typeof (n as { agentId?: unknown }).agentId === 'string' && (n as { agentId: string }).agentId
+            ? `（agentId: ${(n as { agentId: string }).agentId}）`
+            : ''
+          lines.push(`- ${n.kind === 'plan' ? '背景计划' : '后台子代理'}「${nameOf(n)}」状态：${resultOf(n)}${agentId}${detail ? `\n\n${detail}` : ''}`)
+          continue
+        }
         // 内联输出尾 2KB：省一次 exec_logs 工具往返。读走会话沙盒（exec_logs
         // 的 pid 鉴权就是 backgroundPids 会员检查），读不到就如实省略。
         let tail = ''
         try {
-          tail = sandboxCtx ? (sessionSandbox.run(sandboxCtx, () => svcExecLogs(n.pid, 2048)) ?? '') : ''
+          tail = sandboxCtx ? (sessionSandbox.run(sandboxCtx, () => svcExecLogs(n.pid!, 2048)) ?? '') : ''
         } catch { tail = '' }
         lines.push(`- pid=${n.pid}「${nameOf(n)}」退出码 ${n.code ?? 'null'}${tail ? `\n\n输出尾部：\n${tail}` : ''}`)
       }
       const content = [
         `${BACKGROUND_NOTICE_MARKER} 后台任务已完成：${summary}`,
         '',
-        '先前转入后台运行的命令已结束：',
+        '先前转入后台运行的任务已结束：',
         '',
         ...lines,
         '',
@@ -1812,8 +1897,11 @@ export class AgentSessionManagerImpl {
       // ask 自带并发记账（runningLoops / FIFO）与授权/专家上下文刷新；合成
       // 消息即普通回合——转录、持久化、token 记账全部按既有路径走。它不是
       // 用户新回合，保留上一轮预览基线，免得后台任务回报把审阅中的 diff 清掉。
-      await this.ask(sessionId, content, undefined, undefined, undefined, undefined, { preservePreviewBaseline: true })
+      await this.ask(sessionId, content, undefined, undefined, undefined, { preservePreviewBaseline: true })
       return 'delivered'
+    } catch (err) {
+      if (consumed.length > 0) entry.engine.backgroundNotices.splice(0, 0, ...consumed)
+      throw err
     } finally {
       this.deliveringBackground.delete(sessionId)
     }
@@ -1845,13 +1933,19 @@ export class AgentSessionManagerImpl {
     const boundProjectId = getConversationProjectId(sessionId)
     let projectName: string | undefined
     let projectOverview: string | undefined
+    let projectWorkspaces: string[] = []
     if (boundProjectId && boundProjectId !== DEFAULT_PROJECT_ID) {
       const boundProject = await projectStore.get(boundProjectId).catch(() => null)
       if (boundProject) {
         projectName = boundProject.name
         projectOverview = boundProject.overview
+        projectWorkspaces = projectWorkspaceDirs(boundProject)
       }
     }
+    const activeWorkspaceDir = this.sandboxContexts.get(sessionId)?.workspaceDir ?? settings.workspaceDir ?? WORKSPACE_DIR
+    const workspaceDirs = mergeWorkspaceDirs(activeWorkspaceDir, projectWorkspaces)
+    const liveCtx = this.sandboxContexts.get(sessionId)
+    if (liveCtx) liveCtx.workspaceDirs = workspaceDirs
     entry.engine.updateOptions({
       apiKey: profile.apiKey ?? null,
       baseURL: profile.baseURL,
@@ -1876,11 +1970,17 @@ export class AgentSessionManagerImpl {
       memoryManager: managers.memoryManager,
       knowledgeManager: managers.knowledgeManager,
       platformInfo: managers.platformInfo,
-      workspaceDir: this.sandboxContexts.get(sessionId)?.workspaceDir ?? settings.workspaceDir ?? WORKSPACE_DIR,
+      workspaceDir: activeWorkspaceDir,
+      workspaceDirs,
       projectName,
       projectOverview,
       skillsDir: SKILLS_DIR,
       approvalMode: this.effectiveApprovalMode(sessionId, entry),
+      // 计划模式同属 updateOptions 整包替换的字段：漏梗会被设置刷新/模型切换
+      // 悄悄清成 undefined（执行模式），计划模式开关必须每次重建都带回。
+      planMode: getConversationPlanMode(sessionId),
+      // 工作模式（2027-01-01）同属整包替换字段：漏梗会被悄悄清成 auto。
+      workMode: getConversationWorkMode(sessionId),
       locale: settings.locale === 'en' ? 'en' : 'zh',
       conversationId: sessionId,
       // Re-attached here too: updateOptions replaces the bag wholesale, and a
@@ -1941,6 +2041,17 @@ export class AgentSessionManagerImpl {
       await this.refreshOptions(sessionId).catch((err) => {
         console.warn('[AgentSession] project update: refresh failed', sessionId, err)
       })
+      // A removed extra workspace rebinds its conversations to the primary in
+      // the DB; bring the live context along so the next request uses it too.
+      const rowDir = getConversationWorkspaceDir(sessionId)
+      const ctx = this.sandboxContexts.get(sessionId)
+      if (rowDir && ctx && ctx.workspaceDir !== rowDir) {
+        try {
+          this.rebindSessionWorkspace(sessionId, rowDir)
+        } catch (err) {
+          console.warn('[AgentSession] project update: workspace rebind failed', sessionId, err)
+        }
+      }
     }
   }
 

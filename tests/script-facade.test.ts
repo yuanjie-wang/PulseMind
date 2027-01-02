@@ -26,6 +26,7 @@ function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
     execKill: async () => true,
     execList: async () => [],
     gitInvoke: async () => ({}),
+    fetchText: async () => null,
     browserExecute: async () => ({ ok: true }),
     mcpListServers: () => [],
     mcpCallTool: async () => ({ success: true, result: {} }),
@@ -34,10 +35,10 @@ function baseServices(overrides?: Partial<ScriptServices>): ScriptServices {
   }
 }
 
-function build(services: ScriptServices, opts?: { denyInstructionWrites?: boolean; writes?: Array<{ path: string; kind: 'created' | 'modified' }>; reads?: string[] }) {
+function build(services: ScriptServices, opts?: { denyInstructionWrites?: boolean; writes?: Array<{ path: string; kind: 'created' | 'modified'; delta?: { added: number; removed: number } }>; reads?: string[] }) {
   const facade = createScriptFacade({
     scopeId: 'test',
-    noteWrite: (path, kind) => opts?.writes?.push({ path, kind }),
+    noteWrite: (path, kind, delta) => opts?.writes?.push(delta ? { path, kind, delta } : { path, kind }),
     noteRead: (path) => opts?.reads?.push(path),
     emitImage: () => {},
     denyInstructionWrites: opts?.denyInstructionWrites,
@@ -48,7 +49,7 @@ function build(services: ScriptServices, opts?: { denyInstructionWrites?: boolea
 
 describe('agent.workspace', () => {
   it('write：不存在 → created；已存在 → modified；成功才 noteWrite', async () => {
-    const writes: Array<{ path: string; kind: 'created' | 'modified' }> = []
+    const writes: Array<{ path: string; kind: 'created' | 'modified'; delta?: { added: number; removed: number } }> = []
     let exists = false
     const agent = build(baseServices({
       fileStat: async () => (exists ? { size: 1, birthtime: '', mtime: '', isDirectory: false } : null),
@@ -59,7 +60,8 @@ describe('agent.workspace', () => {
     const w2 = (await agent.workspace.write('/ws/a.txt', 'y')) as { kind: string }
     expect(w2.kind).toBe('modified')
     expect(writes).toEqual([
-      { path: '/ws/a.txt', kind: 'created' },
+      { path: '/ws/a.txt', kind: 'created', delta: { added: 1, removed: 0 } },
+      // 覆盖已有文件：旧内容未读，delta 缺席 = 不可计（与直接 write 同口径）
       { path: '/ws/a.txt', kind: 'modified' },
     ])
   })
@@ -69,6 +71,18 @@ describe('agent.workspace', () => {
     const agent = build(baseServices({ writeFile: async () => ({ success: false, error: 'Write blocked by sandbox' }) }), { writes })
     await expect(agent.workspace.write('/x', 'y')).rejects.toThrow('Write blocked by sandbox')
     expect(writes).toHaveLength(0)
+  })
+
+  it('append 写入带全加行 delta，尾换行不算一行', async () => {
+    const writes: Array<{ path: string; kind: 'created' | 'modified'; delta?: { added: number; removed: number } }> = []
+    const agent = build(baseServices({
+      fileStat: async () => ({ size: 1, birthtime: '', mtime: '', isDirectory: false }),
+      writeFile: async () => ({ success: true }),
+    }), { writes })
+    await agent.workspace.write('/ws/a.txt', 'line1\nline2\n', { append: true })
+    expect(writes).toEqual([
+      { path: '/ws/a.txt', kind: 'modified', delta: { added: 2, removed: 0 } },
+    ])
   })
 
   it('read 缺失 → 诚实报错；命中返回文本；成功读取记 noteRead、失败不记', async () => {
@@ -81,13 +95,16 @@ describe('agent.workspace', () => {
   })
 
   it('edit 成功 → noteWrite modified；失败 → throw', async () => {
-    const writes: Array<{ path: string; kind: 'created' | 'modified' }> = []
+    const writes: Array<{ path: string; kind: 'created' | 'modified'; delta?: { added: number; removed: number } }> = []
     const agent = build(baseServices({
       editFile: async (input) => (input.oldStr === 'hit' ? { success: true, replacements: 2 } : { success: false, error: 'not found' }),
     }), { writes })
     const r = (await agent.workspace.edit('/ws/a.txt', 'hit', 'new')) as { replacements: number }
     expect(r.replacements).toBe(2)
-    expect(writes).toEqual([{ path: '/ws/a.txt', kind: 'modified' }])
+    // old 'hit' 1 行 × 2 次 → new 'new' 1 行 × 2 次（与直接 edit 的 countTextLines 口径一致）
+    expect(writes).toEqual([
+      { path: '/ws/a.txt', kind: 'modified', delta: { added: 2, removed: 2 } },
+    ])
     await expect(agent.workspace.edit('/ws/a.txt', 'miss', 'new')).rejects.toThrow('not found')
     expect(writes).toHaveLength(1)
   })
@@ -255,7 +272,7 @@ describe('agent.mcp（2026-12-02，A 整卡覆盖）', () => {
     const body = await doc.get('mcp')
     expect(body).toContain('## agent.mcp (lookup)')
     expect(body).toContain('requireApproval')
-    expect(await (agent.documentation() as Promise<string>)).toContain('agent.workspace / agent.shell / agent.git / agent.mcp')
+    expect(await (agent.documentation() as Promise<string>)).toContain('agent.workspace / agent.shell / agent.git / agent.http / agent.mcp')
   })
 })
 

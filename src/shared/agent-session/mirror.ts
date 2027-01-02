@@ -152,6 +152,9 @@ function patchToolUse(block: ToolUseBlock, u: ToolStatusUpdate): ToolUseBlock {
     ...(u.status !== undefined ? { status: u.status as ToolUseBlock['status'] } : {}),
     ...(u.exitCode !== undefined ? { exitCode: u.exitCode } : {}),
     ...(u.output !== undefined ? { output: u.output } : {}),
+    // PLAN-ui-surfaces: the declarative card mirror rides the same diff as
+    // `output` — first appearance is guaranteed by the emitter's signature.
+    ...(u.ui !== undefined ? { ui: u.ui } : {}),
     // The spawn link arrives after the block did (spawn_agent writes it while
     // executing), which is exactly what this diff exists for.
     ...(u.subConvId !== undefined ? { subConvId: u.subConvId } : {}),
@@ -174,6 +177,8 @@ function patchMessageStats(msg: AgentMessage, u: MessageStatsUpdate): AgentMessa
   return {
     ...msg,
     ...(u.processingMs !== undefined ? { processingMs: u.processingMs } : {}),
+    ...(u.ttftMs !== undefined ? { ttftMs: u.ttftMs } : {}),
+    ...(u.requestMs !== undefined ? { requestMs: u.requestMs } : {}),
     ...(u.inputTokens !== undefined ? { inputTokens: u.inputTokens } : {}),
     ...(u.outputTokens !== undefined ? { outputTokens: u.outputTokens } : {}),
     ...(u.promptCacheHitTokens !== undefined ? { promptCacheHitTokens: u.promptCacheHitTokens } : {}),
@@ -283,14 +288,33 @@ export function applySessionEvent(state: SessionState, data: AgentEventData): bo
       if (data.event.summary) state.historySummary = data.event.summary
       return true
     }
-    case 'background_task': {
-      // No mirror state to fold (PLAN-background-tasks B): a background
-      // process's exit carries no transcript change — the per-client UI state
-      // (sidebar light, running count, delivery, notification) is kept by each
-      // client's own event subscription. The explicit case documents the event
-      // as consumed-and-ignored here, apart from `default`'s unknown-event
-      // contract (new events must degrade, not crash, on older mirrors).
+    case 'background_agents':
+      // Transport-only UI snapshot; no mirror state changes.
       return false
+    case 'background_task': {
+      // exit 携带的唯一镜像变化是「回执翻转」（2026-12-29 Windows 实报）：
+      // 工具块上的 backgroundPid 是粘性字段——diff 重发对死 pid 省略该字段，
+      // patchToolUse「缺席即不补」让镜像永远保着旧 pid，CommandCard 的
+      // 「后台运行中 (pid=N)」行与 kill 钮对一个已退出的进程永远成立
+      // （被追踪的包装进程先于负载退出时，卡片还反过来支撑「任务在跑」的
+      // 错觉）。exit 到达即摘 pid、按真实退出码落 exitCode（null = 信号杀，
+      // 与前台 -1 同约定）。灯计数/投递/通知仍归各客户端自己的订阅管（那些
+      // 不是镜像态）——这里只对镜像负责，三客户端同一 fold。
+      if (data.phase !== 'exit') return false
+      state.messages = state.messages.map((msg) => {
+        if (!msg.contentBlocks?.length) return msg
+        let msgTouched = false
+        const blocks = msg.contentBlocks.map((block) => {
+          if (block.type !== 'tool_use') return block
+          if ((block as { backgroundPid?: number }).backgroundPid !== data.pid) return block
+          msgTouched = true
+          const flipped = { ...block, exitCode: data.code ?? -1 } as ToolUseBlock
+          delete (flipped as { backgroundPid?: number }).backgroundPid
+          return flipped
+        })
+        return msgTouched ? { ...msg, contentBlocks: blocks } : msg
+      })
+      return true
     }
     default:
       return false

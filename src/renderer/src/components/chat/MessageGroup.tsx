@@ -21,9 +21,7 @@ import {
   ReloadOutlined,
   BranchesOutlined,
   ApartmentOutlined,
-  BellOutlined,
-  LikeOutlined,
-  DislikeOutlined
+  BellOutlined
 } from '@ant-design/icons'
 import { Dropdown, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
@@ -43,21 +41,25 @@ import { ApprovalArea } from './ApprovalArea'
 import { toolDetailSummary, toolDisplayName, subAgentSessionTitle } from './tool-summary'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { MARKDOWN_TASK_LIST_COMPONENTS } from './MarkdownTaskList'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
 import { stripImageFileRefs } from '../../../../shared/image-refs'
 import { AssistantMarkdown } from './assistant-markdown'
 import { ThinkingBlockView, ThinkingRedactedRow } from './ThinkingBlockView'
 import { FileRefChip } from './FileRefChip'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { useBackgroundTasksStore } from '../../stores/backgroundTasksStore'
 import { enqueueCompileForFile } from '../knowledge/compile-queue'
 import { createKnowledgeSaveAction } from './knowledge-save'
 import { stripMessageIdSuffix } from './message-segments'
 import { useMarkdownThemeClass } from '../../theme/mode'
 import { CODE_FONT } from '../../theme/tokens'
-import { MESSAGE_PROSE_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
+import { MESSAGE_CARD_INSET_X, MESSAGE_PROSE_MAX_WIDTH } from '../../../../shared/ui/layout-widths'
 import { CollapseBody, POP_ANIM, SHAKE_ANIM } from './motion'
 import { hoverCardStyles } from '../common/hover-card'
 import { UserMessageClamp } from './UserMessageClamp'
+import { SurfaceCard, type SurfaceActionPayload } from './surfaces/SurfaceCard'
+import { isSurfaceDescriptor } from '../../../../shared/ui-surface/validate'
 
 // --- Bubble styles ---
 
@@ -121,7 +123,7 @@ const userToolBtnStyle: React.CSSProperties = {
  *  as <br>, so soft breaks keep rendering as line breaks while the parser's own
  *  block separators collapse away. */
 const USER_MD_BASE: NonNullable<React.ComponentProps<typeof XMarkdown>['config']> = { breaks: true }
-const USER_MD_COMPONENTS = { code: CodeBlock, img: LocalImage }
+const USER_MD_COMPONENTS = { code: CodeBlock, img: LocalImage, ...MARKDOWN_TASK_LIST_COMPONENTS }
 const FLEX_COL: React.CSSProperties = { display: 'flex', flexDirection: 'column' }
 
 function UserMarkdownText({ text }: { text: string }): React.ReactElement {
@@ -181,17 +183,23 @@ function hasDisplayableContent(msg: AgentMessage): boolean {
 
 function CollapsibleToolBlock({
   block,
+  conversationId,
   onApproveTool,
   onRejectTool,
   onKillTool,
   onPromoteTool,
   onRespondToTool,
+  onSurfaceAction,
   onOpenSubAgent,
   completedFromResult = false,
   receiving = false,
   awaitingApproval = true
 }: {
   block: ToolUseBlock
+  /** Owning conversation — looks up the live background ledger row for a
+   *  background spawn_agent call so the card keeps a running indicator/stop
+   *  action until the ledger settles (same lifecycle as exec's backgroundPid). */
+  conversationId?: string
   onApproveTool?: (toolUseId: string, alwaysAllow?: boolean) => void
   onRejectTool?: (toolUseId: string) => void
   onKillTool?: (toolUseId: string) => void
@@ -200,6 +208,9 @@ function CollapsibleToolBlock({
    *  button beside 终止 when the handler is present and the block is running. */
   onPromoteTool?: (toolUseId: string) => void
   onRespondToTool?: (toolUseId: string, response: string) => void
+  /** PLAN-ui-surfaces: the host's structured-action send channel (main chat
+   *  only). Absent (nested transcripts) ⇒ the card's 回传 buttons hide. */
+  onSurfaceAction?: (payload: SurfaceActionPayload) => void
   /** Open a spawn card's sub-conversation in the host's session view. Absent
    *  means the host has no drill-in (a nested transcript), so no icon shows. */
   onOpenSubAgent?: (subConvId: string, title: string) => void
@@ -211,6 +222,11 @@ function CollapsibleToolBlock({
   awaitingApproval?: boolean
 }): React.ReactElement {
   const { t } = useTranslation()
+  // PLAN-ui-surfaces: a valid descriptor swaps the card body for the native
+  // surface (invalid → null → plain output view). ui only lands at result
+  // time, so streaming/needs-action states can never carry one — but the
+  // needsAction guard stays as belt-and-braces.
+  const surface = block.ui && isSurfaceDescriptor(block.ui) ? block.ui : null
   // The detail half only — the bold span beside it already names the verb, and
   // `toolBlockSummary` would print it a second time (「运行命令  运行命令 · …」).
   const summary = toolDetailSummary(block)
@@ -218,6 +234,10 @@ function CollapsibleToolBlock({
   // parked half matters — a tool still being generated is 'pending' too, and it
   // has nothing to approve yet.
   const needsAction = block.status === 'pending' && !!onApproveTool && awaitingApproval
+  // SurfaceDescriptor 结果也收在工具行里：展开 execution_segment 后先看到
+  // 各工具行，用户点开对应行才渲染表格卡（user 2027-01-02：展开
+  // execution_segment 后 SurfaceDescriptor 表格不用自动展开）。仅 ask_user
+  // 默认展开。
   const [collapsed, setCollapsed] = useState(block.name !== 'ask_user')
 
   // Status-settlement feedback: the header glyph pops when a LIVE call completes
@@ -225,12 +245,6 @@ function CollapsibleToolBlock({
   // settled — the effect only fires on a status CHANGE after mount, so opening
   // an old conversation never replays the pop.
   const [settleFx, setSettleFx] = useState<'pop' | 'shake' | null>(null)
-  // 经验拉取卡片的有用/没用反馈（2026-12-21）：从 pick_skill 信封的 Location 行
-  // 提经验 id；只对带经验信封的结果显示按钮。
-  const [experienceFeedback, setExperienceFeedback] = useState<'useful' | 'useless' | null>(null)
-  const experienceId = (block.name === 'pick_skill' && typeof block.output === 'string' && block.output.includes('## Experience:'))
-    ? (block.output.match(/[/\\]experience[/\\]([^/\\`\s]+)[/\\]EXPERIENCE\.md/)?.[1] ?? '')
-    : ''
   const prevStatusRef = useRef(block.status)
   useEffect(() => {
     const prev = prevStatusRef.current
@@ -258,9 +272,33 @@ function CollapsibleToolBlock({
   // has no subConvId to offer.
   const subConvId = block.subConvId
   const canOpenSession = block.name === 'spawn_agent' && !!subConvId && !!onOpenSubAgent
+  // Live background spawn_agent marker (M3 visualization): the tool card
+  // settles 'completed' the moment the background envelope returns, so
+  // liveness comes from the session's live ledger snapshot (agentsByConversation)
+  // matched by subConvId. When the ledger removes the row the marker drops and
+  // the ordinary success face returns.
+  const liveBackgroundAgentTask = useBackgroundTasksStore((s) => {
+    if (!conversationId || block.name !== 'spawn_agent' || !block.subConvId) return undefined
+    return s.agentsByConversation[conversationId]?.find(
+      (t) => t.subConversationId === block.subConvId && (t.status === 'queued' || t.status === 'running'),
+    )
+  })
+  const backgroundAgent = liveBackgroundAgentTask
+    ? {
+        status: liveBackgroundAgentTask.status,
+        progress: typeof liveBackgroundAgentTask.result?.progress === 'string'
+          ? liveBackgroundAgentTask.result.progress
+          : undefined,
+      }
+    : undefined
 
   return (
-    <div style={{ margin: '2px 0' }}>
+    // 单侧下边距（间距不均，user 2027-01-01）：'2px 0' 的上下边距在折叠行为上
+    // 分裂——同一执行组内的多工具行是普通块级兄弟，2px+2px 塌缩成 2px；跨
+    // MessageGroup 边界（__think / __exec 切片各自己的 flex 根）时边距被 flex
+    // 容器扣住不塌缩，2+2=4px。单工具回合看不出差别，一带并行工具批中缝就窄
+    // 一截。只保留下边距后两种容器都给出恒定 4px。
+    <div style={{ marginBottom: 4 }}>
       {/* Collapsible header bar */}
       <div
         data-tool-head={block.id}
@@ -304,7 +342,7 @@ function CollapsibleToolBlock({
             animation: settleFx === 'pop' ? POP_ANIM : settleFx === 'shake' ? SHAKE_ANIM : undefined
           }}
         >
-          {block.status === undefined && completedFromResult ? <CheckOutlined style={{color:'#4ec9b0'}} /> : block.status === undefined ? <ArrowDownOutlined style={{color:'var(--pm-text-muted)'}} /> : block.status === 'running' ? <LoadingOutlined spin /> : block.status === 'completed' ? (block.exitCode === 0 ? <CheckOutlined style={{color:'#4ec9b0'}} /> : <CloseOutlined style={{color:'#f44747'}} />) : block.status === 'rejected' ? <CloseOutlined style={{color:'#f44747'}} /> : <HourglassOutlined />}
+          {backgroundAgent ? <LoadingOutlined spin style={{ color: 'var(--pm-link)' }} /> : block.status === undefined && completedFromResult ? <CheckOutlined style={{color:'#4ec9b0'}} /> : block.status === undefined ? <ArrowDownOutlined style={{color:'var(--pm-text-muted)'}} /> : block.status === 'running' ? <LoadingOutlined spin /> : block.status === 'completed' ? (block.exitCode === 0 ? <CheckOutlined style={{color:'#4ec9b0'}} /> : <CloseOutlined style={{color:'#f44747'}} />) : block.status === 'rejected' ? <CloseOutlined style={{color:'#f44747'}} /> : <HourglassOutlined />}
         </span>
         {/* Tool name — the human verb (PLAN-tool-ux T1); the object stays in the detail half */}
         <span style={{ fontWeight: 600, color: 'var(--pm-text-strong)', flexShrink: 0, fontSize: 12 }}>{toolDisplayName(block.name, t)}</span>
@@ -319,6 +357,13 @@ function CollapsibleToolBlock({
             fontSize: 12
           }}>
             {summary}
+          </span>
+        )}
+        {/* Live background sub-agent indicator — the collapsed header keeps
+            saying it is running after the spawn envelope settled. */}
+        {backgroundAgent && (
+          <span style={{ color: 'var(--pm-link)', fontSize: 11, flexShrink: 0, fontWeight: 500 }}>
+            {t('commandCard.backgroundAgentRunning')}
           </span>
         )}
         {/* Action hint for pending tools */}
@@ -361,39 +406,6 @@ function CollapsibleToolBlock({
             <EyeOutlined style={{ color: 'var(--pm-text-quiet)', fontSize: 14 }} title={t('messageGroup.viewSubagent')} />
           </span>
         )}
-        {/* Experience feedback (2026-12-21): useful / useless, one click per card. */}
-        {experienceId && (
-          <>
-            <span
-              className={PRESS_CLASS}
-              data-experience-feedback="useful"
-              title={t('messageGroup.experienceUseful')}
-              onClick={(e) => {
-                e.stopPropagation()
-                if (experienceFeedback) return
-                setExperienceFeedback('useful')
-                void Promise.resolve(window.electronAPI?.recordExperienceFeedback?.(experienceId, true)).catch(() => {})
-              }}
-              style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
-            >
-              <LikeOutlined style={{ color: experienceFeedback === 'useful' ? '#4ec9b0' : 'var(--pm-text-quiet)', fontSize: 13 }} />
-            </span>
-            <span
-              className={PRESS_CLASS}
-              data-experience-feedback="useless"
-              title={t('messageGroup.experienceUseless')}
-              onClick={(e) => {
-                e.stopPropagation()
-                if (experienceFeedback) return
-                setExperienceFeedback('useless')
-                void Promise.resolve(window.electronAPI?.recordExperienceFeedback?.(experienceId, false)).catch(() => {})
-              }}
-              style={{ flexShrink: 0, lineHeight: 1, cursor: 'pointer' }}
-            >
-              <DislikeOutlined style={{ color: experienceFeedback === 'useless' ? '#f44747' : 'var(--pm-text-quiet)', fontSize: 13 }} />
-            </span>
-          </>
-        )}
         {/* Expand/collapse icon */}
         <span style={{ color: 'var(--pm-text-faint)', fontSize: 11, flexShrink: 0 }}>
           {collapsed ? <RightOutlined /> : <DownOutlined />}
@@ -417,25 +429,38 @@ function CollapsibleToolBlock({
           through CollapseBody (@starting-style, see motion.tsx); closing is the
           plain unmount it always was. */}
       <CollapseBody open={!collapsed}>
-        {needsAction && onRejectTool ? (
+        {surface && !needsAction ? (
+          // PLAN-ui-surfaces: the native card replaces the terminal body — the
+          // header above (glyph / name / summary) stays exactly as it was.
+          // 等宽三卡（2026-12-31，user「ask user、ui卡片、html卡片，三者要等宽，
+          // 都要居中」）：工具块内的 ui 卡与 ask 卡（askCardStyle）、正文
+          // ```ui / HTML 卡（pm-chat-prose 的水平 padding）同一档内收
+          // （MESSAGE_CARD_INSET_X）；内收落在宿主而不是 SurfaceCard 本体——
+          // 围栏路径复用同一张卡，卡上再加边距会叠成两层。
+          <div style={{ margin: `0 ${MESSAGE_CARD_INSET_X}px` }}>
+            <SurfaceCard descriptor={surface} onSurfaceAction={onSurfaceAction} />
+          </div>
+        ) : needsAction && onRejectTool ? (
           <CommandCard
             block={block}
             onApprove={() => onApproveTool(block.id)}
             onReject={() => onRejectTool(block.id)}
             onToolResponse={onRespondToTool}
           />
-        ) : (block.status === 'running' || block.backgroundPid != null) && onKillTool ? (
+        ) : (block.status === 'running' || block.backgroundPid != null || !!backgroundAgent) && onKillTool ? (
           // A background block carries its own kill: killTool routes
-          // backgroundPid blocks through execKill (P0-3), not the foreground
-          // scalar — that is why the button survives past 'completed'.
+          // backgroundPid blocks through execKill (P0-3), and background
+          // spawn_agent blocks through cancelBackgroundTask — that is why the
+          // button survives past 'completed'.
           <CommandCard
             block={block}
+            backgroundAgent={backgroundAgent}
             onKill={() => onKillTool(block.id)}
             onPromote={block.status === 'running' && block.backgroundPid == null && onPromoteTool ? () => onPromoteTool(block.id) : undefined}
             onToolResponse={onRespondToTool}
           />
         ) : (
-          <CommandCard block={block} />
+          <CommandCard block={block} backgroundAgent={backgroundAgent} />
         )}
       </CollapseBody>
 
@@ -460,6 +485,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onApproveTool,
   onRejectTool,
   onRespondToTool,
+  onSurfaceAction,
   onKillTool,
   onPromoteTool,
   conversationId,
@@ -489,6 +515,9 @@ export const MessageGroup = React.memo(function MessageGroup({
   onApproveTool: (toolUseId: string, alwaysAllow?: boolean) => void
   onRejectTool: (toolUseId: string) => void
   onRespondToTool?: (toolUseId: string, response: string) => void
+  /** PLAN-ui-surfaces: the structured-card send channel. Only the main chat
+   *  host passes it; nested transcripts render 回传-less cards, as before. */
+  onSurfaceAction?: (payload: SurfaceActionPayload) => void
   onKillTool: (toolUseId: string) => void
   /** 运行中「转入后台」(PLAN-background-tasks A). Optional: hosts without the
    *  handler (popout, previews) render the card without the button. */
@@ -944,7 +973,12 @@ export const MessageGroup = React.memo(function MessageGroup({
                 <div
                   key={i}
                   className={`${mdClass} pm-chat-prose`}
-                  style={{ paddingLeft: 12, '--pm-chat-prose-width': `${MESSAGE_PROSE_MAX_WIDTH}px` } as React.CSSProperties}
+                  // 左右对称内收（2026-12-31，user「ui卡片的左右两侧边距不一致」→
+                  // 同日「ask user、ui卡片、html卡片，三者要等宽，都要居中」）：
+                  // 建仓起这里只有 paddingLeft: 12，正文内的 ```ui / HTML 卡片
+                  // 落出来左 12 右 0；这一层 padding 就是围栏卡的唯一内收
+                  // （MESSAGE_CARD_INSET_X），与 ask 卡、工具块 ui 卡同档等宽。
+                  style={{ padding: `0 ${MESSAGE_CARD_INSET_X}px`, '--pm-chat-prose-width': `${MESSAGE_PROSE_MAX_WIDTH}px` } as React.CSSProperties}
                 >
                   <FileRefChip
                     text={block.text}
@@ -977,12 +1011,14 @@ export const MessageGroup = React.memo(function MessageGroup({
                 <CollapsibleToolBlock
                   key={i}
                   block={tb}
+                  conversationId={conversationId}
                   receiving={msg.id === 'streaming-exec'}
                   onApproveTool={onApproveTool}
                   onRejectTool={onRejectTool}
                   onKillTool={onKillTool}
                   onPromoteTool={onPromoteTool}
                   onRespondToTool={onRespondToTool}
+                  onSurfaceAction={onSurfaceAction}
                   onOpenSubAgent={onOpenSubAgent}
                   awaitingApproval={awaitingApproval}
                 />

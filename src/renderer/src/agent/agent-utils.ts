@@ -229,8 +229,30 @@ export function setLoopIterationLimit(value: number | null | undefined): void {
 // ── Spawn Sub-Agent types ──────────────────────────────────────────────
 
 export interface SpawnSubAgentConfig {
-  systemPrompt: string
+  /** Legacy prompt override — ignored for standard sub-agents (they share the
+   *  parent's core prompt). Kept optional for old callers/tests. */
+  systemPrompt?: string
   initialMessages: import('../types/agent').AgentMessage[]
+  /** Execution policy (explore) — enforced at dispatch, never narrows schema. */
+  policy?: { explore?: boolean }
+  /** Context mode (M2): isolated (default) or fork. */
+  contextMode?: 'isolated' | 'fork'
+  /** Pre-minted sub-conversation id (background queued dispatch needs it before spawn). */
+  subConvId?: string
+  /** Background dispatch metadata (M3). */
+  background?: boolean
+  /** Fixed prefix snapshot for fork children (M2). */
+  fixedPrefix?: import('./AgentEngine').FixedPrefix
+  /** Parent session-context snapshot reuse for isolated children (M2). */
+  sessionContextOverride?: string | null
+  /** Number of inherited prefix messages at the head of initialMessages (M2). */
+  inheritedMessageCount?: number
+  /** Fork seed id for tail-only persistence (M2). */
+  forkSeedId?: string
+  /** Seed persistence readiness promise (M2). */
+  seedReady?: Promise<string | null>
+  /** Original context mode preserved across follow-ups. */
+  contextModeRequested?: 'isolated' | 'fork'
   /** Conversation-list title for the sub-agent session (expert name + task). */
   title?: string
   /** 可用技能 / 可用连接器白名单 of the DELEGATED expert pack. The full pack is
@@ -258,6 +280,7 @@ export interface SpawnSubAgentConfig {
    *  代理保留继承的完整访问面（树注册进父 ctx 的 worktreeDirs）。创建失败
    *  照常派发（共享工作区），note 经 handle.worktreeNote 上浮。 */
   worktree?: boolean
+  /** Whether the sub-agent should be spawned in background mode (M3). */
   maxTokens?: number
   maxLoopIterations?: number
   onProgress?: (summary: string) => void
@@ -280,6 +303,10 @@ export interface SubAgentResult {
    *  与「输出被长度上限切断的半截话」。故意不新增 'incomplete' 状态——spawn-tool
    *  有 18 处分支按 status 判定交付/exitCode/isError，翻它们是另一次独立裁决。 */
   stopReason?: import('../types/agent').TurnStopReason
+  /** M2: effective context mode and downgrade reason. */
+  contextMode?: 'isolated' | 'fork'
+  forkDowngradeReason?: string
+  inheritedMessageCount?: number
 }
 
 /** 原始 stop_reason → 终态词。未识别的落 'unknown'：仍是「完成」，只是分类不明，

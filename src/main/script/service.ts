@@ -33,8 +33,9 @@ import {
 import { invokeGitAction } from '../git/git.service'
 import { browserService } from '../browser/BrowserService'
 import { serverManager } from '../mcp/MCPServerManager'
-import { runScriptCode, type ScriptRunOutput } from './kernel'
+import { dropVanishedScriptWrites, runScriptCode, type ScriptRunOutput } from './kernel'
 import { createScriptFacade, formatScriptShellOutput } from './facade'
+import { performSimpleFetch } from '../ipc/api-proxy.handler'
 
 export interface ScriptRunPayload {
   code: string
@@ -60,7 +61,7 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
     target: payload.code.slice(0, 160),
     decision: 'allowed',
   })
-  return runScriptCode(payload, {
+  const out = await runScriptCode(payload, {
     // 返回值超限的 scratch 落盘（2026-12-27）：kernel 级全量 offload——renderer
     // 护栏的 tmp/trunc offload 只能救回被 kernel 256KB 砍过的文本，真尾部在这
     // 里才保得住。dumpLlmRequest 同款直写：不走 svcWriteFile（审计行/路径锁/
@@ -120,6 +121,10 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
           execKill: async (pid) => svcExecKill(pid),
           execList: async () => svcListBackground(scopeId),
           gitInvoke: invokeGitAction,
+          // HTTP（2026-12-31）：与独立 webfetch 同一条 performSimpleFetch 通道
+          // ——SSRF 校验（validateRequestUrl）、50MB 帽、30s 默认超时全在那一
+          // 份实现里，这里只原样转发（timeoutMs 是脚本侧唯一可调项）。
+          fetchText: (url, opts) => performSimpleFetch(url, { method: opts?.method, headers: opts?.headers, body: opts?.body, timeoutMs: opts?.timeoutMs }),
           browserExecute: async (cmd: BrowserCommand) => browserService.executeCommand(cmd, scopeId),
           // MCP（2026-12-02，A 整卡覆盖）：主进程已持有连接，脚本直连——不
           // 经渲染端的 mcp__server__tool 名字路由。config 不下发（里面可能有
@@ -139,4 +144,11 @@ export async function runScript(payload: ScriptRunPayload): Promise<ScriptRunOut
         },
       }),
   })
+  // 写入清单只保留脚本结束时仍在盘上的文件（2027-01-02）：同一段脚本里
+  // 写临时 spec → 跑测试 → `rm -f` 是常见形态，旧清单把这些已删路径也报成
+  // Writes，改动卡与台账便把幽灵文件挂到用户面前（点开「文件不存在或已被
+  // 移动」）。删除发生在脚本内、shell rm 不留痕——结算时按磁盘现状收口是
+  // 唯一不会漏的判据（历史转写由回合改动卡的可见性过滤兜底）。
+  const writes = await dropVanishedScriptWrites(out.writes, async (path) => (await svcFileStat(path)) !== null)
+  return { ...out, writes }
 }

@@ -3,14 +3,16 @@ import type { AgentStatus, AgentMessage, ContentBlock, SteerOutcome, ToolUseBloc
 import type { LlmProfile } from '../../types/settings'
 import { Segmented, App as AntdApp } from 'antd'
 import { useNewTaskStore, type NewTaskMode } from '../../stores/newTaskStore'
-import { useProjectHue } from '../../stores/projectStore'
+import { useProjectHue, useProjectStore } from '../../stores/projectStore'
+import { projectWorkspaceDirs } from '../../../../shared/types/project'
 import { useNavigationStore } from '../../stores/navigationStore'
 import { SegmentBlock } from '../chat/SegmentView'
+import type { SurfaceActionPayload } from '../chat/surfaces/SurfaceCard'
 import { buildSegments, createLiveKeys, getSegmentAnchorId, getSegmentKey, stripMessageIdSuffix, type Segment } from '../chat/message-segments'
 import { useSegmentEntrance } from '../chat/use-segment-entrance'
 import { useTailArrivals } from '../chat/use-tail-arrivals'
 import { routineEntryAllowed, routineEntryTargetIndex } from '../chat/routine-entry'
-import { ChatBody, CHAT_SCROLLER_EDGE_GAP } from '../chat/ChatBody'
+import { ChatBody, CHAT_SCROLLER_EDGE_GAP, COLUMN_ALIGNED_WIDTH } from '../chat/ChatBody'
 import { useDeliverables } from '../../hooks/useDeliverables'
 import { collectTurnDeliverables, segmentTurnPlacement } from '../chat/deliverables'
 import { InputArea, type SendAck } from '../chat/InputArea'
@@ -39,9 +41,11 @@ const WorkspacePane = React.lazy(() => import('../workbench/WorkspacePane').then
 const BrowserPaneChrome = React.lazy(() => import('../browser/BrowserPaneChrome').then((m) => ({ default: m.BrowserPaneChrome })))
 import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { usePreviewPaneSync } from '../../hooks/usePreviewPaneSync'
+import { useCodeIndexTaskPolling } from '../../hooks/useCodeIndexTaskPolling'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { ConversationListItem } from '../../types/conversation'
 import type { SandboxApprovalMode } from '../../../../shared/sandbox/policy'
+import type { WorkMode } from '../../../../shared/work-mode'
 import { MOTION, TABULAR_NUMS } from '../../theme/tokens'
 
 // ── 预留的收放 tween（2026-12-07，user「右侧边窗口的弹出动画和左侧边栏看上去
@@ -111,6 +115,10 @@ interface ChatViewProps {
   onRejectTool: (toolUseId: string) => void
   onKillTool?: (toolUseId: string) => void
   onRespondToTool?: (toolUseId: string, response: string) => void
+  /** PLAN-ui-surfaces: structured-card actions (以此提问) enter the conversation
+   *  through the host's single send contract. Optional — hosts without it
+   *  render read-only cards. */
+  onSurfaceAction?: (payload: SurfaceActionPayload) => void
   onClearError: () => void
   /** 运行中「转入后台」（PLAN-background-tasks A）。Optional：未传的宿主
    *  （popout 等）渲染的命令卡不带该按钮。 */
@@ -147,7 +155,7 @@ interface ChatViewProps {
   /** spawn_agent card's 查看子代理会话 icon → open that sub-agent's session in
    *  the same view the DAG drill-in uses (`SubAgentSessionView`). The chat is
    *  the other entry point: a spawn with no plan node (a plain loop, or a single
-   *  @expert summon) has no node to click, so the card is the only way in. */
+   *  plain loop) has no node to click, so the card is the only way in. */
   onOpenSubAgent?: (subConvId: string, title: string) => void
   /** The plan node whose sub-agent session the host is showing in the drill-in
    *  (App owns subAgentView) — the work-plan panel highlights that card, so the
@@ -177,14 +185,20 @@ interface ChatViewProps {
   conversations: ConversationListItem[]
   /** Switch to a conversation picked from the welcome page's quick entries. */
   onOpenConversation: (key: string) => void
-  /** The active conversation's bound expert id (legacy @-summon binding);
-   *  absent = unbound. */
-  activeExpertId?: string
-  /** Clear the active conversation's expert binding (chip ×). */
-  onUnbindExpert?: (convId: string) => void
   /** Effective tool-approval level for the composer's 授权 button. */
   approvalMode?: SandboxApprovalMode
   onChangeApprovalMode?: (mode: SandboxApprovalMode) => void
+  /** 计划模式（只读规划）：composer 的「计划/执行」开关与读取态。透传给两处
+   *  InputArea；ChatView 自己另出一支计划条（只读徽标 + 可批准时的执行按钮）。 */
+  planMode?: boolean
+  onChangePlanMode?: (enabled: boolean) => void
+  /** 「按此计划执行」：宿主先切回执行模式再自动续发。返回 Promise 让按钮能
+   *  等到落库 + 刷新完成再恢复可点。 */
+  onApprovePlan?: () => void | Promise<void>
+  /** 工作模式（2027-01-01）：composer 的自动/质量优先/速度优先选择，透传给
+   *  两处 InputArea。 */
+  workMode?: WorkMode
+  onChangeWorkMode?: (mode: WorkMode) => void
   /** Suppress the composer while the host overlays this column (the sub-agent
    *  drill-in): the floating Composer is absolute with zIndex 10 inside this
    *  root, so it would paint above the overlay and cover the overlay's tail —
@@ -249,6 +263,7 @@ function ChatView({
   onKillTool,
   onPromoteTool,
   onRespondToTool,
+  onSurfaceAction,
   hasApiKey,
   onClearError,
   onRetryLast,
@@ -272,10 +287,13 @@ function ChatView({
   onWorkspaceResolved,
   conversations,
   onOpenConversation,
-  activeExpertId,
-  onUnbindExpert,
   approvalMode,
   onChangeApprovalMode,
+  planMode,
+  onChangePlanMode,
+  onApprovePlan,
+  workMode,
+  onChangeWorkMode,
   hideComposer,
   hideWorkbench,
   hideTaskSwitcher,
@@ -312,12 +330,6 @@ function ChatView({
     () => (onSendStaged && conversationId ? { convId: conversationId, onSendNow: onSendStaged } : undefined),
     [onSendStaged, conversationId],
   )
-  // Same memo discipline as `staging`: an inline arrow here hands memoized
-  // InputArea a fresh prop every streaming tick and re-renders the whole
-  // composer ~12.5×/s for nothing (review_20260930 中3).
-  const handleUnbindExpert = useCallback(() => {
-    if (conversationId) onUnbindExpert?.(conversationId)
-  }, [conversationId, onUnbindExpert])
   // Context usage for the input area's ring: the projected size once a
   // compaction pass ran (the copy the model actually sees, plus everything
   // appended since), otherwise the same live estimate the compactor reads.
@@ -354,6 +366,12 @@ function ChatView({
   // the callback that writes it.
   const follow = useTailFollow(() => scrollRef.current, {
     onFollowingChange: (f) => setAwayFromBottom(!f),
+    // 提问卡的表单窗口（2026-12-30，user「切换问题时不要上下移动页面」）：
+    // awaiting_user_input 期间没有流式尾部可钉，settle 循环对卡片高度变化的
+    // 自动钉底会把整页拖着位移——否决之。显式动作（回到底部 / 发送后的
+    // resume / jump）与滚动意图语义（按钮、重挂、释放）不受影响；提问卡自己
+    // 在点击时锚定视口位置（CommandCard captureAnchor），离开等待态自动恢复。
+    shouldSnap: () => agentStatus.status !== 'awaiting_user_input',
   })
   // The welcome composer's half of the 新建任务 guidance shake (the picker's
   // half lives in ProjectCards): the wrapper — not InputArea itself, so the
@@ -568,6 +586,17 @@ function ChatView({
   }, [workbenchOpen, workbenchTab, workbenchWidth, pushWidth, chatAreaWidth])
   // write → auto-open, write/edit → refresh open tabs (D3/D7)
   usePreviewPaneSync(conversationId, workspaceDir)
+  // Workspace index builds are background tasks (2027-01-02): poll every
+  // workspace root here so the floating strip surfaces progress even when the
+  // right-hand workspace pane is closed. Same root source the workbench uses
+  // (active workspace + project's extra roots, synced into previewPaneStore).
+  const indexWorkspaceDir = usePreviewPaneStore((s) => s.workspaceDir)
+  const indexWorkspaceDirs = usePreviewPaneStore((s) => s.workspaceDirs)
+  const indexRoots = useMemo(() => {
+    const list = indexWorkspaceDirs.length > 0 ? indexWorkspaceDirs : indexWorkspaceDir ? [indexWorkspaceDir] : []
+    return [...new Set(list.filter((dir): dir is string => !!dir))]
+  }, [indexWorkspaceDirs, indexWorkspaceDir])
+  useCodeIndexTaskPolling(indexRoots)
   // Slim status strip above the composer (W8): the workbench's 计划 tab owns
   // the full DAG — this only reminds that a plan is running while folded.
   const planSettled = plan ? plan.nodes.filter((n) => n.status !== 'pending').length : 0
@@ -576,7 +605,8 @@ function ChatView({
   // 运行中任务」翻面时触发 ChatView 重渲染——行级增删/标签变化不进这里。
   // 只看**本会话**的行（2026-11-09 用户实锤「后台任务跨会话了」）：别的会话
   // 在跑不占本对话的槽；空/未物化的 conversationId 查不到键，?.length 兜 false。
-  const hasBgTasks = useBackgroundTasksStore((s) => !!s.byConversation[conversationId ?? '']?.length)
+  const hasBgTasks = useBackgroundTasksStore((s) => !!s.byConversation[conversationId ?? '']?.length || !!s.agentsByConversation[conversationId ?? '']?.length)
+  const hasIndexTasks = useBackgroundTasksStore((s) => s.indexTasks.length > 0)
   const pendingScrollRef = useRef(false)
   // 从未落过底的首水合也按切换处理（2026-10-31 弹窗裁定「会话区滚动条滚动到
   // 底部」）：弹窗的 conversationId 首帧即到位（activeConvKey 回退 convId），
@@ -691,6 +721,23 @@ function ChatView({
   // The identity color the send button wears, from the project store — the same
   // hue the project card's wash and check icon use.
   const composerProjectHue = useProjectHue(composerProjectId)
+  // Multi-workspace roots for the workbench/preview store: the project's full
+  // workspace list, active workspace first. Single-workspace projects collapse
+  // to the same [workspaceDir] the store already carried.
+  const composerProject = useProjectStore((s) => {
+    if (!composerProjectId || composerProjectId === 'default') return undefined
+    return s.projects.find((p) => p.id === composerProjectId)
+  })
+  useEffect(() => {
+    const dirs: string[] = []
+    if (workspaceDir) dirs.push(workspaceDir)
+    if (composerProject) {
+      for (const dir of projectWorkspaceDirs(composerProject)) {
+        if (!dirs.includes(dir)) dirs.push(dir)
+      }
+    }
+    usePreviewPaneStore.getState().setWorkspaceDirs(dirs)
+  }, [workspaceDir, composerProject])
 
   // Accumulate streaming tool_use blocks across renders so OpenAI's per-delta
   // tool_call chunks don't appear as scattered execution segments.
@@ -803,6 +850,139 @@ function ChatView({
     follow.release()
     target.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }, [follow, jumpToBottom])
+  // 提问卡可见性门（2026-12-30，user「ask_user 在屏幕视区中时提示条不应出现」）：
+  // 等待回答期间在转写滚动容器里盯住待答提问卡（data-ask-pending，与审批条的
+  // data-approval-area 同一先例），卡片任一像素进入可视区即隐藏输入框上方的
+  // 「有一个问题等你回答」——卡片就在眼前，条子是噪音；用户滚走再恢复。
+  // 只门提示条：isAwaitingInput 对输入框的锁不受影响（答案必须走提问卡）。
+  // 清门与「卡片缺席=视区外」都走 rAF 置位——effect 体内不直接 setState
+  // （react-hooks/set-state-in-effect），IO 回调本就是异步置位。
+  const isAwaitingInput = agentStatus.status === 'awaiting_user_input'
+  // 提问不停车（2027-01-01）：纯 ask 挂起解锁输入框（并行回合），混合批
+  // （ask + held 审批块）保持锁。判据 = 转录里有无 'pending' 态 tool_use 块：
+  // ask 块穿 'queued'，held 块穿 'pending'——块状态即混合/纯ask 的单源区分。
+  const parallelInputAllowed = useMemo(
+    () => isAwaitingInput && !messages.some(m => m.contentBlocks.some(b => b.type === 'tool_use' && b.status === 'pending')),
+    [isAwaitingInput, messages]
+  )
+  const [askPendingInView, setAskPendingInView] = useState(false)
+  useEffect(() => {
+    let raf = 0
+    const clearGate = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => setAskPendingInView(false))
+    }
+    if (!isAwaitingInput) {
+      clearGate()
+      return () => cancelAnimationFrame(raf)
+    }
+    const scroller = scrollRef.current
+    if (!scroller || typeof IntersectionObserver === 'undefined') return
+    let io: IntersectionObserver | null = null
+    let observed: HTMLElement | null = null
+    const syncTarget = () => {
+      const pendingAsk = scroller.querySelector<HTMLElement>('[data-ask-pending]')
+      if (pendingAsk === observed) return
+      io?.disconnect()
+      io = null
+      observed = pendingAsk
+      if (!pendingAsk) {
+        clearGate()
+        return
+      }
+      io = new IntersectionObserver((entries) => setAskPendingInView(entries.some((e) => e.isIntersecting)), { root: scroller, threshold: 0 })
+      io.observe(pendingAsk)
+    }
+    syncTarget()
+    // 卡片节点可能晚于等待状态落 DOM、或因分组/恢复被重挂：DOM 变化时重新
+    // 对位观察对象，否则旧节点摘除后门会永远停在 false（提示条反而常驻）。
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(syncTarget)
+    mo?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-ask-pending'] })
+    return () => {
+      mo?.disconnect()
+      io?.disconnect()
+      cancelAnimationFrame(raf)
+    }
+  }, [isAwaitingInput, conversationId])
+  // 计划模式条（2026-12-31，计划模式）：只读徽标常显（计划模式 + 有消息 +
+  // 无覆盖层）；「按此计划执行」仅在回合落定（idle/completed 且不在请求中）
+  // 且最后一条是 assistant 消息时出现——计划模式的产出是模型正文里的计划，
+  // 没有可写的半截工具调用可续，批准后由宿主切回执行模式并续发。按钮点击
+  // 期间自持 disabled（onApprovePlan 内部的落库+刷新是异步的），防双击。
+  const [planApproving, setPlanApproving] = useState(false)
+  const handleApprovePlan = useCallback(async () => {
+    if (!onApprovePlan || planApproving) return
+    setPlanApproving(true)
+    try {
+      await onApprovePlan()
+    } finally {
+      setPlanApproving(false)
+    }
+  }, [onApprovePlan, planApproving])
+  const planApprovalBar = useMemo(() => {
+    if (!planMode || hideComposer || !hasMessages) return null
+    const lastMessage = messages[messages.length - 1]
+    const settled = !isRequesting && (agentStatus.status === 'idle' || agentStatus.status === 'completed')
+    const canApprove = settled && lastMessage?.role === 'assistant' && onApprovePlan !== undefined
+    return (
+      <div
+        data-plan-approval=""
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 8,
+          height: 26,
+          padding: '0 10px 0 12px',
+          borderRadius: 999,
+          background: 'var(--pm-elevated)',
+          border: '1px solid var(--pm-pop-border)',
+          boxShadow: 'var(--pm-shadow-soft)',
+          fontSize: 11,
+          color: 'var(--pm-text-body)',
+          ...TABULAR_NUMS,
+        }}
+      >
+        <span data-plan-mode-badge="" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--pm-link)', flexShrink: 0 }} />
+          {t('chatView.planMode.badge')}
+        </span>
+        {canApprove && (
+          <button
+            type="button"
+            data-plan-approve=""
+            disabled={planApproving}
+            onClick={() => void handleApprovePlan()}
+            style={{
+              height: 20,
+              padding: '0 8px',
+              borderRadius: 999,
+              border: '1px solid var(--pm-link)',
+              background: 'var(--pm-link-bg)',
+              color: 'var(--pm-link)',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: planApproving ? 'default' : 'pointer',
+              opacity: planApproving ? 0.55 : 1,
+              fontFamily: 'inherit',
+            }}
+          >
+            {t('chatView.planMode.approve')}
+          </button>
+        )}
+      </div>
+    )
+  }, [
+    planMode,
+    hideComposer,
+    hasMessages,
+    messages,
+    isRequesting,
+    agentStatus.status,
+    onApprovePlan,
+    planApproving,
+    handleApprovePlan,
+    t,
+  ])
   // topSlot 也是 InputArea 的 memo 入参，同样必须引用稳定：计划条与悬浮导
   // 航组合一个 slot——计划条/后台任务条**左对齐**（2026-11-08 用户裁定：居中
   // 与【回到底部】圆钮冲突），回到底部居中、步进对右侧，互不占位——
@@ -811,7 +991,7 @@ function ChatView({
   // right:0 即卡片右缘。
   const navTopSlot = useMemo(
     () =>
-      planStrip || awayFromBottom || hasBgTasks ? (
+      planStrip || awayFromBottom || hasBgTasks || hasIndexTasks || planApprovalBar ? (
         <div style={{ position: 'relative', width: '100%' }}>
           {/* 计划条左缘 = 输入卡左缘（2026-11-08 用户裁定「和消息输入区的
               左侧对齐」）：navTopSlot 槽横跨 Composer 根（floating 1000px），
@@ -819,16 +999,23 @@ function ChatView({
               再 margin auto 居中，盒左缘即卡左缘（MessageNavControls 的卡框
               同一套数学）。 */}
           {planStrip && <div style={{ maxWidth: 952, margin: '0 auto', display: 'flex', justifyContent: 'flex-start' }}>{planStrip}</div>}
+          {planApprovalBar && <div style={{ maxWidth: 952, margin: '0 auto', display: 'flex', justifyContent: 'flex-start' }}>{planApprovalBar}</div>}
           {/* 后台任务条（PLAN-background-tasks D）：行级变化自订阅 store、不进
               本 memo 的依赖——只有「有无任务」的翻面（hasBgTasks）才重建槽
               （槽必须在有任务时存在，否则条子随 null 一起消失）；「topSlot
               引用稳定」契约保住。conversationId 穿线取数键（会话作用域，
               2026-11-09 实锤「跨会话」），进依赖——只在换会话时重建一拍。 */}
-          <BackgroundTasksStrip conversationId={conversationId} />
-          <MessageNavControls visible={awayFromBottom} prompts={userPrompts} onJumpToBottom={jumpToBottom} onJumpPrompt={handleNavJump} newCount={newBelowCount} />
+          <BackgroundTasksStrip conversationId={conversationId} onOpenSubAgent={onOpenSubAgent} />
+          <MessageNavControls
+            visible={awayFromBottom}
+            prompts={userPrompts}
+            onJumpToBottom={jumpToBottom}
+            onJumpPrompt={handleNavJump}
+            newCount={newBelowCount}
+          />
         </div>
       ) : null,
-    [planStrip, awayFromBottom, hasBgTasks, userPrompts, jumpToBottom, handleNavJump, conversationId, newBelowCount],
+    [planStrip, planApprovalBar, awayFromBottom, hasBgTasks, hasIndexTasks, userPrompts, jumpToBottom, handleNavJump, conversationId, newBelowCount, onOpenSubAgent],
   )
 
   // Newly arrived segments play the entrance animation; hydration renders
@@ -1053,33 +1240,32 @@ function ChatView({
       const segTurn = turnPlacement.turnOf[index]
       const turnSettled = segTurn !== liveTurn
       const isTurnFinal = turnPlacement.lastSegmentOfTurn[segTurn] === index
-      const turnStats = isAssistantSingle && isTurnFinal && turnSettled
-        ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id))
-        : undefined
+      const turnStats = isAssistantSingle && isTurnFinal && turnSettled ? turnStatsById.get(stripMessageIdSuffix(seg.msg.id)) : undefined
       return (
-      <SegmentBlock
-        seg={seg}
-        nextSeg={allSegments[index + 1]}
-        isLastSegment={index === allSegments.length - 1}
-        highlightedMsgId={highlightedMsgId}
-        isRequesting={isRequesting}
-        awaitingApproval={agentStatus.status === 'awaiting_approval'}
-        enter={freshSegKeys.has(getSegmentKey(seg))}
-        turnStats={turnStats}
-        hideStats={isAssistantSingle && !(isTurnFinal && turnSettled) ? true : undefined}
-        onApproveTool={onApproveTool}
-        onRejectTool={onRejectTool}
-        onKillTool={onKillTool ?? onRejectTool}
-        onPromoteTool={onPromoteTool}
-        onRespondToTool={onRespondToTool}
-        conversationId={conversationId}
-        conversationTitle={conversationTitle}
-        onOpenSubAgent={onOpenSubAgent}
-        onExtractRoutine={routineEntryIndex === index ? onExtractRoutine : undefined}
-        onResendUserMessage={handleResendUserMessage}
-        onForkFromMessage={onForkFromMessage}
-        aboveActions={aboveActions}
-      />
+        <SegmentBlock
+          seg={seg}
+          nextSeg={allSegments[index + 1]}
+          isLastSegment={index === allSegments.length - 1}
+          highlightedMsgId={highlightedMsgId}
+          isRequesting={isRequesting}
+          awaitingApproval={agentStatus.status === 'awaiting_approval'}
+          enter={freshSegKeys.has(getSegmentKey(seg))}
+          turnStats={turnStats}
+          hideStats={isAssistantSingle && !(isTurnFinal && turnSettled) ? true : undefined}
+          onApproveTool={onApproveTool}
+          onRejectTool={onRejectTool}
+          onKillTool={onKillTool ?? onRejectTool}
+          onPromoteTool={onPromoteTool}
+          onRespondToTool={onRespondToTool}
+          onSurfaceAction={onSurfaceAction}
+          conversationId={conversationId}
+          conversationTitle={conversationTitle}
+          onOpenSubAgent={onOpenSubAgent}
+          onExtractRoutine={routineEntryIndex === index ? onExtractRoutine : undefined}
+          onResendUserMessage={handleResendUserMessage}
+          onForkFromMessage={onForkFromMessage}
+          aboveActions={aboveActions}
+        />
       )
     },
     [
@@ -1096,6 +1282,7 @@ function ChatView({
       onKillTool,
       onPromoteTool,
       onRespondToTool,
+      onSurfaceAction,
       conversationId,
       conversationTitle,
       routineEntryIndex,
@@ -1186,7 +1373,13 @@ function ChatView({
             when the window is too short (alignItems:center would clip the top
             under the switcher instead). Same right inset as the transcript
             scroller — this edge is the window's native resize border too. */}
-          <div data-welcome-region style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', marginRight: CHAT_SCROLLER_EDGE_GAP }}>
+          {/* scrollbarGutter: 'stable'（2026-12-30）：滚动条宽度恒定保留，welcome
+              内容列的中轴不随滚动条出现横跳；下方输入框包裹按同一保留量收宽
+              （COLUMN_ALIGNED_WIDTH）——两列共轴，与 ChatBody 同刀同规。 */}
+          <div
+            data-welcome-region
+            style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', marginRight: CHAT_SCROLLER_EDGE_GAP, scrollbarGutter: 'stable' }}
+          >
             {/* The compact draft surface (welcomeHint) fills the region itself —
               the host centers its own copy, and none of the welcome machinery
               (logo / greeting / suggestions / project cards) mounts. */}
@@ -1221,7 +1414,7 @@ function ChatView({
             <div
               ref={composerShakeRef}
               data-welcome-shake="composer"
-              style={{ flexShrink: 0, padding: '0 24px 16px', maxWidth: 1048, margin: '0 auto', width: '100%' }}
+              style={{ flexShrink: 0, padding: '0 24px 16px', maxWidth: 1048, margin: '0 auto', width: COLUMN_ALIGNED_WIDTH }}
             >
               <InputArea
                 key={conversationId ?? 'new'}
@@ -1239,6 +1432,8 @@ function ChatView({
                 steerPhase={steerPhase}
                 isAwaitingApproval={agentStatus.status === 'awaiting_approval'}
                 isAwaitingInput={agentStatus.status === 'awaiting_user_input'}
+                parallelInputAllowed={parallelInputAllowed}
+                pendingAskInView={askPendingInView}
                 hasMessages={hasMessages}
                 onSendMessage={sendMessageAndPin}
                 onCancel={onCancel}
@@ -1253,6 +1448,10 @@ function ChatView({
                 lastCompaction={lastCompaction}
                 approvalMode={approvalMode}
                 onChangeApprovalMode={onChangeApprovalMode}
+                planMode={planMode}
+                onChangePlanMode={onChangePlanMode}
+                workMode={workMode}
+                onChangeWorkMode={onChangeWorkMode}
               />
             </div>
           )}
@@ -1327,6 +1526,8 @@ function ChatView({
       conversationId={conversationId}
       hideComposer={hideComposer}
       hasMessages={hasMessages}
+      parallelInputAllowed={parallelInputAllowed}
+      pendingAskInView={askPendingInView}
       navTopSlot={navTopSlot}
       onLocatePending={locatePending}
       onSendMessage={sendMessageAndPin}
@@ -1342,11 +1543,13 @@ function ChatView({
       fitLine={fitLine}
       cacheHit={cacheHit}
       lastCompaction={lastCompaction}
-      activeExpertId={activeExpertId}
-      onUnbindExpert={handleUnbindExpert}
       sendAccentHue={composerProjectHue}
       approvalMode={approvalMode}
       onChangeApprovalMode={onChangeApprovalMode}
+      planMode={planMode}
+      onChangePlanMode={onChangePlanMode}
+      workMode={workMode}
+      onChangeWorkMode={onChangeWorkMode}
       greeting={greeting}
       taskMode={taskMode}
       newTaskProjectId={newTaskProjectId}

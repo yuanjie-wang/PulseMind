@@ -7,19 +7,23 @@
 import type { ToolUseBlock } from '../../types/agent'
 import type { AgentEngineOptions } from '../AgentEngine'
 import type { SpawnSubAgentFn } from '../tool-executors'
+import type { SubagentRunner } from '../engine/subagent-runner'
 import type { SkillKeywordAgent } from '../one-shot-agent'
 import type { Plan, PlanNodeExecutionStatus } from '../../../../shared/types/plan'
 import type { SplitChildSpec } from '../../../../shared/plan/split-proposal'
 import type { PipelineContract } from '../../../../shared/workflow/contract'
+import type { SurfaceDescriptor } from '../../../../shared/ui-surface/types'
 
 /** Tool-block output preview cap shared by executors and the engine. */
 export const UI_PREVIEW_MAX = 3000
 
 export interface ToolExecContext {
   opts: AgentEngineOptions
-  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number) => void
+  addToolResult: (toolUseId: string, content: string, isError: boolean, imageData?: string, maxTokens?: number, ui?: SurfaceDescriptor) => void
   notify: () => void
   spawnSubAgent?: SpawnSubAgentFn
+  /** Unified sub-agent dispatch primitive (PLAN-subagent-unification). */
+  subagentRunner?: SubagentRunner
   /** Live plan accessor — spawn_agent validates its planNode against it so the
    *  create_plan → spawn_agent → advance_plan chain shares one numbering. */
   getPlan?: () => Plan | null
@@ -34,9 +38,10 @@ export interface ToolExecContext {
    *  PlanManager like every other plan write. */
   recordNodeHandoff?: (ref: string | number, attemptId: string, text: string) => boolean
   /** Stamp a node's delivered report file + self-declared outcome onto the
-   *  plan (PLAN-plan-exchange E3) — CAS on attemptId, same discipline. */
+   *  plan (PLAN-plan-exchange E3) — CAS on attemptId, same discipline.
+   *  reportPath is absent for inline terminal nodes (reply is the report). */
   recordNodeReport?: (
-    ref: string | number, attemptId: string, reportPath: string, declaredStatus?: 'success' | 'partial' | 'failed',
+    ref: string | number, attemptId: string, reportPath: string | undefined, declaredStatus?: 'success' | 'partial' | 'failed',
   ) => boolean
   /** Merge a validated split proposal into the live plan (PLAN-plan-split
    *  P3/P8) — the plan's third write policy. The graph layer gates CAS on
@@ -53,15 +58,6 @@ export interface ToolExecContext {
   createSubPlan?: (
     children: SplitChildSpec[], reason?: string,
   ) => { ok: true; nodeIds: string[] } | { ok: false; reason: string }
-  /** 单专家 @召唤的结论原文交付：the executor hands the finished expert's text to
-   *  the engine, which delivers it as the turn's own assistant message instead
-   *  of letting another LLM round re-summarize it (which loses information).
-   *  Returns true when the engine ACCEPTED it — which happens only for the
-   *  delegation the engine dispatched itself (`startDelegatedLoop`), so a
-   *  model-emitted spawn_agent never closes a turn this way. A true return also
-   *  means the conclusion travels as the assistant message, so the executor
-   *  must keep its tool result short rather than repeat the text. */
-  deliverExpertConclusion?: (toolUseId: string, text: string) => boolean
   /** spawn_agent calls in the current round — the shared envelope budget's
    *  denominator (see executors/spawn-tool.ts spawnEnvelopeBudget). Absent
    *  reads as a single-dispatch round. */

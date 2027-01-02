@@ -24,11 +24,23 @@ export interface ScriptRunInput {
   timeoutMs?: number
 }
 
+/** Line delta of one script write/edit, when the facade can know it: a new
+ *  file or append is all-adds; an edit's delta is the replaced text's line
+ *  count (mirroring the direct edit tool). A non-append overwrite of an
+ *  existing file stays absent — the old lines were never read. */
+export interface ScriptLineDelta {
+  added: number
+  removed: number
+}
+
 /** One file the script's facade wrote or edited — the engine folds these into
  *  the session file ledger (改动着色 / 只看本会话改动) after the run settles. */
 export interface ScriptWriteRecord {
   path: string
   kind: 'created' | 'modified'
+  /** Present when this op's ± is knowable; absent = uncountable (sticky in
+   *  the ledger and the turn deliverables card). */
+  delta?: ScriptLineDelta
 }
 
 export interface ScriptRunOutput {
@@ -60,7 +72,7 @@ export interface ScriptKernelDeps {
    *  emitImage feeds the images[] out-of-band channel. opCount (2026-12-08 首
    *  用成功率刀) 供 ROI 脚注；缺席按 0（不落脚注）。 */
   create: (ctx: {
-    noteWrite: (path: string, kind: ScriptWriteRecord['kind']) => void
+    noteWrite: (path: string, kind: ScriptWriteRecord['kind'], delta?: ScriptLineDelta) => void
     noteRead: (path: string) => void
     emitImage: (image: FacadeImage) => void
   }) => { agent: object; opCount?: () => number }
@@ -68,6 +80,33 @@ export interface ScriptKernelDeps {
    *  收全量序列化文本，返回可 read 回读的绝对路径；失败返 null（marker 如实
    *  降级为「落盘失败」）。缺席 = 只裁头不留恢复路径（测试桩的旧形态）。 */
   offload?: (content: string) => Promise<string | null>
+}
+
+/** Drop writes whose files no longer exist when the script settles (2027-01-02
+ *  user report「本轮改动面板列出已删除的 __verify_all__.spec.js」). A script
+ *  that writes a temp spec, runs it, and `rm -f`s it in the same call produced
+ *  a Writes manifest the deliverables card and the session file ledger both
+ *  trusted forever — the path was gone, yet the row stayed clickable and led
+ *  to 「文件不存在或已被移动」. The manifest should describe the script's net
+ *  file writes, so a path already deleted by the time the script returns is
+ *  not a write at all. `stillExists` is injected (the kernel stays fs-free);
+ *  a throwing probe fails OPEN — never hide a real deliverable on a stat
+ *  hiccup. */
+export async function dropVanishedScriptWrites(
+  writes: ScriptWriteRecord[],
+  stillExists: (path: string) => Promise<boolean>,
+): Promise<ScriptWriteRecord[]> {
+  if (writes.length === 0) return writes
+  const alive = await Promise.all(
+    writes.map(async (write) => {
+      try {
+        return (await stillExists(write.path)) ? write : null
+      } catch {
+        return write
+      }
+    }),
+  )
+  return alive.filter((write): write is ScriptWriteRecord => write !== null)
 }
 
 /** The live capability manifest — derived by walking an ACTUAL facade instance
@@ -144,7 +183,7 @@ export async function runScriptCode(input: ScriptRunInput, deps: ScriptKernelDep
   const reads: string[] = []
 
   const facade = deps.create({
-    noteWrite: (path, kind) => writes.push({ path, kind }),
+    noteWrite: (path, kind, delta) => writes.push(delta ? { path, kind, delta } : { path, kind }),
     noteRead: (path) => { if (!reads.includes(path)) reads.push(path) },
     emitImage: (image) => images.push(image),
   })

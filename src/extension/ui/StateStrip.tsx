@@ -67,7 +67,6 @@ function PlanNodeRow({ node, current }: { node: PlanNode; current: boolean }): R
       </span>
       <span className="pm-plan-node-text" title={node.summary}>
         {node.description}
-        {node.assignee ? <span className="pm-plan-node-assignee"> · {node.assignee}</span> : null}
       </span>
     </div>
   )

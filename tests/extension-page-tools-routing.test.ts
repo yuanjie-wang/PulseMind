@@ -85,7 +85,9 @@ describe('page tool tiers', () => {
 describe('page tool routing sites', () => {
   it('dispatches the page family to execPageTool, not to a file or shell path', () => {
     const flow = source('src/renderer/src/agent/engine/execution-flow.ts')
-    expect(flow).toContain('execPageReadTools(pageReadTools)')
+    // 流式预执行（2026-12-31）后 fresh 名单带 settledPages 滤出——路由本身没变：
+    // page read 家族仍走 execPageReadTools。
+    expect(flow).toContain('execPageReadTools(pageReadTools.filter(t => !settledPages.has(t.id)))')
     expect(flow).toContain('execPageTool(t)')
     // Page tools are excluded from `otherTools` (whose held branch routes to the
     // shell default when approved).

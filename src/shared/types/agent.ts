@@ -1,3 +1,5 @@
+import type { SurfaceDescriptor } from '../ui-surface/types'
+
 export interface TextBlock {
   type: 'text'
   text: string
@@ -45,6 +47,15 @@ export interface ToolUseBlock {
    *  kept for that wire replay — a re-serialization of the unwrapped input
    *  could differ in key order or drop extra keys. */
   rawInput?: Record<string, unknown>
+  /** PLAN-ui-surfaces: display-only declarative card (search results table,
+   *  render_ui compositions). The `output` mirror's structured sibling — set
+   *  by the engine at addToolResult alongside the text preview. Adapters map
+   *  tool_use field-explicitly so it never reaches the wire; pricing ignores
+   *  it (runtime-only mutation); persistence keeps it inside content_blocks
+   *  JSON, so a card replays after restart. Rendered natively by
+   *  components/chat/surfaces/ after shared/ui-surface validation; invalid or
+   *  unknown descriptors fall back to the plain output view. */
+  ui?: SurfaceDescriptor
 }
 
 export interface ToolResultBlock {

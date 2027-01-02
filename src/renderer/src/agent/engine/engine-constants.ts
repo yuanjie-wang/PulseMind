@@ -21,6 +21,13 @@ export const SYNC_COALESCE_MS = 80
 export const MAX_STREAM_IDLE_RETRIES = 2
 export const STREAM_IDLE_TIMEOUT_MARKERS = ['闲置超时', 'Stream idle timeout', 'stream done watchdog']
 
+// ── exec 自动转后台（加速三刀 A，2027-01-01「5 秒规则」）────────────────
+// 前台 shell 命令跑过这个时限仍未退出 → 自动 promote 到 pid 键控后台通道，
+// 回合带「已转后台」结算继续（dsh-superagent 同款设计：长命令不该卡死回合，
+// 退出通知经 [[background-notice]] 唤醒链回来）。与 backgroundStartNote 的
+// 'auto' 文案（"after 5s"）由 wiring 钉连在一起——改一处同步另一处。
+export const EXEC_AUTO_BACKGROUND_MS = 5_000
+
 // ── Mid-stream network-failure retry (12h unattended runs) ────────────
 // The idle-timeout retry covers a STALLED stream (proxy aborts after 60s of
 // silence). A stream can also DIE actively, and every one of those shapes used
@@ -259,5 +266,13 @@ export const READ_MAX_LINE_LIMIT = 1000
 // message is the shape behind the 0.4.1 "ring says 35%, model says overflow"
 // report. The round's envelope total is capped; each envelope gets
 // floor(BUDGET / N), floored so a wide batch still carries a usable gist.
+// ── Fork context mode (PLAN-subagent-unification M2) ──────────────────
+// Hard gates: a fork above the trigger line or ratio cap would immediately
+// compact in the child and burn the cache win; oversized snapshots also
+// multiply runtime memory per concurrent fork.
+export const FORK_MAX_CONTEXT_RATIO = 0.8
+export const FORK_MAX_SNAPSHOT_BYTES = 5_000_000
+export const FORK_MAX_CONCURRENT = 4
+
 export const SPAWN_ROUND_ENVELOPE_BUDGET = 12_000
 export const MIN_SPAWN_ENVELOPE_BUDGET = 800

@@ -1,4 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { buildSystemPrompt } from '../src/renderer/src/agent/system-prompt-builder'
+import { setHost } from '../src/renderer/src/agent/host'
+import type { PulseHost } from '../src/renderer/src/agent/host/types'
+
+setHost({
+  getSettings: async () => ({}),
+  readFile: async () => { throw new Error('ENOENT') },
+  getFileStat: async () => null,
+} as unknown as PulseHost)
+
+const promptSub = (opts: Record<string, unknown>) =>
+  buildSystemPrompt({ opts: { sessionRole: 'subagent', ...opts } as never, messages: [], plan: null })
 
 const { execSpawnAgent } = await import('../src/renderer/src/agent/executors/spawn-tool')
 import type { ToolExecContext } from '../src/renderer/src/agent/executors/context'
@@ -50,35 +62,33 @@ const tool = (input: Record<string, unknown>): ToolUseBlock =>
   ({ id: 't1', type: 'tool_use', name: 'spawn_agent', input, status: 'pending' }) as ToolUseBlock
 
 describe('spawn env block: the workspace reaches the sub-agent prompt', () => {
-  it('workspaceDir lands verbatim in # Running Environment, before ENGINEERING_WORKFLOW', async () => {
+  it('shared prompt carries workspace in session-context and env/workflow in the core prompt', async () => {
     const ws = `/tmp/pm-ws-${Math.random().toString(36).slice(2, 8)}`
-    const { ex, getConfig } = makeContext({ workspaceDir: ws })
-    await execSpawnAgent(ex, tool({ task: '把结果写到 summary.md' }))
-
-    expect(getConfig()).not.toBeNull()
-    const sp = getConfig()!.systemPrompt
-    expect(sp).toContain('# Running Environment')
-    expect(sp).toContain(`- Workspace: ${ws}`)
+    const { systemPrompt, sessionContext } = await promptSub({ workspaceDir: ws, maxTokens: 8192 })
+    expect(systemPrompt).toContain('# Running Environment')
+    expect(sessionContext).toContain('## Workspace')
+    expect(sessionContext).toContain(`- Workspace: ${ws}`)
     // The contract must still close the prompt — env is mechanics, not the
     // last word the model reads.
-    expect(sp.indexOf('# Running Environment')).toBeLessThan(sp.indexOf('## Engineering Workflow'))
+    expect(systemPrompt.indexOf('# Running Environment')).toBeLessThan(systemPrompt.indexOf('## Engineering Workflow'))
+
+    // execSpawnAgent no longer builds a per-spawn system prompt override: the
+    // child engine inherits opts and uses the shared core/session-context.
+    const { ex, getConfig } = makeContext({ workspaceDir: ws })
+    await execSpawnAgent(ex, tool({ task: '把结果写到 summary.md' }))
+    expect(getConfig()).not.toBeNull()
+    expect(getConfig()!.systemPrompt).toBeUndefined()
   })
 
   it('output limit line carries the inherited maxTokens', async () => {
-    const { ex, getConfig } = makeContext({ workspaceDir: '/tmp/pm-ws' })
-    await execSpawnAgent(ex, tool({ task: 'task' }))
-
-    const sp = getConfig()!.systemPrompt
-    expect(sp).toContain('- Your maximum output limit: 8192 tokens per response')
+    const { systemPrompt } = await promptSub({ workspaceDir: '/tmp/pm-ws', maxTokens: 8192 })
+    expect(systemPrompt).toContain('- Your maximum output limit: 8192 tokens per response')
   })
 
-  it('without a workspaceDir the Workspace line stays out, the limit line remains', async () => {
-    const { ex, getConfig } = makeContext({ workspaceDir: undefined })
-    await execSpawnAgent(ex, tool({ task: 'task' }))
-
-    const sp = getConfig()!.systemPrompt
-    expect(sp).not.toContain('- Workspace:')
-    expect(sp).toContain('- Your maximum output limit: 8192 tokens per response')
+  it('without a workspaceDir the Workspace section stays out, the limit line remains', async () => {
+    const { systemPrompt, sessionContext } = await promptSub({ workspaceDir: undefined, maxTokens: 8192 })
+    expect(sessionContext ?? '').not.toContain('- Workspace:')
+    expect(systemPrompt).toContain('- Your maximum output limit: 8192 tokens per response')
   })
 
   it('the task message keeps its 2026-09-25 shape — env rides the system prompt, not the task', async () => {

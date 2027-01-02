@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { Button, Typography, Space, Spin } from 'antd'
-import { DownOutlined, RightOutlined, PlayCircleOutlined, CloseCircleOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined, SendOutlined, CloseOutlined, CheckOutlined, CommentOutlined, SettingOutlined, HourglassOutlined, EditOutlined, ExportOutlined } from '@ant-design/icons'
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { Button, Tooltip, Typography, Space, Spin } from 'antd'
+import { DownOutlined, RightOutlined, LeftOutlined, PlayCircleOutlined, CloseCircleOutlined, StopOutlined, LoadingOutlined, CheckCircleOutlined, SendOutlined, CloseOutlined, CheckOutlined, CommentOutlined, SettingOutlined, HourglassOutlined, EditOutlined, ExportOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import type { ToolUseBlock } from '../../types/agent'
 import { toolDisplayName, toolObjectSummary } from '../chat/tool-summary'
@@ -8,6 +8,7 @@ import { resultSummary } from '../../../../shared/tool-display/result-summary'
 import { buildEditDiffModel, countChangedLines, type EditDiffModel, type EditDiffLine } from '../../../../shared/tool-display/edit-diff'
 import { deriveEditReveal, deriveReadReveal, type EditRevealTarget } from '../../../../shared/tool-display/edit-reveal'
 import { isImeConfirmKey } from '../../../../shared/ui/ime'
+import { MESSAGE_CARD_INSET_X } from '../../../../shared/ui/layout-widths'
 import { CodeHighlight } from '../common/CodeHighlight'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
 
@@ -62,6 +63,9 @@ const { Text } = Typography
 
 interface CommandCardProps {
   block: ToolUseBlock
+  /** Live background spawn_agent ledger row (M3 visualization): passed by the
+   *  transcript card while the background task is queued/running. */
+  backgroundAgent?: { status?: string; progress?: string }
   onApprove?: () => void
   onReject?: () => void
   onKill?: () => void
@@ -208,7 +212,13 @@ const askCardStyle: React.CSSProperties = {
   background: 'var(--pm-fill)',
   color: 'var(--pm-ink)',
   fontFamily: 'inherit',
-  padding: 14
+  padding: 14,
+  // 左右各内收一档（2026-12-30，user「ask user 块增加左右两侧的 12px margin」；
+  // 2026-12-31「三者要等宽，都要居中」起与 ui / html 卡共用 MESSAGE_CARD_INSET_X
+  // 单源）：问题卡不是终端卡，从消息列两侧再让一档；纵向间距沿用 cardStyle 的
+  // marginTop/marginBottom 不动。
+  marginLeft: MESSAGE_CARD_INSET_X,
+  marginRight: MESSAGE_CARD_INSET_X
 }
 
 // Small header badge (可多选 / 第 x/y 题): 11px quiet ink on a fill-hover pill.
@@ -224,17 +234,39 @@ const askBadgeStyle: React.CSSProperties = {
 
 function AskUserChoices({
   block,
-  onToolResponse
+  onToolResponse,
+  selected: selectedProp,
+  onSelectedChange,
+  customInput: customInputProp,
+  onCustomInputChange
 }: {
   block: ToolUseBlock
   onToolResponse?: (toolUseId: string, response: string) => void
+  // 批卡（AskUserBatchCard）的受控通道：多选勾选与自定义输入挂在批卡上按
+  // blockId 记账，切页签卸载重挂后半截答案不丢。缺省 = 内部 state，单题
+  // CommandCard 路径的行为不变。
+  selected?: Set<string>
+  onSelectedChange?: (next: Set<string>) => void
+  customInput?: string
+  onCustomInputChange?: (next: string) => void
 }): React.ReactElement {
   const prompt = String(block.input?.prompt || '')
   const choicesStr = String(block.input?.choices || '')
   const multi = block.input?.multi === true
   const choices = choicesStr.split(',').map((c) => c.trim()).filter(Boolean)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [customInput, setCustomInput] = useState('')
+  // 受控值缺席时回落内部 state——两条路径共用同一份代码。
+  const [selectedInner, setSelectedInner] = useState<Set<string>>(new Set())
+  const selected = selectedProp ?? selectedInner
+  const setSelected = (next: Set<string>): void => {
+    setSelectedInner(next)
+    onSelectedChange?.(next)
+  }
+  const [customInputInner, setCustomInputInner] = useState('')
+  const customInput = customInputProp ?? customInputInner
+  const setCustomInput = (next: string): void => {
+    setCustomInputInner(next)
+    onCustomInputChange?.(next)
+  }
   // compositionend 时刻 —— isImeConfirmKey 的第三层判据（macOS 上确认上屏时
   // compositionend 先于 keydown，前两层判据在那里都看不见）。
   const imeEndedAtRef = useRef(0)
@@ -367,17 +399,24 @@ function AskUserChoices({
   )
 }
 
-// ── merged multi-question card (2026-10-06) ──────────────────────────
+// ── merged multi-question card (2026-10-06; tabs 2026-12-30) ─────────
 // One turn can dispatch several ask_user calls in a single batch; N separate
 // cards scatter the decision surface and bury the 「还有下一题」 signal. The
 // batch card merges them into ONE card (MessageGroup mounts it at the first
-// ask block's position) that walks the user through the questions in dispatch
-// order: settled questions collapse to a summary line each, the first
-// unsettled one carries the rows. Two load-bearing behaviors: the advance
-// latches LOCALLY (`localAnswers`) — the engine's tool_status patch lands a
-// beat later and the stepper must not wait for it (the extension panel's
-// answeredRef lesson) — and the card swallows clicks for a beat after each
-// answer, because the auto-advance re-renders under the pointer and the
+// ask block's position). Since 2026-12-30 the walk is not lock-step: with 2+
+// unsettled questions a light ‹ x/y › pager sits in the header (user's second
+// ruling the same day: the tab-chip strip felt heavy — arrows only) and the
+// user answers them in ANY order; settled ones stay collapsed to a summary
+// line (no pager entry — the summary already carries the answer, and an
+// all-settled history card reads as a compact Q&A record). Auto-advance
+// survives: answering drops the manual
+// override and the pane falls back to the first unsettled question. Three
+// load-bearing behaviors: the advance latches LOCALLY (`localAnswers`) — the
+// engine's tool_status patch lands a beat later and the stepper must not wait
+// for it (the extension panel's answeredRef lesson) — in-progress multi-select
+// picks and custom input ride on the batch card keyed by block id so a pager
+// switch doesn't lose them — and the card swallows clicks for a beat after
+// each answer, because the auto-advance re-renders under the pointer and the
 // second click of a double click would land on the NEXT question's rows.
 // Desktop-only: the extension panel lists tool blocks individually by design
 // and keeps its per-block cards.
@@ -388,28 +427,82 @@ export function AskUserBatchCard({ blocks, onToolResponse }: {
 }): React.ReactElement {
   const { t } = useTranslation()
   const [localAnswers, setLocalAnswers] = useState<Record<string, string>>({})
+  // 进行中的多选勾选 / 自定义输入按 blockId 挂在批卡上：AskUserChoices 随
+  // 翻页切换卸载重挂，受控通道让半截答案不丢。
+  const [draftSelections, setDraftSelections] = useState<Record<string, Set<string>>>({})
+  const [draftInputs, setDraftInputs] = useState<Record<string, string>>({})
+  // 手动切到的题（null = 跟随自动步进）；指向的题一旦被答掉即失效回落。
+  const [manualIdx, setManualIdx] = useState<number | null>(null)
   const lockUntilRef = useRef(0)
+  // 切页/作答的视觉锚定（2026-12-30，user「切换问题时不要上下移动页面」）：
+  // 点击时记下卡片的视口位置，提交后把滚动容器拨回去——提问卡是表单，高度
+  // 随交互变化不该拖动整页。awaiting 期间尾部跟随的自动钉底已被 ChatView 的
+  // shouldSnap 否决，这里的补偿不会被回写；要拨的只有收缩方向浏览器对
+  // scrollTop 的夹取（放大方向 scrollTop 不动，卡片本就不移位）。
+  const cardRef = useRef<HTMLDivElement>(null)
+  const anchorTopRef = useRef<number | null>(null)
+  const captureAnchor = (): void => {
+    const el = cardRef.current
+    anchorTopRef.current = el ? el.getBoundingClientRect().top : null
+  }
+  useLayoutEffect(() => {
+    const top = anchorTopRef.current
+    if (top == null) return
+    anchorTopRef.current = null
+    const el = cardRef.current
+    if (!el) return
+    const delta = el.getBoundingClientRect().top - top
+    if (delta === 0) return
+    let p: HTMLElement | null = el.parentElement
+    while (p) {
+      const oy = getComputedStyle(p).overflowY
+      if (oy === 'auto' || oy === 'scroll') { p.scrollTop += delta; break }
+      p = p.parentElement
+    }
+  })
 
   const settled = (b: ToolUseBlock): boolean =>
     b.status === 'completed' || b.status === 'rejected' || localAnswers[b.id] != null
   const firstUnsettled = blocks.findIndex((b) => !settled(b))
   const allSettled = firstUnsettled === -1
-  const current = allSettled ? null : blocks[firstUnsettled]
-  // 'pending' is the stream still building this call's input (the dispatch-
-  // time 'running' means the question is live — CommandCard's isAskUserRunning
-  // reads the same distinction).
-  const currentStreaming = current != null && (current.status === 'pending' || current.status === undefined)
+  // 活跃题：手动切换优先（未答题才可点），否则回落第一个未答题——作答后
+  // manualIdx 置空，自动步进到下一题的习惯保留。
+  const activeIdx = manualIdx != null && manualIdx < blocks.length && !settled(blocks[manualIdx])
+    ? manualIdx
+    : firstUnsettled
+  const current = allSettled ? null : blocks[activeIdx]
+  // 轻量翻页器（2026-12-30 二轮，user「页签模式有点重，改成左右切换箭头」）：
+  // ‹/› 只在未答题间步进（‹ 找活跃题之前最近的未答题，› 找之后最近的），
+  // 到端点置灰；只剩一个未答题时整个翻页器不出现（单题卡同形态）。
+  const navCount = blocks.filter((b) => !settled(b)).length
+  let prevIdx: number | null = null
+  for (let i = Math.max(activeIdx, 0) - 1; i >= 0; i--) {
+    if (!settled(blocks[i])) { prevIdx = i; break }
+  }
+  let nextIdx: number | null = null
+  for (let i = activeIdx + 1; i < blocks.length; i++) {
+    if (!settled(blocks[i])) { nextIdx = i; break }
+  }
+  // 「整理中」的唯一正当理由：choices 还没流完整、渲染不出选项行。不能按
+  // status 判——保存时 status 被剥掉（runtime-only），未回答的 ask 恢复后
+  // status 是 undefined，按 status 判会把恢复的未答题永远卡在整理中
+  // （user 实报 2026-12-30「重启后没有展示选项」）。choices 在 = 行可渲染。
+  const currentStreaming = current != null && !String(current.input?.choices || '').trim()
 
   const answer = (id: string, response: string): void => {
     if (localAnswers[id] != null) return
+    captureAnchor()
     lockUntilRef.current = Date.now() + 350
     setLocalAnswers((prev) => ({ ...prev, [id]: response }))
+    setManualIdx(null)
     onToolResponse?.(id, response)
   }
 
   return (
     <div
+      ref={cardRef}
       data-ask-batch=""
+      {...(allSettled ? {} : { 'data-ask-pending': '' })}
       style={askCardStyle}
       onClickCapture={(e) => {
         if (Date.now() < lockUntilRef.current) {
@@ -425,9 +518,44 @@ export function AskUserBatchCard({ blocks, onToolResponse }: {
         <Text strong style={{ color: 'var(--pm-ink)', fontSize: 13 }}>
           {t('commandCard.question')}
         </Text>
-        {blocks.length > 1 && (
+        {/* 轻量翻页器：‹ x/y ›，只在未答题间步进（未答题 ≥2 才出现）。
+            悬停标签走 antd Tooltip（design-ladder 规范：裸 title 的纯图标
+            按钮会红），0.4s 延迟同 WorkspaceTabStrip 关闭钮。 */}
+        {navCount >= 2 && (
+          <>
+            <Tooltip title={t('commandCard.prevQuestion')} mouseEnterDelay={0.4}>
+              <button
+                type="button"
+                data-ask-prev=""
+                className="pm-ask-send"
+                aria-label={t('commandCard.prevQuestion')}
+                disabled={prevIdx == null}
+                style={{ marginLeft: 2 }}
+                onClick={() => { captureAnchor(); if (prevIdx != null) setManualIdx(prevIdx) }}
+              >
+                <LeftOutlined style={{ fontSize: 11 }} />
+              </button>
+            </Tooltip>
+            <span style={askBadgeStyle}>
+              {t('commandCard.questionProgress', { current: activeIdx + 1, total: blocks.length })}
+            </span>
+            <Tooltip title={t('commandCard.nextQuestion')} mouseEnterDelay={0.4}>
+              <button
+                type="button"
+                data-ask-next=""
+                className="pm-ask-send"
+                aria-label={t('commandCard.nextQuestion')}
+                disabled={nextIdx == null}
+                onClick={() => { captureAnchor(); if (nextIdx != null) setManualIdx(nextIdx) }}
+              >
+                <RightOutlined style={{ fontSize: 11 }} />
+              </button>
+            </Tooltip>
+          </>
+        )}
+        {blocks.length > 1 && navCount < 2 && (
           <span style={askBadgeStyle}>
-            {t('commandCard.questionProgress', { current: allSettled ? blocks.length : firstUnsettled + 1, total: blocks.length })}
+            {t('commandCard.questionProgress', { current: allSettled ? blocks.length : activeIdx + 1, total: blocks.length })}
           </span>
         )}
         {current?.input?.multi === true && (
@@ -455,14 +583,22 @@ export function AskUserBatchCard({ blocks, onToolResponse }: {
         )
       })}
 
-      {/* The first unsettled question carries the rows */}
+      {/* The active question carries the rows */}
       {current && (
         currentStreaming ? (
           <Text style={{ color: 'var(--pm-text-muted)', fontSize: 12, fontStyle: 'italic' }}>
             {t('commandCard.askGenerating')}
           </Text>
         ) : (
-          <AskUserChoices key={current.id} block={current} onToolResponse={answer} />
+          <AskUserChoices
+            key={current.id}
+            block={current}
+            onToolResponse={answer}
+            selected={draftSelections[current.id]}
+            onSelectedChange={(next) => setDraftSelections((prev) => ({ ...prev, [current.id]: next }))}
+            customInput={draftInputs[current.id]}
+            onCustomInputChange={(next) => setDraftInputs((prev) => ({ ...prev, [current.id]: next }))}
+          />
         )
       )}
     </div>
@@ -685,7 +821,7 @@ function formatParam(v: unknown): string {
 
 // ── Main component ────────────────────────────────────────────────────
 
-const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject, onKill, onPromote, onToolResponse }: CommandCardProps): React.ReactElement {
+const CommandCard = React.memo(function CommandCard({ block, backgroundAgent, onApprove, onReject, onKill, onPromote, onToolResponse }: CommandCardProps): React.ReactElement {
   const { t } = useTranslation()
   const command = String(block.input?.command || '')
   const description = String(block.input?.description || '')
@@ -740,7 +876,17 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
     // voice, so it takes the message layer's surfaces while every other tool
     // keeps the terminal skin (PLAN-dark-mode M2/T2 — the terminal body does
     // not follow the theme).
-    <div style={isAskUser ? askCardStyle : cardStyle}>
+    // 待答提问卡钩子（2026-12-30）：ChatView 的可见性门据此盯住卡片——
+    // 卡片在视区内时隐藏输入框上方的「有一个问题等你回答」条，与审批条的
+    // data-approval-area 同一先例（探测钩 + 定位锚两用）。不能只认
+    // isAskUserRunning：恢复的未答题 status 是 undefined（保存时剥掉），
+    // 漏了它恢复卡的提示条门就失效。
+    <div
+      style={isAskUser ? askCardStyle : cardStyle}
+      {...(isAskUser && !isStreaming && block.status !== 'completed' && block.status !== 'rejected'
+        ? { 'data-ask-pending': '' }
+        : {})}
+    >
 
       {/* Header */}
       <div style={headerStyle}>
@@ -957,11 +1103,36 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
         </div>
       )}
 
+      {/* Background sub-agent marker (M3 visualization): the spawn tool block
+          settles immediately with the background envelope, so this live line
+          + stop action comes from the ledger row instead of the block. */}
+      {!isAskUser && backgroundAgent && block.status === 'completed' && (
+        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Text style={{ color: '#4ec9b0', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            <LoadingOutlined spin />
+            <span>{t('commandCard.backgroundAgentRunning')}</span>
+            {backgroundAgent.progress && (
+              <span
+                title={backgroundAgent.progress}
+                style={{ color: 'var(--pm-text-muted)', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                · {backgroundAgent.progress}
+              </span>
+            )}
+          </Text>
+          {onKill && (
+            <Button size="small" danger icon={<StopOutlined />} onClick={onKill}>
+              {t('commandCard.kill')}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Result badge (hidden for ask_user). Success shows no number (T3/D3-A);
           the exit code value is only exposed on failure, where it means something.
           A background block's exit code is the SPAWN's, not the process's end —
           the strip above speaks for it instead. */}
-      {!isAskUser && block.backgroundPid == null && block.exitCode !== undefined && block.exitCode !== null && (
+      {!isAskUser && block.backgroundPid == null && !backgroundAgent && block.exitCode !== undefined && block.exitCode !== null && (
         <div style={{ marginTop: 4 }}>
           <Text
             style={{
@@ -1033,7 +1204,7 @@ const CommandCard = React.memo(function CommandCard({ block, onApprove, onReject
           {block.status === 'rejected' && !isAskUser && (
             <Text style={{ color: '#f44747', fontSize: 12 }}><CloseOutlined style={{marginRight:4,fontSize:12}} />{t('commandCard.skippedByUser')}</Text>
           )}
-          {block.status === 'completed' && !isAskUser && block.backgroundPid == null && (
+          {block.status === 'completed' && !isAskUser && block.backgroundPid == null && !backgroundAgent && (
             <Text style={{ color: '#4ec9b0', fontSize: 12 }}>
               {(block.exitCode === 0 || block.exitCode == null) ? <><CheckOutlined style={{marginRight:4}} />{t('commandCard.completed')}</> : <><CloseOutlined style={{marginRight:4,fontSize:12}} />{t('commandCard.failed')}</>}
             </Text>

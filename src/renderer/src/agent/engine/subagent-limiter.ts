@@ -65,7 +65,7 @@ interface SessionBudget {
   /** Slots currently held by a dispatch. */
   running: number
   /** Dispatches parked until a slot frees, FIFO. */
-  waiting: Array<(release: ReleaseSubAgentSlot | null) => void>
+  waiting: Array<{ resolve: (release: ReleaseSubAgentSlot | null) => void; background: boolean }>
 }
 
 const budgets = new Map<string, SessionBudget>()
@@ -112,7 +112,7 @@ function admitWaiting(budget: SessionBudget, key: string): void {
     const next = budget.waiting.shift()
     if (!next) break
     budget.running += 1
-    next(makeRelease(key, budget))
+    next.resolve(makeRelease(key, budget))
   }
 }
 
@@ -132,17 +132,17 @@ export function tryAcquireSubAgentSlot(key: string): ReleaseSubAgentSlot | null 
  * themselves, so queueing is safe); a nested dispatch must use
  * `tryAcquireSubAgentSlot` and never wait.
  */
-export function acquireSubAgentSlot(key: string): Promise<ReleaseSubAgentSlot | null> {
+export function acquireSubAgentSlot(key: string, opts?: { background?: boolean }): Promise<ReleaseSubAgentSlot | null> {
   const budget = budgetOf(key)
   // FIFO first: a raised cap must serve the queued waiters before this caller
   // (admitWaiting), then this caller takes a slot only if one truly remains.
   admitWaiting(budget, key)
-  if (budget.running < getSubAgentParallelLimit()) {
+  if (budget.waiting.length === 0 && budget.running < getSubAgentParallelLimit()) {
     budget.running += 1
     return Promise.resolve(makeRelease(key, budget))
   }
   return new Promise((resolve) => {
-    budget.waiting.push(resolve)
+    budget.waiting.push({ resolve, background: opts?.background === true })
   })
 }
 
@@ -163,7 +163,7 @@ function makeRelease(key: string, budget: SessionBudget): ReleaseSubAgentSlot {
         // Hand the slot over rather than releasing and re-acquiring: `running`
         // stays put, so the next expert starts the moment one finishes and FIFO
         // order is decided by the queue, not by who wakes up first.
-        next(makeRelease(key, budget))
+        next.resolve(makeRelease(key, budget))
         return
       }
       budget.waiting.unshift(next)
@@ -192,12 +192,19 @@ export function queuedSubAgentCount(key: string): number {
  * are released by the dispatches themselves as their experts settle (the
  * stop path settles sub-agents as 'aborted', which is what lets them).
  */
-export function releaseQueuedSubAgents(key: string): void {
+export function releaseQueuedSubAgents(key: string, opts?: { includeBackground?: boolean }): void {
   const budget = budgets.get(key)
   if (!budget) return
-  const waiting = budget.waiting.splice(0)
-  for (const resolve of waiting) resolve(null)
-  if (budget.running <= 0) budgets.delete(key)
+  const includeBackground = opts?.includeBackground === true
+  const kept: typeof budget.waiting = []
+  const released: typeof budget.waiting = []
+  for (const waiter of budget.waiting) {
+    if (includeBackground || !waiter.background) released.push(waiter)
+    else kept.push(waiter)
+  }
+  budget.waiting = kept
+  for (const waiter of released) waiter.resolve(null)
+  if (budget.running <= 0 && budget.waiting.length === 0) budgets.delete(key)
 }
 
 /** Test seam: drop all accounting (module state outlives a single test). */

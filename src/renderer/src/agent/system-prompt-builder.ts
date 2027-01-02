@@ -7,10 +7,17 @@ import { getCachedSkillPrefs } from './mcp-cache'
 import type { GitStatusInfo } from '../../../shared/types/git'
 import type { KnowledgeStats } from '../../../shared/types/knowledge'
 import { formatPlanForPrompt } from '../../../shared/plan/graph'
-import { formatForcedSkillsForPrompt, formatSummonForPrompt, type SummonState } from '../../../shared/expert-context'
+import { formatForcedSkillsForPrompt } from '../../../shared/expert-context'
 import { isLivePage } from '../../../shared/memory-pages'
 import { detectVerifyCommands } from './verify-loop'
 import { formatBackgroundDuration } from '../../../shared/background-timeout'
+import { PLAN_MODE_PROMPT_SECTION } from './engine/plan-mode'
+import { workModePromptSection } from './engine/work-mode'
+
+export type BackgroundNotice = import('../../../shared/types/background-tasks').BackgroundNotice
+export type RunningBackgroundTask =
+  | { kind?: 'process'; pid: number; name: string; startedAt?: number }
+  | { kind: 'agent'; id: string; agentId?: string; taskKind: string; title: string; status: string; startedAt?: number; progress?: string }
 
 export interface BuildSystemPromptParams {
   opts: AgentEngineOptions
@@ -18,10 +25,6 @@ export interface BuildSystemPromptParams {
   spawnSystemPromptAppendix?: string
   messages: AgentMessage[]
   plan: Plan | null
-  /** 多专家 @召唤（计划模式）：the turn's expert roster. Per-turn state, so it
-   *  belongs to the tail — never to the invariant core. Null on every other
-   *  turn, including a single-expert summon (that one is a plain delegation). */
-  summon?: SummonState | null
   /** The enabled built-ins' usage protocols (buildToolProtocols over the SAME
    *  final toolset the request ships as schemas). Static per toolset, so it
    *  keeps the system prompt's cache contract: it only changes when the tool
@@ -40,12 +43,12 @@ export interface BuildSystemPromptParams {
    *  Rendered as a `## Background Tasks` section and drained by the engine at
    *  build time — one-shot, state block only (never persisted, never
    *  rendered), so the cache contract holds. Absent → no section. */
-  backgroundNotices?: Array<{ pid: number; code: number | null; command?: string }>
+  backgroundNotices?: import('../../../shared/types/background-tasks').BackgroundNotice[]
   /** Still-running background tasks (PLAN-background-tasks E #3) — pid+name,
    *  liveness-checked against main's ownership table at build time; startedAt
    *  renders elapsed time so a stuck job is visible. Per-turn volatile like the
    *  notices: the model's pid memory is lossy (compaction/restart). */
-  runningBackgroundTasks?: Array<{ pid: number; name: string; startedAt?: number }>
+  runningBackgroundTasks?: RunningBackgroundTask[]
   /** PLAN-extension-handoff M3：会话自浏览器扩展移交而来——state block 的
    *  `## Handoff` 告知行（提示不是工具下架，G20 禁 availability 门控）。 */
   handoffNotice?: boolean
@@ -56,6 +59,11 @@ export interface BuildSystemPromptParams {
    *  合计数 reset 前），由下一回合首个请求的 state block 消费。Per-turn
    *  volatile，与 continuationNudge 同一通道纪律：从不持久化、从不渲染。 */
   scriptSteerNote?: string
+  /** Fixed core prompt for fork sub-agents (M2): skips buildCorePrompt so the
+   *  child ships the parent's exact request prefix bytes. */
+  fixedSystemPrompt?: string
+  /** Parent session-context bytes for isolated/fork sub-agents (M2). */
+  fixedSessionContext?: string | null
 }
 
 export interface BuildSystemPromptResult {
@@ -97,9 +105,9 @@ export interface BuildSystemPromptResult {
 }
 
 export async function buildSystemPrompt(params: BuildSystemPromptParams): Promise<BuildSystemPromptResult> {
-  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, summon, toolProtocols, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, scriptSteerNote } = params
+  const { opts, spawnSystemPrompt, spawnSystemPromptAppendix, messages, plan, toolProtocols, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, scriptSteerNote, fixedSystemPrompt, fixedSessionContext } = params
 
-  if (spawnSystemPrompt) {
+  if (spawnSystemPrompt && opts.sessionRole !== 'subagent') {
     const base = spawnSystemPromptAppendix
       ? spawnSystemPrompt + '\n\n' + spawnSystemPromptAppendix
       : spawnSystemPrompt
@@ -115,20 +123,28 @@ export async function buildSystemPrompt(params: BuildSystemPromptParams): Promis
     // stream-runner 的守卫对子代理照常开火——没有这里的最小 state block，
     // pendingEarlyStopNudge 会被 prepareLoopRequest 消费后无处着落，子代理的
     // 续跑退化成一次没有指令的裸重采样。块里只有这一节，单次请求，不落库。
+      const spawnStateSections: string[] = []
+      // 计划模式（2026-12-31）：子代理经 opts 展开继承只读门禁，提示也要同步
+      // （否则它不知道工具为何被拦，会反复重试同一调用）。
+      if (opts.planMode) spawnStateSections.push(PLAN_MODE_PROMPT_SECTION)
+      // 工作模式（2027-01-01）：子代理经 opts 展开继承档位，口号段同步注入；
+      // auto 返回 null（不落任何字节）。
+      const spawnWorkModeSection = workModePromptSection(opts.workMode)
+      if (spawnWorkModeSection) spawnStateSections.push(spawnWorkModeSection)
+      if (continuationNudge) spawnStateSections.push(continuationNudgeSection(continuationNudge))
       return {
         systemPrompt,
         sessionContext: null,
-        stateBlock: continuationNudge ? `<session-state>\n${continuationNudgeSection(continuationNudge)}\n</session-state>` : null,
+        stateBlock: spawnStateSections.length > 0 ? `<session-state>\n${spawnStateSections.join('\n\n')}\n</session-state>` : null,
       }
   }
 
-  const systemPrompt = await buildCorePrompt(opts, toolProtocols)
-  const sessionContext = await buildSessionContext(opts)
+  const systemPrompt = fixedSystemPrompt !== undefined ? fixedSystemPrompt : await buildCorePrompt(opts, toolProtocols)
+  const sessionContext = fixedSessionContext !== undefined ? fixedSessionContext : await buildSessionContext(opts)
   const stateBlock = await buildStateBlock({
     opts,
     messages,
     plan,
-    summon,
     continuationNudge,
     // backgroundNotices / handoffNotice 的转发（PLAN-extension-handoff 落地时
     // 顺手修正）：params 里有、engine 也传了，但这里从未解构转发——后台任务
@@ -169,10 +185,10 @@ async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string)
   const { myName, soul, yourName, locale, platformInfo } = opts
 
   // ── Identity ────────────────────────────────────────────────────
-  // An expert config pack (a conversation-bound role switch; @-summon now
-  // delegates via spawn_agent instead of binding) REPLACES the basic persona:
-  // identity precedence is the whole point of the pack. myName survives (it is
-  // context about the user, not the assistant); soul/yourName do not.
+  // An internal assistant pack (derived sessions such as the form and tool
+  // assistants) REPLACES the basic persona: identity precedence is the whole
+  // point of the pack. myName survives (it is context about the user, not the
+  // assistant); soul/yourName do not.
   if (opts.expert) {
     parts.push(opts.expert.instructions)
     if (myName) parts.push(`The user's name is ${myName}.`)
@@ -226,6 +242,7 @@ async function buildCorePrompt(opts: AgentEngineOptions, toolProtocols?: string)
   if (toolProtocols) parts.push(toolProtocols)
 
   parts.push(ENGINEERING_WORKFLOW)
+  parts.push(DELEGATION_AND_PLAN_SECTION)
   parts.push(SESSION_STATE_NOTICE)
   parts.push(TOOL_CALL_FORMAT)
   if (opts.earlyStopGuard) parts.push(TASK_COMPLETION_SENTINEL_SECTION)
@@ -284,7 +301,7 @@ async function buildStandingSections(opts: AgentEngineOptions): Promise<string[]
     }
   }
 
-  const workspace = buildWorkspaceSection(opts.workspaceDir)
+  const workspace = buildWorkspaceSection(opts.workspaceDir, opts.workspaceDirs)
   if (workspace) sections.push(workspace)
 
   if (opts.workspaceDir) {
@@ -357,14 +374,13 @@ async function buildStateBlock(params: {
   opts: AgentEngineOptions
   messages: AgentMessage[]
   plan: Plan | null
-  summon?: SummonState | null
   continuationNudge?: boolean | 'todoClose'
-  backgroundNotices?: Array<{ pid: number; code: number | null; command?: string }>
+  backgroundNotices?: import('../../../shared/types/background-tasks').BackgroundNotice[]
   /** Still-running background tasks (PLAN-background-tasks E #3) — pid+name,
    *  liveness-checked against main's ownership table at build time; startedAt
    *  renders elapsed time so a stuck job is visible. Per-turn volatile like the
    *  notices: the model's pid memory is lossy (compaction/restart). */
-  runningBackgroundTasks?: Array<{ pid: number; name: string; startedAt?: number }>
+  runningBackgroundTasks?: RunningBackgroundTask[]
   /** PLAN-extension-handoff M3：会话自浏览器扩展移交而来。提示不是工具下架
    *  （G20 缓存契约禁 availability 门控）——page_* 的 schema 照常在，模型调了
    *  会得到「没有连接的浏览器客户端」的裸错误；这行让它先知道。 */
@@ -376,11 +392,17 @@ async function buildStateBlock(params: {
    *  volatile，铸于 prepareTurn、由本请求消费。 */
   scriptSteerNote?: string
 }): Promise<string> {
-  const { opts, plan, summon, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills, scriptSteerNote } = params
+  const { opts, plan, continuationNudge, backgroundNotices, runningBackgroundTasks, handoffNotice, forcedSkills, scriptSteerNote } = params
   const sections: string[] = []
+  const isSubagent = opts.sessionRole === 'subagent'
+  const role = isSubagent ? 'subagent' : opts.sessionRole === 'derived' || opts.systemPromptOverride ? 'derived' : 'main'
+  sections.push(buildAgentRoleSection(role))
 
   // Git status — OFF unless the user turned the injection on in settings, and
-  // skipped silently outside a repo.
+  // skipped silently outside a repo. Sub-agents keep it when enabled (its TTL
+  // cache already bounds the cost per worktree); high-cost parent-only scans
+  // (knowledge stats, turn hints, page state, background process listing) are
+  // skipped below so N concurrent sub-agents do not multiply host calls.
   if (opts.workspaceDir) {
     // A stale preload can leave getSettings undefined, and getHost() throws
     // synchronously when no host is installed (tests) — neither may take the
@@ -402,29 +424,34 @@ async function buildStateBlock(params: {
   const planSection = formatPlanForPrompt(plan)
   if (planSection) sections.push(planSection)
 
-  // 多专家 @召唤的作战说明 — right after the plan (which it tells the model to
-  // create) and before the page/hints, so the roster reads together with the
-  // graph it is about. Turn-scoped, so it vanishes with the turn.
-  const summonSection = formatSummonForPrompt(summon ?? null)
-  if (summonSection) sections.push(summonSection)
+  // 计划模式（2026-12-31）：只读规划协议。逐回合开关 → 只能进 state block
+  // （cached core prompt 不可破），clock 仍保持最后。
+  if (opts.planMode) sections.push(PLAN_MODE_PROMPT_SECTION)
 
-  // $-pinned skills ($-mention, 2026-11-08): same per-turn family as the
-  // summon section — right after it, before the page/hints. Turn-scoped, so
-  // it vanishes with the turn.
-  const forcedSkillsSection = formatForcedSkillsForPrompt(forcedSkills ?? null)
-  if (forcedSkillsSection) sections.push(forcedSkillsSection)
+  // 工作模式（2027-01-01）：auto 无段（stateBlock 逐字节不变），quality/speed
+  // 注入一句口号式引导。同属逐回合尾部，绝不进 cached core prompt。
+  const workModeSection = workModePromptSection(opts.workMode)
+  if (workModeSection) sections.push(workModeSection)
 
-  const pageSection = buildPageSection(resolvePageContext(opts))
-  if (pageSection) sections.push(pageSection)
+  // $-pinned skills ($-mention, 2026-11-08): per-turn volatile — right after
+  // the plan section, before the page/hints. Turn-scoped, so it vanishes with
+  // the turn.
+  if (!isSubagent) {
+    const forcedSkillsSection = formatForcedSkillsForPrompt(forcedSkills ?? null)
+    if (forcedSkillsSection) sections.push(forcedSkillsSection)
 
-  const hints = await buildTurnHints(params)
-  if (hints) sections.push(hints)
+    const pageSection = buildPageSection(resolvePageContext(opts))
+    if (pageSection) sections.push(pageSection)
+
+    const hints = await buildTurnHints(params)
+    if (hints) sections.push(hints)
+  }
 
   // K9 (PLAN-knowledge-base D9): the model gets ONE line saying the base is
   // non-empty — enough to know `knowledge_search` can pay off, without a
   // title index (ruled out). Counts only, inside the state block (the frozen
   // core already carries the static "look it up" hint), clock still last.
-  if (opts.knowledgeManager) {
+  if (opts.knowledgeManager && !isSubagent) {
     try {
       // G6: an @知识库 turn counts (and says) only its scope — the model must
       // know its retrieval is narrowed, not assume the whole base is empty.
@@ -451,7 +478,7 @@ async function buildStateBlock(params: {
   // 会话移交告知（PLAN-extension-handoff M3）：持久 flag（引擎生命周期内每回合
   // 都带），不是一次性 notice——page_* 在桌面端结构性不可用，晚一回合告知就晚
   // 一回合白调。
-  if (handoffNotice) {
+  if (handoffNotice && !isSubagent) {
     sections.push(
       '## Handoff\n- 本会话已从浏览器扩展转入桌面端：page_* 系列工具（page_get_content/page_click 等）不再可用。如需页面信息，请让用户粘贴内容或截图。'
     )
@@ -483,14 +510,34 @@ async function buildStateBlock(params: {
   return `<session-state>\n${body}\n</session-state>`
 }
 
-function buildWorkspaceSection(workspaceDir?: string): string | null {
+function buildAgentRoleSection(role: 'main' | 'subagent' | 'derived'): string {
+  if (role === 'subagent') {
+    return '## Agent Role\n- You are a sub-agent (leaf execution unit).\n- Constraint: you cannot use spawn_agent / create_plan / advance_plan — those tools stay in your list but calling them fails with no side effects. Complete your assigned task and report back.'
+  }
+  if (role === 'derived') {
+    return '## Agent Role\n- You are a derived internal session with a pinned task prompt.'
+  }
+  return '## Agent Role\n- You are the main agent. You may delegate with spawn_agent and own a plan DAG with create_plan / advance_plan.'
+}
+
+function buildWorkspaceSection(workspaceDir?: string, workspaceDirs?: string[]): string | null {
   if (!workspaceDir) return null
   // The Scratch line names this workspace, so it rides the leading
   // `<session-context>` message with the rest of the standing block; the spawn
   // env block carries the same rule for sub-agents (they get no state block).
   // Throwaway files under one dot-dir keep a project workspace — the user's
   // own files — unpolluted.
-  return `## Workspace\n- Workspace: ${workspaceDir}\n- Scratch: ${workspaceDir}/.pulsemind/tmp — put throwaway/intermediate files here, never loose in the workspace root`
+  // Multi-workspace project (2026-12-31): additional project workspaces ride
+  // below the active one — relative paths and the shell stay anchored to
+  // Workspace, while every listed dir is writable for the session.
+  const extra = (workspaceDirs ?? []).filter((dir): dir is string => typeof dir === 'string' && dir.length > 0 && dir !== workspaceDir)
+  const lines = ['## Workspace', `- Workspace: ${workspaceDir}`]
+  if (extra.length > 0) {
+    lines.push('- Additional workspaces of this project (use absolute paths; relative paths resolve in Workspace):')
+    for (const dir of extra) lines.push(`  - ${dir}`)
+  }
+  lines.push(`- Scratch: ${workspaceDir}/.pulsemind/tmp — put throwaway/intermediate files here, never loose in the workspace root`)
+  return lines.join('\n')
 }
 
 /** The `## Verify` standing-context section: the detected commands, one line, plus
@@ -881,8 +928,32 @@ function buildClockSection(): string {
  *  param, so a notice renders EXACTLY ONCE — the state block is never
  *  persisted, and exec_logs remains the full-output channel if the model
  *  misses the pointer. */
-export function buildBackgroundTasksSection(notices: Array<{ pid: number; code: number | null; command?: string }>): string {
+/** Per-notice detail budget in the state block: the synthetic wake-up turn
+ *  carries the whole report, this section is the in-turn channel and must be
+ *  large enough to hold a real review report (observed 2027-01-02: 400 chars
+ *  cut a 2.8k-char report down before the model ever saw it). */
+export const BACKGROUND_NOTICE_DETAIL_MAX = 4_000
+
+export function buildBackgroundTasksSection(notices: BackgroundNotice[]): string {
   const lines = notices.slice(0, 10).map((n) => {
+    if (n.kind === 'subagent' || n.kind === 'plan') {
+      const label = n.kind === 'plan' ? 'Background plan' : 'Background sub-agent'
+      const title = n.title ? ` \`${n.title.slice(0, 80)}\`` : ''
+      const status = n.status || 'completed'
+      const detail = n.detail ? ` ${n.detail.slice(0, BACKGROUND_NOTICE_DETAIL_MAX)}` : ''
+      const agentId = n.agentId ? ` agentId=${n.agentId}` : ''
+      const followUp = n.kind === 'subagent' && n.agentId && status === 'completed'
+        ? ` Continue it with spawn_agent { agentId: "${n.agentId}" } if a follow-up is needed.`
+        : ''
+      const next = status === 'completed'
+        ? `Report the result to the user in your own words; do not re-run it.${followUp}`
+        : status === 'needs_decision'
+          ? 'A decision or retry is needed — inspect the plan and respond.'
+          : status === 'interrupted'
+            ? 'It was interrupted by an app restart and cannot resume; tell the user what was lost.'
+            : 'Check what went wrong and decide whether to retry.'
+      return `- ${label}${title} (id=${n.id ?? '?'}${agentId}) status=${status}.${detail} ${next}`
+    }
     // 任务名（PLAN-background-tasks D）：台账带来的命令首行——模型不用再从
     // 会话里回忆 pid 对应哪条命令。截断到 80 列防超长命令撑爆 state block。
     const name = typeof n.command === 'string' && n.command.trim()
@@ -890,7 +961,7 @@ export function buildBackgroundTasksSection(notices: Array<{ pid: number; code: 
       : ''
     return `- Background task${name} pid=${n.pid} finished (${n.code === null ? 'killed by a signal' : `exit code ${n.code}`}). Read its final output with exec_logs(pid=${n.pid})${n.code === 0 ? '' : ' and check what went wrong before continuing'}.`
   })
-  return ['## Background Tasks', 'These background processes finished since your last turn — you did not need to poll for them:', ...lines].join('\n')
+  return ['## Background Tasks', 'These background tasks finished since your last turn — you did not need to poll for them:', ...lines].join('\n')
 }
 
 /** The still-running half (PLAN-background-tasks E #3): the model's pid memory
@@ -899,16 +970,21 @@ export function buildBackgroundTasksSection(notices: Array<{ pid: number; code: 
  *  elapsed time is the signal to inspect logs or stop a stuck job). Exported
  *  pure for the format pins; `now` is injectable for deterministic tests. */
 export function buildRunningBackgroundTasksSection(
-  tasks: Array<{ pid: number; name: string; startedAt?: number }>,
+  tasks: RunningBackgroundTask[],
   now = Date.now(),
 ): string {
-  const lines = tasks.slice(0, 10).map((t) => {
+  const lines = tasks.slice(0, 12).map((t) => {
     const elapsed = typeof t.startedAt === 'number' && Number.isFinite(t.startedAt)
       ? ` · running ${formatBackgroundDuration(Math.max(0, now - t.startedAt))}`
       : ''
+    if ('kind' in t && t.kind === 'agent') {
+      const progress = t.progress ? ` · ${t.progress.slice(0, 120)}` : ''
+      const agentId = t.agentId ? ` agentId=${t.agentId}` : ''
+      return `- ${t.taskKind} \`${t.title.slice(0, 80)}\` (id=${t.id}${agentId}) status=${t.status}${elapsed}${progress} — still running in the background; you will be notified when it finishes. Do not re-dispatch or assume its outcome.`
+    }
     return `- pid=${t.pid} \`${t.name.slice(0, 80)}\`${elapsed} — still running; read progress with exec_logs(pid=${t.pid}), stop with exec_kill(pid=${t.pid}). The full list (incl. ended ones) is one exec_list call away.`
   })
-  return ['## Background Tasks (running)', 'These background processes are STILL RUNNING — the user may be waiting on them; do not assume their outcome. If one has run much longer than expected, check its log or stop it rather than leaving a stuck job unattended:', ...lines].join('\n')
+  return ['## Background Tasks (running)', 'These background tasks are STILL RUNNING — the user may be waiting on them; do not assume their outcome. If one has run much longer than expected, check its log or stop it rather than leaving a stuck job unattended:', ...lines].join('\n')
 }
 
 /** Which page this turn is about, two sources with a fixed precedence
@@ -1177,9 +1253,16 @@ const WINDOWS_SHELL_NOTES = `\
 - File paths: both forward slashes (\`/\`) and backslashes (\`\\\`) work in PowerShell.
 - Default home directory: \`%USERPROFILE%\` (typically \`C:\\Users\\<username>\`).`
 
+const DELEGATION_AND_PLAN_SECTION = `\
+## Delegation & Plan Ownership
+
+- Only the **main agent** may delegate work or own a plan DAG: \`spawn_agent\` drives a single sub-agent and \`create_plan\` / \`advance_plan\` create and settle the multi-agent plan. Tool schemas stay visible to every role so the shared prompt and tool prefix remain identical.
+- A **sub-agent** is a leaf execution unit: calling \`spawn_agent\`, \`create_plan\`, or \`advance_plan\` fails with an explicit reason and no side effects. Do your own assigned task and report back to the main agent instead of delegating or planning.
+- \`create_sub_plan\` is executable only by a sub-agent working a splittable plan node; every other call fails with a reason.`
+
 const SESSION_STATE_NOTICE = `\
 ## Session State
-Volatile per-turn context — the current date and time, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. The block is request-scoped and never persisted into the conversation history: only the latest one is present, and it is always authoritative. The workspace and the project's standing instructions live in the LEADING \`<session-context>\` message (not in this block and not in the system prompt): they only change when the instructions file changes.`
+Volatile per-turn context — your role (main agent or sub-agent), the current date and time, git status, the current plan, the page a browser client is showing, and any matching skills/experiences — is appended as a \`<session-state>\` block in the FINAL message of the request. The block is request-scoped and never persisted into the conversation history: only the latest one is present, and it is always authoritative. The workspace and the project's standing instructions live in the LEADING \`<session-context>\` message (not in this block and not in the system prompt): they only change when the instructions file changes.`
 
 // ── Batch independent calls (2026-10-29) ─────────────────────────────
 // The engine has always run read/list_dir/find/search under Promise.all
@@ -1263,4 +1346,25 @@ The chat UI supports enhanced rendering for standard Markdown links and images: 
 const HTML_VISUAL_AIDS = `\
 ## Visual HTML Aids
 
-When a visual would explain better than prose — a multi-dimension comparison, a timeline or process flow, a data chart, an infographic, a small interactive demo — you may render it directly in the chat: emit a self-contained static HTML fragment in a \`\`\`html fenced block, and the chat UI renders it as a sandboxed preview card. Hard requirements: all CSS and JS inline in the fragment; no external network resources — no CDN scripts, fonts, or stylesheets (enforced: the preview sandbox blocks every network load, so a CDN reference breaks the card); design for a WHITE background; keep the fragment under ~30KB. The card enhances the answer, never replaces it — keep the surrounding prose. When the user asks to visualize or compare something in the conversation, prefer the card over writing an HTML file; write an HTML file only when the user asks for a file deliverable.`
+When a visual or structured result explains better than prose — a comparison, timeline, process flow, data chart, infographic, small interactive demo, results table, key metrics — emit a self-contained HTML fragment in a \`\`\`html fenced block, and the chat UI renders it as a sandboxed preview card. Plain HTML works exactly as before: all CSS and JS inline; no external network resources — no CDN scripts, fonts, or stylesheets (enforced: the sandbox blocks every network load, so a CDN reference breaks the card); design for a WHITE background; keep the fragment under ~30KB. The card enhances the answer, never replaces it — keep the surrounding prose. When the user asks to visualize or compare something in the conversation, prefer the card over writing an HTML file; write an HTML file only when the user asks for a file deliverable.
+
+For structured results (tables, metrics, tabs, key-value lists), prefer the prebuilt Web Components below over hand-written CSS — fewer tokens and native styling; mix them freely with plain HTML:
+
+- \`<pm-card title="...">...</pm-card>\` — optional outer card shell.
+- Containers: \`<pm-section title="...">...</pm-section>\` · \`<pm-grid cols="2|3">...</pm-grid>\` · \`<pm-stack direction="horizontal">...</pm-stack>\` · \`<pm-tabs><pm-tab title="...">...</pm-tab></pm-tabs>\` · \`<pm-divider></pm-divider>\`
+- \`<pm-table filterable highlight="..." density="compact" zebra>\` around a normal \`<table>\` (mark column kinds on \`<th data-kind="text|mono|path|line">\`): a \`path\`+\`line\` column pair (or \`data-path\`/\`data-line\` on the row) makes rows click-to-open in the preview pane; >8 rows get a filter box by default.
+- \`<pm-stats size="sm|md|lg"><pm-stat label="..." value="..."></pm-stat>...</pm-stats>\` (≤12) · \`<pm-callout tone="info|success|warn|error">...</pm-callout>\` · \`<pm-text variant="body|caption|strong">...</pm-text>\`
+- \`<pm-kv><pm-kv-item label="...">value</pm-kv-item>...</pm-kv>\` · \`<pm-list ordered><li>...</li></pm-list>\` · \`<pm-progress value="0-100" label="..."></pm-progress>\` · \`<pm-image src="..." alt="..."></pm-image>\`
+
+Card visual style (editorial, content-first — quiet chrome, no AI-card clichés):
+- Square corners everywhere: no rounded-rectangle cards, no pills, no thick left-border callout bars; the card is a plain document, not a floating box.
+- Palette: white canvas; soft gray bands \`#f5f5f7\` / \`#fafafc\`; 1px hairlines \`#e0e0e0\` / \`#f0f0f0\`; ink \`#1d1d1f\`, body \`#333333\`, muted \`#7a7a7a\`. No decorative gradients; no drop shadows on cards, buttons or text.
+- One accent: Action Blue \`#0066cc\` for links, active states and key metrics — never a second accent; use green/amber/red only for real success/warning/error.
+- Type: weights 400 and 600 only; card/section headings 14–18px/600 tight, metrics 18–36px/600, body 13px/1.6, captions 11–12px muted; metrics use tabular numerals.
+- Space: 4/8/12/16/24 rhythm; generous padding (16–24px) and whitespace; separate sections with a hairline or a soft surface band instead of boxing everything.
+- Structure: one main visual per card — title → key metrics → detail (table/kv/list) → conclusion callout (plain text with a small colored square marker); avoid framing every block.
+- Plain HTML may use the injected CSS variables \`--pm-card-*\` (ink, body, muted, surface, border, hairline, accent, success, warn, error, gap).
+- Never use emoji anywhere in the card (titles, labels, bullets, decoration) — use plain text or a small CSS marker instead.
+- Avoid: rounded floating cards, left accent bars, rainbow palettes, saturated backgrounds, huge display type, heavy borders.
+
+Rules: fill every cell with data you actually have (never invent rows); the card supplements your prose, it does not replace a short conclusion; caps ≤48 elements, nesting ≤3, ≤12 children per container, ≤6 tabs, ≤200 table rows, ≤32KB.`

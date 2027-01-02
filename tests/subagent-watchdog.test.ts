@@ -62,6 +62,39 @@ describe('sub-agent stall watchdog', () => {
     expect(engine.notify).toHaveBeenCalled()
   })
 
+  it('settle envelope carries forensics and rides the uncapped diagnostic sink', async () => {
+    // conv_20261227 sub_…l8ad7zi: the freeze left NO trace — the renderer
+    // console that would carry the watchdog error was cap-blind that window.
+    // The settle must therefore be self-describing: engine state in the
+    // envelope, the same forensics through logDiagnostic (the sink that
+    // ContextCalibration proves stayed alive through that very window).
+    const diagnostic: Array<[string, string]> = []
+    const { setHost } = await import('../src/renderer/src/agent/host')
+    setHost({
+      logDiagnostic: (tag: string, line: string) => { diagnostic.push([tag, line]) },
+    } as never)
+    try {
+      const engine = makeFakeEngine({ loopCount: 6, isAutoExecuting: false })
+      attachSubAgentWatchdog(engine, 'sub_forensics', { intervalMs: 1_000, stallMs: 5_000 })
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(engine.agentStatus.status).toBe('error')
+      // The envelope names the round the stall happened in.
+      expect(engine.agentStatus.error).toContain('第 6 轮')
+      // The diagnostic line carries the full state for the post-mortem.
+      expect(diagnostic.length).toBe(1)
+      const [tag, line] = diagnostic[0]
+      expect(tag).toBe('SubAgentWatchdog')
+      expect(line).toContain('conv=sub_forensics')
+      expect(line).toContain('round=6')
+      expect(line).toContain('pendingTools=0')
+      expect(line).toContain('inflightReq=no')
+      expect(line).toContain('building=no')
+    } finally {
+      // The module's `current` started as null in this file — restore pristine.
+      setHost(null as never)
+    }
+  })
+
   it('does not settle while a tool call is pending (long exec is legitimate)', async () => {
     const engine = makeFakeEngine({ pendingToolIds: new Set(['call_1']) })
     attachSubAgentWatchdog(engine, 'sub_x', { intervalMs: 1_000, stallMs: 5_000 })

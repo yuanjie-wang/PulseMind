@@ -39,13 +39,13 @@ const ref = (n: number, description: string, extra?: { status?: string; note?: s
   ({ id: `n${n}`, description, ...(extra?.status ? { status: extra.status } : {}), ...(extra?.note ? { note: extra.note } : {}) })
 
 describe('reconcileTodo — mint', () => {
-  it('builds a flat direct-mode plan; no deps, no assignee, pre-marked current', () => {
+  it('builds a flat direct-mode plan; no deps, pre-marked current', () => {
     const { plan } = reconcileTodo(null, 'refactor auth', list('a', { description: 'b', status: 'in_progress' }, 'c'))
     expect(plan.mode).toBe('direct')
     expect(plan.version).toBe(2)
     expect(plan.completed).toBe(false)
     expect(plan.nodes.map(n => n.id)).toEqual(['n1', 'n2', 'n3'])
-    expect(plan.nodes.every(n => n.dependsOn.length === 0 && !n.assignee)).toBe(true)
+    expect(plan.nodes.every(n => n.dependsOn.length === 0)).toBe(true)
     expect(plan.currentNodeId).toBe('n2')
   })
 
@@ -334,7 +334,7 @@ describe('scheduler fall-through', () => {
 
 // ── Executors over the real PlanManager ────────────────────────────────────
 
-function makeManager(messages: AgentMessage[] = [], summoned: Array<{ id: string; name: string }> = []) {
+function makeManager(messages: AgentMessage[] = []) {
   const results: Array<{ id: string; content: string; isError: boolean }> = []
   const notifications: Array<Plan | null> = []
   const mgr = new PlanManager(
@@ -342,7 +342,6 @@ function makeManager(messages: AgentMessage[] = [], summoned: Array<{ id: string
     () => {},
     () => messages,
     (p) => notifications.push(p),
-    () => summoned,
   )
   return { mgr, results, notifications }
 }
@@ -385,14 +384,6 @@ describe('execTodoWrite', () => {
     const { mgr } = makeManager(anchorMessage(t))
     await mgr.execTodoWrite(t)
     expect(mgr.plan?.nodes[0].msgId).toBe(`assistant-for-${t.id}`)
-  })
-
-  it('refuses under a summons — delegation owns the turn (create_plan)', async () => {
-    const { mgr, results } = makeManager([], [{ id: 'exp1', name: '翻译官' }])
-    await mgr.execTodoWrite(todoCall({ objective: 'o', items: list('a') }))
-    expect(results[0].isError).toBe(true)
-    expect(results[0].content).toContain('create_plan')
-    expect(mgr.plan).toBeNull()
   })
 
   it('refuses while a delegated plan is live', async () => {

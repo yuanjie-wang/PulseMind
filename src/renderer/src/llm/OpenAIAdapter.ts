@@ -264,8 +264,9 @@ function buildApiMessages(messages: AgentMessage[], systemPrompt: string, lazyTo
   // by the compaction pipeline (hardTruncate/lightCompact).
   let pendingToolCallIds: Set<string> | null = null
   // Runtime status per tool_use id — the mapped wire shape drops it, and the
-  // safety net below needs it to tell a live call from a dead one.
-  const statusById = new Map<string, ToolUseBlock['status']>()
+  // safety net below needs it to tell a live call from a dead one (name rides
+  // along for the ask_user placeholder branch, 提问不停车 2027-01-01).
+  const statusById = new Map<string, { status: ToolUseBlock['status']; name: string }>()
 
   for (const msg of messages) {
     const textBlocks = msg.contentBlocks.filter(
@@ -274,7 +275,7 @@ function buildApiMessages(messages: AgentMessage[], systemPrompt: string, lazyTo
     const toolUseBlocks = msg.contentBlocks.filter(
       (b): b is ToolUseBlock => b.type === 'tool_use'
     )
-    for (const tu of toolUseBlocks) statusById.set(tu.id, tu.status)
+    for (const tu of toolUseBlocks) statusById.set(tu.id, { status: tu.status, name: tu.name })
     const toolResultBlocks = msg.contentBlocks.filter(
       (b): b is ToolResultBlock => b.type === 'tool_result'
     )
@@ -409,7 +410,7 @@ function buildApiMessages(messages: AgentMessage[], systemPrompt: string, lazyTo
     const synthetic: unknown[] = unresolved.map((tc) => ({
       role: 'tool',
       tool_call_id: tc.id,
-      content: reconcilePlaceholderFor({ status: statusById.get(tc.id) }).content
+      content: reconcilePlaceholderFor({ status: statusById.get(tc.id)?.status, name: statusById.get(tc.id)?.name ?? '' }).content
     }))
     result.splice(i + 1, 0, ...synthetic)
     i += synthetic.length

@@ -38,7 +38,11 @@ export const COMPOSER_MAX_WIDTH = 952
  *  reports through the context onChange, which lands on this prop (verified
  *  against the package source), so every mutation of the box (typing, paste,
  *  mention insert, history recall) funnels through here. A paste past the cap
- *  is CLIPPED, not rejected; the counter tells the user the cap is real. */
+ *  is CLIPPED, not rejected; the counter tells the user the cap is real.
+ *  (Exception: the attachments-capable composer intercepts oversized pastes
+ *  BEFORE they reach the box — InputArea's attachTextPaste turns them into
+ *  tmp/paste/ file chips — so this clip only fires for typed overflow, hosts
+ *  without the attachment feature, and the saveTextPaste failure fallback.) */
 export const COMPOSER_MAX_CHARS = MAX_USER_INPUT_CHARS
 
 /** The counter shows once the box is this full, so a long paste sees what
@@ -340,14 +344,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               right: 0,
               zIndex: 10,
               padding: '12px 24px 24px',
-              // The root spans the pane's full width and floats OVER the
-              // transcript scroller's lower band — the chat scroller is
+              // The root spans its host's width (ChatBody wraps this composer in
+              // an aligning wrapper narrowed to the transcript scroller's content
+              // box — COLUMN_ALIGNED_WIDTH, 2026-12-30 共轴刀) and floats OVER
+              // the transcript scroller's lower band — the chat scroller is
               // height:100% — so this transparent padding box covered the
               // scrollbar track for the composer's whole height and every grab
               // there hit the composer instead of the track (user report
               // 2026-10-05: 与消息发送区同高的位置滚动条拖不动). Nothing
               // interactive lives in the band — the card is inset ≥24px from
-              // both pane edges by this very padding, wider than any
+              // both wrapper edges by this very padding, wider than any
               // scrollbar — so the root goes click-through and the inner
               // column below opts back in. Accepted cost: a file drag over the
               // padding band no longer opens the drop highlight; the card
@@ -491,24 +497,29 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     icons whose colour/tooltip still name the choice.
            (Former stage ≤ 700 hid the compaction chip; the chip and the
            context ring both retired, so the stage went with them. The worst
-           row it rescued, pending chip ≈ 692px, no longer exists: 493px fits
-           everywhere above 500.)
+           row it rescued, pending chip ≈ 692px, no longer exists.)
+           (2027-01-02: the work-mode button joins the footer with a full
+           label ~109px. Re-measured with a 160px-capped long model name:
+           without count the worst row is ~551px, with the near-cap count
+           ~611px — so the old 500/440 thresholds let the send button spill
+           outside the card from 441–560px. The zh "均衡模式" label adds 12px more
+           (worst ~563px / ~623px), so stages moved to ≤640 (count) and ≤580
+           (labels), both keeping a comfortable cushion; the model name span
+           (minWidth 0 + ellipsis) still absorbs residual estimate error.)
            The breakpoint is the column's width (container pm-composer above),
-           which equals the card's width everywhere below its 952 cap; the
-           model name span (minWidth 0 + ellipsis) is the row's last absorber,
-           so a few px of estimate error ellipsize the name instead of
-           overflowing. antd 6 paints the 8px inter-item gap on the button
-           root, so hidden elements leave no phantom spacing and one visible
-           icon leaves no gap at all. */
+           which equals the card's width everywhere below its 952 cap. antd 6
+           paints the 8px inter-item gap on the button root, so hidden
+           elements leave no phantom spacing and one visible icon leaves no
+           gap at all. */
         .pm-collapse-only { display: none; }
-        @container pm-composer (max-width: 500px) {
+        @container pm-composer (max-width: 640px) {
           .pm-composer-count { display: none; }
           /* The branch chip sheds its label in this SAME stage — no new
              breakpoint (composer-collapse-stages.test.ts pins the two stages).
              Its BranchesOutlined glyph stays visible at every width. */
           .pm-branch-label { display: none; }
         }
-        @container pm-composer (max-width: 440px) {
+        @container pm-composer (max-width: 580px) {
           .pm-collapse-compact { display: none; }
           .pm-collapse-only { display: inline-block; }
         }

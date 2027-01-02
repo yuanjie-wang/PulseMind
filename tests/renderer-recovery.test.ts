@@ -295,6 +295,13 @@ describe('renderer recovery wiring', () => {
       expect(errorSurface).toContain(".replace(/\\s+/g, ' ')")
       // Electron's own dev-mode banner would drown the signal.
       expect(errorSurface).toContain("msg.startsWith('%cElectron Security Warning')")
+      // The cap is a burst cap over a ROLLING window — a lifetime quota went
+      // permanently blind in the eval window of conv_20261227 (the watchdog's
+      // own settle console.error never reached main.log because the packaged
+      // instance had already spent its 40 lines before the run started).
+      expect(errorSurface).toContain('RENDERER_LOG_WINDOW_MS')
+      expect(errorSurface).toContain('rendererLogWindowStart = now')
+      expect(errorSurface).toContain('rendererLogged = 0')
     })
 
     it('a failed preload is named as such instead of staying silent', () => {

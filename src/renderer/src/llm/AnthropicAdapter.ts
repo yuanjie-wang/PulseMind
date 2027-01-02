@@ -89,6 +89,13 @@ function createSseDispatcher(handlers: StreamEventHandlers): StreamParser {
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens: number | undefined
+  // 完成闸（2026-12-31）：一条流只准完成一次。此前每个 message_delta 都直接
+  // onStreamComplete——部分网关会先发一条 usage-only 的 message_delta
+  // （delta.stop_reason 缺席/为 null），那会按 null 提前收口回合（引擎侧随后
+  // 再收到真正带 stop_reason 的 message_delta → 二次完成、双回合）。现在只有
+  // 带 stop_reason 的 message_delta 才算确认完成；message_stop 作最后兜底
+  // （从未见 stop_reason 的非常规网关 → 按 null 收口，让引擎诚实结束而不是挂死）。
+  let completed = false
 
   const processLine = (line: string) => {
     if (line.startsWith('event:')) {
@@ -118,22 +125,42 @@ function createSseDispatcher(handlers: StreamEventHandlers): StreamParser {
             case 'content_block_stop':
               handlers.onContentBlockStop(parsed.index)
               break
-            case 'message_delta':
+            case 'message_delta': {
               outputTokens = parsed.usage?.output_tokens || 0
               console.log('[SSE] message_delta usage:', JSON.stringify(parsed.usage))
-              handlers.onStreamComplete(parsed.delta?.stop_reason || null, {
-                inputTokens,
-                outputTokens,
-                promptCacheHitTokens: cacheReadTokens
-              })
+              const stopReason = parsed.delta?.stop_reason
+              if (stopReason && !completed) {
+                completed = true
+                handlers.onStreamComplete(stopReason, {
+                  inputTokens,
+                  outputTokens,
+                  promptCacheHitTokens: cacheReadTokens
+                })
+              }
               break
+            }
             case 'message_stop':
+              // 兜底：从未收到带 stop_reason 的 message_delta 的非常规网关——
+              // 以 null 收口（非合法完成原因 → 引擎丢弃未确认的工具调用）。
+              if (!completed) {
+                completed = true
+                handlers.onStreamComplete(null, {
+                  inputTokens,
+                  outputTokens,
+                  promptCacheHitTokens: cacheReadTokens
+                })
+              }
               break
             case 'ping':
               break
             case 'error':
-              // Report any accumulated token usage before erroring
-              handlers.onStreamComplete(null, { inputTokens, outputTokens })
+              // Report any accumulated token usage before erroring (existing
+              // contract, pinned in llm-adapters.test) — but never a second
+              // completion after the stream already closed.
+              if (!completed) {
+                completed = true
+                handlers.onStreamComplete(null, { inputTokens, outputTokens })
+              }
               handlers.onError(parsed.error?.message || 'API error')
               break
           }
@@ -409,13 +436,14 @@ export const anthropicAdapter: LlmAdapter = {
 
     const result: Array<Record<string, unknown>> = []
     // Runtime status per tool_use id — the mapped wire shape drops it, and the
-    // safety net below needs it to tell a live call from a dead one.
-    const statusById = new Map<string, ToolUseBlock['status']>()
+    // safety net below needs it to tell a live call from a dead one (name rides
+    // along for the ask_user placeholder branch, 提问不停车 2027-01-01).
+    const statusById = new Map<string, { status: ToolUseBlock['status']; name: string }>()
     for (const msg of messages) {
       const blocks = msg.contentBlocks
       if (!blocks || blocks.length === 0) continue
       for (const b of blocks) {
-        if (b.type === 'tool_use') statusById.set(b.id, (b as ToolUseBlock).status)
+        if (b.type === 'tool_use') statusById.set(b.id, { status: (b as ToolUseBlock).status, name: (b as ToolUseBlock).name })
       }
       if (blocks.length === 1 && blocks[0].type === 'tool_result' && !blocks[0].content) continue
       const content = contentBlocksToApi(blocks, lazyToolNames)
@@ -466,7 +494,7 @@ export const anthropicAdapter: LlmAdapter = {
       result.splice(i + 1, 0, {
         role: 'user',
         content: unresolved.map(tu => {
-          const placeholder = reconcilePlaceholderFor({ status: statusById.get(tu.id) })
+          const placeholder = reconcilePlaceholderFor({ status: statusById.get(tu.id)?.status, name: statusById.get(tu.id)?.name ?? '' })
           return {
             type: 'tool_result',
             tool_use_id: tu.id,

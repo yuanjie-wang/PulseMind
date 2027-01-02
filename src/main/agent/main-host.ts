@@ -11,6 +11,7 @@ import {
   getConversation,
   saveConversation,
   appendConversationMessages,
+  saveForkSeed,
   searchConversationsByKeyword,
   getToolResultsByIds,
   searchToolResults,
@@ -25,9 +26,10 @@ import {
   getConversationExtractedMsgCount,
   updateConversationExperienceExtractedCount,
   getConversationExperienceExtractedCount,
+  upsertBackgroundTask,
+  listBackgroundTasks,
 } from '../storage/conversation.db'
 import { skillStore } from '../storage/skill-store'
-import { expertStore } from '../storage/expert-store'
 import { saveMemory, listMemories, deleteMemory, searchMemories, updateMemory, countMemoriesByType, type MemoryRow } from '../storage/memory.db'
 import { applyPageOps, listMemoryPages, searchMemoryPages, touchMemoryPage } from '../storage/memory-pages-store'
 import { listExperienceRecords } from '../storage/experience-records'
@@ -41,15 +43,18 @@ import { performLlmStream, performSimpleFetch, abortLlmStream } from '../ipc/api
 import { svcExecuteCommand, svcKillCommand, svcExecSync, svcExecuteBackground, svcExecLogs, svcListBackground, svcIsBackgroundPidAlive, svcExecKill, svcPromoteToBackground } from '../services/terminal'
 import { currentSessionSandbox } from '../sandbox/session-context'
 import * as fileOps from '../services/file-ops'
+import { queryCodeGraph } from '../code-index/service'
 import * as kq from '../services/knowledge-queries'
 import type { ElectronAPI } from '../../shared/types/electron-bridge'
 import type { PulseHost } from '../../renderer/src/agent/host/types'
+import type { BackgroundTaskHostApi } from '../../shared/types/background-tasks'
 import type { MemoryEntry } from '../../shared/types/memory'
 import type { KnowledgeImportResult, KnowledgeFile, KnowledgeStats, KnowledgeListResult } from '../../shared/types/knowledge'
 import { browserService } from '../browser/BrowserService'
 import { runScript } from '../script/service'
 import { agentClientRegistry } from './client-registry'
 import { hostedToolProxy } from './hosted/proxy'
+import { notifyMainSkillsChanged, subscribeMainSkillsChanged } from './skill-change-bus'
 
 // ── API stream event bus ─────────────────────────────────────────────
 // The renderer bridge delivers stream events over IPC channels; in-process the
@@ -126,7 +131,7 @@ function readMemoryMdCached(): string {
 
 // ── The host ─────────────────────────────────────────────────────────
 
-export const mainHost: PulseHost = {
+export const mainHost: PulseHost & BackgroundTaskHostApi = {
   // Engine runs here, so the diagnostic line lands in main.log directly — the
   // renderer variant of this method sends the same line over IPC instead.
   logDiagnostic: (source: string, message: string): void => logMain('INFO', source, message),
@@ -219,6 +224,9 @@ export const mainHost: PulseHost = {
   // 不再经 shell 拼命令。
   readFilePage: (input) => fileOps.svcReadFilePage(input),
   searchWorkspace: (input) => fileOps.svcSearchWorkspace(input),
+  // 符号图三查询（2026-12-31 第二刀 code_index 工具的面）：直连 code-index 服务
+  // （查询同步，包一层 Promise 对齐 IPC 侧签名）
+  codeIndexGraph: async (root, input) => queryCodeGraph(root, input),
   findFiles: (input) => fileOps.svcFindFiles(input),
   listDirectory: (input) => fileOps.svcListDirectory(input),
   writeFile: (input) => fileOps.svcWriteFile(input),
@@ -272,22 +280,21 @@ export const mainHost: PulseHost = {
     // v1: in-process consumers re-list on demand; no cross-window broadcast here.
     return () => {}
   },
-  onSkillsChanged: () => {
-    return () => {}
-  },
+  onSkillsChanged: (callback) => subscribeMainSkillsChanged(callback),
 
   // ── Skills / experience / sub-agents ──
   getSkillPreferences: () => Promise.resolve(skillStore.get()),
   setSkillPreferences: async (prefs) => {
     skillStore.set(prefs)
+    notifyMainSkillsChanged()
   },
   updateSkillPreferences: async (patch) => {
     skillStore.update(patch)
+    notifyMainSkillsChanged()
   },
   readSkillRaw: (name) => Promise.resolve(skillStore.readRawContent(name)),
   installSkill: (name) => Promise.resolve(skillStore.install(name)),
   writeSkillSource: (content, expectedName) => Promise.resolve(skillStore.writeRawSkill(content, expectedName)),
-  expertList: async () => expertStore.getAll(),
 
   // ── Memory / knowledge / conversation store ──
   saveMemory: async (data) => {
@@ -316,9 +323,10 @@ export const mainHost: PulseHost = {
   saveConversation: async (conversation) => {
     saveConversation(conversation)
   },
-  appendConversationMessages: async (convId, title, messages) => {
-    appendConversationMessages(convId, title, messages)
+  appendConversationMessages: async (convId, title, messages, meta) => {
+    appendConversationMessages(convId, title, messages, meta)
   },
+  saveForkSeed: async (input) => saveForkSeed(input),
   persistToolResults: async (convId, results) => {
     persistToolResults(convId, results as never)
   },
@@ -326,6 +334,14 @@ export const mainHost: PulseHost = {
     saveConversationPlan(id, planJson)
   },
   getConversationPlan: async (id) => getConversationPlan(id),
+
+  // ── Background task ledger (M3) ──
+  backgroundTaskUpsert: async (task) => {
+    upsertBackgroundTask(task)
+    agentSessionManager.notifyBackgroundTaskChanged(task.rootConversationId)
+  },
+  backgroundTaskList: async (rootConversationId) => listBackgroundTasks(rootConversationId),
+  notifyBackgroundEvent: (rootConversationId) => agentSessionManager.notifyBackgroundTaskChanged(rootConversationId),
 
   // ── Misc ──
   getSettings: () => settingsStore.get(),
@@ -452,7 +468,7 @@ export const mainHost: PulseHost = {
   // Hosted page tools (PLAN-browser-extension M0.2): forwarded to the browser
   // extension currently bound to this session; rejects when none is.
   hostedToolCall: (tool, args, opts) => hostedToolProxy.call(agentClientRegistry.get(opts.sessionId), opts.sessionId, tool, args, opts.timeoutMs),
-} satisfies PulseHost
+} satisfies PulseHost & BackgroundTaskHostApi
 
 // ElectronAPI import kept out of runtime: PulseHost is a structural Pick of it.
 export type { ElectronAPI }

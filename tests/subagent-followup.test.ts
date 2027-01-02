@@ -23,7 +23,7 @@ const { SkillManager } = await import('../src/renderer/src/skills/SkillManager')
 const { execSpawnAgent, spawnTaskSignature } = await import(
   '../src/renderer/src/agent/executors/spawn-tool'
 )
-const { SUB_AGENT_FOLLOWUP_KEEP } = await import('../src/renderer/src/agent/engine/spawn-manager')
+const { SUB_AGENT_FOLLOWUP_KEEP, SUB_AGENT_FOLLOWUP_MAX_BYTES } = await import('../src/renderer/src/agent/engine/spawn-manager')
 const { setHost } = await import('../src/renderer/src/agent/host')
 import type { PulseHost } from '../src/renderer/src/agent/host/types'
 import type { ToolUseBlock } from '../src/renderer/src/types/agent'
@@ -106,6 +106,20 @@ describe('SpawnManager follow-up lifecycle (real engines)', () => {
     expect([...parent.activeSubAgents.values()]).not.toContain(child)
   })
 
+  it('a background ledger task id resolves to its subConversationId follow-up alias (2027-01-02)', () => {
+    setHost(makeMockHost())
+    const parent = makeEngine('conv_fu_alias')
+    const child = makeEngine('sub_conv_alias')
+    parent.completedSubAgents.set('sub_conv_alias', { engine: child, title: 'Scout' })
+    parent.backgroundTaskRegister({
+      id: 'sub_task_alias', kind: 'subagent', title: 'Scout', status: 'running',
+      subConversationId: 'sub_conv_alias',
+    })
+    const handle = parent.followUpSubAgent('sub_task_alias', 'follow up by ledger id')
+    expect(handle).not.toBeNull()
+    expect(handle!.subConvId).toBe('sub_conv_alias')
+  })
+
   it('the registry is an LRU capped at SUB_AGENT_FOLLOWUP_KEEP', () => {
     setHost(makeMockHost())
     const parent = makeEngine('conv_fu_lru')
@@ -118,6 +132,31 @@ describe('SpawnManager follow-up lifecycle (real engines)', () => {
     // Re-retaining the same id must not grow the registry.
     mgr.retainCompleted('sub_lru_1', engines[1])
     expect(parent.completedSubAgents.size).toBe(SUB_AGENT_FOLLOWUP_KEEP)
+  })
+
+  it('evicts oldest warm engines when the weighted byte budget is exceeded', () => {
+    setHost(makeMockHost())
+    const parent = makeEngine('conv_fu_weighted')
+    const mgr = (parent as unknown as { spawnManager: { retainCompleted: (id: string, e: AgentEngine, t?: string) => void } }).spawnManager
+    const chunk = Math.floor(SUB_AGENT_FOLLOWUP_MAX_BYTES * 0.45)
+    const big = (id: string): AgentEngine => {
+      const e = makeEngine(id)
+      e.messages = [{
+        id: 'big', role: 'user', createdAt: 'x',
+        contentBlocks: [{ type: 'text', text: 'x'.repeat(chunk) }],
+      }]
+      return e
+    }
+    const a = big('sub_w_0'), b = big('sub_w_1'), c = big('sub_w_2')
+    mgr.retainCompleted('sub_w_0', a)
+    mgr.retainCompleted('sub_w_1', b)
+    // Each entry ~0.45x budget: two fit (0.9x), three (1.35x) must evict the oldest.
+    expect(parent.completedSubAgents.size).toBe(2)
+    mgr.retainCompleted('sub_w_2', c)
+    expect(parent.completedSubAgents.size).toBe(2)
+    expect(parent.completedSubAgents.has('sub_w_0')).toBe(false)
+    expect(parent.completedSubAgents.has('sub_w_1')).toBe(true)
+    expect(parent.completedSubAgents.has('sub_w_2')).toBe(true)
   })
 
   it('an in-flight engine stays addressable — the defense check precedes the registry delete (review_20261028 中3)', () => {
@@ -236,7 +275,6 @@ describe('execSpawnAgent follow-up routing', () => {
   it('conflicts with dispatch-time injections are rejected synchronously', async () => {
     setHost(makeMockHost())
     for (const [input, fragment] of [
-      [{ task: 'x', agentId: 'sub_a', subAgentId: 'expert_1' }, 'subAgentId'],
       [{ task: 'x', agentId: 'sub_a', preset: 'explore' }, 'preset'],
       [{ task: 'x', agentId: 'sub_a', planNode: '1' }, 'planNode'],
     ] as const) {

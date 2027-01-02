@@ -16,7 +16,7 @@ const zh = (key: string): string => {
     'toolLabel.list_dir': '浏览目录',
     'toolLabel.webfetch': '访问网页',
     'toolLabel.git_commit': '创建提交',
-    'toolLabel.spawn_agent': '召唤专家',
+    'toolLabel.spawn_agent': '子代理',
     'toolLabel.recall': '本地检索',
     'toolLabel.find': '查找文件',
     'toolLabel.page_click': '点击元素',
@@ -80,8 +80,8 @@ describe('toolBlockSummary object half stays verbatim', () => {
   })
 
   it('unknown family falls to the k=v chain with description excluded, label prefixed', () => {
-    expect(toolBlockSummary(block('spawn_agent', { subAgentId: 'exp_1', task: 'do it', description: 'intent' }), zh))
-      .toBe('召唤专家 · subAgentId=exp_1')
+    expect(toolBlockSummary(block('spawn_agent', { task: 'do it', description: 'intent' }), zh))
+      .toBe('子代理 · task=do it')
     expect(toolBlockSummary(block('mcp__x__y', { repo: 'foo' }), zh)).toBe('mcp__x__y · repo=foo')
   })
 
@@ -105,7 +105,7 @@ describe('toolDetailSummary is the half after the label', () => {
   })
 
   it('unknown family falls to the k=v chain, description excluded, no label', () => {
-    expect(toolDetailSummary(block('spawn_agent', { subAgentId: 'exp_1', task: 'do it', description: 'intent' }))).toBe('subAgentId=exp_1')
+    expect(toolDetailSummary(block('spawn_agent', { task: 'do it', description: 'intent' }))).toBe('task=do it')
     expect(toolDetailSummary(block('mcp__x__y', { repo: 'foo' }))).toBe('repo=foo')
   })
 
@@ -119,7 +119,7 @@ describe('toolDetailSummary is the half after the label', () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ['exec', { command: 'npm test' }],
       ['read', { file_path: '/tmp/a.ts' }],
-      ['spawn_agent', { subAgentId: 'exp_1', task: 'do it' }],
+      ['spawn_agent', { task: 'do it' }],
       ['read', {}],
     ]
     for (const [name, input] of cases) {
@@ -132,24 +132,18 @@ describe('toolDetailSummary is the half after the label', () => {
 
 /** The sub-agent session view's header title, composed from the spawn card's own
  *  input. It is deliberately NOT `toolBlockSummary` of the same block: that
- *  string is the collapsed header the user just clicked, and a spawn falls to the
- *  unknown-family fallback there (`subAgentId=…`). */
+ *  string is the collapsed header the user just clicked. */
 describe('subAgentSessionTitle', () => {
-  it('names the expert and the task', () => {
-    expect(subAgentSessionTitle(block('spawn_agent', { subAgentId: 'exp_writer', task: '写一段周末文案' })))
-      .toBe('exp_writer · 写一段周末文案')
+  it('names the task', () => {
+    expect(subAgentSessionTitle(block('spawn_agent', { task: '写一段周末文案' })))
+      .toBe('写一段周末文案')
   })
 
-  it('drops the half that is missing instead of leaving a separator', () => {
-    expect(subAgentSessionTitle(block('spawn_agent', { task: '写一段周末文案' }))).toBe('写一段周末文案')
-    expect(subAgentSessionTitle(block('spawn_agent', { subAgentId: 'exp_writer' }))).toBe('exp_writer')
-  })
-
-  it('falls back when the card carries neither', () => {
+  it('falls back when the card carries no task', () => {
     expect(subAgentSessionTitle(block('spawn_agent', {}))).toBe('子代理会话')
     expect(subAgentSessionTitle(block('spawn_agent', {}), 'exported session')).toBe('exported session')
     // Blank strings count as missing, not as a value.
-    expect(subAgentSessionTitle(block('spawn_agent', { subAgentId: '   ', task: '' }))).toBe('子代理会话')
+    expect(subAgentSessionTitle(block('spawn_agent', { task: '   ' }))).toBe('子代理会话')
   })
 
   it('shows the task first line only, capped', () => {
@@ -158,10 +152,8 @@ describe('subAgentSessionTitle', () => {
   })
 
   it('is a different string from the card header it was clicked from', () => {
-    // The two live next to each other for one click: the card keeps 召唤专家 ·
-    // subAgentId=…, the header over the transcript names the task.
-    const b = block('spawn_agent', { subAgentId: 'exp_writer', task: '写一段周末文案' })
-    expect(toolBlockSummary(b, zh)).toBe('召唤专家 · subAgentId=exp_writer')
-    expect(subAgentSessionTitle(b)).toBe('exp_writer · 写一段周末文案')
+    const b = block('spawn_agent', { task: '写一段周末文案' })
+    expect(toolBlockSummary(b, zh)).toBe('子代理 · task=写一段周末文案')
+    expect(subAgentSessionTitle(b)).toBe('写一段周末文案')
   })
 })

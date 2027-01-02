@@ -52,14 +52,14 @@ describe('collectLazyCandidates — built-ins', () => {
     expect(set.builtin[0]!.inputSchema).toEqual({ type: 'object', properties: {} })
   })
 
-  it('a spawned sub-agent loses the plan/delegation trio at the source', () => {
-    // The trio is always-on today; the deny is a guard for the day one of them
-    // turns gated — so the fixtures say so on purpose.
+  it('a spawned sub-agent keeps the plan/delegation trio in the shared table', () => {
+    // M1 shared prefix: the schema/table is byte-identical across roles; the
+    // boundary is execution-time capabilityRejection, not source filtering.
     const enabledTools = [def('git_status'), def('create_plan', 'gated', 'plan'), def('spawn_agent', 'gated', 'plan'), def('advance_plan', 'gated', 'plan')]
     const top = collectLazyCandidates({ enabledTools, mcpServers: [] })
     const spawned = collectLazyCandidates({ enabledTools, mcpServers: [], spawnedToolset: true })
     expect(top.builtin.map(c => c.name)).toEqual(['git_status', 'create_plan', 'spawn_agent', 'advance_plan'])
-    expect(spawned.builtin.map(c => c.name)).toEqual(['git_status'])
+    expect(spawned.builtin.map(c => c.name)).toEqual(['git_status', 'create_plan', 'spawn_agent', 'advance_plan'])
   })
 
   it('the tool whitelist is matched on the inner name — and an EMPTY whitelist means none', () => {
@@ -142,17 +142,16 @@ describe('collectLazyCandidates — the surfaces combine', () => {
     })
     const names = set.builtin.map(c => c.name).sort()
     expect(names).toEqual([
-      'git_diff', 'git_log', 'git_status', 'ocr',
+      'git_diff', 'git_log', 'git_status', 'git_worktree_list', 'ocr',
       'office_edit', 'office_export', 'office_inspect', 'office_read', 'office_search', 'webfetch',
     ])
     expect(set.mcp.map(c => c.name)).toEqual(['t_ok'])
-    // recall and git_worktree_list stay always-on (2026-12-20): not candidates;
-    // write/edit are also always-on and never candidates, while excluded write
-    // tools stay out.
+    // recall stays always-on: not a candidate; write/edit are also always-on
+    // and never candidates, while excluded write tools stay out.
     expect(set.byName.has('write')).toBe(false)
     expect(set.byName.has('edit')).toBe(false)
     expect(set.byName.has('recall')).toBe(false)
-    expect(set.byName.has('git_worktree_list')).toBe(false)
+    expect(set.byName.has('git_worktree_list')).toBe(true)
     expect(set.byName.has('git_commit')).toBe(false)
     // memory_save is lazy but outside this session's whitelist — the single source cut it.
     expect(set.byName.has('memory_save')).toBe(false)

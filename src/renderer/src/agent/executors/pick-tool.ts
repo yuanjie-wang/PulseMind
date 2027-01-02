@@ -52,7 +52,7 @@ async function loadCandidates(ex: ToolExecContext): Promise<CandidateView> {
   // 白名单外的 gated 内置同样不进候选——help 说「loaded」的武器必须真的
   // 调得动。MCP 发现与否与 tool-collection 同一条规矩（sessionDiscoversMcp）。
   const mcpDiscovery = sessionDiscoversMcp({
-    pinnedPrompt: !!ex.opts.systemPromptOverride,
+    pinnedPrompt: !!ex.opts.systemPromptOverride && ex.opts.sessionRole !== 'subagent',
     hasToolWhitelist: !!allowedToolsSet,
     hasServerWhitelist: !!allowedMcpServersSet,
   })
@@ -62,7 +62,7 @@ async function loadCandidates(ex: ToolExecContext): Promise<CandidateView> {
     mcpServers: servers,
     allowedToolsSet,
     allowedMcpServersSet,
-    spawnedToolset: ex.opts.spawnedToolset === true,
+    spawnedToolset: false,
     mcpDiscovery,
   })
   return {

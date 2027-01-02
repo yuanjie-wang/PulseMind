@@ -18,7 +18,6 @@
  * Pure: takes the enabled definitions and the server list, touches no host.
  */
 import type { ToolDefinition, ToolInputSchema } from '../../tools/types'
-import { SUB_AGENT_DENY_TOOLS } from '../../tools/built-in-tools'
 import { builtinCategoryServerId } from '../../tools/builtin-gate'
 
 export interface LazyMcpServer {
@@ -38,7 +37,7 @@ export interface LazyCandidateSources {
   allowedToolsSet?: Set<string>
   /** undefined = no restriction; a Set (even empty) is the whitelist, matched on server id. */
   allowedMcpServersSet?: Set<string>
-  /** A spawned sub-agent: the plan/delegation trio is denied at the source. */
+  /** Historical flag kept for signature compatibility; schema no longer drops tools. */
   spawnedToolset?: boolean
   /** false = the session's toolset is pinned (spawn prompt + whitelist): no MCP discovery. Default true. */
   mcpDiscovery?: boolean
@@ -108,7 +107,6 @@ export function collectLazyCandidates(src: LazyCandidateSources): LazyCandidateS
   const set: LazyCandidateSet = { builtin: [], mcp: [], byName: new Map(), byCategory: new Map(), byServer: new Map(), directNames }
 
   for (const { definition: d } of src.enabledTools) {
-    if (src.spawnedToolset && SUB_AGENT_DENY_TOOLS.includes(d.name)) continue
     if (src.allowedToolsSet && !src.allowedToolsSet.has(d.name)) continue
     if (d.availability !== 'gated') {
       directNames.add(d.name)

@@ -51,7 +51,6 @@ export interface LayoutNode {
   num: number
   description: string
   status: PlanNodeStatus
-  assignee?: string
   summary?: string
   msgId?: string
   /** Sub-conversation the node's spawn runs in — the click target for the
@@ -138,7 +137,6 @@ export function layoutPlanGraph(plan: Plan, direction: GraphDirection = 'horizon
       num: Number(n.id.slice(1)),
       description: n.description,
       status: n.status,
-      ...(n.assignee ? { assignee: n.assignee } : {}),
       ...(n.summary ? { summary: n.summary } : {}),
       ...(n.msgId ? { msgId: n.msgId } : {}),
       ...(n.subConvId ? { subConvId: n.subConvId } : {}),

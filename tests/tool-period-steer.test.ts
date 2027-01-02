@@ -251,7 +251,9 @@ describe('tool-period steer wiring', () => {
 
   it('execution-flow re-opens the turn at the natural close', () => {
     const src = readSrc('src/renderer/src/agent/engine/execution-flow.ts')
-    expect(src).toMatch(/if \(this\.engine\.drainPendingSteers\(\)\) \{\s*void this\.engine\.continueLoop\(\)\s*return/)
+    // detached（2026-12-28 卡死加固）：批尾续跑的 pre-build rejection 必须
+    // 大声结算而不是 unhandled——语义不变，收敛点还是「drain → return」。
+    expect(src).toMatch(/if \(this\.engine\.drainPendingSteers\(\)\) \{\s*this\.engine\.continueLoopDetached\('steer-drain'\)\s*return/)
   })
 
   it('the composer treats executing/retrying as steer phases on every chat host', () => {

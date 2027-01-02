@@ -4,6 +4,7 @@ import type { MenuProps } from 'antd'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage, IMAGE_EXTS, getExt } from './LocalImage'
+import { MARKDOWN_TASK_LIST_COMPONENTS } from './MarkdownTaskList'
 import { useLatexConfig } from './lazy-latex'
 import { stringToHue } from '../../../../shared/hash-color'
 import { normalizePathInput } from '../../../../shared/path-input'
@@ -411,6 +412,7 @@ const XMD_COMPONENTS: Record<string, React.ComponentType<any>> = {
   'file-chip': FileChipComponent,
   'local-image': LocalImage,
   'web-chip': WebChip,
+  ...MARKDOWN_TASK_LIST_COMPONENTS,
 }
 
 // ── FileRefChip ───────────────────────────────────────────────────────

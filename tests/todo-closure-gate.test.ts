@@ -89,7 +89,9 @@ function makeStreamHost(): PulseHost & { pump(chunks: string[]): void; fail(mess
 const sse = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`
 
 const toolStream = (): string[] => [
-  sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'webfetch', arguments: '{"url":"https://example.invalid"}' } }] } }] }),
+  // 'browser'（exec 档，永不预执行——加速三刀 B 后 webfetch 是预执行族，
+   // 会让中流钩子改变本组钉的轮次编排；真 executor 对精简 host 同样报错结算）
+  sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'browser', arguments: '{"code":"1"}' } }] } }] }),
   sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 881, completion_tokens: 9 } }),
   'data: [DONE]\n\n',
 ]

@@ -6,7 +6,7 @@
 // bracketed IPv6 in `.hostname`.
 import { describe, expect, it, vi } from 'vitest'
 import { lookup } from 'node:dns/promises'
-import { isPrivateIP, isPrivateHost } from '../src/main/utils/ssrf'
+import { isPrivateIP, isPrivateHost, hostnameInConfiguredProviders } from '../src/main/utils/ssrf'
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }))
 
@@ -120,5 +120,40 @@ describe('isPrivateHost — wire shapes and DNS', () => {
     lookupMock.mockClear()
     lookupMock.mockRejectedValueOnce(new Error('ENOTFOUND'))
     await expect(isPrivateHost('does-not-exist.invalid')).resolves.toBe(false)
+  })
+})
+
+// ── Provider-hostname exemption (2027-01-02 QA wave) ──
+// validateRequestUrl 的内网豁免曾只认 activeProfileId 那一个 profile：会话
+// 钉住非默认的本地模型、或「测试连接」测的不是当前默认供应商时，指向同一台
+// 本地推理服务的请求全被拦，probe 还把拦截误报成「连不上该地址」。豁免现在
+// 遍历全部已配置 provider 的 baseURL——钉住语义矩阵。
+describe('hostnameInConfiguredProviders — exemption matrix', () => {
+  const bases = [
+    'http://127.0.0.1:11434/v1', // local Ollama
+    'https://api.openai.com/v1',
+    undefined, // 未填的供应商
+    '', // 空串
+    'not a url', // 解析不了的残值 — 逐条忽略，不炸
+  ]
+
+  it('exempts any configured provider host, active or not', () => {
+    expect(hostnameInConfiguredProviders('127.0.0.1', bases)).toBe(true)
+    expect(hostnameInConfiguredProviders('api.openai.com', bases)).toBe(true)
+  })
+
+  it('stays closed to hosts no provider points at', () => {
+    expect(hostnameInConfiguredProviders('169.254.169.254', bases)).toBe(false)
+    expect(hostnameInConfiguredProviders('192.168.1.1', bases)).toBe(false)
+  })
+
+  it('ignores empty/undefined/unparseable entries', () => {
+    expect(hostnameInConfiguredProviders('127.0.0.1', [undefined, '', 'not a url'])).toBe(false)
+    expect(hostnameInConfiguredProviders('127.0.0.1', [])).toBe(false)
+  })
+
+  it('matches hostname only — a port change on the same host still exempts', () => {
+    // 与 validateRequestUrl 旧行为一致：豁免按 hostname 判，不比端口/路径。
+    expect(hostnameInConfiguredProviders('127.0.0.1', ['http://127.0.0.1:8080/v1'])).toBe(true)
   })
 })

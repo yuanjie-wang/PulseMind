@@ -152,28 +152,62 @@ export function extractDeclaredStatus(text: string): DeclaredStatus | undefined 
   return line ? scanStatus(line) : undefined
 }
 
+/** Whether a node must deliver a durable report FILE. A report file exists to
+ *  be consumed: only nodes with downstream dependents (which read it) or an
+ *  authored reportSpec need one. A terminal node with neither answers inline
+ *  — its final reply IS the report, saving the extra write turn. */
+export function nodeNeedsReportFile(
+  plan: Plan | null | undefined, node: Pick<PlanNode, 'id' | 'reportSpec'>,
+): boolean {
+  if ((node.reportSpec ?? '').trim()) return true
+  if (!plan) return false
+  return plan.nodes.some(n => n.id !== node.id && n.dependsOn.includes(node.id))
+}
+
 /** The 准入 contract injected into a plan-node spawn's task message (E2):
  *  the minted report path, the skeleton, the node's authored spec (if any),
  *  and the reply duty. Everything downstream needs in order to trust and read
- *  the report is decided HERE, at dispatch, by code. */
-export function formatReportContract(exchange: PlanExchange, node: PlanNode): string {
+ *  the report is decided HERE, at dispatch, by code.
+ *  `opts.inline` (see nodeNeedsReportFile): the terminal node has no
+ *  consumers, so its final reply is the report and no file is written; the
+ *  default file mode keeps the report as the artifact and limits the final
+ *  reply to status + path (no duplicate restatement of the report body). */
+export function formatReportContract(
+  exchange: PlanExchange, node: PlanNode, opts?: { inline?: boolean },
+): string {
   const reportPath = exchange.reportPath(node.id)
   const spec = (node.reportSpec ?? '').trim()
-  const lines = [
-    '## 报告契约（Report Contract）',
-    '',
+  const inline = opts?.inline === true
+  const lines = ['## 报告契约（Report Contract）', '']
+  if (inline) {
+    lines.push(
+      '- 本节点没有下游依赖，也没有 report_spec：**不需要写报告文件**——你的最终回复本身就是报告，调度器直接采集它。',
+      '- 最终回复按以下骨架书写（覆盖不了的场景在对应小节内说明）：',
+      '',
+      '```',
+      REPORT_SKELETON,
+      '```',
+    )
+    if (spec) lines.push('', `- 本节点的补充格式要求：${spec}`)
+    lines.push(
+      '',
+      '- 不要另建 .md 报告文件，也不要把报告内容只放进文件——把结论、关键数据与产物路径完整写进最终回复。',
+    )
+    return lines.join('\n')
+  }
+  lines.push(
     `- 你的报告必须写入：${reportPath} （目录不存在会自动创建；不要另选路径或文件名）`,
     '- 报告按以下骨架书写（覆盖不了的场景在对应小节内说明）：',
     '',
     '```',
     REPORT_SKELETON,
     '```',
-  ]
+  )
   if (spec) lines.push('', `- 本节点的补充格式要求：${spec}`)
   lines.push(
     '',
     '- 下游节点会直接读取该报告文件——把下游需要的一切写进去，不要只给摘要。',
-    '- 最终回复中说明：执行结果（成功 / 部分成功 / 失败 + 一句原因）与报告要点。',
+    `- 最终回复只写执行结果与报告路径：状态（成功 / 部分成功 / 失败 + 一句原因）+ 报告已写入 ${reportPath}；不要复述报告内容。`,
   )
   return lines.join('\n')
 }

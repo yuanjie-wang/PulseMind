@@ -28,6 +28,7 @@ let writeCalls = 0
 let officeEditCalls = 0
 let officeExportCalls = 0
 let readResult = { code: 0, output: 'line1\nline2' }
+let codeGraphResult: unknown = null
 let pageResponder: ((i: { filePath: string; offset?: number; limit?: number; pattern?: string }) => unknown) | null = null
 let officeReadResult: Record<string, unknown> = {
   success: true,
@@ -48,6 +49,8 @@ setHost({
   getFileStat: async (p: string) => disk.get(p) ?? null,
   // 2026-12-19：stale 错误回显当前磁盘行号/片段时用（缺失时退 base 句）。
   readFile: async (p: string) => diskContent.get(p) ?? null,
+  // code_index explore source blocks ledger reconciliation (2027-01-02 第四刀)
+  codeIndexGraph: async () => codeGraphResult,
   // 2026-11-29 去 shell 化：read 文本臂走 readFilePage（output 为空 = 读失败，
   // 台账不记——旧 execCommandSync code/output 桩的同一语义）。2026-12-01 起
   // size/mtime 由页读自己带回（台账不再单独 getFileStat），这里从同一份 disk 取。
@@ -81,6 +84,7 @@ beforeEach(() => {
   editCalls = 0; writeCalls = 0
   officeEditCalls = 0; officeExportCalls = 0
   readResult = { code: 0, output: 'line1\nline2' }
+  codeGraphResult = null
   pageResponder = null
   officeReadResult = {
     success: true,
@@ -102,6 +106,27 @@ const doRead = async (path: string) => {
   await ex.execReadOnlyTools([t])
   return t
 }
+const doExplore = async (symbol = 'notes') => {
+  const t = block('code_index', { action: 'explore', symbol })
+  await ex.execReadOnlyTools([t])
+  return t
+}
+const exploreResult = (
+  files: Array<{ path?: string; totalLines: number; blocks: Array<{ startLine: number; endLine: number; text?: string }> }>,
+) => ({
+  action: 'explore', symbol: 'notes', total: files.length, rows: [], indexState: 'ready',
+  explore: {
+    files: files.map((f) => ({
+      path: f.path ?? NOTES,
+      lang: 'typescript',
+      symbols: ['note'],
+      totalLines: f.totalLines,
+      blocks: f.blocks.map((b) => ({ startLine: b.startLine, endLine: b.endLine, text: b.text ?? '' })),
+    })),
+    links: [],
+    dependents: [],
+  },
+})
 const doEdit = async (input: Record<string, unknown>) => {
   const t = block('edit', input)
   await ex.execWorkspaceTool(t)
@@ -510,3 +535,82 @@ describe('read-before-write gate: wiring', () => {
     expect(branch.split('refreshReadSignature').length - 1).toBe(2)
   })
 })
+
+describe('read-before-write gate: code_index explore source blocks',
+  () => {
+    it('partial explore blocks license unique edits inside shown lines, not outside / multi / overwrite', async () => {
+      disk.set(NOTES, sig())
+      diskContent.set(NOTES, 'alpha\nbeta\ngamma\ndelta\n')
+      codeGraphResult = exploreResult([{ totalLines: 4, blocks: [{ startLine: 2, endLine: 3, text: 'beta\ngamma' }] }])
+      const ex1 = await doExplore()
+      expect(ex1.exitCode).toBe(0)
+      const rec = ex.readFilePaths.get(NOTES)
+      expect(rec?.partial).toBe(true)
+      expect(rec?.ranges).toEqual([{ start: 2, end: 3 }])
+      expect(rec?.totalLines).toBe(4)
+
+      const outside = await doEdit({ file_path: 'notes.md', old_str: 'alpha', new_str: 'ALPHA' })
+      expect(outside.output).toContain('only partially read')
+      expect(outside.output).toContain('outside the read ranges')
+      const multi = await doEdit({ file_path: 'notes.md', old_str: 'beta', new_str: 'BETA', multi: true })
+      expect(multi.output).toContain('only partially read')
+      expect(multi.output).toContain('multi:true requires the whole file')
+      const overwrite = await doWrite({ file_path: 'notes.md', content: 'replacement' })
+      expect(overwrite.output).toContain('only partially read')
+      expect(editCalls).toBe(0)
+      expect(writeCalls).toBe(0)
+
+      const inside = await doEdit({ file_path: 'notes.md', old_str: 'beta', new_str: 'BETA' })
+      expect(inside.exitCode).toBe(0)
+      expect(editCalls).toBe(1)
+    })
+
+    it('explore blocks covering the whole file clear partial and license overwrite + multi edits', async () => {
+      disk.set(NOTES, sig())
+      diskContent.set(NOTES, 'alpha\nbeta\ngamma\ndelta\n')
+      codeGraphResult = exploreResult([{ totalLines: 4, blocks: [{ startLine: 1, endLine: 4, text: 'alpha\nbeta\ngamma\ndelta' }] }])
+      await doExplore()
+      const rec = ex.readFilePaths.get(NOTES)
+      expect(rec?.partial).toBeUndefined()
+      expect(rec?.ranges).toBeUndefined()
+
+      const overwrite = await doWrite({ file_path: 'notes.md', content: 'replacement\n' })
+      expect(overwrite.exitCode).toBe(0)
+      expect(writeCalls).toBe(1)
+
+      diskContent.set(NOTES, 'one\none\n')
+      codeGraphResult = exploreResult([{ totalLines: 2, blocks: [{ startLine: 1, endLine: 2, text: 'one\none' }] }])
+      await doExplore()
+      const multi = await doEdit({ file_path: 'notes.md', old_str: 'one', new_str: 'ONE', multi: true })
+      expect(multi.exitCode).toBe(0)
+      expect(editCalls).toBe(1)
+    })
+
+    it('explore ranges accumulate with earlier partial reads into full coverage', async () => {
+      disk.set(NOTES, sig())
+      diskContent.set(NOTES, 'alpha\nbeta\ngamma\ndelta\n')
+      pageResponder = () => ({ ok: true, content: 'alpha', totalLines: 4, size: disk.get(NOTES)?.size, mtime: disk.get(NOTES)?.mtime })
+      const first = block('read', { file_path: 'notes.md', offset: 1, limit: 1 })
+      await ex.execReadOnlyTools([first])
+      expect(first.exitCode).toBe(0)
+      expect(ex.readFilePaths.get(NOTES)?.partial).toBe(true)
+      codeGraphResult = exploreResult([{ totalLines: 4, blocks: [{ startLine: 2, endLine: 4, text: 'beta\ngamma\ndelta' }] }])
+      await doExplore()
+      const rec = ex.readFilePaths.get(NOTES)
+      expect(rec?.partial).toBeUndefined()
+      const overwrite = await doWrite({ file_path: 'notes.md', content: 'ok\n' })
+      expect(overwrite.exitCode).toBe(0)
+    })
+
+    it('a stale file after explore is still rejected until re-read', async () => {
+      disk.set(NOTES, sig())
+      diskContent.set(NOTES, 'alpha\nbeta\ngamma\ndelta\n')
+      codeGraphResult = exploreResult([{ totalLines: 4, blocks: [{ startLine: 2, endLine: 3, text: 'beta\ngamma' }] }])
+      await doExplore()
+      touch(NOTES)
+      const stale = await doEdit({ file_path: 'notes.md', old_str: 'beta', new_str: 'BETA' })
+      expect(stale.output).toContain('file changed on disk since it was read')
+      expect(editCalls).toBe(0)
+    })
+  })
+

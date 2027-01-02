@@ -16,7 +16,7 @@ export interface ScriptDocument {
 const OVERVIEW_BODY = `## Script sandbox overview
 
 - Your JS runs in a fresh, stateless sandbox per call: serial dependencies chain with await, INDEPENDENT calls fan out with Promise.all, loops/filters/retries are plain JavaScript — intermediate data stays in YOUR variables and never enters the conversation. Return (or console.log) only what the next decision actually needs.
-- Sandbox globals: agent (the facade), console, emitImage(base64, mime?), plus a few PURE-DATA builtins — TextEncoder, TextDecoder, atob, btoa, structuredClone (UTF-8 byte counts go through new TextEncoder().encode(s).length; there is NO Buffer). NO require/process/fs/net and NO timers — wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
+- Sandbox globals: agent (the facade), console, emitImage(base64, mime?), plus a few PURE-DATA builtins — TextEncoder, TextDecoder, atob, btoa, structuredClone (UTF-8 byte counts go through new TextEncoder().encode(s).length; there is NO Buffer). NO require/process/fs/net and NO timers — network egress goes through agent.http.fetch (same channel as the webfetch tool); wait with await agent.sleep(ms) (capped 30s/call); long jobs go to shell.background + poll logs.
 - The return value is serialized to JSON (bare strings stay bare) and capped (~256KB). Over the cap the FULL value is auto-saved to a scratch file and the result carries its path — read it back (paging) instead of re-running the script. Keep returns distilled anyway.
 - An unknown member never gives a bare TypeError: the error lists what that object actually has. Read the menu; do not guess twice.
 - Signatures on demand: await agent.help('workspace.write') prints that method's signature + one example (help('workspace') for a whole domain, help() for everything). Common orchestrations ship as fill-in recipes — agent.recipes.batchReplace / readAll / pollUntil (help('recipes')).
@@ -27,6 +27,7 @@ const SAFETY_BODY = `## Safety boundaries
 - The whole script runs as ONE exec-tier operation: depending on the conversation's 授权档 it may ask the user once before running (「运行脚本」). Inside the script there are no further prompts — MCP calls (agent.mcp) ride this same card, including servers configured with requireApproval (the card names them before you run). Do not design around asking.
 - File writes go through the same path jail as the write tool: outside the workspace they are refused. Reads are allowed everywhere except deny-roots (~/.ssh, ~/.aws, ~/.gnupg, ~/.pulsemind, keychains).
 - shell.exec rejects file-writing redirects (>, >>, heredoc, tee) — write files with agent.workspace.write. This is the same rule the exec tool enforces.
+- Network egress is agent.http.fetch — the SAME channel the webfetch tool uses: SSRF-validated (private/loopback addresses refused), 30s default timeout (timeoutMs adjustable), 50MB response cap. It raises no separate card (webfetch is an unattended system tool; the script's single exec card covers the run).
 - shell commands run in the session's persistent shell (cwd carries over; every exec result ends with a [cwd: <dir>] line showing the directory AFTER the command — a failed cd (e.g. "cd x; cmd") is visible there; prefer explicit cwd). Everything is audited.
 - Browser tabs belong to this conversation; every state-changing browser command is audited.`
 
@@ -55,6 +56,14 @@ const GIT_BODY = `## agent.git (lookup)
 - diff(cwd?, { files?, staged?, statOnly? }?) — statOnly=true for the cheap file-level pass before reading full diffs.
 - log(cwd?, n?) — commits, newest first. commit(message, cwd?, files?) — stage+commit; restore(files, cwd?) — discard.
 - Default cwd = this conversation's workspace; pass an explicit cwd to operate on another repo (read-only across repos is fine; commits elsewhere deserve a second thought).`
+
+const HTTP_BODY = `## agent.http (lookup)
+
+- fetch(url, { method?, headers?, body?, timeoutMs? }?) → 响应正文文本。与独立 webfetch 工具同一条通道：同样的 SSRF 校验（内网/环回地址被拒）、默认 30s 超时（timeoutMs 可调，钳 1s–300s）、50MB 响应帽；被拒/超时/超大/HTTP 非 2xx 一律 throw（错误文本带原因提示，详情在主进程 [API-Proxy] 日志）。
+- 脚本里没有裸 fetch 全局——出网只走这里。取回后在你的脚本里解析/过滤，只把需要的部分 return 进对话：抓 5 个页面再 return 一段摘要，比 5 次独立 webfetch 省 4 次往返。
+- headers 可带 Authorization 等自定义头；GET 之外的方法传 method: 'POST' + body 字符串。
+
+Patterns: 抓 JSON 接口并只回要点——const j = JSON.parse(await agent.http.fetch(url)); return j.items.map(x => x.name).slice(0, 10)。`
 
 const MCP_BODY = `## agent.mcp (lookup)
 
@@ -88,6 +97,7 @@ const DOCUMENTS: ScriptDocument[] = [
   { name: 'workspace', title: 'agent.workspace', mode: 'lookup', body: WORKSPACE_BODY },
   { name: 'shell', title: 'agent.shell', mode: 'lookup', body: SHELL_BODY },
   { name: 'git', title: 'agent.git', mode: 'lookup', body: GIT_BODY },
+  { name: 'http', title: 'agent.http', mode: 'lookup', body: HTTP_BODY },
   { name: 'mcp', title: 'agent.mcp', mode: 'lookup', body: MCP_BODY },
   { name: 'patterns', title: 'Script patterns', mode: 'lookup', body: PATTERNS_BODY },
   { name: 'recipes', title: 'agent.recipes', mode: 'lookup', body: RECIPES_BODY },
@@ -99,7 +109,7 @@ export function documentationText(): string {
   const included = DOCUMENTS.filter((d) => d.mode === 'included')
   const lookups = DOCUMENTS.filter((d) => d.mode === 'lookup')
   return [
-    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.mcp / agent.browsers / agent.recipes / agent.sleep（签名速查：agent.help）',
+    'Script runtime — facade domains: agent.workspace / agent.shell / agent.git / agent.http / agent.mcp / agent.browsers / agent.recipes / agent.sleep（签名速查：agent.help）',
     '',
     ...included.map((d) => d.body),
     '',

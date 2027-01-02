@@ -139,8 +139,8 @@ describe('接线扫描（源码契约）', () => {
 
   it('prepareLoopRequest 透传 scriptSteerNote 并在 build 后清空（一次性）', () => {
     const src = engine()
-    expect(src).toContain('scriptSteerNote: this.pendingScriptSteerNote ?? undefined')
-    const passIdx = src.indexOf('scriptSteerNote: this.pendingScriptSteerNote ?? undefined')
+    expect(src).toContain('scriptSteerNote: isSubagent ? undefined : this.pendingScriptSteerNote ?? undefined')
+    const passIdx = src.indexOf('scriptSteerNote: isSubagent ? undefined : this.pendingScriptSteerNote ?? undefined')
     const clearIdx = src.indexOf('this.pendingScriptSteerNote = null')
     expect(clearIdx).toBeGreaterThan(passIdx)
   })

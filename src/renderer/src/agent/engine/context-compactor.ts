@@ -1832,6 +1832,21 @@ export class ContextCompactor {
    *  structuralWedge). The base may therefore keep one todo_write pair that a
    *  tail pair supersedes; both stay until the next cut, which is paid for at
    *  a prefix that is new anyway. */
+  /** 提问不停车（2027-01-01）顺带修的通行缺陷：synthetic 占位符的原位替换
+   *  （addToolResult 的 mirror identity 契约）产出**新的消息对象**，而 epoch
+   *  冻结 base 与 live 共享的是**旧对象**——替换落在 base 区（live 下标 <
+   *  epochStart）时，后续 assembleCopy 永远读回 stale 占位符，模型永远看不到
+   *  真实答案。外部改写消息对象后调用本方法：改写位在 base 区 → clearEpoch
+   *  （下次 build 从 live 重冻结；改写位本身就使前缀缓存自该处失效，clear 不
+   *  引入额外 re-bill）；改写位在 tail 区或无 epoch → 不动（assembleCopy 本来
+   *  就从 live 读尾）。 */
+  noteMessageRewrite(msg: AgentMessage): void {
+    if (this.epochBase === null) return
+    const live = this.deps.getMessages()
+    const idx = live.indexOf(msg)
+    if (idx !== -1 && idx < this.epochStart) this.clearEpoch()
+  }
+
   assembleCopy(): AgentMessage[] {
     const live = this.deps.getMessages()
     if (this.epochBase !== null) {

@@ -148,9 +148,9 @@ describe('软删除：IPC 通道', () => {
     const hits = dbSource.match(/deleted_at = NULL/g) ?? []
     // softDelete 的 UPDATE 与两处 upsert 共三处
     expect(hits.length).toBeGreaterThanOrEqual(3)
-    expect(dbSource).toMatch(/history_summary_frontier = excluded\.history_summary_frontier,\s*\n\s*-- 写即复活[\s\S]{0,400}deleted_at = NULL/)
+    expect(dbSource).toMatch(/history_summary_frontier = excluded\.history_summary_frontier,\s*\n\s*fork_seed_id[\s\S]{0,500}deleted_at = NULL/)
     // 追加写那条同款
-    expect(dbSource).toMatch(/updated_at = MAX\(conversations\.updated_at, excluded\.updated_at\),\s*\n\s*-- 写即复活（同 saveConversationInner）[\s\S]{0,120}deleted_at = NULL/)
+    expect(dbSource).toMatch(/updated_at = MAX\(conversations\.updated_at, excluded\.updated_at\),[\s\S]{0,450}-- 写即复活（同 saveConversationInner）[\s\S]{0,80}deleted_at = NULL/)
   })
 })
 

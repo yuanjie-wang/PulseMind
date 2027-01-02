@@ -24,6 +24,16 @@ import '@ant-design/x-markdown/themes/dark.css'
 // The app's one markdown element override: wide tables scroll instead of
 // crushing to one character per column in narrow panes (theme/markdown-tables.css).
 import './theme/markdown-tables.css'
+// Mermaid block chrome (theme/mermaid.css) — neutral card contour + content-
+// sized graph well, replacing @ant-design/x's fixed 400px widget frame.
+import './theme/mermaid.css'
+// GFM task-list presentation (progress head + read-only checkbox; components
+// in components/chat/MarkdownTaskList.tsx) — scoped to .x-markdown like the
+// table sheet above.
+import './theme/markdown-checklist.css'
+// 预览 md 的所见即所得编辑器皮肤（components/preview/MarkdownWysiwyg.tsx，
+// Milkdown/ProseMirror 惰性 chunk）——scoped .pm-md-wysiwyg，全 --pm-* token。
+import './theme/markdown-wysiwyg.css'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import AppLayout from './components/layout/AppLayout'
@@ -49,6 +59,9 @@ import { fitLineOf } from './agent/engine/window-budget'
 import type { HooksConfig } from './types/hooks'
 import { TranslationProvider, useTranslation } from './i18n/useTranslation'
 import { usePendingApprovalStore } from './stores/pendingApprovalStore'
+import { usePendingPlanModeStore } from './stores/pendingPlanModeStore'
+import { usePendingWorkModeStore } from './stores/pendingWorkModeStore'
+import { useBackgroundTasksStore } from './stores/backgroundTasksStore'
 import { usePendingProfileStore } from './stores/pendingProfileStore'
 import { usePopoutWatchStore, isPoppedOut, routeToProjectWindow } from './stores/popoutWatchStore'
 import { useNewTaskStore } from './stores/newTaskStore'
@@ -66,6 +79,7 @@ import { applyThemeAttr, readThemeMirror, writeThemeMirror } from './theme/dom'
 import { setThemeMode } from './theme/mode'
 
 import { DEFAULT_APPROVAL_MODE, type SandboxApprovalMode } from '../../shared/sandbox/policy'
+import type { WorkMode } from '../../shared/work-mode'
 
 // Lazy: the sub-agent transcript view is only reachable from a plan node /
 // spawn card — keep its transcript machinery out of the main entry chunk.
@@ -85,7 +99,7 @@ function App(): React.ReactElement {
 
 /** What a sub-agent drill-in points at. Two entries into the one session view:
  *  a plan DAG node (PLAN-workbench W12) and a spawn_agent card's 查看子代理会话
- *  icon (a spawn with no plan node — a plain loop, or a single @expert summon —
+ *  icon (a spawn with no plan node — a plain loop —
  *  has no node to click, so the card is the only way in). Only the plan route
  *  knows a node id, and only the card route is a tool call; each is what its own
  *  liveness check reads. */
@@ -93,7 +107,7 @@ type SubAgentViewTarget = { kind: 'plan'; nodeId: string; subConvId: string; tit
 
 function AppContent(): React.ReactElement {
   const { settings, loading, hasApiKey, activeProfile, reloadSettings } = useSettings()
-  const { locale, setLocale } = useTranslation()
+  const { locale, setLocale, t } = useTranslation()
 
   // Sync settings.locale -> TranslationProvider on load and when settings change
   useEffect(() => {
@@ -256,8 +270,9 @@ function AppContent(): React.ReactElement {
     knowledgeManager,
     togglePin,
     reloadConversations,
-    updateConversationExpert,
     updateConversationApproval,
+    updateConversationPlanMode,
+    updateConversationWorkMode,
     updateConversationProfile,
     plan,
     stopExecution,
@@ -401,6 +416,57 @@ function AppContent(): React.ReactElement {
       else usePendingApprovalStore.getState().setMode(mode)
     },
     [activeConvKey, updateConversationApproval],
+  )
+
+  // ── 计划模式 (composer's 计划/执行 switch) ──
+  // Same per-conversation column shape as approvalMode, but orthogonal: plan
+  // mode only turns off write/exec tool calls, while approval still governs
+  // what is left. A fresh conversation holds the welcome-page pick in the
+  // pending store until its first message creates the row (useChatController
+  // seeds the column before startLoop); every conversation created without a
+  // pick starts in execution mode.
+  const pendingPlanMode = usePendingPlanModeStore((s) => s.mode)
+  const planMode: boolean = activeConvKey
+    ? (conversations.find((c: any) => c.key === activeConvKey)?.planMode ?? false)
+    : (pendingPlanMode ?? false)
+  // Promise-returning so the approval strip can await the column write + session
+  // refresh before sending the follow-up prompt (otherwise the ask can race the
+  // engine's opts update and see the old planMode=true).
+  const changePlanMode = useCallback(
+    (enabled: boolean): Promise<void> => {
+      if (activeConvKey) return updateConversationPlanMode(activeConvKey, enabled)
+      usePendingPlanModeStore.getState().setMode(enabled)
+      return Promise.resolve()
+    },
+    [activeConvKey, updateConversationPlanMode],
+  )
+  // One-shot guard: double-clicks on 「按此计划执行」 must not send two follow-ups.
+  const planApproveRef = useRef(false)
+  const approvePlan = useCallback(async (): Promise<void> => {
+    if (planApproveRef.current) return
+    planApproveRef.current = true
+    try {
+      await changePlanMode(false)
+      await handleRequest(t('chatView.planMode.approvePrompt'))
+    } finally {
+      planApproveRef.current = false
+    }
+  }, [changePlanMode, handleRequest, t])
+
+  // ── 工作模式 (composer's 自动/质量优先/速度优先 switch) ──
+  // Real per-conversation column (conversations.work_mode) like planMode; a
+  // fresh conversation holds the welcome pick in the pending store until its
+  // first message creates the row. Default auto = no prompt section injected.
+  const pendingWorkMode = usePendingWorkModeStore((s) => s.mode)
+  const workMode: WorkMode = activeConvKey
+    ? (conversations.find((c: any) => c.key === activeConvKey)?.workMode ?? 'auto')
+    : (pendingWorkMode ?? 'auto')
+  const changeWorkMode = useCallback(
+    (mode: WorkMode): void => {
+      if (activeConvKey) updateConversationWorkMode(activeConvKey, mode)
+      else usePendingWorkModeStore.getState().setMode(mode)
+    },
+    [activeConvKey, updateConversationWorkMode],
   )
 
   // ── 模型 (composer's model picker) ──
@@ -582,17 +648,29 @@ function AppContent(): React.ReactElement {
   // the card route reads the spawn block's own — its subConvId is minted per
   // spawn, so exactly one card carries it, and a conversation restored from the
   // DB has no running card at all (the view then shows it settled, as it should).
+  // 后台 spawn 卡在派发后立刻结算 completed，但台账行仍 queued/running——
+  // 钻入视图的 live 要同时看台账，否则打开运行中的后台子代理会被当成已结算、
+  // 不再轮询子会话的持久化快照。
+  // 布尔选择器：进度更新换的是数组引用，订阅数组会让整个 App 随每次
+  // 后台子代理进度重渲染；这里只关心「当前钻入的会话是否仍活着」。
+  const liveBackgroundAgentTask = useBackgroundTasksStore((s) => {
+    if (!subAgentView || subAgentView.kind !== 'spawn' || !activeConvKey) return false
+    return !!s.agentsByConversation[activeConvKey]?.some(
+      (t) => t.subConversationId === subAgentView.subConvId && (t.status === 'queued' || t.status === 'running'),
+    )
+  })
   const subAgentLive = useMemo(() => {
     if (!subAgentView) return false
     if (subAgentView.kind === 'plan') {
       return plan?.nodes.find((n) => n.id === subAgentView.nodeId)?.status === 'pending'
     }
+    if (liveBackgroundAgentTask) return true
     return messages.some((m) =>
       m.contentBlocks.some(
         (b) => b.type === 'tool_use' && b.subConvId === subAgentView.subConvId && (b.status === 'running' || b.status === 'queued' || b.status === 'pending'),
       ),
     )
-  }, [subAgentView, plan, messages])
+  }, [subAgentView, plan, messages, liveBackgroundAgentTask])
   // 冻结树（awaiting_continue，2026-09-29 停止语义）里的 spawn 块仍标 running、
   // 计划节点仍 pending——那是「可恢复的在途工作」，不是「正在运行」：钻入视图的
   // 闪烁光标与「子代理运行中」徽标若照旧点亮，用户按下停止后它们会永远闪烁
@@ -958,6 +1036,7 @@ function AppContent(): React.ReactElement {
                     onKillTool={killTool}
                     onPromoteTool={promoteToolToBackground}
                     onRespondToTool={respondToTool}
+                    onSurfaceAction={(payload) => { void handleRequest(payload.text) }}
                     onClearError={clearError}
                     onRetryLast={retryLast}
                     onExtendLoop={extendLoop}
@@ -984,7 +1063,6 @@ function AppContent(): React.ReactElement {
                       pinned: c.pinned,
                       updatedAt: c.updatedAt,
                       projectId: c.projectId,
-                      expertId: c.expertId,
                     }))}
                     onOpenConversation={(key) => {
                       // Welcome quick entries: a popped conversation is raised, never
@@ -1000,10 +1078,13 @@ function AppContent(): React.ReactElement {
                         setActiveConversationKey(key)
                       })
                     }}
-                    activeExpertId={activeConvKey ? conversations.find((c: any) => c.key === activeConvKey)?.expertId : undefined}
-                    onUnbindExpert={(convId) => updateConversationExpert(convId, null)}
                     approvalMode={approvalMode}
                     onChangeApprovalMode={changeApprovalMode}
+                    planMode={planMode}
+                    onChangePlanMode={changePlanMode}
+                    workMode={workMode}
+                    onChangeWorkMode={changeWorkMode}
+                    onApprovePlan={approvePlan}
                   />
                 </div>
                 {subAgentView && (

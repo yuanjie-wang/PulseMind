@@ -71,7 +71,7 @@ describe('wiring 扫描', () => {
     expect(tree).toContain("agentSessionEngineCall(conversationId, 'getFileDiff', [entry.path])")
     expect(tree).toContain("setDiffState({ kind: 'session', text: seg })")
     // git 兜底原样保留（段缺席的竞态：modified 落回 git 视角）。
-    expect(tree).toContain("action: 'diff', cwd: workspaceDir, files: [entry.path]")
+    expect(tree).toContain("action: 'diff', cwd: diffCwd, files: [entry.path]")
     expect(tree).toContain("t('workspaceTree.diffNoRepo')")
     expect(tree).toContain("t('workspaceTree.diffEmpty')")
     expect(tree).toContain("t('workspaceTree.diffNoSession')")

@@ -346,7 +346,8 @@ describe('renderer: main entry + App wiring', () => {
     const main = read('renderer/src/main.tsx')
     expect(main).toContain('parsePopoutParam()')
     expect(main).toContain('<PopoutApp convId={popout.convId} />')
-    expect(main).toContain(': <App />')
+    // JSX 尾分支已多行化（<App /> 独占一行）：分支语义未变。
+    expect(main).toMatch(/\)\s*:\s*\(\s*<App \/>\s*\)\}/)
   })
 
   it('App.tsx adopts + read-receipts on popout events, and opens popouts', () => {

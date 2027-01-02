@@ -5,13 +5,17 @@
 // rare worst case (pending compaction chip + count + ring + 160px-capped name
 // ≈ 692px measured). The row sheds in stages, least-essential first, each
 // stage sized so its post-shed worst row fits every width it applies to:
-//   ≤ 500  near-cap count (transient typing feedback; the clamp is unchanged)
-//   ≤ 440  授权/模型 labels → 28px icons (robot glyph for the model picker)
+//   ≤ 640  near-cap count (transient typing feedback; the clamp is unchanged)
+//   ≤ 580  授权/工作模式/模型 labels → 28px icons (robot glyph for the model picker)
 // The first stage (≤ 700, the compaction chip) retired on 2026-11-21 with the
 // chip itself (user: 外层不再展示压缩情况 —— 信息只在 ContextRing 浮窗里);
-// the worst row it rescued no longer exists, post-chip worst ≈ 493px.
-// Measured pieces (probe-composer-responsive.mjs, real Chromium): attach 56,
-// 授权 108/30, count 59, ring 16, model 84/194/30, send 24, gaps ~36. The
+// the worst row it rescued no longer exists. 2027-01-02: adding the work-mode
+// button (~109px full label) pushed the long-model worst row to ~551px
+// (without count) / ~611px (with count), so the old 500/440 stages let the
+// send button spill outside the card at 441–560px; the zh 均衡模式 label
+// adds 12px more (~563px/~623px), so thresholds moved to 640/580. Measured pieces (probe-composer-responsive.mjs, real Chromium):
+// attach 56, 授权 108/30, 工作模式 109/30, count 59, ring 16, model
+// 84/195/30, send 24, gaps ~36. The
 // stages are CSS container queries in Composer's stylesheet — these pins are
 // source scans because container queries need a real layout.
 
@@ -27,13 +31,15 @@ const inputAreaSrc = read('src/renderer/src/components/chat/InputArea.tsx')
 
 describe('composer footer staged collapse (2026-11-01 user ruling)', () => {
   it('two container stages exist with the measured thresholds', () => {
-    expect(composerSrc).toContain('@container pm-composer (max-width: 500px)')
-    expect(composerSrc).toContain('@container pm-composer (max-width: 440px)')
+    expect(composerSrc).toContain('@container pm-composer (max-width: 640px)')
+    expect(composerSrc).toContain('@container pm-composer (max-width: 580px)')
     // The old single breakpoint must not survive anywhere in the sheet — and
     // neither may the retired chip stage (its element is gone, a stage hiding
     // nothing is dead weight that reads as a live rung).
     expect(composerSrc).not.toContain('(max-width: 600px)')
     expect(composerSrc).not.toContain('(max-width: 700px)')
+    expect(composerSrc).not.toContain('(max-width: 500px)')
+    expect(composerSrc).not.toContain('(max-width: 440px)')
   })
 
   it('each stage hides exactly its own element', () => {
@@ -53,10 +59,10 @@ describe('composer footer staged collapse (2026-11-01 user ruling)', () => {
       }
       return composerSrc.slice(start, i)
     }
-    // count: stage one (≤500) — the near-limit counter Composer renders itself
-    expect(stageOf(500)).toContain('.pm-composer-count { display: none; }')
-    // labels: stage two (≤440) — the 授权/模型 compact classes + robot glyph
-    const labelStage = stageOf(440)
+    // count: stage one (≤640) — the near-limit counter Composer renders itself
+    expect(stageOf(640)).toContain('.pm-composer-count { display: none; }')
+    // labels: stage two (≤580) — the 授权/工作模式/模型 compact classes + robot glyph
+    const labelStage = stageOf(580)
     expect(labelStage).toContain('.pm-collapse-compact { display: none; }')
     expect(labelStage).toContain('.pm-collapse-only { display: inline-block; }')
   })
@@ -78,8 +84,8 @@ describe('composer footer staged collapse (2026-11-01 user ruling)', () => {
     // Simulate removing the count stage: the ≤500 query gone must fail the
     // stage-existence pin, and a renamed target class must fail the
     // element-class pin — proving the pins above bite.
-    const withoutCountStage = composerSrc.replace('@container pm-composer (max-width: 500px)', '@container pm-composer (max-width: 999px)')
-    expect(withoutCountStage).not.toContain('@container pm-composer (max-width: 500px)')
+    const withoutCountStage = composerSrc.replace('@container pm-composer (max-width: 640px)', '@container pm-composer (max-width: 999px)')
+    expect(withoutCountStage).not.toContain('@container pm-composer (max-width: 640px)')
     const withoutCountClass = composerSrc.replace('className="pm-composer-count"', 'className="pm-count"')
     expect(withoutCountClass).not.toContain('className="pm-composer-count"')
   })

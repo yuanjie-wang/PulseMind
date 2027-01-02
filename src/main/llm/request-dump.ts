@@ -14,6 +14,49 @@ export const LLM_DUMP_MAX_FILES = 60
  *  one debugging session, and no setting is added for a dev opt-in (打包默认关). */
 export const LLM_DUMP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
+/** 子代理请求转储的物理上限（PLAN-subagent-unification 非功能 6）：
+ *  fork 子代理每轮都带完整父前缀，多代理并发时「每轮全量 dump」会瞬间放大
+ *  磁盘写入与占用。因此子代理走采样：每个子会话只保留第一条（用于核对
+ *  fork 前缀缓存命中的第一条可测量证据）与之后每第 4 条，单会话最多 4 份、
+ *  单进程最多 16 份；主代理请求完全不受影响。每条仍是完整 body（可 diff /
+ *  jq），响应只在请求确实落盘时配对写入，避免无主响应文件。 */
+export const LLM_DUMP_SUBAGENT_SAMPLE_RATE = 4
+export const LLM_DUMP_SUBAGENT_MAX_PER_SESSION = 4
+export const LLM_DUMP_SUBAGENT_MAX_TOTAL = 16
+const SUBAGENT_SESSION_STATE_CAP = 64
+const subagentDumpState = new Map<string, { requests: number; dumps: number }>()
+let subagentDumpTotal = 0
+
+/** Test seam: reset the per-process subagent sampling counters. */
+export function resetLlmDumpSubagentSampling(): void {
+  subagentDumpState.clear()
+  subagentDumpTotal = 0
+}
+
+function shouldDumpSubagentRequest(req: LlmRequestDump): boolean {
+  const key = req.sessionId || req.requestId
+  let state = subagentDumpState.get(key)
+  if (!state) {
+    if (subagentDumpState.size >= SUBAGENT_SESSION_STATE_CAP) {
+      const oldest = subagentDumpState.keys().next().value
+      if (oldest !== undefined) subagentDumpState.delete(oldest)
+    }
+    state = { requests: 0, dumps: 0 }
+    subagentDumpState.set(key, state)
+  }
+  state.requests++
+  const isFirst = state.requests === 1
+  const sampled = isFirst || state.requests % LLM_DUMP_SUBAGENT_SAMPLE_RATE === 0
+  const withinCaps = state.dumps < LLM_DUMP_SUBAGENT_MAX_PER_SESSION && subagentDumpTotal < LLM_DUMP_SUBAGENT_MAX_TOTAL
+  if (!sampled || !withinCaps) {
+    console.log(`[LLM Dump] skipped subagent request ${req.requestId} (session=${key}, request=${state.requests}, dumps=${state.dumps}, total=${subagentDumpTotal})`)
+    return false
+  }
+  state.dumps++
+  subagentDumpTotal++
+  return true
+}
+
 /** Dump files are the request (`<stamp>-<id>.request.txt`) and its paired
  *  response (`<stamp>-<id>.response.txt`) — one extension for both sides, the
  *  role carried by the marker, per user ruling 2026-10-08 「都用txt吧」. Both
@@ -44,6 +87,10 @@ export interface LlmRequestDump {
   method: string
   headers?: Record<string, string>
   body: string
+  /** Non-wire metadata (never sent to the provider): subagent dumps are
+   *  sampled/capped per PLAN-subagent-unification nonfunctional constraint 6. */
+  agentRole?: 'main' | 'subagent'
+  sessionId?: string
 }
 
 /**
@@ -263,6 +310,7 @@ export function summarizeResponseUsage(body: string): string {
 export async function dumpLlmRequest(req: LlmRequestDump): Promise<string | null> {
   try {
     if (!req.body || !(await dumpEnabled())) return null
+    if (req.agentRole === 'subagent' && !shouldDumpSubagentRequest(req)) return null
     await mkdir(LLM_DUMP_DIR, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const file = join(LLM_DUMP_DIR, `${stamp}-${req.requestId}.request.txt`)
@@ -288,6 +336,7 @@ export interface LlmResponseDump {
   status: string
   body: string
   truncated?: boolean
+  agentRole?: 'main' | 'subagent'
 }
 
 /**
@@ -304,6 +353,9 @@ export interface LlmResponseDump {
 export async function dumpLlmResponse(dump: LlmResponseDump): Promise<void> {
   try {
     if (!dump.body || !(await dumpEnabled())) return
+    // A skipped subagent request has no pairing file — skip its response too
+    // rather than leaving an unowned multi-file orphan behind.
+    if (dump.agentRole === 'subagent' && !dump.requestFile) return
     await mkdir(LLM_DUMP_DIR, { recursive: true })
     const base = dump.requestFile
       ? dump.requestFile.replace(/(?:\.request)?\.(?:json|txt)$/, '')

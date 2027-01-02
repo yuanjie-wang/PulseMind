@@ -370,10 +370,14 @@ describe('wiring scans', () => {
     expect(src).toContain('summarizeTestOutput(stdout)')
   })
 
-  it('the state block carries the Verify section and spawn reuses detection', () => {
-    expect(read('agent/system-prompt-builder.ts')).toContain('buildVerifySection')
-    expect(read('agent/executors/spawn-tool.ts')).toContain('detectVerifyCommands(ex.opts.workspaceDir)')
-    expect(read('agent/executors/spawn-tool.ts')).toContain('allowedTools: isExplore ? EXPLORE_TOOLSET : undefined')
-    expect(read('agent/engine/spawn-manager.ts')).toContain('allowedTools: config.allowedTools')
+  it('the shared session context carries Verify and sub-agents reuse the same detection/policy', () => {
+    const builder = read('agent/system-prompt-builder.ts')
+    expect(builder).toContain('buildVerifySection(opts.workspaceDir)')
+    expect(builder).toContain('detectVerifyCommands(workspaceDir)')
+    const runner = read('agent/engine/subagent-runner.ts')
+    expect(runner).toContain("spec.preset === 'explore' ? { policy: { explore: true } }")
+    const manager = read('agent/engine/spawn-manager.ts')
+    expect(manager).toContain('...this.engine.opts')
+    expect(read('agent/engine/tool-policy.ts')).toContain('explorePolicyBlocked')
   })
 })

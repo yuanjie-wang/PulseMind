@@ -755,3 +755,52 @@ describe('tail-follow / element lifecycle', () => {
     expect(ctx.el.scrollTop).toBe(0)
   })
 })
+
+// ── shouldSnap veto (2026-12-30, ask-card form window) ───────────────────
+// The veto gates the AUTOMATIC re-pins only: while vetoed, settle's per-commit
+// snap and the small-gap re-pin write nothing, but jump()'s explicit write
+// still lands and intent processing (release on wheel-up / real scroll-up) is
+// untouched. ChatView vetoes while awaiting_user_input so switching questions
+// in the ask card doesn't drag the page; the card anchors itself instead.
+describe('shouldSnap veto (ask-card form window)', () => {
+  it('vetoed settle never re-pins; explicit jump still lands; lifting the veto resumes', () => {
+    // gate=false = snaps vetoed (the awaiting window); gate=true = normal.
+    const gate = { current: false }
+    const h = harness({ shouldSnap: () => gate.current })
+    h.el.setTop(h.el.maxTop)
+    // Growth while vetoed: the settle loop runs but writes nothing, and the
+    // engine stays "following" — no intent flip, no 回到底部 button pop.
+    h.el.grow(100)
+    h.follow.settle()
+    h.frames(30)
+    expect(h.el.scrollTop).toBe(h.el.maxTop - 100)
+    expect(h.flips).toEqual([])
+    // Explicit host action: jump writes even under the veto (回到底部 works).
+    h.follow.jump()
+    expect(h.el.scrollTop).toBe(h.el.maxTop)
+    // Let the jump's hold window expire, lift the veto, grow → re-pins again.
+    h.clock.t += 5000
+    gate.current = true
+    h.el.grow(50)
+    h.follow.settle()
+    h.frames(30)
+    expect(h.el.scrollTop).toBe(h.el.maxTop)
+  })
+
+  it('vetoed small-gap scroll-up does not snap back; a real scroll-up still releases', () => {
+    const gate = { current: false }
+    const h = harness({ shouldSnap: () => gate.current })
+    h.el.setTop(h.el.maxTop)
+    h.el.emit('scroll') // establish lastTop
+    // A tiny scroll-up inside the 8px reattach band: without the veto the
+    // engine snaps the tail back; under it the reader stays where they moved.
+    h.el.setTop(h.el.maxTop - 5)
+    h.el.emit('scroll')
+    expect(h.el.scrollTop).toBe(h.el.maxTop - 5)
+    expect(h.flips).toEqual([])
+    // A real scroll-up still releases — intent semantics untouched.
+    h.el.setTop(h.el.maxTop - 100)
+    h.el.emit('scroll')
+    expect(h.flips).toEqual([false])
+  })
+})

@@ -77,7 +77,7 @@ The summary begins with "(Conversation statistics: N tool call(s), M tool error(
 4. A non-trivial reusable workflow was discovered
 Otherwise NO experience page this round. Most conversations correctly yield ZERO experience pages; a long successful task with no wall, no correction and no reusable method is NOT an experience.
 
-An experience page is a DRAFT SKILL — its graduation path is promotion to an installed skill — so its body follows the SKILL.md standard: a manual written for a FUTURE session, never a report of what happened this time. Body template (keep the headings verbatim):
+An experience page is a DRAFT SKILL — its path to permanence is promotion to an SOP experience (stays in the experience pool, scripts live under the experience's scripts/ directory) — so its body follows the SKILL.md standard: a manual written for a FUTURE session, never a report of what happened this time. Body template (keep the headings verbatim):
 \`\`\`markdown
 ## 适用场景
 <the trigger situations where this playbook applies — when to use it>

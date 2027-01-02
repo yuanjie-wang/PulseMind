@@ -45,6 +45,13 @@ interface NewTaskState {
    *  persistence ref because the planter is deep UI (GitBranchButton), not
    *  createNewConversation. */
   worktreeDir: string | null
+  /** Pending active workspace for the DRAFT conversation (multi-workspace): the
+   *  project may own several workspaces and the welcome composer lets the user
+   *  pick which one the fresh conversation starts in. Consumed once together
+   *  with the other pins when the row is materialized (written to
+   *  conversations.workspace_dir before startLoop). Cleared when the selected
+   *  project changes so a stale path from another project can never leak. */
+  workspaceDir: string | null
   /** Monotone signal for "start a conversation IN this worktree": App.tsx
    *  watches it and runs its new-conversation path, so the pin is consumed by
    *  the very next materialization instead of idling under a stale draft. */
@@ -53,6 +60,7 @@ interface NewTaskState {
   setMode: (mode: NewTaskMode) => void
   setProjectId: (projectId: string | null) => void
   setWorktreeDir: (treePath: string | null) => void
+  setWorkspaceDir: (dir: string | null) => void
   requestWorktreeStart: (treePath: string) => void
   requestShake: (target: NewTaskShakeTarget | null) => void
 }
@@ -61,11 +69,13 @@ export const useNewTaskStore = create<NewTaskState>((set) => ({
   mode: 'chat',
   projectId: null,
   worktreeDir: null,
+  workspaceDir: null,
   worktreeStartSeq: 0,
   shake: { target: null, seq: 0, at: 0 },
   setMode: (mode) => set({ mode }),
-  setProjectId: (projectId) => set({ projectId }),
+  setProjectId: (projectId) => set((s) => ({ projectId, workspaceDir: s.projectId === projectId ? s.workspaceDir : null })),
   setWorktreeDir: (treePath) => set({ worktreeDir: treePath }),
-  requestWorktreeStart: (treePath) => set((s) => ({ worktreeDir: treePath, worktreeStartSeq: s.worktreeStartSeq + 1 })),
+  setWorkspaceDir: (dir) => set({ workspaceDir: dir }),
+  requestWorktreeStart: (treePath) => set((s) => ({ worktreeDir: treePath, workspaceDir: null, worktreeStartSeq: s.worktreeStartSeq + 1 })),
   requestShake: (target) => set((s) => ({ shake: { target, seq: s.shake.seq + 1, at: target === null ? 0 : Date.now() } })),
 }))

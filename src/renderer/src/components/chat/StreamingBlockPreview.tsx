@@ -3,10 +3,11 @@ import { XMarkdown } from '@ant-design/x-markdown'
 import type { ContentBlock, ToolUseBlock } from '../../../../shared/types/agent'
 import { CodeBlock } from './CodeBlock'
 import { LocalImage } from './LocalImage'
+import { MARKDOWN_TASK_LIST_COMPONENTS } from './MarkdownTaskList'
 import { useLatexConfig } from './lazy-latex'
 import { useMarkdownThemeClass } from '../../theme/mode'
 
-const STREAMING_COMPONENTS = { code: CodeBlock, img: LocalImage }
+const STREAMING_COMPONENTS = { code: CodeBlock, img: LocalImage, ...MARKDOWN_TASK_LIST_COMPONENTS }
 
 function StreamingTextLeaf({ text }: { text: string }): React.ReactElement {
   const config = useLatexConfig(text)
@@ -15,7 +16,9 @@ function StreamingTextLeaf({ text }: { text: string }): React.ReactElement {
 
 const assistantBubbleStyle: React.CSSProperties = {
   borderRadius: 12,
-  padding: '4px 0',
+  // 左右对称 12px（2026-12-31，user「ui卡片的左右两侧边距不一致」）：与落地态
+  // pm-chat-prose 的 padding: '0 12px' 同值——流式→落地的替换不横跳。
+  padding: '4px 12px',
   width: '100%',
   fontSize: 14,
   lineHeight: 1.6
@@ -39,12 +42,7 @@ export function StreamingBlockPreview({
         marginBottom: 12
       }}
     >
-      <div
-        style={{
-          ...assistantBubbleStyle,
-          paddingLeft: 12
-        }}
-      >
+      <div style={assistantBubbleStyle}>
         {displayBlocks.map((block, i) => {
           if (block.type === 'text') {
             return (

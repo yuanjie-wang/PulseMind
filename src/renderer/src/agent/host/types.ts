@@ -43,6 +43,8 @@ export const HOST_METHOD_KEYS = [
   // 去 shell 化）：agent 执行器的直连服务面，固定 argv + 主进程 fs。
   'readFilePage',
   'searchWorkspace',
+  // 符号图三查询（2026-12-31 第二刀 code_index 工具的面）
+  'codeIndexGraph',
   'findFiles',
   // 原生目录列举（2026-12-01 list_dir 去 shell 化）：旧 `ls -la`/PowerShell 臂退役。
   'listDirectory',
@@ -76,14 +78,13 @@ export const HOST_METHOD_KEYS = [
   // hosted page tools (browser extension reverse RPC, PLAN-browser-extension M0.2)
   'hostedToolCall',
   'onSkillsChanged',
-  // skills / experience / experts
+  // skills / experience
   'getSkillPreferences',
   'setSkillPreferences',
   'updateSkillPreferences',
   'readSkillRaw',
   'installSkill',
   'writeSkillSource',
-  'expertList',
   // memory / knowledge / conversation store
   'saveMemory',
   'searchConversationsByKeyword',
@@ -93,6 +94,7 @@ export const HOST_METHOD_KEYS = [
   // persistence
   'saveConversation',
   'appendConversationMessages',
+  'saveForkSeed',
   'persistToolResults',
   'saveConversationPlan',
   'getConversationPlan',
@@ -169,3 +171,5 @@ export const HOST_METHOD_KEYS = [
 export type HostMethodKey = (typeof HOST_METHOD_KEYS)[number]
 
 export type PulseHost = Pick<ElectronAPI, HostMethodKey>
+
+export type { BackgroundTaskHostApi } from '../../../../shared/types/background-tasks'

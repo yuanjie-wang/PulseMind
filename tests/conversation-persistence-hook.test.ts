@@ -96,8 +96,9 @@ function installElectron(list: any[] = []): ElectronStub {
     toggleConversationPin: vi.fn(async () => undefined),
     deleteConversation: vi.fn(async () => true),
     restoreConversation: vi.fn(async () => true),
-    setConversationExpert: vi.fn(async () => undefined),
     setConversationApprovalMode: vi.fn(async () => undefined),
+    setConversationPlanMode: vi.fn(async () => undefined),
+    setConversationWorkMode: vi.fn(async () => undefined),
     setConversationProfile: vi.fn(async () => undefined),
     agentSessionRefreshOptions: vi.fn(async () => undefined),
   }
@@ -189,15 +190,15 @@ describe('useConversationPersistence (mounted)', () => {
   it('reloads and normalizes the conversation list on mount, and follows cross-window title updates', async () => {
     const m = await mount({}, [
       { id: 'c1', title: 'One', pinned: true, updatedAt: '2026-12-02T00:00:00Z', createdAt: '2026-12-01T00:00:00Z',
-        projectId: 'default', messageCount: 2, expertId: 'e1', approvalMode: 'auto', profileId: 'p1' },
+        projectId: 'default', messageCount: 2, approvalMode: 'auto', profileId: 'p1' },
       { id: 'c2', title: 'Two', pinned: false, updatedAt: '2026-12-03T00:00:00Z', createdAt: '2026-12-01T00:00:00Z',
-        projectId: 'proj1', messageCount: 0, expertId: '', approvalMode: 'always-ask', profileId: null },
+        projectId: 'proj1', messageCount: 0, approvalMode: 'always-ask', profileId: null },
     ])
     try {
       const list = m.host().value.conversations
       expect(list.map((c: any) => c.key)).toEqual(['c1', 'c2'])
       expect(list.find((c: any) => c.key === 'c1')).toMatchObject({
-        label: 'One', pinned: true, projectId: undefined, messageCount: 2, expertId: 'e1',
+        label: 'One', pinned: true, projectId: undefined, messageCount: 2,
         approvalMode: 'auto', profileId: 'p1',
       })
       // title change for existing and unknown conversation (first sighting keeps project binding)
@@ -341,14 +342,11 @@ describe('useConversationPersistence (mounted)', () => {
     } finally { await m.close() }
   })
 
-  it('updates experts/approval/profile optimistically and persists through IPC', async () => {
+  it('updates approval/profile optimistically and persists through IPC', async () => {
     const m = await mount({}, [
       { id: 'c1', title: 'C', pinned: false, updatedAt: '2026-12-01T00:00:00Z', createdAt: '2026-12-01T00:00:00Z' },
     ])
     try {
-      await m.render(() => m.host().value.updateConversationExpert('c1', 'exp1'))
-      expect(m.host().value.conversations[0].expertId).toBe('exp1')
-      expect(m.stub.api.setConversationExpert).toHaveBeenCalledWith('c1', 'exp1')
       await m.render(() => m.host().value.updateConversationApproval('c1', 'auto'))
       await flush()
       expect(m.host().value.conversations[0].approvalMode).toBe('auto')
@@ -358,9 +356,35 @@ describe('useConversationPersistence (mounted)', () => {
       await flush()
       expect(m.host().value.conversations[0].profileId).toBe('p2')
       expect(m.stub.api.setConversationProfile).toHaveBeenCalledWith('c1', 'p2')
+      // 计划模式：返回 Promise（批准流程要先等落库 + 刷新再续发），乐观更新 + 异步 IPC
+      await m.render(async () => {
+        await m.host().value.updateConversationPlanMode('c1', true)
+      })
+      await flush()
+      expect(m.host().value.conversations[0].planMode).toBe(true)
+      expect(m.stub.api.setConversationPlanMode).toHaveBeenCalledWith('c1', true)
+      expect(m.stub.api.agentSessionRefreshOptions).toHaveBeenCalledWith('c1')
+      await m.render(async () => {
+        await m.host().value.updateConversationPlanMode('c1', false)
+      })
+      await flush()
+      expect(m.host().value.conversations[0].planMode).toBe(false)
+      expect(m.stub.api.setConversationPlanMode).toHaveBeenLastCalledWith('c1', false)
+      // 工作模式（2027-01-01）：同样的乐观更新 + 落库 + 会话刷新契约
+      await m.render(() => m.host().value.updateConversationWorkMode('c1', 'quality'))
+      await flush()
+      expect(m.host().value.conversations[0].workMode).toBe('quality')
+      expect(m.stub.api.setConversationWorkMode).toHaveBeenCalledWith('c1', 'quality')
+      expect(m.stub.api.agentSessionRefreshOptions).toHaveBeenCalledWith('c1')
       // empty key is ignored
       await m.render(() => { m.host().value.updateConversationApproval('', 'auto'); m.host().value.updateConversationProfile('', 'p2') })
       expect(m.stub.api.setConversationApprovalMode).toHaveBeenCalledTimes(1)
+      await m.render(async () => {
+        await m.host().value.updateConversationPlanMode('', true)
+      })
+      expect(m.stub.api.setConversationPlanMode).toHaveBeenCalledTimes(2)
+      await m.render(() => { m.host().value.updateConversationWorkMode('', 'speed') })
+      expect(m.stub.api.setConversationWorkMode).toHaveBeenCalledTimes(1)
       // IPC failure is swallowed with a warning, optimistic state remains
       m.stub.api.setConversationProfile.mockRejectedValueOnce(new Error('no'))
       await m.render(() => m.host().value.updateConversationProfile('c1', null))

@@ -43,8 +43,15 @@ export function backgroundNoticeBody(text: string): string {
  *  a wait yields zero information and holds an execution slot. Stated
  *  positively, and the sleep workaround is banned by name: saying only "there
  *  is no sleep tool" advertises the `sleep` command as a way around it. */
-export function backgroundStartNote(pid: number, kind: 'started' | 'promoted', timeoutMs?: number): string {
-  const head = kind === 'promoted' ? `Moved to background by the user: pid=${pid}` : `Background process started: pid=${pid}`
+export function backgroundStartNote(pid: number, kind: 'started' | 'promoted' | 'auto', timeoutMs?: number): string {
+  // 'auto'（加速三刀 A，2027-01-01）：5 秒规则自动转后台——措辞区分于手动
+  // （"by the user" 会骗模型以为用户点过按钮）；"after 5s" 与引擎侧
+  // EXEC_AUTO_BACKGROUND_MS 由 wiring 钉连在一起。
+  const head = kind === 'promoted'
+    ? `Moved to background by the user: pid=${pid}`
+    : kind === 'auto'
+      ? `Auto-moved to background after 5s so the turn can continue: pid=${pid}`
+      : `Background process started: pid=${pid}`
   const limitLine = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
     ? `Wall-clock limit: killed automatically after ${formatBackgroundDuration(timeoutMs)} if still running — you still receive the exit notification.`
     : null

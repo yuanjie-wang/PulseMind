@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runScriptCode, describeScriptCapabilities, SCRIPT_MAX_SLEEP_MS, SCRIPT_RESULT_HEAD_TOKENS, clipToTokenBudget, roiFooter } from '../src/main/script/kernel'
+import { runScriptCode, describeScriptCapabilities, dropVanishedScriptWrites, SCRIPT_MAX_SLEEP_MS, SCRIPT_RESULT_HEAD_TOKENS, clipToTokenBudget, roiFooter } from '../src/main/script/kernel'
 import { estimateTextTokens } from '../src/renderer/src/agent/engine/context-estimate'
 import { createScriptFacade, type ScriptServices } from '../src/main/script/facade'
 import { tierOfTool } from '../src/renderer/src/agent/engine/tool-tiers'
@@ -20,16 +20,16 @@ const root = join(__dirname, '..')
 const read = (...p: string[]): string => readFileSync(join(root, ...p), 'utf-8')
 
 type TestCtx = {
-  noteWrite: (path: string, kind: 'created' | 'modified') => void
+  noteWrite: (path: string, kind: 'created' | 'modified', delta?: { added: number; removed: number }) => void
   emitImage: (img: { mime: string; base64: string }) => void
 }
 /** facade 测试辅助：builder 拿到 kernel 侧信道，按真 facade 的方式组装 agent。 */
 const facade = (
   build: (ctx: TestCtx) => object,
-  taps?: { writes?: Array<{ path: string; kind: string }>; images?: unknown[] },
+  taps?: { writes?: Array<{ path: string; kind: string; delta?: { added: number; removed: number } }>; images?: unknown[] },
 ) => ({
   create: (ctx: TestCtx) => {
-    if (taps?.writes) { const inner = ctx.noteWrite; ctx.noteWrite = (p, k) => { taps.writes!.push({ path: p, kind: k }); inner(p, k) } }
+    if (taps?.writes) { const inner = ctx.noteWrite; ctx.noteWrite = (p, k, d) => { taps.writes!.push(d ? { path: p, kind: k, delta: d } : { path: p, kind: k }); inner(p, k, d) } }
     if (taps?.images) { const inner = ctx.emitImage; ctx.emitImage = (img) => { taps.images!.push(img); inner(img) } }
     return { agent: build(ctx) }
   },
@@ -69,13 +69,30 @@ describe('script kernel：真 vm 驱动', () => {
     expect(r.console[24]).toBe('line 24')
   })
 
+  it('dropVanishedScriptWrites：脚本结束时已删除的写入不留在清单里，stat 抛错 fail-open', async () => {
+    const writes = [
+      { path: '/ws/gone.spec.js', kind: 'created' as const },
+      { path: '/ws/kept.js', kind: 'modified' as const },
+      { path: '/ws/flaky.js', kind: 'created' as const },
+    ]
+    const out = await dropVanishedScriptWrites(writes, async (p) => {
+      if (p === '/ws/flaky.js') throw new Error('stat boom')
+      return p !== '/ws/gone.spec.js'
+    })
+    expect(out).toEqual([
+      { path: '/ws/kept.js', kind: 'modified' },
+      { path: '/ws/flaky.js', kind: 'created' },
+    ])
+    expect(await dropVanishedScriptWrites([], async () => false)).toEqual([])
+  })
+
   it('writes[] 与 emitImage 侧信道（facade 经 ctx 上报，kernel 收集）', async () => {
-    const taps: { writes: Array<{ path: string; kind: string }>; images: unknown[] } = { writes: [], images: [] }
+    const taps: { writes: Array<{ path: string; kind: string; delta?: { added: number; removed: number } }>; images: unknown[] } = { writes: [], images: [] }
     const r = await runScriptCode(
       { code: `await agent.save('/tmp/a.txt'); emitImage({ mime: 'image/png', base64: 'AA==' }); return 'ok'` },
-      facade((ctx) => ({ save: async (p: string) => ctx.noteWrite(p, 'created') }), taps),
+      facade((ctx) => ({ save: async (p: string) => ctx.noteWrite(p, 'created', { added: 2, removed: 0 }) }), taps),
     )
-    expect(r.writes).toEqual([{ path: '/tmp/a.txt', kind: 'created' }])
+    expect(r.writes).toEqual([{ path: '/tmp/a.txt', kind: 'created', delta: { added: 2, removed: 0 } }])
     expect(r.images).toEqual([{ mime: 'image/png', base64: 'AA==' }])
     expect(taps.writes).toEqual(r.writes)
   })
@@ -96,6 +113,7 @@ describe('script kernel：真 vm 驱动', () => {
       execKill: async () => true,
       execList: async () => [],
       gitInvoke: async () => ({}),
+      fetchText: async () => null,
       browserExecute: async () => ({ ok: true }),
       mcpListServers: () => [],
       mcpCallTool: async () => ({ success: true, result: {} }),
@@ -307,9 +325,10 @@ describe('script wiring contract (source scans)', () => {
   it('executor：execScript 存在，writes→台账+noteSourceEdits，denyInstructionWrites 随 spawnedToolset', () => {
     const exec = read('src/renderer/src/agent/tool-executors.ts')
     expect(exec).toContain('async execScript(t: ToolUseBlock)')
-    expect(exec).toContain('this.fileChanges.note(w.path, w.kind)')
+    expect(exec).toContain('this.fileChanges.note(w.path, w.kind, w.delta)')
+    expect(exec).toContain("(+${w.delta.added} −${w.delta.removed})")
     expect(exec).toContain('await this.noteSourceEdits(r.writes.map((w) => w.path), text)')
-    expect(exec).toContain('denyInstructionWrites: this.opts.spawnedToolset === true')
+    expect(exec).toContain("denyInstructionWrites: this.opts.sessionRole === 'subagent' || this.opts.spawnedToolset === true")
     expect(exec).toContain('this.readFilePaths.set(fp')
     expect(exec).toContain("if (t.name === 'script') {")
     expect(exec).toContain('await this.execScript(t)')
@@ -360,6 +379,9 @@ describe('script wiring contract (source scans)', () => {
     expect(service).toContain('isProjectInstructionsPath')
     expect(service).toContain('detectShellFileWrite')
     expect(service).toContain('denyInstructionWrites: payload.denyInstructionWrites === true')
+    // 2027-01-02：写清单按脚本结算时的磁盘现状收口（写临时 spec 后 rm 不再留幽灵行）
+    expect(service).toContain('dropVanishedScriptWrites(out.writes')
+    expect(service).toContain('(await svcFileStat(path)) !== null')
   })
 
   it('MCP 域（2026-12-02，A 整卡覆盖）：service 直连 serverManager，密钥不进沙盒，审批卡与文本同源', () => {
@@ -462,6 +484,7 @@ const scriptServices: ScriptServices = {
   execKill: async () => true,
   execList: async () => [],
   gitInvoke: async () => ({}),
+  fetchText: async () => null,
   browserExecute: async () => ({ ok: true }),
   mcpListServers: () => [],
   mcpCallTool: async () => ({ success: true, result: {} }),

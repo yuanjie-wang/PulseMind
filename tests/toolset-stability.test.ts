@@ -83,7 +83,7 @@ const wireOf = (tools: unknown[]): string => JSON.stringify(tools)
 
 const toolsOfPick = (tools: Array<{ name: string; description: string }>): { description: string } => tools.find((t) => t.name === 'pick_tool')!
 
-const GIT_ROW = '| tools(5): git_status, git_diff, git_log, git_commit, git_restore'
+const GIT_ROW = '| tools(7): git_status, git_diff, git_log, git_commit, git_restore, git_worktree_list, git_worktree_add'
 
 describe('lazy built-ins never enter the tools array', () => {
   it('dormant: the gated names are absent, the door (pick_tool + call) is present', async () => {
@@ -155,7 +155,8 @@ describe('the resident index (pick_tool.description)', () => {
     expect(rows.find((r) => r.startsWith('- [builtin:browser]'))).toContain('browser (only for login state, multi-step interaction or pixel judgment')
     expect(rows.find((r) => r.startsWith('- [builtin:memory]'))).toContain('memory_save (about the user only, never a task recap')
     expect(rows.find((r) => r.startsWith('- [builtin:file]'))).toContain('ocr (only when exact text, tables or coordinates matter')
-    // …and nothing else grows a note.
+    // …and nothing else grows a note. (render_ui 退役 2026-12-29 第二形态：正文
+    // ```ui 围栏取代工具组卡，ui 分类随工具一并撤出索引。)
     expect(rows.join('\n').match(/ \(only | \(about /g)).toHaveLength(3)
   })
 

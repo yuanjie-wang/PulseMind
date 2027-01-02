@@ -9,6 +9,7 @@
 import type { ToolExecContext } from './context'
 import type { ToolUseBlock } from '../../types/agent'
 import type { SplitChildSpec } from '../../../../shared/plan/split-proposal'
+import { capabilityRejection } from '../engine/tool-policy'
 
 /** Sub-task description cap — mirrors the text-protocol parser's rule so both
  *  channels enforce the same shape. */
@@ -17,9 +18,8 @@ const DESCRIPTION_MAX = 500
 export async function execCreateSubPlanTool(ex: ToolExecContext, t: ToolUseBlock): Promise<void> {
   t.status = 'running'; ex.notify()
   try {
-    if (!ex.opts.spawnPlanSplit) {
-      throw new Error('create_sub_plan is only available to a sub-agent executing a splittable plan node.')
-    }
+    const rejection = capabilityRejection('create_sub_plan', ex.opts)
+    if (rejection) throw new Error(rejection)
     const raw = Array.isArray(t.input?.subtasks) ? t.input.subtasks : []
     const children: SplitChildSpec[] = raw.map((s) => {
       if (typeof s === 'string') return { description: s.trim() }

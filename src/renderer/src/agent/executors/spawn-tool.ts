@@ -1,36 +1,32 @@
 // ── spawn_agent implementation (moved out of ToolExecutor 0.4.1) ──
-// Profile/expert resolution, prompt composition, delegation via
-// ToolExecContext.spawnSubAgent, and result summarization for the parent.
+// Prompt composition, delegation via ToolExecContext.spawnSubAgent, and result
+// summarization for the parent.
 
 import { getHost } from '../host'
-import { ENGINEERING_WORKFLOW, TASK_COMPLETION_SENTINEL_SECTION, readProjectInstructionsBody } from '../system-prompt-builder'
-import { detectVerifyCommands } from '../verify-loop'
-import {
-  composeExpertInstructions,
-  GENERAL_SUBAGENT_PROMPT,
-  toExpertRefCatalogs,
-  type ExpertRefCatalogs,
-} from '../../../../shared/expert-context'
 import { formatUpstreamResults, MAX_PLAN_NODES, MAX_SPLIT_GEN, nodeNumberOf, resolveReadyNode } from '../../../../shared/plan/graph'
 import { parseSplitProposal } from '../../../../shared/plan/split-proposal'
-import { extractDeclaredStatus, formatReportContract, resolvePlanExchange } from '../../../../shared/plan/exchange'
+import { extractDeclaredStatus, formatReportContract, nodeNeedsReportFile, resolvePlanExchange } from '../../../../shared/plan/exchange'
 import type { Plan, PlanNode, PlanNodeExecutionStatus } from '../../../../shared/types/plan'
-import { getCachedMcpServers } from '../mcp-cache'
-import {
-  getSubAgentParallelLimit,
-  acquireSubAgentSlot,
-  activeSubAgentCount,
-  queuedSubAgentCount,
-  subAgentBudgetKey,
-  tryAcquireSubAgentSlot,
-  type ReleaseSubAgentSlot,
-} from '../engine/subagent-limiter'
+import { SubagentRunner, deriveSubAgentTitle } from '../engine/subagent-runner'
+import { capabilityRejection } from '../engine/tool-policy'
+import type { EngineCore } from '../engine/engine-core'
 import type { ToolExecContext } from './context'
-import type { ExpertProfile } from '../../../../shared/types/expert'
 import type { ToolUseBlock, TextBlock } from '../../types/agent'
 import { MAX_TOOL_RESULT_TOKENS, SPAWN_ROUND_ENVELOPE_BUDGET, MIN_SPAWN_ENVELOPE_BUDGET } from '../engine/engine-constants'
 import { getLoopIterationLimit } from '../agent-utils'
 import { SUB_AGENT_FOLLOWUP_KEEP } from '../engine/spawn-manager'
+
+function runnerForContext(ex: ToolExecContext): SubagentRunner {
+  if (ex.subagentRunner) return ex.subagentRunner
+  return new SubagentRunner({
+    opts: ex.opts,
+    messages: [],
+    isSpawnedSubAgent: ex.isSpawnedSubAgent?.() ?? false,
+    spawnSubAgent: ex.spawnSubAgent,
+    followUpSubAgent: ex.followUpSubAgent,
+    prefixSnapshot: null,
+  } as unknown as EngineCore)
+}
 
 /** spawn_agent: assistant text fed back to the parent. */
 const SUBAGENT_TEXT_MAX = 10_000
@@ -115,16 +111,6 @@ export function spawnEnvelopeBudget(batchTotal: number): number {
   return Math.max(MIN_SPAWN_ENVELOPE_BUDGET, Math.min(MAX_TOOL_RESULT_TOKENS, Math.floor(SPAWN_ROUND_ENVELOPE_BUDGET / n)))
 }
 
-/** 可用能力目录：技能取本会话的 SkillManager，连接器取同步的 MCP 缓存。
- *  都读不到时把字段留空 → 指令里按 profile 记的名字原样列出。 */
-function resolveRefCatalogs(ex: ToolExecContext): ExpertRefCatalogs {
-  const skills = ex.opts.skillManager?.getAll().map((s) => s.definition)
-  return toExpertRefCatalogs({
-    skills,
-    connectors: getCachedMcpServers().map((s) => ({ id: s.id, name: s.name, summary: s.summary })),
-  })
-}
-
 // ── Spawn agent tool ───────────────────────────────────────────────────
 
 export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Promise<void> {
@@ -132,37 +118,34 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
   // FIFO below while earlier experts hold their slots (10 dispatched / 5-slot
   // cap = 5 loading + 5 hourglass, user 2026-09-30), and it must not wear the
   // executing glyph there. The flip to 'running' happens after the slot lands.
+  const roleFailure = capabilityRejection('spawn_agent', ex.opts)
+  if (roleFailure) {
+    t.exitCode = -1
+    t.status = 'completed'
+    ex.addToolResult(t.id, roleFailure, true)
+    ex.notify()
+    return
+  }
   t.status = 'queued'; ex.notify()
   let planNode: PlanNode | null = null
   let dispatchPlan: Plan | null = null
   // Tool ids can be replayed on retry; each executor invocation gets a new id.
   const attemptId = `${t.id}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   let attemptStarted = false
-  // The parallel-cap slot once acquired; the inner finally releases it, and
-  // the outer catch re-releases idempotently for throws in the expert-lookup
-  // / prompt-composition stretch the inner try does not cover (makeRelease
-  // no-ops on a second call).
-  let heldSlot: ReleaseSubAgentSlot | null = null
   const execution = (status: PlanNodeExecutionStatus, subConvId?: string): void => {
     if (attemptStarted && planNode && ex.getPlan?.() === dispatchPlan) {
       ex.updatePlanNodeExecution?.(planNode.id, attemptId, status, subConvId)
     }
   }
   try {
-    // Sub-agent boundary (PLAN-plan-split v2 R2): a spawned sub-agent cannot
-    // delegate. The schema is denied at collection (SUB_AGENT_DENY_TOOLS);
-    // this catches an out-of-schema hallucinated call — dispatch is by NAME,
-    // so an undeclared tool_use would still reach this executor.
-    if (ex.opts.spawnedToolset) {
-      t.exitCode = -1
-      t.status = 'completed'
-      ex.addToolResult(t.id, '子代理不能再派生子代理：派生属于主 Agent。请完成你自己的工作并如实报告；若任务过重，使用 create_sub_plan（如可用）把剩余工作拆回父计划。', true)
-      ex.notify()
-      return
-    }
-    const subAgentId = String(t.input?.subAgentId || '').trim()
     const task = String(t.input?.task || '')
     if (!task.trim()) throw new Error('task is required')
+    const modeRaw = String(t.input?.mode || '').trim()
+    if (modeRaw && modeRaw !== 'isolated' && modeRaw !== 'fork') {
+      throw new Error(`Unknown mode "${modeRaw}" — supported values are "isolated" (default) and "fork".`)
+    }
+    const contextMode: 'isolated' | 'fork' = modeRaw === 'fork' ? 'fork' : 'isolated'
+    const background = t.input?.background === true
     // explore 预设：preset 校验与 task 同级——同步拒绝，不进槽位队列（本
     // 函数所有校验的同一纪律）。未知 preset 名是模型错误，直接报错。
     const preset = String(t.input?.preset || '').trim()
@@ -174,7 +157,7 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
     // 引擎已带全量）——同步拒绝，不进槽位队列。
     const agentId = String(t.input?.agentId || '').trim()
     if (agentId) {
-      if (subAgentId) throw new Error('agentId (follow-up) cannot be combined with subAgentId — the continued agent already carries its identity. Drop subAgentId.')
+      if (modeRaw) throw new Error('agentId (follow-up) cannot change mode — the continued agent already carries its context mode.')
       if (preset) throw new Error('agentId (follow-up) cannot be combined with preset — the continued agent already carries its toolset. Drop preset.')
       const fuPlanNode = t.input?.planNode
       if (fuPlanNode !== undefined && fuPlanNode !== null && fuPlanNode !== '') {
@@ -214,6 +197,7 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
           `Plan node ${planNode.id} is READY — the scheduler dispatches READY nodes automatically. Do not spawn_agent them yourself: wait for delivery and handle failed/stopped nodes. If this node must not run, settle it first (advance_plan action="skip" or "fail").`,
         )
       }
+      if (background) throw new Error('background cannot be combined with planNode — plan nodes are dispatched by the scheduler.')
       ex.beginPlanNodeExecution?.(planNode.id, attemptId)
       attemptStarted = true
     }
@@ -228,7 +212,7 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
     // 同一代理的追问不是「重派已完成的活」（门要防的是重新付一遍发现成本，
     // 续聊恰恰是免掉它的机制），不取专家包、不组装 spawn 提示词。
     if (agentId) {
-      await execAgentFollowUp(ex, t, agentId, task)
+      await execAgentFollowUp(ex, t, agentId, task, background)
       return
     }
 
@@ -252,123 +236,8 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
       }
     }
 
-    // 并行专家上限（PLAN-parallel-experts P2，用户裁定 2026-09-16：同一会话最多 5 个；
-    // 计划文档在 _task/20260916/PLAN-parallel-experts.md）。
-    // The slot is taken HERE — after every SYNCHRONOUS validation (a bad task
-    // or planNode still fails fast without queueing behind five long experts)
-    // but BEFORE THE FIRST AWAIT — and held for the whole dispatch, i.e.
-    // across `waitForCompletion` below. The position is the fix for the
-    // n5-queued-last scramble (2026-10-27): the limiter's FIFO can only order
-    // ARRIVALS, and with the acquire parked behind the expert lookup and the
-    // 项目法 read, six concurrent dispatches arrived in file-completion order —
-    // a 6-node wave at cap 5 queued n5 instead of n6. Everything above is
-    // synchronous, so a batch's calls arrive in mint order and the FIFO queue
-    // IS the dispatch order. See the header of engine/subagent-limiter.ts for
-    // why the slot is held across the wait.
-    // 嵌套派生（本引擎自身就是子代理）走 tryAcquireSubAgentSlot——永不排队
-    // （死锁修复 2026-09-29，用户报告：一个 plan 波次把全会话锁死）：持槽的
-    // dispatch 若还能等槽位，「持槽者等子代理完成、子代理等嵌套槽位」就成环。
-    // 顶层派生（主代理 / 调度器，自身零持槽）维持 FIFO 排队不变。
-    // 这条路径日常由 spawnedToolset 门先行拦截（所有 spawn 都带 true），到达
-    // 这里的是将来放宽 SUB_AGENT_DENY_TOOLS 后的嵌套派发——纪律由
-    // tests/nested-spawn-fail-fast.test.ts 钉死：满员 fail-fast、不排队、
-    // 不死锁；它不是死代码，是预留路径的现行契约。
-    const budgetKey = subAgentBudgetKey(ex.opts)
-    const busy = activeSubAgentCount(budgetKey)
-    const queued = queuedSubAgentCount(budgetKey)
-    const parallelLimit = getSubAgentParallelLimit()
-    const nested = ex.isSpawnedSubAgent?.() ?? false
-    if (!nested && (busy >= parallelLimit || queued > 0)) {
-      t.output = `排队中：本会话已有 ${busy} 个专家在运行（上限 ${parallelLimit} 个），前面还有 ${queued} 个等待空位…`
-      ex.notify()
-    }
-    const release = nested ? tryAcquireSubAgentSlot(budgetKey) : await acquireSubAgentSlot(budgetKey)
-    heldSlot = release
-    if (!release) {
-      t.exitCode = -1
-      t.status = 'completed'
-      if (nested) {
-        // At cap and not allowed to wait: hand the work back — the caller
-        // holds every tool needed to do it itself. execution('failed') is a
-        // no-op unless a planNode attempt started (plan-node spawns are
-        // top-level only; kept for defense in depth).
-        execution('failed')
-        ex.addToolResult(
-          t.id,
-          `并行槽位已满：本会话已有 ${busy} 个子代理在运行（上限 ${parallelLimit} 个），嵌套派生不排队等待。` +
-            '不要继续派生子代理——请直接用你自己的工具完成这项工作，或把无法完成的部分如实报告。',
-          true,
-        )
-      } else {
-        // The session was stopped while this expert waited in line. Starting it
-        // now would run work the user just cancelled.
-        execution('stopped')
-        ex.addToolResult(t.id, '子代理未启动：本次执行已被停止。', true)
-      }
-      ex.notify()
-      return
-    }
-    // Slot in hand — the expert is now actually executing.
-    t.status = 'running'; ex.notify()
-
-    // Capability comes from the delegated pack: 可用技能 / 可用连接器 narrow the
-    // sub-agent's toolset, everything else (tools, run parameters) is inherited
-    // from the host session. Run parameters (model / token budget / loop cap)
-    // come from the host too, so the delegated engine budgets like it.
-    let profile: ExpertProfile | null = null
-    if (subAgentId) {
-      try {
-        const profiles = await getHost().expertList()
-        profile = profiles.find((p) => p.id === subAgentId) || null
-        if (profile && profile.enabled === false) {
-          throw new Error(`专家 "${profile.name || subAgentId}" 已关闭，请在能力中心 → 专家 中启用后再使用`)
-        }
-        if (!profile) {
-          console.warn(`[execSpawnAgent] Expert "${subAgentId}" not found, falling back to a general sub-agent`)
-        }
-      } catch (err) {
-        // A disabled expert is a user-visible rejection, not a lookup miss —
-        // rethrow it; any other failure (IPC hiccup) degrades to the default.
-        if (err instanceof Error && err.message.includes('已关闭')) throw err
-      }
-    }
-
-    // Expert config pack: compose the structured sections instead of a bare
-    // basePrompt. Its capability whitelists travel to the spawned engine as
-    // allowedSkills / allowedMcpServers so both runtimes restrict identically.
-    const basePrompt = profile?.basePrompt || ''
-    const expertBlock = profile
-      ? composeExpertInstructions(
-          {
-            name: profile.name || subAgentId,
-            basePrompt,
-            methodology: profile.methodology,
-            outputSpec: profile.outputSpec,
-            constraints: profile.constraints,
-            skillNames: profile.skillNames,
-            mcpServerIds: profile.mcpServerIds,
-          },
-          resolveRefCatalogs(ex)
-        )
-      : GENERAL_SUBAGENT_PROMPT
-
-    // Append available skills context (narrowed to the expert's whitelist).
-    // skillsDir makes the <location> entries absolute — a relative
-    // `office/SKILL.md` gives a sub-agent no root to derive companion-file
-    // paths from (the sub-agent prompt carries no env block to supply one).
-    let skillsCtx = ''
-    try {
-      const skillsAppendix = ex.opts.skillManager?.getSystemPromptAppendix(ex.opts.skillsDir, profile?.skillNames)
-      if (skillsAppendix) skillsCtx = '\n\n' + skillsAppendix
-    } catch { /* non-critical */ }
-
     // The sub-agent gets its node's scope spelled out so it does not drift
     // into the rest of the plan.
-    // Split gate (PLAN-plan-split v2 R5/R7): only a splittable node gets the
-    // one-line pointer — gen < MAX_SPLIT_GEN AND ≥2 slots of node budget —
-    // and only such a spawn also arms create_sub_plan (the planSplit config
-    // below). A gen-1 child sees neither: structurally it cannot split. The
-    // full protocol lives on the tool's own manual (both channels).
     let splitHint = ''
     if (planNode && dispatchPlan) {
       const headroom = MAX_PLAN_NODES - dispatchPlan.nodes.length
@@ -376,149 +245,67 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
         splitHint = '\n\n(If this task — or its remainder once you start — clearly exceeds one sub-agent, call create_sub_plan to split it back into the parent plan; see that tool\'s manual for the rules and the text alternative. Split before starting or mid-way, never after finishing.)'
       }
     }
-    // Report contract (PLAN-plan-exchange E2): every plan-node spawn owes a
-    // report at the system-minted path. The admission text is composed at
-    // dispatch; the exit is verified mechanically at the choke point below.
-    // plan.id was lazily minted by beginPlanNodeExecution above, so a legacy
-    // plan gets its exchange area from its very first dispatch. No
-    // workspaceDir (tool-studio-like sessions) → no contract, legacy behavior.
-    // The contract rides the spawn SYSTEM PROMPT (user ruling 2026-10-05:
-    // 对用户不可见——下钻读子会话时第一条消息只剩任务本身；效果不变，模型
-    // 照样逐字读到契约), and the prompt is per-session with no shared cache
-    // prefix, so the placement costs nothing. The task itself stays in the
-    // first user message per the ruling below.
     const exchange = planNode && dispatchPlan ? resolvePlanExchange(ex.opts.workspaceDir, dispatchPlan) : null
-    const reportContract = planNode && exchange ? `\n\n${formatReportContract(exchange, planNode)}` : ''
+    const reportNeedsFile = !!planNode && !!dispatchPlan && nodeNeedsReportFile(dispatchPlan, planNode)
+    const reportContract = planNode && exchange
+      ? `\n\n${formatReportContract(exchange, planNode, { inline: !reportNeedsFile })}`
+      : ''
     const taskText = planNode
       ? `${task}\n\n(You are executing plan node ${planNode.id} of a larger plan — scope your work to this node only.)${splitHint}`
       : task
-    // Upstream hand-off (PLAN-plan-scheduler S8): the direct dependencies'
-    // recorded output rides the prompt as data — the sub-agent has no state
-    // block (spawnSystemPrompt branch → stateBlock null) and no tool to read
-    // its ancestors, so without this the only channel is the parent model
-    // transcribing upstream results into `task`, which is exactly the lossy
-    // link this replaces. Read against the LIVE plan at dispatch time, like
-    // the planNode gate above.
     const upstream = planNode ? formatUpstreamResults(ex.getPlan?.() ?? null, planNode) : null
-    // The task rides the sub-agent's FIRST USER MESSAGE, not the system prompt
-    // (user ruling 2026-09-25): the user can read what was delegated in the
-    // sub-agent transcript, where the old shape showed only a fixed placeholder
-    // and buried the task in an invisible prompt. The system prompt keeps the
-    // invariant half — expert identity/methodology + the skills appendix —
-    // so `spawnSystemPrompt` stays non-empty for every discriminator that
-    // keys on it, and nothing volatile precedes the tool schemas. (The report
-    // contract is deliberately NOT part of that visible half — 2026-10-05
-    // ruling above — but the delegated TASK is exactly what the user should
-    // see, so it stays here.)
-    const taskMessage = `## 你的任务\n${taskText}${upstream ? `\n\n${upstream}` : ''}`
-    // The engineering contract rides here too (PLAN-coding-contract, ruling
-    // D1): sub-agents do the actual coding and must answer to the same
-    // read-before-write / verify-before-claim rules as the main agent. A spawn
-    // prompt is per-session with no shared cache prefix, so the append is free.
-    // The environment block rides here for the same reason: the spawnSystemPrompt
-    // branch returns stateBlock null (system-prompt-builder), so the `## Workspace`
-    // and `## System Info` sections never reach a sub-agent — runtime inheritance
-    // is fine (opts.workspaceDir rides the opts spread, relative paths resolve,
-    // the ALS sandbox lands on the parent's dir), but the MODEL never sees the
-    // path: it cannot name the directory in absolute paths, cannot say where its
-    // files landed, and guesses `~/…` (which hits the deny root). skillsCtx
-    // already fixed the identical problem for skill locations; this fixes it for
-    // the workspace. Without a workspaceDir the line just stays out.
-    const envLines: string[] = []
-    if (ex.opts.workspaceDir) {
-      envLines.push(`- Workspace: ${ex.opts.workspaceDir} (relative file paths resolve here; the shell starts here)`)
-      // Same hygiene rule the main agent's `## Workspace` state-block section
-      // carries (system-prompt-builder.buildWorkspaceSection): throwaway files
-      // go under the workspace's own .pulsemind/ so a project workspace (the
-      // user's real directory) does not collect the model's scratch.
-      envLines.push(`- Scratch: ${ex.opts.workspaceDir}/.pulsemind/tmp — put throwaway/intermediate files here, never loose in the workspace root`)
-      // Verify 命令进子代理的 env block（2026-10-27 验证闭环）：子代理才是真正
-      // 写代码的那一方，父会话 state block 的 Verify 行到不了这里
-      // （spawnSystemPrompt 分支 → stateBlock null）。探测是 TTL 缓存的
-      // （verify-loop.ts），每工作区每 10 分钟一次 host 读，所有 spawn 共享。
-      try {
-        const verifyCmds = await detectVerifyCommands(ex.opts.workspaceDir)
-        if (verifyCmds.length > 0) {
-          envLines.push(`- Verify: ${verifyCmds.map((c) => `\`${c}\``).join(' · ')} — this workspace's verification commands; run the relevant one after code changes`)
-        }
-      } catch { /* detection is best-effort */ }
-    }
-    // Project law rides the spawn prompt too (2026-10-07): a sub-agent doing
-    // the work must answer to the same standing instructions as the parent,
-    // and the parent cannot be trusted to transcribe them into every task.
-    // Content ONLY — no empty-state pointer, no write invitation: sub-agents
-    // are ephemeral workers; teaching the write path is the main agent's
-    // state-block section's job. Per-session prompt, no shared cache prefix,
-    // so the append is free; absent file → empty string, no section.
-    const projectLaw = ex.opts.workspaceDir ? await readProjectInstructionsBody(ex.opts.workspaceDir) : ''
-    const lawBlock = projectLaw
-      ? `\n\n# Project Instructions\nStanding instructions for this project (.pulsemind/AGENTS.md) — follow them for work in this workspace.\n${projectLaw}`
-      : ''
-    if (Number.isFinite(ex.opts.maxTokens)) {
-      envLines.push(`- Your maximum output limit: ${ex.opts.maxTokens} tokens per response. For large writes, split the content across multiple write calls.`)
-    }
-    const envBlock = envLines.length > 0 ? `\n\n# Running Environment\n${envLines.join('\n')}` : ''
-    // Report contract lands between the environment and the engineering
-    // workflow: 谁在干活 → 能用什么 → 在哪干活（+ 项目约定） → 要交付什么 → 怎么干活. The
-    // `## 报告契约` heading keeps its text verbatim — only the carrier moved.
-    // Guarded models teach the completion sentinel to their sub-agents too
-    // (the flag rides the opts spread, so a spawn of a guarded parent inherits
-    // both the section here and the engine-side guard itself).
-    const sentinelBlock = ex.opts.earlyStopGuard ? `\n\n${TASK_COMPLETION_SENTINEL_SECTION}` : ''
-    // explore 契约挂在最末（模型从最后字节决定下一步——信封 close-out 的同一
-    // 判词；sentinel 之后追加不破坏其完成标记的行 solitude）。
-    const exploreBlock = isExplore ? `\n\n${EXPLORE_REPORT_CONTRACT}` : ''
-    const systemPrompt = `${expertBlock}${skillsCtx}${envBlock}${lawBlock}${reportContract}\n\n${ENGINEERING_WORKFLOW}${sentinelBlock}${exploreBlock}`
+    // 统一契约（PLAN-subagent-unification）：子代理共享主提示词与工具表，
+    // 派发特有说明（报告契约 / explore 只读要求 / worktree）只进任务消息。
+    const taskMessage = `## 你的任务\n${taskText}${upstream ? `\n\n${upstream}` : ''}${reportContract}${isExplore ? `\n\n${EXPLORE_REPORT_CONTRACT}` : ''}`
 
-    console.log(`[spawn_agent] subAgentId="${subAgentId || '(general)'}" system prompt length=${systemPrompt.length}, task message length=${taskMessage.length} first 200 chars:`, taskMessage.slice(0, 200))
+    console.log(`[spawn_agent] (general) task message length=${taskMessage.length} first 200 chars:`, taskMessage.slice(0, 200))
     t.output = `Spawning sub-agent for task: ${task.slice(0, 100)}...`
     ex.notify()
 
-    try {
-      // PLAN-plan-split v2 R6: arm create_sub_plan for splittable nodes —
-      // the same gate as the tail hint above. The bridge (spawn-manager)
-      // fills createdIds as merges land; read after waitForCompletion for
-      // the envelope note, since the tool path leaves no trailing proposal
-      // in the sub-agent's text.
       const planSplitConfig = planNode && dispatchPlan
         && (planNode.gen ?? 0) < MAX_SPLIT_GEN
         && MAX_PLAN_NODES - dispatchPlan.nodes.length >= 2
         ? { nodeRef: planNode.id, attemptId, createdIds: [] as string[] }
         : undefined
-      // 可用能力白名单：有专家包就原样给出（空数组 = 一个都不许用）；
-      // 没有专家包（通用子代理）才留 undefined，表示不限制。
-      const handle = await ex.spawnSubAgent!({
-        ...(planSplitConfig ? { planSplit: planSplitConfig } : {}),
-        systemPrompt,
-        initialMessages: [{
-          id: `spawn_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-          role: 'user',
-          contentBlocks: [{ type: 'text', text: taskMessage }],
-          createdAt: new Date().toISOString(),
-        }],
-        title: `${profile?.name || '子代理'}: ${task.slice(0, 60)}`,
-        // 落树软隔离（worktree parity，2026-12-16）：模型显式要 worktree 才
-        // 隔离——树的创建在 spawn-manager（subConvId 在那里铸），失败的降级
-        // 注记经 handle.worktreeNote 回到下方工具卡，模型与用户都看得到。
+      const runner = runnerForContext(ex)
+      const outcome = await runner.dispatch({
+        origin: { kind: planNode ? 'plan-node' : 'spawn', toolUseId: t.id, planNodeId: planNode?.id },
+        task,
+        taskMessage,
+        title: deriveSubAgentTitle(task),
+        contextMode,
+        runMode: background ? 'background' : 'foreground',
+        ...(isExplore ? { preset: 'explore' as const } : {}),
         ...(t.input?.worktree === true ? { worktree: true } : {}),
-        allowedSkills: profile ? profile.skillNames ?? [] : undefined,
-        allowedMcpServers: profile ? profile.mcpServerIds ?? [] : undefined,
-        // explore 预设的只读工具集白名单；undefined = 不限制（普通派发原样）。
-        // 穿透链：config → spawn-manager 的 subOpts.allowedTools → 引擎的
-        // allowedToolsSet → tool-collection 的白名单过滤（同时关闭 MCP 发现）。
-        allowedTools: isExplore ? EXPLORE_TOOLSET : undefined,
-        maxTokens: ex.opts.maxTokens,
-        // The session's configurable loop base — the same getLoopIterationLimit()
-        // the host engine caps itself with (设置 → 助手设置 maxLoopIterations;
-        // main-hosted sessions get the saved value, a renderer-hosted session
-        // reads the same default its own engine does) — replacing the fixed 40
-        // (PLAN-parallel-experts T8/L12). The expert still ERRORS at this limit
-        // instead of silently renewing — a never-ending expert burns tokens
-        // forever, the parent's batch never returns, and the FIFO slot queue
-        // wedges behind it.
+        ...(planSplitConfig ? { planSplit: planSplitConfig } : {}),
         maxLoopIterations: getLoopIterationLimit(),
+        onQueued: (msg) => { t.output = msg; ex.notify() },
+        // Background calls settle their tool card immediately (started
+        // envelope): the later slot-acquire microtask must not flip a
+        // completed card back to 'running'.
+        onSlotAcquired: () => { if (t.status !== 'completed') t.status = 'running'; ex.notify() },
+        onHandle: (handle) => {
+          // Set the sub-conversation link immediately so it survives an app restart
+          // mid-run. It is written on the TOOL BLOCK (for the card's preview button,
+          // which reads it off the block) and on the PLAN NODE (for the DAG's node
+          // click, which needs a link that outlives message history).
+          t.subConvId = handle.subConvId
+          if (handle.worktreeNote) {
+            const note = `[worktree] 落树失败，子代理将在共享工作区运行：${handle.worktreeNote}`
+            const lines = (t.output || '').split('\n')
+            lines.push(note)
+            while (lines.length > 8) lines.shift()
+            t.output = lines.join('\n')
+          }
+          if (planNode) {
+            t.planNodeId = planNode.id
+            if (ex.updatePlanNodeExecution) execution('running', handle.subConvId)
+            else if (ex.getPlan?.() === dispatchPlan) ex.linkPlanNode?.(planNode.id, handle.subConvId)
+          }
+          Object.defineProperty(t, '_subAgentHandle', { value: handle, writable: true, enumerable: false, configurable: true })
+          ex.notify()
+        },
         onProgress: (summary) => {
-          // Rolling activity log (cap 8 lines) so the user sees the sub-agent moving live.
           const lines = (t.output || '').split('\n')
           lines.push(summary)
           while (lines.length > 8) lines.shift()
@@ -526,36 +313,54 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
           ex.notify()
         },
       })
-
-      // Set the sub-conversation link immediately so it survives an app restart
-      // mid-run. It is written on the TOOL BLOCK (for the card's preview button,
-      // which reads it off the block) and on the PLAN NODE (for the DAG's node
-      // click, which needs a link that outlives message history). The block copy
-      // reaches a client only through the tool_status diff — spawn-tool runs in
-      // the main process, and the message snapshot was shipped before this point.
-      t.subConvId = handle.subConvId
-      // 落树失败的诚实注记（worktree parity，2026-12-16）：隔离未生效——专家
-      // 将在共享工作区运行。写进活动日志（模型可见、用户可见、随块落库），
-      // 静默降级是 Nielsen 审查红线。
-      if (handle.worktreeNote) {
-        const note = `[worktree] 落树失败，专家将在共享工作区运行：${handle.worktreeNote}`
+      if (outcome.kind === 'slot-denied') {
+        t.exitCode = -1
+        t.status = 'completed'
+        if (outcome.nested) {
+          execution('failed')
+          ex.addToolResult(
+            t.id,
+            `并行槽位已满：本会话已有 ${outcome.busy} 个子代理在运行（上限 ${outcome.parallelLimit} 个），嵌套派生不排队等待。` +
+              '不要继续派生子代理——请直接用你自己的工具完成这项工作，或把无法完成的部分如实报告。',
+            true,
+          )
+        } else {
+          execution('stopped')
+          ex.addToolResult(t.id, '子代理未启动：本次执行已被停止。', true)
+        }
+        ex.notify()
+        return
+      }
+      if (outcome.kind === 'started' && outcome.handle) {
+        const handle = outcome.handle
+        t.subConvId = handle.subConvId
+        t.exitCode = 0
+        t.status = 'completed'
+        const status = outcome.backgroundStatus ?? 'queued'
+        const modeLine = outcome.forkDowngradeReason
+          ? `context mode: ${outcome.contextMode} (${outcome.forkDowngradeReason})`
+          : `context mode: ${outcome.contextMode}`
+        const summary = `## Sub-Agent Started (background, ${status})\n\n`
+          + `The sub-agent is running in the background and will NOT block this turn.\n\n`
+          + `- **agentId:** ${handle.subConvId}\n`
+          + `- **title:** ${deriveSubAgentTitle(task)}\n`
+          + `- **status:** ${status}\n`
+          + `- **${modeLine}**\n\n`
+          + `Its result arrives as a background-task notice when it finishes — do NOT poll or re-dispatch it. Continue with other work or end your turn.`
+        const envelopeBudget = spawnEnvelopeBudget(ex.spawnBatchTotal?.() ?? 1)
+        ex.addToolResult(t.id, summary, false, undefined, envelopeBudget)
+        t.output = `后台子代理已启动（${status}）：${handle.subConvId}`
+        ex.notify()
+        return
+      }
+      const handle = outcome.handle!
+      const result = outcome.result!
+      if (outcome.forkDowngradeReason) {
         const lines = (t.output || '').split('\n')
-        lines.push(note)
+        lines.push(`[context mode] ${outcome.contextMode} — ${outcome.forkDowngradeReason}`)
         while (lines.length > 8) lines.shift()
         t.output = lines.join('\n')
       }
-      if (planNode) {
-        // Plan linkage marker (UI/telemetry hook): which plan node this spawn implements.
-        t.planNodeId = planNode.id
-        if (ex.updatePlanNodeExecution) execution('running', handle.subConvId)
-        else if (ex.getPlan?.() === dispatchPlan) ex.linkPlanNode?.(planNode.id, handle.subConvId)
-      }
-      // Keep handle reference for live preview while the sub-agent is running.
-      // Non-enumerable so JSON.stringify skips it — avoids serializing the entire engine state.
-      Object.defineProperty(t, '_subAgentHandle', { value: handle, writable: true, enumerable: false, configurable: true })
-      ex.notify()
-
-      const result = await handle.waitForCompletion()
       const subAssistantTexts = result.messages
         .filter(m => m.role === 'assistant')
         .flatMap(m => m.contentBlocks)
@@ -615,23 +420,29 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
       }
       // Exit check (PLAN-plan-exchange E3): a merged split skips it — the
       // proposal IS the splitter's deliverable and the children carry the
-      // remainder. Everyone else owes a report at the minted path; missing or
-      // empty fails the contract (the deliverable IS the report), and the
-      // declared status is extracted as advisory data only — the report FILE
-      // speaks first (2026-10-05 ruling: trust the contract artifact, not the
-      // prose), the reply's status line is the fallback, and prose never
-      // votes (see extractDeclaredStatus).
+      // remainder. A node with consumers (downstream dependents or a
+      // reportSpec) owes a report at the minted path; missing or empty fails
+      // the contract (the deliverable IS the report), and the declared status
+      // is extracted as advisory data only — the report FILE speaks first
+      // (2026-10-05 ruling: trust the contract artifact, not the prose), the
+      // reply's status line is the fallback, and prose never votes (see
+      // extractDeclaredStatus). A terminal node with neither has no consumer:
+      // its final reply IS the report — no file, no stat, status off the reply.
       let reportViolation: string | null = null
       let declaredStatus: 'success' | 'partial' | 'failed' | undefined
       if (planNode && deliverableNode && exchange && !splitNote) {
-        const expectedPath = exchange.reportPath(planNode.id)
-        let size = 0
-        try {
-          const stat = await getHost().getFileStat(expectedPath)
-          size = stat?.size ?? 0
-        } catch { size = 0 }
-        if (size <= 0) reportViolation = expectedPath
-        else declaredStatus = extractDeclaredStatus(await readReportHead(expectedPath)) ?? extractDeclaredStatus(subText)
+        if (!reportNeedsFile) {
+          declaredStatus = extractDeclaredStatus(subText)
+        } else {
+          const expectedPath = exchange.reportPath(planNode.id)
+          let size = 0
+          try {
+            const stat = await getHost().getFileStat(expectedPath)
+            size = stat?.size ?? 0
+          } catch { size = 0 }
+          if (size <= 0) reportViolation = expectedPath
+          else declaredStatus = extractDeclaredStatus(await readReportHead(expectedPath)) ?? extractDeclaredStatus(subText)
+        }
       }
       // Recovery round (PLAN-tool-issues #7, 2026-10-28): a violated contract
       // used to FAIL the node outright — but the node's work was done and the
@@ -663,10 +474,10 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
         // handoff — downstream reads it from the node row, never from prose.
         // A merged split skipped the check on purpose: no report was owed.
         if (exchange && !splitNote) {
-          ex.recordNodeReport?.(planNode.id, attemptId, exchange.reportPath(planNode.id), declaredStatus)
+          const reportPath = reportNeedsFile ? exchange.reportPath(planNode.id) : undefined
+          ex.recordNodeReport?.(planNode.id, attemptId, reportPath, declaredStatus)
         }
       }
-      const expertName = profile?.name || subAgentId || '(general sub-agent)'
       // Shared round budget: this batch's envelopes split one allowance so a
       // wide parallel dispatch cannot append a window-busting collector message.
       const envelopeBudget = spawnEnvelopeBudget(ex.spawnBatchTotal?.() ?? 1)
@@ -688,31 +499,6 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
         return
       }
 
-      // 单专家 @召唤的结论原文进对话（用户裁定 2026-09-17：「能不能在主对话中直接
-      // 输出专家的结论」——主 Agent 转述一遍会丢信息）。The engine accepts the
-      // conclusion ONLY for the delegation it dispatched itself, so a
-      // model-emitted spawn_agent can never close a turn verbatim; on
-      // acceptance it travels as the turn's own assistant message, which is
-      // why the tool result stays short here — the full text in both places
-      // would be a duplicate 10k chars in every later request. A split's
-      // proposal text is not a user-facing conclusion — never deliver it
-      // verbatim.
-      const verbatim = !splitNote && result.status === 'completed' && !!subText.trim()
-        && ex.deliverExpertConclusion?.(t.id, subText) === true
-      if (verbatim) {
-        t.exitCode = 0
-        t.status = 'completed'
-        ex.addToolResult(
-          t.id,
-          `## Sub-Agent Result (completed)\n\nDelegated to **${expertName}**. The expert's conclusion is delivered to the user verbatim as the message that follows — do NOT restate or summarize it.`
-            + `\n\n(Follow-ups: this agent stays warm for the session — spawn_agent { agentId: "${handle.subConvId}", task: "…" } continues it with full context; a spawn WITHOUT agentId starts a fresh agent.)`,
-          false,
-          undefined,
-          envelopeBudget
-        )
-        t.output = `子代理已完成. ${subText}`
-        if (result.stopReason === 'max_tokens') t.output += '\n\n（输出被长度上限截断，结果可能不完整）'
-      } else {
         const errorDetail = result.status !== 'completed'
           ? `\n\n### Sub-agent Status: ${result.status}\n`
             + (result.error ? `**Reason:** ${result.error}\n` : '')
@@ -769,7 +555,6 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
             + (subText ? `\n\n${subText}` : '')
         if (result.status === 'completed' && result.stopReason === 'max_tokens') t.output += '\n\n（输出被长度上限截断，结果可能不完整）'
         if (splitNote) t.output += '\n\n（剩余工作已拆分回父计划）'
-      }
       // Ledger the outcome (re-dispatch gate): free-form spawns only — a
       // plan node's lifecycle lives on the node row, not here. 'aborted' is
       // recorded but never blocks: a user-stopped spawn did not complete, and
@@ -780,14 +565,7 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
           result.status === 'completed' ? 'completed' : result.status === 'aborted' ? 'aborted' : 'failed',
         )
       }
-    } finally {
-      release()
-    }
   } catch (err) {
-    // A throw before the inner try (expert lookup / prompt composition) is
-    // still holding the slot — hand it back; the spawn stretch is covered by
-    // the inner finally, and makeRelease no-ops the second call.
-    heldSlot?.()
     execution('failed')
     t.exitCode = -1
     t.status = 'completed'
@@ -801,30 +579,48 @@ export async function execSpawnAgent(ex: ToolExecContext, t: ToolUseBlock): Prom
  *  是从注册表唤醒的现成者。信封是自由派发完成形态的续聊变体：状态、摘要、
  *  close-out，末尾再教一次续聊通道（链条可以继续）。结果照常进
  *  spawnTaskResults 台账——对同一追问文本的自由重派仍会被门拦住。 */
-async function execAgentFollowUp(ex: ToolExecContext, t: ToolUseBlock, agentId: string, task: string): Promise<void> {
+async function execAgentFollowUp(ex: ToolExecContext, t: ToolUseBlock, agentId: string, task: string, background = false): Promise<void> {
   t.status = 'queued'; ex.notify()
-  const budgetKey = subAgentBudgetKey(ex.opts)
-  const nested = ex.isSpawnedSubAgent?.() ?? false
-  const busy = activeSubAgentCount(budgetKey)
-  const parallelLimit = getSubAgentParallelLimit()
-  if (!nested && (busy >= parallelLimit || queuedSubAgentCount(budgetKey) > 0)) {
-    t.output = `排队中：本会话已有 ${busy} 个专家在运行（上限 ${parallelLimit} 个），前面还有等待空位的续聊…`
-    ex.notify()
-  }
-  const release = nested ? tryAcquireSubAgentSlot(budgetKey) : await acquireSubAgentSlot(budgetKey)
-  if (!release) {
-    t.exitCode = -1
-    t.status = 'completed'
-    ex.addToolResult(t.id, nested
-      ? '并行槽位已满：嵌套续聊不排队等待。请稍后再追问，或直接用你自己的工具继续。'
-      : '子代理续聊未启动：本次执行已被停止。', true)
-    ex.notify()
-    return
-  }
-  t.status = 'running'; ex.notify()
   try {
-    const handle = ex.followUpSubAgent?.(agentId, task)
-    if (!handle) {
+    const runner = runnerForContext(ex)
+    const outcome = await runner.dispatch({
+      origin: { kind: 'spawn', toolUseId: t.id },
+      task,
+      taskMessage: task,
+      contextMode: 'isolated',
+      runMode: background ? 'background' : 'foreground',
+      agentId,
+      onQueued: (msg) => { t.output = msg; ex.notify() },
+      onSlotAcquired: () => { t.status = 'running'; ex.notify() },
+      onHandle: (handle) => { t.subConvId = handle.subConvId; ex.notify() },
+    })
+    if (outcome.kind === 'slot-denied') {
+      t.exitCode = -1
+      t.status = 'completed'
+      ex.addToolResult(t.id, outcome.nested
+        ? '并行槽位已满：嵌套续聊不排队等待。请稍后再追问，或直接用你自己的工具继续。'
+        : '子代理续聊未启动：本次执行已被停止。', true)
+      ex.notify()
+      return
+    }
+    if (outcome.kind === 'started' && outcome.handle) {
+      const handle = outcome.handle
+      t.subConvId = handle.subConvId
+      t.exitCode = 0
+      t.status = 'completed'
+      const status = outcome.backgroundStatus ?? 'queued'
+      const envelopeBudget = spawnEnvelopeBudget(ex.spawnBatchTotal?.() ?? 1)
+      const summary = `## Sub-Agent Follow-up Started (background, ${status})\n\n`
+        + `The follow-up is running in the background and will NOT block this turn.\n\n`
+        + `- **agentId:** ${handle.subConvId}\n`
+        + `- **status:** ${status}\n\n`
+        + `Its result arrives as a background-task notice when it finishes — do NOT poll or re-send it. Continue with other work or end your turn.`
+      ex.addToolResult(t.id, summary, false, undefined, envelopeBudget)
+      t.output = `后台子代理续聊已启动（${status}）：${handle.subConvId}`
+      ex.notify()
+      return
+    }
+    if (outcome.kind === 'followup-missing' || !outcome.handle || !outcome.result) {
       t.exitCode = -1
       t.status = 'completed'
       ex.addToolResult(
@@ -835,9 +631,8 @@ async function execAgentFollowUp(ex: ToolExecContext, t: ToolUseBlock, agentId: 
       ex.notify()
       return
     }
-    t.subConvId = handle.subConvId
-    ex.notify()
-    const result = await handle.waitForCompletion()
+    const handle = outcome.handle
+    const result = outcome.result
     const subAssistantTexts = result.messages
       .filter(m => m.role === 'assistant')
       .flatMap(m => m.contentBlocks)
@@ -859,8 +654,6 @@ async function execAgentFollowUp(ex: ToolExecContext, t: ToolUseBlock, agentId: 
       t.output = `子代理续聊${result.status === 'aborted' ? '已被停止' : '失败'}${result.error ? `：${result.error}` : ''}`
       ex.addToolResult(t.id, summary, result.status === 'error', undefined, envelopeBudget)
     }
-    // Ledger the follow-up's own text: a later free-form re-dispatch of the
-    // SAME follow-up is exactly what the gate exists for.
     if (ex.spawnTaskResults) {
       ex.spawnTaskResults.set(
         spawnTaskSignature(task),
@@ -871,8 +664,6 @@ async function execAgentFollowUp(ex: ToolExecContext, t: ToolUseBlock, agentId: 
     t.exitCode = -1
     t.status = 'completed'
     ex.addToolResult(t.id, `Error: ${err instanceof Error ? err.message : 'spawn_agent follow-up failed'}`, true)
-  } finally {
-    release()
   }
   ex.notify()
 }

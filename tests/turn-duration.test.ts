@@ -348,9 +348,12 @@ describe('turn duration: user send → last output character', () => {
     expect(read('../src/renderer/src/agent/engine/stream-runner.ts')
       .match(/stampTurnDuration\(this\.engine\.messages, this\.engine\.turnClock\)/g)).toHaveLength(2)
     const flow = read('../src/renderer/src/agent/engine/execution-flow.ts')
-    // handleEndTurnResponse（带终态词）+ stopExecution + finish_stage。
+    // handleEndTurnResponse（带终态词）+ stopExecution + finish_stage + 提问
+    // 不停车三态收尾的 repark/resume（2027-01-01：两条新结算路径各盖一次章
+    // ——重停盖并行回合的段，续跑盖章后答案轮空闲不计——「每个结算路径都
+    // 盖章」的语义随收尾面一起扩）。
     expect(flow).toContain('stampTurnDuration(this.engine.messages, this.engine.turnClock, stop)')
-    expect(flow.match(/stampTurnDuration\(this\.engine\.messages/g)).toHaveLength(3)
+    expect(flow.match(/stampTurnDuration\(this\.engine\.messages/g)).toHaveLength(5)
     expect(read('../src/renderer/src/agent/AgentEngine.ts'))
       .toContain('stampTurnDuration(this.messages, this.turnClock)')
   })

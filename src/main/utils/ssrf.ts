@@ -98,3 +98,24 @@ export async function isPrivateHost(hostname: string): Promise<boolean> {
     return false // DNS failure — let the fetch itself fail naturally
   }
 }
+
+/**
+ * Whether ANY of the configured provider baseURLs points at `hostname`.
+ * validateRequestUrl 的豁免数据源（2027-01-02）：豁免曾只认 activeProfileId
+ * 那一个 profile——会话钉住非默认的本地模型、或 probe 测的不是当前默认供应商
+ * 时，指向同一台本地推理服务的请求全被拦。豁免语义改为「用户配置过的主机即
+ * 可达」，威胁模型不变：模型诱导的请求仍必须落在用户自己配置过的主机上。
+ * baseUrls 是调用方从 settings.profiles 收集的 baseURL 列表（可含 undefined /
+ * 空串 / 解析不了的残值——逐条忽略）。
+ */
+export function hostnameInConfiguredProviders(hostname: string, baseUrls: Array<string | undefined>): boolean {
+  for (const base of baseUrls) {
+    if (!base) continue
+    try {
+      if (new URL(base).hostname === hostname) return true
+    } catch {
+      /* ignore parse failures */
+    }
+  }
+  return false
+}
