@@ -99,7 +99,10 @@ describe('html artifact card wiring', () => {
     // is the shape that silently dies if someone re-adds overflow:hidden to
     // the root "for the corners".
     expect(card).toContain('bottom: 100%')
-    expect(card).toContain('.pm-html-card-body { border-radius: 10px; overflow: hidden; }')
+    // 2027-01-02 user ruling: square corners — the frame no longer clips a
+    // rounded rectangle (AI-card look); only the overflow clip remains.
+    expect(card).toContain('.pm-html-card-body { overflow: hidden; }')
+    expect(card).not.toContain('borderRadius: 10')
     expect(card).not.toMatch(/overflow: 'hidden',\s*\n\s*\}\}\s*\n\s*>/)
     // The flip (2026-10-09 occlusion report): when a clipping ancestor's top
     // edge leaves no headroom, the chrome moves INSIDE the card's top corners.
@@ -139,5 +142,62 @@ describe('html artifact card wiring', () => {
     const render = prompt.indexOf('parts.push(RENDER_REFERENCE)')
     expect(visual).toBeGreaterThan(-1)
     expect(visual).toBeGreaterThan(render)
+    // PLAN-ui-surface-webs: the ui-fence JSON section merged into this one —
+    // plain HTML stays first-class, Web Components are optional additions.
+    expect(prompt).toContain('Plain HTML works exactly as before')
+    expect(prompt).toContain('prebuilt Web Components')
+    expect(prompt).toContain('<pm-table')
+    expect(prompt).not.toContain('Structured Result Cards (ui fence)')
+    // Distilled Apple DESIGN.md style guide rides the same section: quiet
+    // chrome, one accent, 400/600 weights, no gradients/shadows on chrome.
+    expect(prompt).toContain('Card visual style')
+    expect(prompt).toContain('Square corners everywhere')
+    expect(prompt).toContain('no rounded-rectangle cards')
+    expect(prompt).toContain('no thick left-border callout bars')
+    expect(prompt).toContain('One accent')
+    expect(prompt).toContain('No decorative gradients')
+    expect(prompt).toContain('Never use emoji anywhere in the card')
+    expect(prompt).toContain('injected CSS variables')
+    expect(prompt).toContain('--pm-card-*')
+  })
+
+  it('streaming shows the generating placeholder, not partial code or a partial frame (desktop ⇄ panel)', () => {
+    const ext = read('src/extension/ui/HtmlArtifactCard.tsx')
+    for (const [name, src] of [
+      ['desktop', card],
+      ['extension', ext],
+    ] as const) {
+      expect(src, name).toContain('data-testid="html-card-streaming"')
+      expect(src, name).toContain('if (streaming)')
+      // The old live-preview throttle is gone with the partial iframe.
+      expect(src, name).not.toContain('STREAM_PREVIEW_MIN_INTERVAL')
+      expect(src, name).not.toContain('createTextThrottle')
+      // 2027-01-02 Muse card report: the preview grows to full content height
+      // with no 800px cap (which produced an inner scrollbar); only the
+      // source-code tab keeps its own scroll viewport.
+      expect(src, name).toContain('setBodyHeight(Math.max(CARD_MIN_HEIGHT, data.height))')
+      expect(src, name).not.toContain('CARD_MAX_HEIGHT')
+    }
+    expect(card).toContain('t(\'htmlCard.streaming\')')
+    expect(ext).toContain('生成中…')
+  })
+
+  it('open-in-browser / open-in-preview / export all persist the built document (not raw code)', () => {
+    // 2027-01-02 user report: Web Components made all three outputs look
+    // unstyled because the header actions persisted raw fence code — no
+    // runtime, no CSP shell, no fragment wrapper. Every action must use `doc`.
+    expect(card).not.toContain('persistHtmlCopy(code)')
+    expect((card.match(/persistHtmlCopy\(doc\)/g) ?? []).length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('every card document carries the prebuilt Web Components runtime', () => {
+    expect(SHARED).toContain('runtime-source.generated')
+    expect(SHARED).toContain('HTML_CARD_UI_RUNTIME_SCRIPT')
+    expect(SHARED).toContain('UI_RUNTIME_SCRIPT')
+    // Both fragment and full-document branches inject it (via injections).
+    expect(SHARED).toContain('const injections = HTML_CARD_UI_RUNTIME_SCRIPT + HTML_CARD_MEASURE_SCRIPT')
+    // Local workspace images inside pm-image need the sanctioned protocol —
+    // still no network: only data: and local-file: on img-src.
+    expect(SHARED).toContain('img-src data: local-file:')
   })
 })

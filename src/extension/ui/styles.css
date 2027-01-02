@@ -877,12 +877,22 @@ button:focus-visible,
   position: relative;
   margin: 8px 0;
   border: 1px solid transparent; /* 桌面 2026-10-09 裁定：无常显边框，占位防盒体抖动 */
-  border-radius: 10px;
 }
 .pm-html-card-body {
-  border-radius: 10px;
   overflow: hidden;
   position: relative;
+}
+.pm-html-card-streaming {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid #e8e8e8; /* --pm-border-soft */
+  background: #fafbfc; /* --pm-tile-bg */
+  color: #999; /* --pm-text-muted */
+  font-size: 12px;
+  line-height: 1.5;
+  user-select: none;
 }
 .pm-html-card-float {
   position: absolute;
@@ -963,7 +973,7 @@ button:focus-visible,
   color: #555; /* --pm-text-body */
   font-size: 12.5px;
   line-height: 1.55;
-  max-height: 800px; /* CARD_MAX_HEIGHT */
+  max-height: 800px; /* source-code tab only — the preview grows without a cap */
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;

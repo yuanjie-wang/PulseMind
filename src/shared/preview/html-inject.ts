@@ -1,3 +1,5 @@
+import { UI_RUNTIME_SCRIPT } from '../ui-surface/runtime-source.generated'
+
 // ── Preview-copy string surgery (PLAN-html-element-edit D2, §2.1) ──
 // Pure transforms shared by the main-process protocol handler (which owns the
 // picker script source) and the probe harness (which rebuilds preview copies
@@ -96,7 +98,7 @@ export const HTML_ARTIFACT_SANDBOX = 'allow-scripts allow-popups allow-forms all
  * legitimate self-submitting demo.
  */
 export const HTML_CARD_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:"
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: local-file:; media-src data:; font-src data:"
 
 /**
  * Inject the card CSP meta into a full document. Chromium's parser hoists a
@@ -157,6 +159,13 @@ export function injectCardCsp(html: string): string {
  *  off (WIDTH_STALE_VW_SLACK_PX over there). */
 export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var contentBottom=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].bottom+window.pageYOffset)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.bottom+window.pageYOffset)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingBottom)||0)};var contentRight=function(){var b=document.body;if(!b)return 0;var m=0,r=document.createRange();var inked=function(n){var t=n.tagName;if(t==='IMG'||t==='SVG'||t==='VIDEO'||t==='CANVAS'||t==='EMBED'||t==='OBJECT'||t==='IFRAME'||t==='INPUT'||t==='TEXTAREA'||t==='SELECT'||t==='BUTTON')return true;var cs;try{cs=getComputedStyle(n)}catch(e){return false}if(!cs)return false;if((parseFloat(cs.borderTopWidth)||0)>0||(parseFloat(cs.borderRightWidth)||0)>0||(parseFloat(cs.borderBottomWidth)||0)>0||(parseFloat(cs.borderLeftWidth)||0)>0)return true;var bc=cs.backgroundColor;if(bc){if(bc.lastIndexOf('rgba',0)===0){if(parseFloat(bc.split(',')[3])>0)return true}else if(bc!=='transparent')return true}if(cs.backgroundImage&&cs.backgroundImage!=='none')return true;if(cs.boxShadow&&cs.boxShadow!=='none')return true;return false};var walk=function(n){if(n.nodeType===3){r.selectNodeContents(n);var rs=r.getClientRects();for(var i=0;i<rs.length;i++)m=Math.max(m,rs[i].right)}else if(n.nodeType===1){var t=n.tagName;if(t!=='SCRIPT'&&t!=='STYLE'&&t!=='LINK'&&t!=='META'){if(inked(n)){var br=n.getBoundingClientRect();if(br.width||br.height)m=Math.max(m,br.right)}for(var c=n.firstChild;c;c=c.nextSibling)walk(c)}}};for(var c=b.firstChild;c;c=c.nextSibling)walk(c);return m+(parseFloat(getComputedStyle(b).paddingRight)||0)};var measure=function(){var de=document.documentElement,b=document.body;if(!b)return 0;var h=0;if(document.compatMode==='CSS1Compat'){h=Math.max(de.getBoundingClientRect().height,b.scrollHeight)}else{var vp=de.clientHeight||window.innerHeight||0;var sc=Math.max(de.scrollHeight,b.scrollHeight||0);h=sc>vp?sc:contentBottom()}return Math.ceil(h)};var s=function(){var v=document.documentElement.clientWidth;if(!v)return;try{parent.postMessage({type:'pm-html-card-height',height:measure(),width:Math.ceil(contentRight()),vw:v},'*')}catch(e){}};window.addEventListener('load',s);document.addEventListener('DOMContentLoaded',s);window.addEventListener('resize',s);if('ResizeObserver' in window){new ResizeObserver(s).observe(document.documentElement)}s()})()</script>`
 
+/** The prebuilt Web Components runtime (PLAN-ui-surface-webs): injected into
+ *  every card document at the end of the body, so plain HTML cards behave
+ *  exactly as before and `pm-*` tags upgrade once the tree is parsed. Inline
+ *  script is allowed by HTML_CARD_CSP (`script-src 'unsafe-inline'`), same as
+ *  the model's own demos and the measure script. */
+export const HTML_CARD_UI_RUNTIME_SCRIPT = `<script id="pm-ui-runtime">${UI_RUNTIME_SCRIPT}</script>`
+
 /** Build the frame's document. Both shapes report height: fragments get a
  *  zero-margin shell carrying the measure script; full documents keep their
  *  markup and get the script injected before the last </body> (appended when
@@ -166,14 +175,16 @@ export const HTML_CARD_MEASURE_SCRIPT = `<script>(function(){var contentBottom=f
  *  own inline scripts AND the measure script (height back to the default,
  *  clipped) — then receive the APP's CSP (HTML_CARD_CSP): stripping replaces
  *  the model's policy, it does not leave the frame policy-free. */
-export function buildCardDocument(code: string): string {
-  if (HTML_ARTIFACT_FULL_DOCUMENT.test(code)) return injectBeforeBodyClose(injectCardCsp(stripCspMeta(code)), HTML_CARD_MEASURE_SCRIPT)
+export function buildCardDocument(code: string, opts?: { locale?: 'zh' | 'en' }): string {
+  const injections = HTML_CARD_UI_RUNTIME_SCRIPT + HTML_CARD_MEASURE_SCRIPT
+  if (HTML_ARTIFACT_FULL_DOCUMENT.test(code)) return injectBeforeBodyClose(injectCardCsp(stripCspMeta(code)), injections)
+  const lang = opts?.locale === 'en' ? 'en' : 'zh-CN'
   return [
-    '<!doctype html><html><head><meta charset="utf-8">',
+    `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${HTML_CARD_CSP}">`,
     '<style>html,body{margin:0;padding:0}</style></head><body>',
     stripCspMeta(code),
-    HTML_CARD_MEASURE_SCRIPT,
+    injections,
     '</body></html>',
   ].join('')
 }

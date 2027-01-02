@@ -8,6 +8,7 @@ import {
   buildCardDocument,
   isHtmlFenceLang,
   hashText,
+  parseOpenFileMessage,
   persistHtmlCopy,
   toLocalFileUrl,
 } from '../src/renderer/src/components/chat/HtmlArtifactCard'
@@ -95,7 +96,7 @@ describe('buildCardDocument', () => {
     // markup and the inline measure script survive, `default-src 'self'`
     // (which would have killed BOTH inline scripts) is gone.
     expect(doc).not.toContain("'self'")
-    expect(doc).toContain('<body>hi<script>')
+    expect(doc).toContain('<body>hi<script')
     expect(doc).toContain('pm-html-card-height')
   })
 
@@ -116,6 +117,37 @@ describe('buildCardDocument', () => {
   it('never places the CSP meta ahead of the doctype (quirks-mode trap)', () => {
     const doc = buildCardDocument('<!doctype html><html><body>x</body></html>')
     expect(doc.startsWith('<!doctype html>')).toBe(true)
+  })
+})
+
+describe('card document runtime injection (PLAN-ui-surface-webs)', () => {
+  it('fragments and full documents both carry the pm-* runtime script', () => {
+    for (const code of ['<p>x</p>', '<!doctype html><html><head></head><body><pm-table></pm-table></body></html>']) {
+      const doc = buildCardDocument(code)
+      expect(doc).toContain('<script id="pm-ui-runtime">')
+      expect(doc).toContain('pm-open-file')
+      // Runtime runs before the measure script so the first measurement sees
+      // upgraded components.
+      expect(doc.indexOf('id="pm-ui-runtime"')).toBeLessThan(doc.indexOf('pm-html-card-height'))
+    }
+  })
+})
+
+describe('parseOpenFileMessage', () => {
+  it('accepts a trimmed path and optional positive integer line', () => {
+    expect(parseOpenFileMessage({ type: 'pm-open-file', path: '  src/a.ts  ' })).toEqual({ path: 'src/a.ts' })
+    expect(parseOpenFileMessage({ type: 'pm-open-file', path: 'src/a.ts', line: 12 })).toEqual({ path: 'src/a.ts', line: 12 })
+    expect(parseOpenFileMessage({ type: 'pm-open-file', path: 'src/a.ts', line: '12' })).toEqual({ path: 'src/a.ts', line: 12 })
+  })
+
+  it('rejects empty, over-long or malformed payloads', () => {
+    expect(parseOpenFileMessage(null)).toBeNull()
+    expect(parseOpenFileMessage({})).toBeNull()
+    expect(parseOpenFileMessage({ path: '' })).toBeNull()
+    expect(parseOpenFileMessage({ path: 'x'.repeat(1001) })).toBeNull()
+    expect(parseOpenFileMessage({ path: 'a.ts', line: 0 })).toEqual({ path: 'a.ts' })
+    expect(parseOpenFileMessage({ path: 'a.ts', line: 'nope' })).toEqual({ path: 'a.ts' })
+    expect(parseOpenFileMessage({ path: 'a.ts', line: -2 })).toEqual({ path: 'a.ts' })
   })
 })
 
@@ -206,8 +238,13 @@ describe('HtmlArtifactCard rendering', () => {
     expect(html).toContain('htmlCard.exportImage')
   })
 
-  it('labels the stream while the fence is unterminated', () => {
-    expect(renderCard('<h1>hi', true)).toContain('htmlCard.streaming')
+  it('shows only the generating placeholder while the fence is unterminated', () => {
+    const streamingHtml = renderCard('<h1>hi', true)
+    expect(streamingHtml).toContain('htmlCard.streaming')
+    expect(streamingHtml).toContain('html-card-streaming')
+    // No partial preview, no code tab/source while the fence is still open.
+    expect(streamingHtml).not.toContain('<iframe')
+    expect(streamingHtml).not.toContain('htmlCard.code')
     expect(renderCard('<h1>hi</h1>', false)).not.toContain('htmlCard.streaming')
   })
 

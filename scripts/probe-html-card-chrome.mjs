@@ -2,10 +2,10 @@
  * HTML artifact card chrome + height probe (real Chromium).
  *
  * The card's chrome is hover-only (2026-10-09 user ruling): at rest the card
- * is a bare rounded iframe — no header bar, transparent border; hovering
- * floats the five controls (preview/code tabs + copy/browser/pane) in a
- * toolbar OUTSIDE the card's top-right corner, and a streaming badge rides
- * the top-left. The facts worth a real browser:
+ * is a bare iframe — no header bar, transparent border; hovering floats the
+ * controls (preview/code tabs + copy/browser/pane) in a toolbar OUTSIDE the
+ * card's top-right corner, and streaming shows only the generating placeholder
+ * (2027-01-02). The facts worth a real browser:
  *
  *   - the toolbar extends ABOVE the card, so ANY ancestor with overflow
  *     clipping (a bubble, a markdown container added tomorrow) silently cuts
@@ -16,8 +16,10 @@
  *   - the invisible toolbar must not block clicks on the content above the
  *     card (pointer-events: none at rest)
  *   - the height contract end-to-end: fragment / FULL DOCUMENT / tiny all
- *     report through the measure script and clamp into [120, 800] — including
- *     the full-document injection, which no node-env test can drive
+ *     report through the measure script and the preview grows to full content
+ *     height with no upper cap (2027-01-02: an 800px cap gave the Muse card an
+ *     inner scrollbar) — including the full-document injection, which no
+ *     node-env test can drive
  *
  * No Electron, no LLM: `window.electronAPI` is a Proxy whose every method
  * resolves () — getDataPaths() therefore resolves undefined, persistHtmlCopy
@@ -35,7 +37,9 @@ import { join } from 'node:path'
 
 const OUT = join(mkdtempSync(join(tmpdir(), 'pm-html-card-chrome-')), 'harness.js')
 
-const FRAGMENT_TALL = '<div style="height:3000px;background:#e8f0fe">tall fragment</div>'
+// Taller than the retired 800px cap, but short enough that the cases below
+// stay inside the probe's viewport for hover/hit-test checks.
+const FRAGMENT_TALL = '<div style="height:1200px;background:#e8f0fe">tall fragment</div>'
 const FRAGMENT_TINY = '<div style="height:20px;background:#e8f0fe">tiny</div>'
 // A page the model authored whole — the shape that used to ride the default
 // 280px forever (the 2026-10-09 height fix's main subject).
@@ -83,7 +87,9 @@ createRoot(document.getElementById('root')).render(
         <div style={{ background: '#f0f2f4', borderRadius: 12, padding: '4px 12px', fontFamily: 'system-ui' }}>
           <HtmlArtifactCard code={${JSON.stringify(FRAGMENT_TINY)}} />
         </div>
-        <div style={{ height: 240 }} />
+        {/* Enough tail to reach scrollTop 110 after the tiny card shrank to its
+            48px floor (with 240 the scroller maxed out at ~36px). */}
+        <div style={{ height: 400 }} />
       </div>
     </div>
   </TranslationProvider>
@@ -107,7 +113,7 @@ function check(name, pass, detail) {
 }
 
 const browser = await chromium.launch({ headless: !process.argv.includes('--headed') })
-const page = await browser.newPage({ viewport: { width: 1000, height: 2400 } })
+const page = await browser.newPage({ viewport: { width: 1000, height: 3200 } })
 page.on('pageerror', (err) => console.log('  [page error]', err.message))
 // Top padding = the transcript's own headroom: the toolbar lives ABOVE its
 // card, and an element above the viewport top is invisible to
@@ -132,12 +138,12 @@ async function waitForHeight(id, expected) {
 }
 
 console.log('── 高度契约端到端（srcdoc + 测量脚本真跑） ──')
-await waitForHeight('cap', 800)
-check('tall fragment (3000px) clamps to the 800 cap', true, 'height=800')
+await waitForHeight('cap', 1200)
+check('tall fragment (1200px) expands to full content height (no inner scrollbar)', true, 'height=1200')
 await waitForHeight('fulldoc', 500)
 check('full document (500px) auto-sizes to its content', true, 'height=500 (was pinned at 280 before the fix)')
-await waitForHeight('tiny', 280)
-check('tiny fragment keeps the 280 default (scrollHeight never reads below the viewport)', true, 'height=280; the 120 floor only guards degenerate reports')
+await waitForHeight('tiny', 48)
+check('tiny fragment shrinks to the 48px floor (no viewport-floored scrollHeight)', true, 'height=48')
 
 console.log('── 静止态：chrome 不在场，也不挡点击 ──')
 const rest = await page.evaluate(() => {
@@ -245,25 +251,19 @@ const flickClick = await page.evaluate(() => {
 })
 check('源码 tab is clickable after the flick', flickClick)
 
-console.log('── 流式徽标：常驻左上外侧（非悬停态） ──')
+console.log('── 流式占位：只显示生成中，不渲染半成品 iframe/源码 ──')
 const chip = await page.evaluate(() => {
   const root = document.querySelector('[data-case=stream] .pm-html-card')
-  const chip = root.querySelector('.pm-html-card-stream')
-  if (!chip) return { present: false }
-  // Measure the inner pill: the stream div carries the 6px hover bridge as
-  // padding, so its own box bottom lands ~1px into the card's border.
-  const pill = chip.querySelector('span')
-  const ch = pill.getBoundingClientRect()
-  const c = root.getBoundingClientRect()
+  const ph = root.querySelector('.pm-html-card-streaming')
   return {
-    present: true,
-    visible: ch.height > 0 && getComputedStyle(chip).opacity === '1',
-    aboveCard: ch.bottom <= c.top + 2,
-    leftAligned: Math.abs(ch.left - c.left) < 4,
+    present: !!ph,
+    text: ph?.textContent?.trim() ?? '',
+    visible: !!ph && ph.getBoundingClientRect().height > 0,
+    noFrame: !root.querySelector('iframe'),
+    noPre: !root.querySelector('pre'),
   }
 })
-check('streaming badge renders at rest (no hover needed)', chip.present && chip.visible)
-check('streaming badge sits above the card, left-aligned', chip.aboveCard && chip.leftAligned)
+check('streaming shows the generating placeholder only', chip.present && chip.visible && chip.text.includes('生成中') && chip.noFrame && chip.noPre, `text=${chip.text}`)
 
 console.log('── 贴近滚动容器上沿：chrome 翻进内侧（遮挡报告的回归） ──')
 // Scroll the card to ~10px below the scroller's clip edge — the shape the

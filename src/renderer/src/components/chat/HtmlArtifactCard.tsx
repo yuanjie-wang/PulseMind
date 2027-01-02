@@ -29,17 +29,17 @@
  * `shell.openExternal` in main, and popped frames remain sandboxed because
  * `-to-escape` is absent.
  *
- * Streaming: x-markdown emits the code token for an UNTERMINATED fence
- * (`streamStatus: 'loading'`), so the card can live-preview while the model
- * writes. Each snapshot swap reloads the whole frame, so during the stream
- * the snapshot advances at most every STREAM_PREVIEW_MIN_INTERVAL (the same
- * throttle shape StreamingText uses for the parse; feed() is idempotent, so
- * calling it during render is safe under StrictMode). `streaming=false` is
- * the settled render — the full text, once.
+ * Streaming (2027-01-02 user ruling): while the fence is unterminated the card
+ * shows ONLY a "生成中…" placeholder — no partial HTML, no iframe, no source
+ * code — and renders the full document once `streaming` flips false. The old
+ * live-preview path reloaded a half-written frame every second and could flash
+ * raw/broken markup; the placeholder keeps the transcript calm.
  *
  * Height: EVERY card reports its document's CONTENT height via postMessage
- * (load + resize + ResizeObserver) and the card clamps it to
- * [CARD_MIN_HEIGHT, CARD_MAX_HEIGHT], letting the frame scroll past the cap.
+ * (load + resize + ResizeObserver) and the card grows to that full height,
+ * floored at CARD_MIN_HEIGHT. No upper cap (2027-01-02: a capped card showed
+ * an inner scrollbar — 800px cap cut the Muse research card short); the chat
+ * transcript scroller handles long cards instead of a nested scrollbar.
  * The reporter measures the root element's rect (+ body scroll extent), NOT
  * documentElement.scrollHeight — that value is floored by the iframe's current
  * viewport height, so short fragments stuck at the default 280px and a grown
@@ -84,9 +84,8 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, Tooltip } from 'antd'
-import { ChromeOutlined, CopyOutlined, ExpandOutlined, FileImageOutlined } from '@ant-design/icons'
+import { ChromeOutlined, CopyOutlined, ExpandOutlined, FileImageOutlined, LoadingOutlined } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
-import { createTextThrottle } from './stream-throttle'
 import { openInPreviewPane } from '../../stores/previewPaneStore'
 import { buildCardDocument, HTML_ARTIFACT_SANDBOX } from '../../../../shared/preview/html-inject'
 import { localFileUrl } from '../../../../shared/preview/local-file-url'
@@ -99,8 +98,10 @@ import { notify, reportSilentFailure } from '../../utils/notify'
 export { buildCardDocument }
 
 const CARD_MIN_HEIGHT = 48
-const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
+/** The source-code tab keeps its own scroll viewport (a 32KB card is tall);
+ *  only the rendered preview grows without an upper cap. */
+const CODE_VIEW_MAX_HEIGHT = 800
 /** The width-hug floor: a fragment that paints almost nothing ("hi" in a
  *  bold tag measures ~20px) must not collapse into an unreadable sliver, and
  *  an empty/before-paint report of 0 needs a resting width. */
@@ -126,7 +127,6 @@ const WIDTH_SHRINK_HYSTERESIS_PX = 24
  *  width is just the frame's scrollbar (~15px) — those reports still vote
  *  (and the hysteresis above damps their dip). */
 const WIDTH_STALE_VW_SLACK_PX = 40
-const STREAM_PREVIEW_MIN_INTERVAL = 1000
 /** How long the toolbar survives the pointer fully leaving the card — the
  *  dropdown exit-intent grace that makes the outside toolbar reachable by a
  *  fast flick (see CARD_CHROME_CSS). */
@@ -170,8 +170,10 @@ export function hashText(text: string): string {
 
 /** Write `content` to the content-addressed tmp html-cards dir and return the
  *  absolute path; null when the write (or dataPaths) fails — the frame treats
- *  that as "fall back to srcdoc". Shared by the frame (the built document) and
- *  the header buttons (the raw fence code), hence the generic name. */
+ *  that as "fall back to srcdoc". The frame AND the header actions all pass
+ *  the built document (`doc`): the Web Components runtime + CSP shell must
+ *  travel with the file for 在浏览器打开 / 在预览中打开 / 导出图片 to look
+ *  like the card (raw fence code rendered unstyled pm-* tags). */
 export async function persistHtmlCopy(content: string): Promise<string | null> {
   try {
     const paths = await window.electronAPI.getDataPaths()
@@ -204,7 +206,8 @@ export function toLocalFileUrl(filePath: string): string {
  *  border so the card's box never shifts. `.pm-html-card-float` sits at
  *  `bottom: 100%` — entirely above the card, never clipped by it. */
 const CARD_CHROME_CSS = `
-.pm-html-card-body { border-radius: 10px; overflow: hidden; }
+.pm-html-card-body { overflow: hidden; }
+.pm-html-card-streaming { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid var(--pm-border-soft); background: var(--pm-tile-bg, var(--pm-code-bg)); color: var(--pm-text-muted); font-size: 12px; line-height: 1.5; user-select: none; }
 .pm-html-card-float { position: absolute; bottom: 100%; right: 0; padding-bottom: 6px; opacity: 0; pointer-events: none; transition: opacity 0.15s ease; z-index: 30; }
 .pm-html-card-on .pm-html-card-float { opacity: 1; pointer-events: auto; }
 .pm-html-card-toolbar { display: flex; align-items: center; gap: 4px; padding: 2px 6px; background: var(--pm-tile-bg, var(--pm-code-bg)); border: 1px solid var(--pm-border-soft); border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14); }
@@ -249,8 +252,24 @@ function exportDefaultName(): string {
   return `pulsemind-html-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`
 }
 
+/** Host-side validation for the frame's `pm-open-file` message: path must be
+ *  a non-empty string (≤1000 chars), line an optional positive integer. The
+ *  message comes from the sandboxed frame, so everything is re-checked here —
+ *  a hostile fragment can at most ask to open a file in the preview pane. */
+export function parseOpenFileMessage(data: unknown): { path: string; line?: number } | null {
+  if (!data || typeof data !== 'object') return null
+  const rec = data as { path?: unknown; line?: unknown }
+  if (typeof rec.path !== 'string') return null
+  const path = rec.path.trim()
+  if (!path || path.length > 1000) return null
+  let line: number | undefined
+  if (typeof rec.line === 'number' && Number.isFinite(rec.line) && rec.line > 0) line = Math.floor(rec.line)
+  else if (typeof rec.line === 'string' && /^\d+$/.test(rec.line.trim())) line = Number(rec.line.trim())
+  return line !== undefined && line > 0 ? { path, line } : { path }
+}
+
 export function HtmlArtifactCard({ code, streaming }: { code: string; streaming: boolean }): React.ReactElement {
-  const { t } = useTranslation()
+  const { t, locale } = useTranslation()
   const [view, setView] = useState<'preview' | 'code'>('preview')
   const [bodyHeight, setBodyHeight] = useState<number | null>(null)
   const [bodyWidth, setBodyWidth] = useState<number | null>(null)
@@ -349,24 +368,9 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     [],
   )
 
-  // The streaming snapshot: see the header comment. Replacing the frame's
-  // document (each blob URL swap) reloads the frame, so freshness is
-  // quantized instead of chasing every parse tick —
-  // the throttle is fed in an effect (purity rule: no ref reads / clocks in
-  // render) and `shown` only advances when feed() hands out a new snapshot;
-  // identical state bails the re-render out.
-  const throttleRef = useRef<ReturnType<typeof createTextThrottle>>(createTextThrottle(STREAM_PREVIEW_MIN_INTERVAL))
-  const [shown, setShown] = useState(code)
-  /* eslint-disable react-hooks/set-state-in-effect -- quantizes the streamed fragment for the iframe; identical snapshots bail out, no cascading renders */
-  useEffect(() => {
-    if (!streaming) {
-      setShown(code)
-      return
-    }
-    setShown(throttleRef.current.feed(code, performance.now()))
-  }, [code, streaming])
-  /* eslint-enable react-hooks/set-state-in-effect */
-  const doc = useMemo(() => buildCardDocument(shown), [shown])
+  // No live preview while streaming: the full text renders once, when the
+  // fence closes (2027-01-02 user ruling — placeholder instead of partial code).
+  const doc = useMemo(() => buildCardDocument(code, { locale: locale === 'en' ? 'en' : 'zh' }), [code, locale])
 
   // Serve the frame from a local-file: URL over a tmp copy (header comment:
   // srcdoc — and blob:, measured — inherit the renderer CSP and kill the
@@ -379,7 +383,7 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   const [frameUrl, setFrameUrl] = useState<string | null>(null)
   const [persistFailed, setPersistFailed] = useState(false)
   useFrameLayoutEffect(() => {
-    if (!CAN_PERSIST) return // no write path: the srcdoc fallback is the render
+    if (!CAN_PERSIST || streaming) return // no write path: the srcdoc fallback is the render
     let stale = false
     void persistHtmlCopy(doc).then((filePath) => {
       if (stale) return
@@ -393,14 +397,22 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     return () => {
       stale = true
     }
-  }, [doc])
+  }, [doc, streaming])
 
   useEffect(() => {
     function onMessage(e: MessageEvent): void {
       if (e.source !== iframeRef.current?.contentWindow) return
       const data = e.data as { type?: string; height?: number; width?: number; vw?: number } | null
+      // PLAN-ui-surface-webs: a pm-table row click posts the workspace path
+      // (and optional line) here; the host validates and opens the preview
+      // pane. The frame stays opaque-origin — this message is the only channel.
+      if (data?.type === 'pm-open-file') {
+        const target = parseOpenFileMessage(data)
+        if (target) openInPreviewPane(target.path, target.line !== undefined ? { mode: 'line', line: target.line } : undefined)
+        return
+      }
       if (data?.type === 'pm-html-card-height' && typeof data.height === 'number') {
-        setBodyHeight(Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, data.height)))
+        setBodyHeight(Math.max(CARD_MIN_HEIGHT, data.height))
         // Narrowed into a local: TS drops `typeof` narrowing inside the
         // setState callback below.
         const rawWidth = data.width
@@ -449,7 +461,9 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   }
 
   const onOpenInBrowser = async (): Promise<void> => {
-    const filePath = await persistHtmlCopy(code)
+    // Persist the BUILT document, not the raw fence body: the Web Components
+    // runtime + CSP shell must ride along or every pm-* tag renders unstyled.
+    const filePath = await persistHtmlCopy(doc)
     if (!filePath) {
       // 写盘失败曾静默无反应（full_20261011 M1-P2-3/X5）——「打开」没打开，
       // 用户只当按钮坏了。
@@ -462,7 +476,9 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
   }
 
   const onOpenInPreview = async (): Promise<void> => {
-    const filePath = await persistHtmlCopy(code)
+    // Same reason as onOpenInBrowser: the preview pane loads this file
+    // directly, so it needs the built document (runtime injected).
+    const filePath = await persistHtmlCopy(doc)
     if (!filePath) {
       reportSilentFailure('html-card-open', new Error('persistHtmlCopy returned null'))
       return
@@ -472,12 +488,13 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
 
   // JPEG export: main re-renders the card's tmp html copy in a hidden window
   // and captures it (html-card-capture.ts) — the frame itself is opaque-origin
-  // and cannot be snapshotted from here. The FULL settled `code` is what gets
-  // exported (not the throttled streaming snapshot, and unclipped by the
-  // card's height cap); the frame's current width rides along so a fragment's
-  // full-bleed layout exports at the width the user actually saw.
+  // and cannot be snapshotted from here. The FULL settled built document `doc`
+  // is what gets exported (with the Web Components runtime + CSP shell; not
+  // the throttled streaming snapshot, and unclipped by the card's height cap);
+  // the frame's current width rides along so a fragment's full-bleed layout
+  // exports at the width the user actually saw.
   const onExportImage = async (): Promise<void> => {
-    const htmlPath = await persistHtmlCopy(code)
+    const htmlPath = await persistHtmlCopy(doc)
     if (!htmlPath) {
       reportSilentFailure('html-card-export', new Error('persistHtmlCopy returned null'))
       return
@@ -506,6 +523,24 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     }
   }
 
+  // 2027-01-02 user ruling: while the fence streams, show ONLY a calm
+  // "生成中…" placeholder — never the half-written code or a partial iframe.
+  if (streaming) {
+    return (
+      <div
+        data-html-artifact-card=""
+        data-testid="html-card-streaming"
+        className="pm-html-card"
+        style={{ position: 'relative', margin: '8px auto', border: '1px solid transparent', maxWidth: '100%' }}
+      >
+        <div className="pm-html-card-streaming">
+          <LoadingOutlined spin style={{ fontSize: 13, color: 'var(--pm-link)' }} />
+          <span>{t('htmlCard.streaming')}</span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       ref={rootRef}
@@ -515,9 +550,13 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
       onMouseLeave={chromeLeave}
       style={{
         position: 'relative',
-        margin: '8px 0',
+        // 等宽三卡（2026-12-31，user「ask user、ui卡片、html卡片，三者要等宽，
+        // 都要居中」）：可用宽由 prose 的 12/12 内收给足；auto 使贴宽（hug）
+        // 变窄时水平居中，满宽时 auto 是 no-op。
+        margin: '8px auto',
         border: '1px solid transparent',
-        borderRadius: 10,
+        // 2027-01-02 user ruling: square corners — rounded-rectangle card
+        // shells read as an AI-generated card; the frame is clipped square.
         // The width hug (see the header comment): px from the frame's ink
         // report, never past the column (max-width does the upper clamp — the
         // px value itself may be an overflow report beyond the viewport). The
@@ -526,22 +565,6 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
         maxWidth: '100%',
       }}
     >
-      {streaming && (
-        <div className="pm-html-card-stream">
-          <span
-            style={{
-              fontSize: 11,
-              color: 'var(--pm-text-muted)',
-              background: 'var(--pm-tile-bg, var(--pm-code-bg))',
-              border: '1px solid var(--pm-border-soft)',
-              borderRadius: 999,
-              padding: '2px 8px',
-            }}
-          >
-            {t('htmlCard.streaming')}
-          </span>
-        </div>
-      )}
       <div className="pm-html-card-float">
         <div className="pm-html-card-toolbar" style={{ userSelect: 'none' }}>
           <TabButton active={view === 'preview'} onClick={() => setView('preview')}>
@@ -599,7 +622,7 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
               color: 'var(--pm-text-body)',
               fontSize: 13,
               lineHeight: 1.55,
-              maxHeight: CARD_MAX_HEIGHT,
+              maxHeight: CODE_VIEW_MAX_HEIGHT,
               overflow: 'auto',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',

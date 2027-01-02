@@ -7,7 +7,7 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { ICON_BTN_CLASS, PRESS_CLASS } from '../common/press'
 import { POP_ANIM } from './motion'
 import { CODE_FONT, EASE, MOTION, RADIUS } from '../../theme/tokens'
-import type { MermaidConfig } from 'mermaid'
+import { MERMAID_CONFIG } from '../../theme/mermaid-theme'
 
 // The diagram renderer, lazily: @ant-design/x's Mermaid module imports mermaid
 // at its top level (~430 KB with js-yaml), and a static import here put that in
@@ -16,18 +16,6 @@ import type { MermaidConfig } from 'mermaid'
 // `exports` map, and going through the barrel (`import { Mermaid } from
 // '@ant-design/x'`) is exactly what dragged mermaid in.
 const LazyMermaid = React.lazy(() => import('@ant-design/x/es/mermaid/Mermaid'))
-
-// Mermaid runs on its own theme, chosen in JS like Prism's tokens above (a mode
-// flip must also re-render the diagram): without it the component initializes
-// `theme: 'default'` forever, and in dark mode the x-markdown dark theme's
-// `.x-markdown-dark p` (white, and it legitimately reaches the <p> inside the
-// SVG's foreignObject labels — mermaid's own rules only style span/text) paints
-// white text on the default theme's light #ECECFF nodes. Module constants so a
-// re-render hands the component a stable config identity.
-const MERMAID_CONFIG: Record<'light' | 'dark', MermaidConfig> = {
-  light: { theme: 'default' },
-  dark: { theme: 'dark' },
-}
 
 interface CodeBlockProps {
   children?: React.ReactNode
@@ -204,6 +192,8 @@ export function CodeBlock({ children, block, lang, className, streamStatus }: Co
   // own source tab). An empty fence still falls through to the plain code.
   if (block && lang && isHtmlFenceLang(lang)) {
     const code = text.trim()
+    // 内收由正文容器的水平 padding 统一给（MESSAGE_CARD_INSET_X 单源，
+    // 2026-12-31 等宽三卡裁定）——这里不再另包两侧外边距的包裹层。
     if (code) return <HtmlArtifactCard code={code} streaming={streamStatus === 'loading'} />
   }
 

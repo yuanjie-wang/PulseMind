@@ -8,8 +8,10 @@
  * What is mirrored value-for-value: the opaque-origin sandbox flags, the frame
  * document (buildCardDocument from shared/preview/html-inject — the same
  * fragment shell, full-document pass-through, meta-CSP strip and height
- * reporter), the height clamp [48, 800] driven by postMessage with a source
- * check, the 1s streaming-snapshot quantization, and the hover chrome —
+ * reporter), the full content-height iframe (floored at 48, no upper cap —
+ * 2027-01-02) driven by postMessage with a source
+ * check, the streaming "生成中…" placeholder (no partial preview/source —
+ * 2027-01-02 user ruling), and the hover chrome —
  * JS-driven (mouseenter/leave + leave-grace), NOT :hover: the pointer over
  * the iframe belongs to the frame's document, so a CSS hover gate on the card
  * drops the toolbar the moment the pointer crosses onto the preview; the
@@ -35,7 +37,6 @@ import { buildCardDocument, HTML_ARTIFACT_SANDBOX } from '../../shared/preview/h
 import { Icon } from './icons'
 
 const CARD_MIN_HEIGHT = 48
-const CARD_MAX_HEIGHT = 800
 const CARD_DEFAULT_HEIGHT = 280
 /** Width-hug floor + shrink damping + stale-viewport gate — hand-mirrored
  *  from the desktop card (WIDTH_SHRINK_HYSTERESIS_PX / WIDTH_STALE_VW_SLACK_PX
@@ -43,7 +44,6 @@ const CARD_DEFAULT_HEIGHT = 280
 const CARD_MIN_WIDTH = 120
 const WIDTH_SHRINK_HYSTERESIS_PX = 24
 const WIDTH_STALE_VW_SLACK_PX = 40
-const STREAM_PREVIEW_MIN_INTERVAL = 1000
 const CHROME_LEAVE_GRACE_MS = 150
 const CHROME_FLIP_HEADROOM_PX = 48
 
@@ -159,25 +159,9 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     [],
   )
 
-  // The streaming snapshot: every srcdoc swap reloads the frame, so during the
-  // stream the preview advances at most once a second; the settled render is
-  // the full text, once.
-  const lastSwapRef = useRef({ text: '', at: 0 })
-  const [shown, setShown] = useState(code)
-  useEffect(() => {
-    if (!streaming) {
-      setShown(code)
-      return
-    }
-    const last = lastSwapRef.current
-    if (code === last.text) return
-    const now = performance.now()
-    if (now - last.at >= STREAM_PREVIEW_MIN_INTERVAL) {
-      lastSwapRef.current = { text: code, at: now }
-      setShown(code)
-    }
-  }, [code, streaming])
-  const doc = useMemo(() => buildCardDocument(shown), [shown])
+  // No live preview while streaming (2027-01-02 user ruling): the full
+  // document renders once, when the fence closes.
+  const doc = useMemo(() => buildCardDocument(code), [code])
 
   // Height + width reporting. The content script listens on the page's window
   // — the frame posts to `parent` — and the source check keeps a hostile page
@@ -187,7 +171,7 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
       if (e.source !== iframeRef.current?.contentWindow) return
       const data = e.data as { type?: string; height?: number; width?: number; vw?: number } | null
       if (data?.type === 'pm-html-card-height' && typeof data.height === 'number') {
-        setBodyHeight(Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, data.height)))
+        setBodyHeight(Math.max(CARD_MIN_HEIGHT, data.height))
         const rawWidth = data.width
         if (typeof rawWidth === 'number' && Number.isFinite(rawWidth)) {
           setBodyWidth((prev) => {
@@ -233,6 +217,19 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
     win.document.close()
   }, [code])
 
+  // 2027-01-02 user ruling: streaming shows ONLY a calm placeholder, never
+  // the half-written code or a partial preview.
+  if (streaming) {
+    return (
+      <div data-html-artifact-card="" data-testid="html-card-streaming" className="pm-html-card">
+        <div className="pm-html-card-streaming">
+          <Icon name="loading" spin style={{ fontSize: 13, color: '#1677ff' }} />
+          <span>生成中…</span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       ref={rootRef}
@@ -264,11 +261,6 @@ export function HtmlArtifactCard({ code, streaming }: { code: string; streaming:
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) chromeLeave()
       }}
     >
-      {streaming && (
-        <div className="pm-html-card-stream">
-          <span className="pm-html-card-badge">生成中…</span>
-        </div>
-      )}
       <div className="pm-html-card-float">
         <div className="pm-html-card-toolbar">
           <button aria-pressed={view === 'preview'} className={`pm-html-card-tab${view === 'preview' ? ' pm-html-card-tab-on' : ''}`} onClick={() => setView('preview')}>
