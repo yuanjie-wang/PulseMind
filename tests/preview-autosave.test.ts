@@ -171,7 +171,7 @@ describe('wiring: autosave singleton + editor hook', () => {
     expect(save).toContain('usePreviewPaneStore.subscribe')
     expect(save).toContain('state.drafts === prev.drafts && state.externalChanges === prev.externalChanges')
     expect(save).toContain('const saveQueues = new Map<string, Promise<boolean>>()')
-    expect(save).toContain('adoptSavedDraft(latest, entry.content, serialized)')
+    expect(save).toContain('adoptSavedDraft(latestWithWritten, writtenContent, serialized)')
     expect(save).toContain('after.setSaveState(path, stillDirty ? null : \'saved\')')
     expect(save).toContain('save: (path) => savePreviewDraft(path)')
     expect(save).toContain('export function ensurePreviewAutosaveScheduler')

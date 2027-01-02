@@ -50,7 +50,7 @@
 // closed again). The label checkboxes center via inline-flex — CM's base
 // theme leaves them on the text baseline, which reads as hanging low.
 
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Compartment,
   EditorState,
@@ -73,11 +73,12 @@ import {
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleComment } from '@codemirror/commands'
 import { HighlightStyle, bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language'
-import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { tags } from '@lezer/highlight'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import {
+  clearPreviewCmDiagnostics,
   registerPreviewCmView,
   reportPreviewCmStatus,
   takePreviewPanelOpen,
@@ -87,8 +88,16 @@ import { useTranslation } from '../../i18n/useTranslation'
 import { useThemeMode } from '../../theme/mode'
 import { extensionOf } from '../../../../shared/preview/file-kind'
 import { resolveCodeLang } from '../../../../shared/preview/code-lang'
+import { indentUnitFor, resolveEditorSettings } from '../../../../shared/preview/editor-settings'
+import { detectIndentation } from '../../../../shared/preview/indent-detect'
+import { useEditorSettingsSnapshot } from '../../stores/editorSettingsStore'
 import { cmLangFor } from './codemirror-lang'
-import { reviewDiffExtension } from './review-diff'
+import { reviewDiffExtension, type ReviewDiffStyle } from './review-diff'
+import { definitionJumpExtension } from './definition-jump'
+import { hoverExtension } from './hover-extension'
+import { completionExtension } from './completion-extension'
+import { diagnosticsExtension } from './diagnostics-extension'
+import { textEditActionsExtension } from './text-edit-actions'
 import type { StyleObj, ThemeObj } from '../common/fast-code'
 
 export interface CodeMirrorEditorProps {
@@ -100,9 +109,10 @@ export interface CodeMirrorEditorProps {
   /** Resolved against the shared language table to pick the grammar; an
    *  unknown extension still renders/edits, just unhighlighted. */
   path?: string
-  /** View half (default false): no cursor, no editing, the retired
-   *  CodeHighlight card look, soft wrapping. Flips reconfigure the mode
-   *  Compartment in place — never a remount. */
+  /** Read-only fallback (default false): no cursor, no editing, the retired
+   *  CodeHighlight card look, soft wrapping. Flipping it reconfigures the mode
+   *  Compartment in place — never a remount. text 的 view 态自 2027-01-01
+   *  「预览即编辑」起默认可编辑（仅截断/超大回落 readOnly）。 */
   readOnly?: boolean
   /** 1-based line to scroll into view + flash (`pm-cm-reveal` warn line);
    *  null drops the decoration. */
@@ -113,6 +123,9 @@ export interface CodeMirrorEditorProps {
    *  half is the user's own typing — no diff there, user ruling); null drops
    *  the merge extension entirely. */
   viewDiffBase?: string | null
+  /** Review presentation: 'full' (diff view: deletion blocks + fragment marks)
+   *  or 'markers' (normal editing: light line tint + gutter bars only). */
+  reviewDiffStyle?: ReviewDiffStyle
 }
 
 /** Selection-match highlighting scans the doc on every selection change —
@@ -222,12 +235,23 @@ const highlightComp = new Compartment()
  *  active-line/keymap group reconfigures in place. */
 const modeComp = new Compartment()
 
+/** 编辑器设置（2027-01-02 刀三）：缩进 / 换行 / 字号三个独立 Compartment，
+ *  设置面板改动即时就地重配（不重建 EditorState、不丢草稿与撤销栈）。 */
+const editorIndentComp = new Compartment()
+const editorWrapComp = new Compartment()
+const editorFontComp = new Compartment()
+
+function editorFontTheme(fontSize: number): Extension {
+  return EditorView.theme({
+    '&': { fontSize: `${fontSize}px` },
+  })
+}
+
 /** Edit-half chrome: the pane's editor look (probe-theme-dark §15 pins this
  *  ink pair — do not retune without re-baselining that probe). */
 const chromeTheme = EditorView.theme({
   '&': {
     height: '100%',
-    fontSize: '12px',
     backgroundColor: 'var(--pm-bg)',
     color: 'var(--pm-text-strong)',
   },
@@ -259,7 +283,6 @@ const chromeTheme = EditorView.theme({
 const viewTheme = EditorView.theme({
   '&': {
     height: '100%',
-    fontSize: '12px',
     backgroundColor: 'var(--pm-preview-code-bg)',
     color: 'var(--pm-text-strong)',
     borderRadius: '8px',
@@ -521,9 +544,14 @@ const mergeTheme = EditorView.baseTheme({
     color: 'var(--pm-text-muted)',
     background: 'var(--pm-code-bg)',
   },
+  '&.cm-ai-markers.cm-editor .cm-changeGutter': { width: '3px', paddingLeft: '0' },
+  '&.cm-ai-markers.cm-editor .cm-changeGutter .cm-aiChangedGutter': { background: 'var(--pm-success)' },
+  '&.cm-ai-markers.cm-editor .cm-aiChangedLine': {
+    backgroundColor: 'color-mix(in srgb, var(--pm-success) 6%, transparent)',
+  },
 })
 
-function buildMergeExt(original: string): Extension[] {
+function buildMergeExt(original: string, style: ReviewDiffStyle = 'full'): Extension[] {
   return [
     // Read-only review surface (user ruling 「不用接受和拒绝按钮」): changed
     // lines tinted, deleted chunks shown as widgets, nothing clickable.
@@ -532,7 +560,7 @@ function buildMergeExt(original: string): Extension[] {
     // fragments darkened via cm-deletedText), the new line as cm-changedLine
     // with cm-changedText fragment marks — instead of relying on upstream's
     // delete-ratio cutoff or the retired merged yellow line.
-    reviewDiffExtension(original),
+    reviewDiffExtension(original, { style }),
     mergeTheme,
   ]
 }
@@ -570,7 +598,8 @@ function modeGroup(isView: boolean, onSave: () => void): Extension[] {
     autocompletion(),
     keymap.of([
       { key: 'Mod-s', run: () => { onSave(); return true } },
-      { key: 'Tab', run: indentMore },
+      // Tab：补全打开时接受当前项，否则缩进（acceptCompletion 无补全返回 false）
+      { key: 'Tab', run: (view) => acceptCompletion(view) || indentMore(view) },
       { key: 'Shift-Tab', run: indentLess },
       { key: 'Mod-/', run: toggleComment },
     ]),
@@ -631,13 +660,23 @@ function applyReveal(view: EditorView, line: number | null): void {
   })
 }
 
-export default function CodeMirrorEditor({ value, onChange, onSave, path, readOnly, revealLine, viewDiffBase }: CodeMirrorEditorProps): React.ReactElement {
+export default function CodeMirrorEditor({ value, onChange, onSave, path, readOnly, revealLine, viewDiffBase, reviewDiffStyle = 'full' }: CodeMirrorEditorProps): React.ReactElement {
   const mode = useThemeMode()
   const { locale, t } = useTranslation()
   // Resolved in the body so the host can carry it as a probe/inspection
   // attribute; the grammar itself is fixed at mount (path is constant per
   // editor lifetime — PreviewContent keys the subtree per path).
   const langId = resolveCodeLang(extensionOf(path ?? ''))
+  // 文件缩进自动识别（2027-01-02 刀五）：4 空格项目与 2 空格项目混存时，
+  // 按当前文件内容判定缩进步长；显式按语言覆盖 > 文件识别 > 全局设置。
+  const [detectedIndent, setDetectedIndent] = useState(() => detectIndentation(value))
+  // 编辑器设置（2027-01-02 刀三）：全局 + 按语言缩进覆盖；订阅 store，
+  // 设置面板保存后本编辑器就地重配（不依赖 SettingsProvider 上下文，探针安全）。
+  const editorSettings = resolveEditorSettings(useEditorSettingsSnapshot(), langId, detectedIndent)
+  const editorTabSize = editorSettings.tabSize
+  const editorInsertSpaces = editorSettings.insertSpaces
+  const editorWordWrap = editorSettings.wordWrap
+  const editorFontSize = editorSettings.fontSize
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   // Latest-callback refs: the keymap/updateListener closures are baked into
@@ -663,6 +702,7 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    const mountedPath = pathRef.current
     liveCallbacks.onChange = onChangeRef.current
     liveCallbacks.onSave = onSaveRef.current
     const grammar = langId ? cmLangFor(langId) : null
@@ -680,7 +720,9 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
           extensions: [
             lineNumbers(),
             bracketMatching(),
-            indentUnit.of('  '),
+            editorIndentComp.of(indentUnit.of(indentUnitFor(editorSettings))),
+            editorWrapComp.of(editorSettings.wordWrap ? EditorView.lineWrapping : []),
+            editorFontComp.of(editorFontTheme(editorSettings.fontSize)),
             history(),
             foldGutter({ markerDOM: foldMarkerDOM }),
             codeFolding(),
@@ -706,6 +748,21 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
             revealTheme,
             uiTheme,
             mergeComp.of([]),
+            // 跳转定义（2026-12-31 第一刀）：Ctrl/Cmd+Click → 主进程符号索引，
+            // Alt+Left 导航栈回退；覆盖层弹候选/提示。语言包只影响高亮形态，
+            // 跳转对任意已索引语言可用。
+            definitionJumpExtension({ path }),
+            // 悬浮签名（2026-12-31 第三刀）：TS 语义签名优先、Lezer 大纲签名回落。
+            hoverExtension({ path }),
+            // 语义补全（2026-12-31 第六刀）：TS LS 条目挂在 languageData 槽，
+            // 语言包自带源保留；edit 分支的 autocompletion() 才消费它。
+            completionExtension({ path }),
+            // 诊断（2027-01-02 刀一）：TS 语法/语义错误 → 波浪线 + gutter
+            // 标记 + 状态栏问题条；只读回落（超大/截断）不跑（文本不完整）。
+            diagnosticsExtension({ path, enabled: !initialReadOnlyRef.current }),
+            // 代码操作（2027-01-02 刀二）：Shift-Alt-F 格式化 / F2 重命名 /
+            // Mod-. 快速修复；当前文件走编辑器草稿，其它文件交主进程落盘。
+            textEditActionsExtension({ path, enabled: !initialReadOnlyRef.current }),
             ...(grammar ? [grammar] : []),
             EditorView.updateListener.of((update) => {
               if (update.docChanged && liveCallbacks.onChange) liveCallbacks.onChange(update.state.doc.toString())
@@ -738,6 +795,7 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
       viewRef.current = null
       unregisterPreviewCmView(view)
       reportPreviewCmStatus(null)
+      clearPreviewCmDiagnostics(mountedPath ?? null)
       delete (window as unknown as { __pmPreviewCM?: unknown }).__pmPreviewCM
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time mount; later value/mode changes are separate effects
@@ -756,8 +814,25 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
         changes: { from: 0, to: view.state.doc.length, insert: value },
         annotations: Transaction.remote.of(true),
       })
+      // External adoption (reload / agent write) is also when indentation
+      // evidence can change; local typing never enters this branch.
+      setDetectedIndent(detectIndentation(value))
     }
   }, [value])
+
+  // Editor settings flip (2027-01-02 刀三): reconfigure the three compartments
+  // in place the moment settings change — never remounts, draft/undo survive.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: [
+        editorIndentComp.reconfigure(indentUnit.of(indentUnitFor({ tabSize: editorTabSize, insertSpaces: editorInsertSpaces }))),
+        editorWrapComp.reconfigure(editorWordWrap ? EditorView.lineWrapping : []),
+        editorFontComp.reconfigure(editorFontTheme(editorFontSize)),
+      ],
+    })
+  }, [editorTabSize, editorInsertSpaces, editorWordWrap, editorFontSize])
 
   // Mode flip: reconfigure the whole group in place — no remount, scroll
   // position and undo history survive (the point of the unification). The
@@ -778,24 +853,22 @@ export default function CodeMirrorEditor({ value, onChange, onSave, path, readOn
     }
   }, [readOnly])
 
-  // Agent-change review diff (2026-11-01 pivot): the VIEW half highlights
-  // what the agent changed — doc (post-change disk text) vs the pre-change
-  // base, read-only decorations with no controls. Never in edit mode: that
-  // renders the user's own draft, and their typing earns no diff (user
-  // ruling). The TWO-STEP reconfigure (drop, then add) forces the merge
-  // package's state fields to re-init against the NEW original whenever the
-  // base is replaced (the next agent change) — immune to whatever
-  // field-preservation semantics a version change brings.
+  // Agent-change review diff (2026-11-01 pivot; 2027-01-02 审阅/编辑解耦):
+  // the lightweight variant is presentation-only and never disturbs editing.
+  // `reviewDiffStyle` chooses full diff vs. light gutter/line markers; the
+  // original is always the fixed baseline. The TWO-STEP
+  // reconfigure (drop, then add) forces the state field to re-init against the
+  // NEW baseline/style whenever either changes.
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    if (viewDiffBase == null || !readOnly) {
+    if (viewDiffBase == null) {
       view.dispatch({ effects: mergeComp.reconfigure([]) })
       return
     }
     view.dispatch({ effects: mergeComp.reconfigure([]) })
-    view.dispatch({ effects: mergeComp.reconfigure(buildMergeExt(viewDiffBase)) })
-  }, [viewDiffBase, readOnly])
+    view.dispatch({ effects: mergeComp.reconfigure(buildMergeExt(viewDiffBase, reviewDiffStyle)) })
+  }, [viewDiffBase, reviewDiffStyle])
 
   // Reveal: scroll the target line to pane center + flash the warn
   // decoration; null drops it (PreviewContent consumes after REVEAL_FLASH_MS).

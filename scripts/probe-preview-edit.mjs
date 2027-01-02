@@ -49,6 +49,11 @@ import { usePreviewPaneStore } from './src/renderer/src/stores/previewPaneStore'
 import { makeDraftFromDisk } from './src/renderer/src/stores/preview-edit'
 import { WorkspacePane } from './src/renderer/src/components/workbench/WorkspacePane'
 import { previewCmHasFocus, openPreviewSearchPanel } from './src/renderer/src/components/preview/preview-cm-seam'
+import { installEditableContextMenu } from './src/renderer/src/utils/editable-context-menu'
+
+// 与 main.tsx 同序：右键原生编辑菜单调度器先于 React 安装（工作区选区
+// 「提问」的 payload 捕获挂在这里）。
+installEditableContextMenu()
 
 let root = null
 window.__mount = () => {
@@ -137,7 +142,7 @@ const PY200 = tsSource(125)
 
 await page.addScriptTag({
   content: `window.__files = {
-    '/w/a.md': '# 标题\\r\\n正文\\r\\n',
+    '/w/a.md': '# 标题\\r\\n\\r\\n正文\\r\\n',
     '/w/b.md': '# B\\n\\n内容\\n',
     '/w/c.html': '<html><body><p>hi</p></body></html>',
     '/w/pic.png': 'PNGBYTES',
@@ -149,6 +154,8 @@ await page.addScriptTag({
   };
   window.__writeCalls = [];
   window.__deny = {};
+  window.__ctxMenuCalls = [];
+  window.__ctxAskCb = null;
   window.electronAPI = new Proxy({}, { get: (_t, key) =>
     key === 'listDir' ? (p) => {
       if (p !== '/w') return Promise.resolve(null)
@@ -171,6 +178,18 @@ await page.addScriptTag({
     : key === 'deletePath' ? () => Promise.resolve({ success: true })
     : key === 'showSaveDialog' ? () => Promise.resolve({ canceled: true })
     : key === 'copyFile' ? () => Promise.resolve()
+    // 语义补全 IPC：探头无主进程索引，返回空结果让语言包本地源
+    // （localCompletionSource）出候选——否则 res 为 undefined 会抛错，
+    // @codemirror/autocomplete 的 async source reject 会关掉整个补全弹层。
+    : key === 'codeIndexComplete' ? () => Promise.resolve({ source: null, items: [] })
+    : key === 'codeIndexCompletionInfo' ? () => Promise.resolve({ content: '' })
+    : key === 'codeIndexDiagnostics' ? () => Promise.resolve({ source: null, items: [] })
+    : key === 'codeIndexFormat' ? () => Promise.resolve({ source: null, files: [] })
+    : key === 'codeIndexRename' ? () => Promise.resolve({ canRename: false, reason: 'unsupported', files: [] })
+    : key === 'codeIndexCodeActions' ? () => Promise.resolve({ source: null, actions: [] })
+    : key === 'codeIndexApplyEdits' ? () => Promise.resolve({ ok: true, written: [] })
+    : key === 'showContextMenuEdit' ? (options) => { window.__ctxMenuCalls.push(options ?? null) }
+    : key === 'onContextMenuEditAsk' ? (cb) => { window.__ctxAskCb = cb; return () => {} }
     : /^on[A-Z]/.test(key) ? () => () => {}
     : () => Promise.resolve(undefined) })`,
 })
@@ -207,16 +226,20 @@ const waitDocText = async (pred) => {
   }
   return (await docText()) ?? ''
 }
-/** Open the 更多 menu and click one item by its exact label. */
+/** Open the 更多 menu and click one item by its exact label.
+ *  antd 菜单项的 accessible name 被图标 aria-label（"edit"/"save"…）污染，
+ *  getByRole 精确名匹配必败——按精确 textContent 过滤（quoted text 整串
+ *  相等，「保存」不会误中「保存全部」）。 */
+const menuItem = (label) => page.locator('[role="menuitem"]').filter({ has: page.locator(`text="${label}"`) })
 const menuClick = async (label) => {
   await page.locator('[data-ws-more]').click()
-  await page.getByRole('menuitem', { name: label, exact: true }).waitFor()
-  await page.getByRole('menuitem', { name: label, exact: true }).click()
+  await menuItem(label).waitFor()
+  await menuItem(label).click()
   await page.waitForTimeout(60)
 }
 const menuDisabled = async (label) => {
   await page.locator('[data-ws-more]').click()
-  const item = page.getByRole('menuitem', { name: label, exact: true })
+  const item = menuItem(label)
   await item.waitFor()
   const disabled = await item.getAttribute('aria-disabled')
   await page.keyboard.press('Escape')
@@ -238,10 +261,13 @@ check(
 )
 
 /* ── 1. Typing makes the file dirty; the editor shows the file text. ── */
-await menuClick('编辑')
+// 2026-12-31 预览即编辑：md 的 view 态已是所见即所得编辑器，⋯菜单的编辑
+// 入口对 md 改叫「源码」；无漂移的夹具让 rebase 成为免草稿短路，CM 初文
+// 仍是盘上文本的 LF 形态。
+await menuClick('源码')
 await cmContent().waitFor()
 const initial = await docText()
-check('edit mode shows the file source (CRLF normalized to LF in the CM doc)', initial === '# 标题\n正文\n', JSON.stringify(initial))
+check('edit mode shows the file source (CRLF normalized to LF in the CM doc)', initial === '# 标题\n\n正文\n', JSON.stringify(initial))
 check('…and the editor is highlighted (markdown grammar mounted)', (await page.locator('[data-pm-cm-editor][data-pm-cm-lang="markdown"]').count()) === 1, '')
 // Scoped to the address bar: since 2026-10-30 the tab chip carries its own
 // unsaved dot too, so a page-wide count would read 2 (asserted separately in
@@ -262,7 +288,7 @@ await page.waitForTimeout(120)
 let calls = await page.evaluate(() => window.__writeCalls)
 check(
   'menu save writes the edited content with the original CRLF endings',
-  calls.length === 1 && calls[0].filePath === '/w/a.md' && calls[0].content === '# 标题\r\n正文\r\n# 尾注',
+  calls.length === 1 && calls[0].filePath === '/w/a.md' && calls[0].content === '# 标题\r\n\r\n正文\r\n# 尾注',
   JSON.stringify(calls[0]),
 )
 check('…and the save disables 保存 again', (await menuDisabled('保存')) === true)
@@ -285,7 +311,7 @@ await cmContent().click()
 await caretToEnd()
 await page.keyboard.type('DRAFT-MARK')
 await openFile('/w/b.md')
-await menuClick('编辑') // b.md starts in view mode — edit mode is per file
+await menuClick('源码') // b.md starts in view mode — edit mode is per file; md 的入口 2026-12-31 起叫「源码」
 await cmContent().waitFor()
 check('the other file opens with its own text', (await waitDocText((v) => v.startsWith('# B'))).startsWith('# B'), '')
 await openFile('/w/a.md')
@@ -363,7 +389,7 @@ check('…and saving remounts the frame (key={reloadTick}, D5)', frameReplaced, 
 
 /* ── 10. A rejected write surfaces the error (D9). ── */
 await openFile('/w/deny.md')
-await menuClick('编辑')
+await menuClick('源码')
 await cmContent().waitFor()
 await cmContent().click()
 await caretToEnd()
@@ -373,37 +399,27 @@ await menuClick('保存')
 await page.getByText('路径被拒绝').waitFor()
 check('a rejected save shows the error as a toast (D9)', true)
 
-/* ── 11. The text halves share ONE CM instance (PLAN-codemirror-view). ──
- * The VIEW half mounts the lazy editor first (read-only shape, probe seam
- * live, doc text readable); 编辑 reconfigures the SAME node — scroll, undo
- * history and drafts survive the flip. */
+/* ── 11. 预览即编辑（2027-01-01）：text 的 view 态直接可编辑——不再需要点
+ * 「编辑」切换；预览打开即是可编辑 CM（mode=edit + contenteditable），草稿
+ * 管线随键入落库。 ── */
 await page.evaluate(() => { window.__cmNode = null })
 // Playwright serializes the predicate — closure vars don't travel; minLen
 // rides as the arg (perf32 needs >1KB, perf200 >100KB to tell the hosts
 // apart across a switch).
-const viewReady = (minLen) => {
+const editReady = (minLen) => {
   const host = document.querySelector('[data-pm-cm-editor]')
   const view = window.__pmPreviewCM
-  return !!host && host.getAttribute('data-pm-cm-mode') === 'view' &&
-    !host.querySelector('[contenteditable="true"]') && !!view && view.state.doc.length > minLen
+  return !!host && host.getAttribute('data-pm-cm-mode') === 'edit' &&
+    !!host.querySelector('[contenteditable="true"]') && !!view && view.state.doc.length > minLen
 }
 await page.locator(`.pm-ws-row[data-ws-path="/w/perf32.ts"] .pm-ws-name`).click()
 const v32t0 = Date.now()
 await page.waitForFunction((pp) => window.__store.getState().activeByConversation['__draft__'] === pp, '/w/perf32.ts')
-await page.waitForFunction(viewReady, 1000, { timeout: 10000 })
+await page.waitForFunction(editReady, 1000, { timeout: 10000 })
 const view32 = Date.now() - v32t0
-check('text view renders through the CM instance (mode=view, no contenteditable — no cursor)', true)
-check('…and the view doc text is the file source (the probe seam is live in view too)',
-  ((await docText()) ?? '').startsWith("import { join } from 'node:path'"), '')
-check('~32KB code file: CM view mount < 1000ms (lazy chunk + first parse)', view32 < 1000, `view=${view32}ms`)
-await page.evaluate(() => { window.__cmNode = document.querySelector('[data-pm-cm-editor]'); return true })
-const f32t0 = Date.now()
-await menuClick('编辑')
-await cmContent().waitFor({ timeout: 10000 })
-const flip32 = Date.now() - f32t0
-const kept32 = await page.evaluate(() => document.querySelector('[data-pm-cm-editor]') === window.__cmNode)
-check('view→edit flip reconfigures in place (the CM node survives — the unification claim)', kept32, `same node=${kept32}`)
-check('…and the flip is a reconfigure, not a mount (< 600ms)', flip32 < 600, `flip=${flip32}ms`)
+check('text 预览直接可编辑（mode=edit + contenteditable，无需切编辑模式）', true)
+check('…and the doc text is the file source', ((await docText()) ?? '').startsWith("import { join } from 'node:path'"), '')
+check('~32KB code file: preview mount < 1000ms (lazy chunk + first parse)', view32 < 1000, `view=${view32}ms`)
 await cmContent().click()
 await caretToEnd()
 const base32 = await page.evaluate(() => window.__pmPreviewCM.state.doc.length)
@@ -411,14 +427,15 @@ const t32 = Date.now()
 await page.keyboard.type('0123456789')
 await page.waitForFunction((base) => window.__pmPreviewCM.state.doc.length > base, base32)
 check('~32KB code file: 10-char typing round-trip < 400ms', Date.now() - t32 < 400, `typing=${Date.now() - t32}ms`)
-await menuClick('预览') // back to view; the draft rides the store until the next switch
+const draft32HasTyping = await page.evaluate(() => (window.__store.getState().drafts['/w/perf32.ts']?.content ?? '').includes('0123456789'))
+check('…typing rides the draft pipeline (store draft dirty)', draft32HasTyping)
 await page.waitForTimeout(60)
 
 await page.locator(`.pm-ws-row[data-ws-path="/w/perf200.ts"] .pm-ws-name`).click()
 const v200t0 = Date.now()
 await page.waitForFunction((pp) => window.__store.getState().activeByConversation['__draft__'] === pp, '/w/perf200.ts')
 try {
-  await page.waitForFunction(viewReady, 50000, { timeout: 10000 })
+  await page.waitForFunction(editReady, 50000, { timeout: 10000 })
 } catch (err) {
   const dump = await page.evaluate(() => ({
     host: !!document.querySelector('[data-pm-cm-editor]'),
@@ -434,9 +451,7 @@ try {
 const view200 = Date.now() - v200t0
 // 夹具实情：tsSource(125) 实测 83KB（旧探针的「~200KB」标签从未对过账，
 // dump 抓出 docLen=83302）——标签按实数落。
-check('~83KB code file: CM view mount < 1500ms (viewport rendering, not full-doc DOM)', view200 < 1500, `view=${view200}ms`)
-await menuClick('编辑')
-await cmContent().waitFor({ timeout: 10000 })
+check('~83KB code file: preview mount < 1500ms (viewport rendering, not full-doc DOM)', view200 < 1500, `view=${view200}ms`)
 await cmContent().click()
 await caretToEnd()
 const base200 = await page.evaluate(() => window.__pmPreviewCM.state.doc.length)
@@ -444,25 +459,23 @@ const t200 = Date.now()
 await page.keyboard.type('0123456789')
 await page.waitForFunction((base) => window.__pmPreviewCM.state.doc.length > base, base200)
 check('~83KB code file: 10-char typing round-trip < 400ms', Date.now() - t200 < 400, `typing=${Date.now() - t200}ms`)
-await menuClick('预览')
 await page.waitForTimeout(60)
 
-/* ── 12. Search + completion (user 2026-11-01, reversing the weak-IDE ruling
- * for these two). ⌘F must work while READING: the view content carries
- * tabindex so the keymap reaches it even without contenteditable; typing in
- * view stays inert (read-only state). Completion lives in the edit group only. */
+/* ── 12. Search + completion. 预览直接可编辑：真实键入直接落 doc/草稿；
+ * ⌘F 搜索面板带替换行；补全在可编辑态生效。 ── */
 await page.locator(`.pm-ws-row[data-ws-path="/w/perf32.ts"] .pm-ws-name`).click()
 await page.waitForFunction((pp) => window.__store.getState().activeByConversation['__draft__'] === pp, '/w/perf32.ts')
-await page.waitForFunction(viewReady, 1000, { timeout: 10000 })
+await page.waitForFunction(editReady, 1000, { timeout: 10000 })
 await page.locator('[data-pm-cm-editor] .cm-content').click()
+await caretToEnd()
 const lenBeforeType = await page.evaluate(() => window.__pmPreviewCM.state.doc.length)
 await page.keyboard.type('ZZZ')
-await page.waitForTimeout(80)
-check('view mode: typing is inert (read-only state, no contenteditable)',
-  (await page.evaluate(() => window.__pmPreviewCM.state.doc.length)) === lenBeforeType, '')
+await page.waitForFunction((n) => window.__pmPreviewCM.state.doc.length > n, lenBeforeType)
+const draftHasZZZ = await page.evaluate(() => (window.__store.getState().drafts['/w/perf32.ts']?.content ?? '').includes('ZZZ'))
+check('direct edit: typing in preview lands in the doc AND the draft', draftHasZZZ)
 await page.keyboard.press('Meta+F')
 await page.locator('.cm-panel.cm-search').waitFor({ timeout: 3000 })
-check('view mode: ⌘F opens the search panel (content is focusable via tabindex)', true)
+check('direct edit: ⌘F opens the search panel', true)
 // 2026-11-02: panel i18n + checkbox centering. The harness mounts
 // TranslationProvider initialLocale="zh", so the panel must speak Chinese —
 // the button labels and the placeholder all ride state.phrase().
@@ -514,34 +527,32 @@ await page.keyboard.press('Escape')
 await page.waitForFunction(() => !document.querySelector('.cm-panel.cm-search'), undefined, { timeout: 3000 })
 check('…and Escape closes the panel', true)
 
-await menuClick('编辑')
-await cmContent().waitFor({ timeout: 10000 })
 await cmContent().click()
 await caretToEnd()
 await page.keyboard.type('\nstage0V')
 await page.locator('.cm-tooltip-autocomplete').waitFor({ timeout: 3000 })
 const option = await page.evaluate(() => [...document.querySelectorAll('.cm-tooltip-autocomplete li')].map((li) => li.textContent || '').find((t) => t.includes('stage0Validate')) ?? null)
-check('edit mode: typing pops the completion tooltip with the in-scope symbol', option !== null, `option=${JSON.stringify(option)}`)
+check('direct edit: typing pops the completion tooltip with the in-scope symbol', option !== null, `option=${JSON.stringify(option)}`)
 await page.keyboard.press('Escape')
 await page.waitForTimeout(80)
 check('…and Escape dismisses it', (await page.evaluate(() => !!document.querySelector('.cm-tooltip-autocomplete'))) === false)
-await menuClick('预览')
 await page.waitForTimeout(60)
 
 /* ── 13. Agent-change review diff (2026-11-01 pivot): after an agent
- * write/edit lands, the VIEW half highlights what the AGENT changed —
- * pre-change base vs the fresh disk text, read-only, NO accept/reject
- * controls. The user's own typing earns no diff (user ruling). The probe
- * drives the store the way usePreviewPaneSync does (the harness mounts
- * WorkspacePane, not ChatView's sync): loadedTexts is already recorded by
- * the real read path, then spec + bumpReload. ── */
+ * write/edit lands, the preview highlights what the AGENT changed —
+ * pre-change base vs the fresh disk text, NO accept/reject controls. 干净的
+ * text 预览直接可编辑且同时挂 diff；用户一开始输入（草稿变脏）diff 即撤掉
+ * （user typing is diff-free）。The probe drives the store the way
+ * usePreviewPaneSync does (the harness mounts WorkspacePane, not ChatView's
+ * sync): loadedTexts is already recorded by the real read path, then spec +
+ * bumpReload. ── */
 await page.locator('.pm-ws-row[data-ws-path="/w/diff.txt"] .pm-ws-name').click()
 await page.waitForFunction((pp) => window.__store.getState().activeByConversation['__draft__'] === pp, '/w/diff.txt')
 await page.waitForFunction(() => {
   const host = document.querySelector('[data-pm-cm-editor]')
-  return !!host && host.getAttribute('data-pm-cm-mode') === 'view' && !!window.__pmPreviewCM && window.__pmPreviewCM.state.doc.toString().startsWith('# 标题')
+  return !!host && host.getAttribute('data-pm-cm-mode') === 'edit' && !!window.__pmPreviewCM && window.__pmPreviewCM.state.doc.toString().startsWith('# 标题')
 }, undefined, { timeout: 10000 })
-check('view loads the file through the CM instance (loadedTexts recorded by the real read path)',
+check('preview loads the file through the editable CM instance (loadedTexts recorded by the real read path)',
   (await page.evaluate((p) => window.__store.getState().loadedTexts['__draft__']?.[p] === '# 标题\n正文\n', '/w/diff.txt')) === true)
 // The agent edit lands: disk changes, the sync snapshots the pre-change
 // loadedText into the base AT EVENT time (the reload's own read would
@@ -554,51 +565,66 @@ await page.evaluate(() => {
   st.bumpReload('/w/diff.txt')
 })
 await page.waitForFunction(() => document.querySelectorAll('.cm-changedLine').length >= 1, undefined, { timeout: 3000 })
-check('an agent change auto-shows the review diff in VIEW mode (自动显示)', true)
+check('an agent change auto-shows the review diff in the directly-editable preview (自动显示)', true)
 check('…with no accept/reject controls (mergeControls: false, user ruling)',
   (await page.evaluate(() => document.querySelectorAll('.cm-deletedChunk button').length)) === 0)
+const reviewMode = () => page.evaluate(() => document.querySelector('[data-pm-review-bar]')?.getAttribute('data-pm-review-mode') ?? null)
+const reviewAction = () => page.evaluate(() => document.querySelector('[data-pm-review-action]')?.textContent ?? '')
+check('…the review bar starts in diff mode with an explicit 编辑 action', (await reviewMode()) === 'diff' && (await reviewAction()) === '编辑', `${await reviewMode()} / ${await reviewAction()}`)
 await menuClick('隐藏改动')
 await page.waitForTimeout(150)
-check('⋯ 隐藏改动 drops the review diff', (await page.locator('.cm-changedLine').count()) === 0)
+check('⋯ 隐藏改动 drops the review diff and bar', (await page.locator('.cm-changedLine').count()) === 0 && (await reviewMode()) === null)
 await menuClick('显示改动')
 await page.waitForTimeout(150)
-check('…显示改动 brings it back (the base survives the toggle)', (await page.locator('.cm-changedLine').count()) >= 1)
-// Edit mode NEVER mounts the merge — the user's own typing earns no diff.
-await menuClick('编辑')
-await cmContent().waitFor({ timeout: 10000 })
-check('edit mode drops the review diff (user typing is diff-free)', (await page.locator('.cm-changedLine').count()) === 0)
+check('…显示改动 brings it back in full diff mode (the base survives the toggle)', (await page.locator('.cm-changedLine').count()) >= 1 && (await reviewMode()) === 'diff')
+// 2027-01-02 审阅/编辑解耦：输入不再撤掉 diff 基线，只切到 edit（轻量标记）。
 await cmContent().click()
 await caretToEnd()
 await page.keyboard.type('我的输入')
-await page.waitForTimeout(200)
-check('…typing in edit mode shows no markers either', (await page.locator('.cm-changedLine').count()) === 0)
-// A user save keeps the fixed task-start baseline (2026-12-22): the review
-// still shows task-start → current after the user's own typing is written.
+await page.waitForFunction(() => {
+  const bar = document.querySelector('[data-pm-review-bar]')
+  return bar?.getAttribute('data-pm-review-mode') === 'edit' && document.querySelectorAll('.cm-aiChangedLine').length >= 1
+}, undefined, { timeout: 3000 })
+const afterType = await page.evaluate(() => ({
+  mode: document.querySelector('[data-pm-review-bar]')?.getAttribute('data-pm-review-mode'),
+  markerLines: document.querySelectorAll('.cm-aiChangedLine').length,
+  fullLines: document.querySelectorAll('.cm-changedLine').length,
+  deletedChunks: document.querySelectorAll('.cm-deletedChunk').length,
+  action: document.querySelector('[data-pm-review-action]')?.textContent ?? '',
+}))
+check('typing switches to edit mode with lightweight markers (no full diff blocks)',
+  afterType.mode === 'edit' && afterType.markerLines >= 1 && afterType.fullLines === 0 && afterType.deletedChunks === 0 && afterType.action === '查看对比',
+  JSON.stringify(afterType))
+// 显式 查看对比：草稿脏时仍可看固定基线的完整 diff，再切回 edit 继续改。
+await page.locator('[data-pm-review-action]').click()
+await page.waitForFunction(() => document.querySelector('[data-pm-review-bar]')?.getAttribute('data-pm-review-mode') === 'diff' && document.querySelectorAll('.cm-changedLine').length >= 1, undefined, { timeout: 3000 })
+check('查看对比 shows the full diff even with a dirty draft', true)
+await page.locator('[data-pm-review-action]').click()
+await page.waitForFunction(() => document.querySelector('[data-pm-review-bar]')?.getAttribute('data-pm-review-mode') === 'edit' && document.querySelectorAll('.cm-aiChangedLine').length >= 1, undefined, { timeout: 3000 })
+check('编辑 returns to lightweight markers', true)
+// A user save keeps the fixed task-start baseline and the chosen edit mode.
 await page.keyboard.press('Meta+S')
-await page.waitForTimeout(200)
-await menuClick('预览')
-await page.waitForTimeout(150)
-check('a user save keeps the fixed task-start base — review remains visible', (await page.locator('.cm-changedLine').count()) >= 1)
+await page.waitForFunction(() => window.__writeCalls.some((c) => c.filePath === '/w/diff.txt' && c.content.includes('我的输入')), undefined, { timeout: 3000 })
+await page.waitForFunction(() => document.querySelector('[data-pm-review-bar]')?.getAttribute('data-pm-review-mode') === 'edit' && document.querySelectorAll('.cm-aiChangedLine').length >= 1, undefined, { timeout: 3000 })
+check('a user save keeps the fixed task-start base + edit mode markers', (await reviewMode()) === 'edit' && (await page.locator('.cm-aiChangedLine').count()) >= 1)
 check('…and the scoped base entry survives', await page.evaluate(() => {
   const scopes = window.__store.getState().agentDiffBases
   return Object.values(scopes).some((scope) => !!scope && '/w/diff.txt' in scope)
 }))
 
-/* ── ⋯菜单的 搜索/替换（2026-11-02 round 2）：真实菜单链路 ──
- * view 态点 替换 → 翻 source（park 意图）→ 面板带替换行打开；替换真正落
- * doc 并经 onChange 进草稿。顺带钉面板 row 居中（flex）、关闭钮命中面、
+/* ── ⋯菜单的 搜索/替换（2026-11-02 round 2；2027-01-01 预览即编辑）：text 预览
+ * 直接可编辑 → 查找替换直接打开带替换行的面板（不再需要翻 source）；替换
+ * 真正落 doc 并经 onChange 进草稿。顺带钉面板 row 居中（flex）、关闭钮命中面、
  * 命中高亮的橙色描边（round 2 的 #1/#4/#6）。 */
 await openFile('/w/diff.txt')
-// viewReady gates on doc.length > 1000 (the perf fixtures' bar) — diff.txt
-// is 7 chars; wait on the mount + view-mode attr directly.
 await page.waitForFunction(() => {
   const host = document.querySelector('[data-pm-cm-editor]')
-  return !!host && host.getAttribute('data-pm-cm-mode') === 'view' && !!window.__pmPreviewCM
+  return !!host && host.getAttribute('data-pm-cm-mode') === 'edit' && !!window.__pmPreviewCM
 }, undefined, { timeout: 10000 })
 await menuClick('查找替换')
 await page.locator('.cm-panel.cm-search input[name="replace"]').waitFor({ timeout: 3000 })
-const flippedMode = await page.evaluate(() => document.querySelector('[data-pm-cm-editor]')?.getAttribute('data-pm-cm-mode'))
-check('menu 查找替换 in view mode flips to source — panel carries the replace row', flippedMode === 'edit', `mode=${flippedMode}`)
+const directMode = await page.evaluate(() => document.querySelector('[data-pm-cm-editor]')?.getAttribute('data-pm-cm-mode'))
+check('menu 查找替换 in direct-edit preview opens the replace panel directly (mode stays edit)', directMode === 'edit', `mode=${directMode}`)
 // openSearchPanel focuses the search field — type the needle, then the
 // replacement, then drive the real 替换 button. CJK rides insertText (no
 // keyup → no panel commit): the replace-field click blurs the search field
@@ -678,6 +704,53 @@ await page.evaluate(() => {
 await page.waitForTimeout(80)
 const seamBlurred = await page.evaluate(() => window.__pmSeam.hasFocus())
 check('焦点移出编辑器后 seam 报告失焦（⌘F 仍 = 导航搜索页）', seamBlurred === false, `hasFocus=${seamBlurred}`)
+
+// ── §ctx-ask: 工作区选中代码右键 → 原生菜单「提问」载荷（2027-01-01）──
+// 真鼠标右键落在 CM 选区上：派发器只对工作区编辑器内选区带 askText，
+// 主进程回执（__ctxAskCb）再以 pulsemind-ask-selection 事件广播给 ChatBody。
+await page.evaluate(() => {
+  window.__asked = null
+  window.addEventListener('pulsemind-ask-selection', (e) => { window.__asked = e.detail })
+  const v = window.__pmPreviewCM
+  v.focus()
+  v.dispatch({ selection: { anchor: 1, head: 6 }, scrollIntoView: true })
+})
+await page.waitForTimeout(120)
+const ctxSel = await page.evaluate(() => {
+  const sel = window.getSelection()
+  const r = sel.getRangeAt(0).getBoundingClientRect()
+  return { x: r.left + Math.max(1, Math.min(r.width / 2, 12)), y: r.top + r.height / 2, text: sel.toString() }
+})
+await page.mouse.click(ctxSel.x, ctxSel.y, { button: 'right' })
+await page.waitForTimeout(120)
+const ctxCall = await page.evaluate(() => window.__ctxMenuCalls[window.__ctxMenuCalls.length - 1])
+check(
+  '选中代码右键：原生编辑菜单携带 askText 与当前 locale 的「提问」标签',
+  !!ctxCall && ctxCall.askText === ctxSel.text && ctxCall.askLabel === '提问',
+  JSON.stringify({ call: ctxCall, sel: ctxSel.text })
+)
+await page.evaluate((t) => { if (window.__ctxAskCb) window.__ctxAskCb(t) }, ctxSel.text)
+await page.waitForTimeout(60)
+const askResult = await page.evaluate(() => ({
+  asked: window.__asked,
+  collapsed: window.getSelection().isCollapsed,
+}))
+check(
+  '主进程「提问」回执：广播 pulsemind-ask-selection 原文并清掉选区',
+  askResult.asked === ctxSel.text && askResult.collapsed === true,
+  JSON.stringify(askResult)
+)
+const plainInputCall = await page.evaluate(() => {
+  const input = document.createElement('input')
+  input.value = 'plain input selection'
+  document.body.appendChild(input)
+  input.focus()
+  input.select()
+  input.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  input.remove()
+  return window.__ctxMenuCalls[window.__ctxMenuCalls.length - 1]
+})
+check('普通输入框选区右键不出现「提问」载荷', plainInputCall === null, JSON.stringify(plainInputCall))
 
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`)

@@ -23,6 +23,7 @@ import { resolvePreviewPath, shouldAutoOpen } from '../../../shared/preview/file
 import { deriveEditReveal, deriveEditTargets, type EditRevealTarget } from '../../../shared/tool-display/edit-reveal'
 import type { TaskBaseline } from '../../../shared/preview/task-baseline'
 import { usePreviewPaneStore } from '../stores/previewPaneStore'
+import { isDirty } from '../stores/preview-edit'
 
 export interface PaneFileEvent {
   toolUseId: string
@@ -161,24 +162,32 @@ export function usePreviewPaneSync(conversationId: string | undefined, workspace
       if (disposed) return
       const current = usePreviewPaneStore.getState()
       if ((current.agentDiffEpochs[sessionId] ?? 0) === epochBefore) {
+        // 审阅/编辑解耦（2027-01-02）：用户有脏草稿时绝不自动切回完整 diff，
+        // 保持编辑态（轻量标记），由冲突横幅提示新盘文已到。
+        const draft = current.drafts[abs]
+        const draftDirty = !!draft && isDirty(draft)
+        const nextReviewMode = draftDirty ? 'edit' : 'diff'
         if (taskBaseline) {
           current.setAgentDiffBase(sessionId, abs, taskBaseline)
           current.clearAgentDiffCapture(sessionId, abs)
-          current.setDiffVisible(sessionId, abs, true)
+          if (!draftDirty) current.setDiffVisible(sessionId, abs, true)
+          current.setReviewMode(sessionId, abs, nextReviewMode)
         } else if (before !== undefined) {
           // Legacy fallback (no main-side baseline, e.g. pre-feature write):
           // the pane held the file, so its last loaded text is the pre-change
           // text. Snapshot was taken before the reload's read overwrote it.
           current.setAgentDiffBase(sessionId, abs, { kind: 'text', content: before })
           current.clearAgentDiffCapture(sessionId, abs)
-          current.setDiffVisible(sessionId, abs, true)
+          if (!draftDirty) current.setDiffVisible(sessionId, abs, true)
+          current.setReviewMode(sessionId, abs, nextReviewMode)
         } else if (meta?.reconstruct) {
           // Pane did not hold the file: stage the edit tool's old_str/new_str
           // reconstruction, which PreviewContent resolves once the post-change
           // read lands (before bumpReload — that read is what the reconstruct
           // pairs against).
           current.setAgentDiffCapture(sessionId, abs, meta.reconstruct)
-          current.setDiffVisible(sessionId, abs, true)
+          if (!draftDirty) current.setDiffVisible(sessionId, abs, true)
+          current.setReviewMode(sessionId, abs, nextReviewMode)
         }
       }
       // D3's previewable-kind gate now serves edits too: the reveal is the

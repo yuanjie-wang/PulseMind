@@ -25,6 +25,7 @@ const HANDLER = 'src/main/ipc/app.handler.ts'
 const PRELOAD = 'src/preload/index.ts'
 const BRIDGE = 'src/shared/types/electron-bridge.ts'
 const DISPATCHER = 'src/renderer/src/utils/editable-context-menu.ts'
+const CHAT_BODY = 'src/renderer/src/components/chat/ChatBody.tsx'
 const MAIN_TSX = 'src/renderer/src/main.tsx'
 const MSG = 'src/renderer/src/components/chat/MessageGroup.tsx'
 const TREE = 'src/renderer/src/components/workbench/WorkspaceTree.tsx'
@@ -33,11 +34,16 @@ const CHIP = 'src/renderer/src/components/chat/FileRefChip.tsx'
 describe('输入框右键：渲染端调度 + 主进程弹原生编辑菜单', () => {
   it('IPC 通道、preload、bridge 类型三点式齐全', () => {
     expect(src(CHANNELS)).toContain("CONTEXT_MENU_EDIT: 'context-menu:edit'")
+    expect(src(CHANNELS)).toContain("CONTEXT_MENU_EDIT_ASK: 'context-menu:edit-ask'")
     const preload = src(PRELOAD)
     expect(preload).toContain('showContextMenuEdit')
-    // fire-and-forget（send 不 invoke）：popup 无结果可等
-    expect(preload).toContain(`ipcRenderer.send(IPC_CHANNELS.CONTEXT_MENU_EDIT)`)
-    expect(src(BRIDGE)).toContain('showContextMenuEdit: () => void')
+    // fire-and-forget（send 不 invoke）：popup 无结果可等；可带工作区选区「提问」载荷
+    expect(preload).toContain('ipcRenderer.send(IPC_CHANNELS.CONTEXT_MENU_EDIT, options)')
+    expect(preload).toContain(`ipcRenderer.on(IPC_CHANNELS.CONTEXT_MENU_EDIT_ASK, listener as never)`)
+    expect(preload).toContain('onContextMenuEditAsk:')
+    const bridge = src(BRIDGE)
+    expect(bridge).toContain('showContextMenuEdit: (options?: { askText?: string; askLabel?: string }) => void')
+    expect(bridge).toContain('onContextMenuEditAsk: (cb: (text: string) => void) => () => void')
   })
 
   it('主进程只按 IPC 弹，绝不自动兜底 webContents context-menu', () => {
@@ -48,6 +54,13 @@ describe('输入框右键：渲染端调度 + 主进程弹原生编辑菜单', (
       expect(handler).toContain(role)
     }
     expect(handler).toContain('menu.popup(')
+    // 工作区选区「提问」：仅在调用方带 askText 时插到菜单顶部（标签由渲染端
+    // 按 locale 传入），点击后经 EDIT_ASK 把原文送回同一窗口。
+    expect(handler).toContain('const askText = typeof options?.askText === \'string\' ? options.askText : \'\'')
+    expect(handler).toContain('const template: Electron.MenuItemConstructorOptions[] = askText.trim()')
+    expect(handler).toContain('label: askLabel,')
+    expect(handler).toContain('event.sender.send(IPC_CHANNELS.CONTEXT_MENU_EDIT_ASK, askText)')
+    expect(handler.indexOf('askText.trim()')).toBeLessThan(handler.indexOf("{ role: 'undo' }"))
     // 架构红线：webContents 'context-menu' 事件无视渲染端 preventDefault，
     // 自动弹会在转写有选中文本时右键自定义菜单面双开。
     const mainIndex = src('src/main/index.ts')
@@ -60,7 +73,25 @@ describe('输入框右键：渲染端调度 + 主进程弹原生编辑菜单', (
     expect(d).toContain("target.closest(\n      'input, textarea, [contenteditable=\"true\"], [contenteditable=\"\"], [contenteditable=\"plaintext-only\"]',\n    )")
     expect(d).toContain('e.preventDefault()')
     expect(d).toContain('editable.focus()')
-    expect(d).toContain('window.electronAPI.showContextMenuEdit()')
+    expect(d).toContain('window.electronAPI.showContextMenuEdit(')
+  })
+
+  it('工作区代码选区「提问」：只认编辑器内选区，回执经 CustomEvent 交给 ChatBody', () => {
+    const d = src(DISPATCHER)
+    // 只有工作区编辑器（CM 代码视图 / WYSIWYG 渲染视图）才出「提问」项。
+    expect(d).toContain("editable.closest('[data-pm-cm-editor], [data-pm-wysiwyg-editor]')")
+    expect(d).toContain('if (!editor.contains(range.commonAncestorContainer)) return \'\'')
+    // 先读选区再 focus（focus 可能重置 live selection）。
+    expect(d.indexOf('const askText = readWorkspaceEditorSelection(editable)')).toBeLessThan(d.indexOf('editable.focus()'))
+    expect(d).toContain("{ askText, askLabel: tCurrent('chatView.selectionToolbar.ask') }")
+    // 主进程原生菜单点「提问」回执：清选区 + 广播事件。
+    expect(d).toContain('window.electronAPI.onContextMenuEditAsk((text) => {')
+    expect(d).toContain("window.dispatchEvent(new CustomEvent('pulsemind-ask-selection', { detail: text }))")
+    expect(d).toContain('window.getSelection()?.removeAllRanges()')
+    // ChatBody 监听事件并接既有引用通道（与转录工具条同一个 handleAskSelection）。
+    const body = src(CHAT_BODY)
+    expect(body).toContain("window.addEventListener('pulsemind-ask-selection', onAskSelection)")
+    expect(body).toContain('handleAskSelection(text)')
   })
 
   it('调度器是唯一调用点：main.tsx 安装一次，别处不得再挂 document contextmenu', () => {
@@ -149,13 +180,24 @@ describe('文件树行右键（WorkspaceTree.TreeRow）：一处覆盖三棵树'
     expect(tree.match(/titleRender=\{titleRender\}/g)?.length).toBe(3)
   })
 
-  it('菜单 = 悬停四动作（diff 沿用 onDiff&&diffable 门）+ reveal/copyPath + 重命名/删除', () => {
-    expect(tree).toContain("...(onDiff && diffable ? [{ key: 'diff', label: t('workspaceTree.diffRowTitle') }] : []),")
-    expect(tree).toContain("{ key: 'openOs', label: t('workspaceTree.openOs') }")
-    expect(tree).toContain("{ key: 'reveal', label: t('previewPane.openFileLocation') }")
-    expect(tree).toContain("{ key: 'copyPath', label: t('previewPane.copyPath') }")
-    expect(tree).toContain("{ key: 'rename', label: t('workspaceTree.rename') }")
-    expect(tree).toContain("{ key: 'delete', label: t('workspaceTree.delete'), danger: true }")
+  it('菜单 = 悬停四动作（diff 沿用 onDiff&&diffable 门）+ reveal/copyPath + 重命名/删除，每项带图标', () => {
+    expect(tree).toContain("...(onDiff && diffable")
+    expect(tree).toContain("key: 'diff', label: t('workspaceTree.diffRowTitle'), icon: <DiffOutlined style={{ fontSize: 13 }} />")
+    expect(tree).toContain("{ key: 'openOs', label: t('workspaceTree.openOs'), icon: <ExportOutlined style={{ fontSize: 13 }} /> }")
+    expect(tree).toContain("{ key: 'reveal', label: t('previewPane.openFileLocation'), icon: <FolderOpenOutlined style={{ fontSize: 13 }} /> }")
+    expect(tree).toContain("{ key: 'copyPath', label: t('previewPane.copyPath'), icon: <CopyOutlined style={{ fontSize: 13 }} /> }")
+    expect(tree).toContain("{ key: 'rename', label: t('workspaceTree.rename'), icon: <EditOutlined style={{ fontSize: 13 }} /> }")
+    expect(tree).toContain("{ key: 'delete', label: t('workspaceTree.delete'), icon: <DeleteOutlined style={{ fontSize: 13 }} />, danger: true }")
+  })
+
+  it('悬停簇只保留 diff 钮：在系统中打开/重命名/删除 三钮已撤（2027-01-01 用户裁定，右键覆盖）', () => {
+    // 三个按钮连同 aria-label 一起退场；功能仍在右键菜单里。
+    expect(tree).not.toContain('workspaceTree.openOsAria')
+    expect(tree).not.toContain('workspaceTree.renameAria')
+    expect(tree).not.toContain('workspaceTree.deleteAria')
+    // 整段仅在 onDiff && diffable 时渲染——没有按钮的普通行不会挂空 span，
+    // CSS :has 守卫因此不会误淡名字尾巴。
+    expect(tree).toMatch(/\{onDiff && diffable && \(\s*<span className="pm-ws-actions">/)
   })
 
   it('reveal/copyPath 接线与可见失败纪律', () => {

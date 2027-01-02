@@ -1,0 +1,128 @@
+/* ── GFM 任务清单（- [ ] / - [x]）的增强渲染 ────────────────────────────
+   组件侧在 components/chat/MarkdownTaskList.tsx（ul/ol/li 三标签替换）：
+   含任务项的列表渲染为 .pm-tasklist（进度头 + .pm-tasklist-items），任务项是
+   li.pm-taskitem（只读勾选框 span + data-checked）。本表只管皮——挂在
+   .x-markdown（XMarkdown 根类），聊天正文 / 用户气泡 / 预览 md 共用；
+   颜色全走 --pm-* token，明暗自动跟随。 */
+
+/* -checklist 卡片：极轻的一层框 + 底，和周围 markdown 块间距对齐主题的 16px。 */
+.x-markdown .pm-tasklist {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--pm-border-soft);
+  border-radius: 10px;
+  background: var(--pm-tile-bg);
+}
+.x-markdown > .pm-tasklist:last-child {
+  margin-bottom: 0;
+}
+
+/* 进度头：done/total（等宽数字）+ 拉满余宽的细条。 */
+.x-markdown .pm-tasklist-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--pm-text-muted);
+}
+.x-markdown .pm-tasklist-count {
+  flex: none;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.x-markdown .pm-tasklist-bar {
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--pm-border-soft);
+}
+.x-markdown .pm-tasklist-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--pm-success);
+  transition: width 0.2s ease;
+}
+
+/* 列表本体：去掉默认缩进与列表标记（主题给 li 的 margin/color 在这里压回紧凑
+   一行一条）。 */
+.x-markdown ul.pm-tasklist-items,
+.x-markdown ol.pm-tasklist-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.x-markdown .pm-tasklist-items > li {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  line-height: 1.6;
+}
+.x-markdown .pm-tasklist-items > li + li {
+  margin-top: 6px;
+}
+
+/* 任务项：左侧留出 26px 放绝对定位的勾选框（文字首行与勾选框垂直居中）。 */
+.x-markdown .pm-tasklist-items > li.pm-taskitem {
+  padding: 0 0 0 26px;
+  list-style: none;
+}
+
+/* 只读勾选框：未选 = 描边空框；已选 = 实心成功色 + 对勾图标（currentColor
+   走 --pm-ink-contrast）。 */
+.x-markdown .pm-task-check {
+  position: absolute;
+  left: 0;
+  top: 0.22em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--pm-border-strong);
+  border-radius: 4px;
+  background: var(--pm-bg);
+  color: var(--pm-ink-contrast);
+  pointer-events: none;
+  user-select: none;
+}
+.x-markdown .pm-taskitem[data-checked='true'] .pm-task-check {
+  border-color: var(--pm-success);
+  background: var(--pm-success);
+}
+
+/* 已完成项文字降为次级灰；主题给 p/li 的都设了 --text-color，直接子 <p>
+   （松散列表）要显式 inherit 才吃得到 li 的降灰。嵌套任务项自带主题 li 颜色，
+   不受此规则污染。 */
+.x-markdown .pm-taskitem[data-checked='true'] {
+  color: var(--pm-text-muted);
+}
+.x-markdown .pm-taskitem[data-checked='true'] > p {
+  color: inherit;
+}
+
+/* 混合列表里的非任务项：保留列表标记，缩进补偿 ul 的 padding 归零。 */
+.x-markdown ul.pm-tasklist-items > li:not(.pm-taskitem) {
+  list-style: disc;
+  margin-left: 18px;
+}
+.x-markdown ol.pm-tasklist-items > li:not(.pm-taskitem) {
+  list-style: decimal;
+  margin-left: 18px;
+}
+
+/* 嵌套任务清单（任务项里的子清单）：去掉外层卡片皮与进度头，按内容缩进即可。 */
+.x-markdown .pm-tasklist .pm-tasklist {
+  margin: 6px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.x-markdown .pm-tasklist .pm-tasklist .pm-tasklist-head {
+  display: none;
+}

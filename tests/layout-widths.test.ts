@@ -6,6 +6,7 @@ import {
   clampTreeWidth,
   clampWizardAssistWidth,
   MESSAGE_COLUMN_MAX_WIDTH,
+  MESSAGE_CARD_INSET_X,
   MESSAGE_PROSE_MAX_WIDTH,
   PREVIEW_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
@@ -165,6 +166,34 @@ describe('layout width wiring', () => {
     // Code blocks and tables keep the full column width.
     const proseRule = css.slice(css.indexOf('.pm-chat-prose .x-markdown > p'))
     expect(proseRule).not.toMatch(/> (pre|table)\b/)
+  })
+
+  it('equal-width message cards share MESSAGE_CARD_INSET_X and the inset lands on ONE layer', () => {
+    // 2026-12-31 user「ask user、ui卡片、html卡片，三者要等宽，都要居中」：
+    // ask 卡 / 工具块 ui 卡 / 正文围栏卡（```ui 与 ```html）对消息列内收同一档。
+    expect(MESSAGE_CARD_INSET_X).toBe(12)
+    const group = read('src/renderer/src/components/chat/MessageGroup.tsx')
+    // 正文容器：围栏卡（```ui / ```html）唯一的一层内收。
+    expect(group).toContain('padding: `0 ${MESSAGE_CARD_INSET_X}px`')
+    // 工具块 ui 卡：宿主包裹层吃同一常量（SurfaceCard 本体不带边距——围栏路径
+    // 复用同一张卡，卡上再加就叠两层）。
+    expect(group).toContain('margin: `0 ${MESSAGE_CARD_INSET_X}px`')
+    // ask 卡：同一常量（2026-12-30 的裸 12 起家，等宽裁定后单源）。
+    const ask = read('src/renderer/src/components/terminal/CommandCard.tsx')
+    expect(ask).toContain('marginLeft: MESSAGE_CARD_INSET_X')
+    expect(ask).toContain('marginRight: MESSAGE_CARD_INSET_X')
+    // html 卡贴宽变窄时居中（满宽时 auto 是 no-op）。
+    const htmlCard = read('src/renderer/src/components/chat/HtmlArtifactCard.tsx')
+    expect(htmlCard).toContain("margin: '8px auto'")
+    // 纪律：内收只落一层——围栏通道（CodeBlock）负扫 marginInline（此钉的
+    // 镜像面在 ui-surface-wiring 的围栏通道组）。
+    for (const rel of [
+      'src/renderer/src/components/chat/CodeBlock.tsx',
+    ]) {
+      const src = read(rel)
+      expect(src, rel).not.toContain('marginInline')
+      expect(src, rel).not.toContain('FENCE_CARD_MARGIN_X')
+    }
   })
 
   it('TaskWizardPage: the wizard divider clamps BOTH drag and render with one ruler', () => {

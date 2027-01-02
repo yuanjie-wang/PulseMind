@@ -14,6 +14,7 @@ import {
   ApiOutlined,
   KeyOutlined,
   AudioOutlined,
+  CodeOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from '../../i18n/useTranslation'
 import { useNavigationStore } from '../../stores/navigationStore'
@@ -24,6 +25,7 @@ import AgentSettings from './AgentSettings'
 import EnvironmentSettings from './EnvironmentSettings'
 import DataRuntimeSettings from './DataRuntimeSettings'
 import ExtensionSettings from './ExtensionSettings'
+import EditorSettingsPanel from './EditorSettingsPanel'
 import ShortcutsSettings from './ShortcutsSettings'
 import LlmSettings from './LlmSettings'
 import MemorySettings from './MemorySettings'
@@ -38,6 +40,7 @@ const MENU: { key: SettingsTab; icon: React.ReactElement; labelKey: string }[] =
   { key: 'environment', icon: <DesktopOutlined />, labelKey: 'appLayout.environment' },
   { key: 'settings', icon: <SettingOutlined />, labelKey: 'appLayout.settings' },
   { key: 'extension', icon: <ApiOutlined />, labelKey: 'appLayout.extension' },
+  { key: 'editor', icon: <CodeOutlined />, labelKey: 'appLayout.editor' },
   { key: 'shortcuts', icon: <KeyOutlined />, labelKey: 'appLayout.shortcuts' },
   { key: 'assistant', icon: <UserOutlined />, labelKey: 'appLayout.assistant' },
   { key: 'memory', icon: <BookOutlined />, labelKey: 'appLayout.memory' },
@@ -89,6 +92,8 @@ function SettingsPage({ memoryManager, onReloadConversations, conversationCount,
         return <LlmSettings inline open onClose={() => {}} />
       case 'extension':
         return <ExtensionSettings inline open onClose={() => {}} />
+      case 'editor':
+        return <EditorSettingsPanel inline open onClose={() => {}} />
       case 'shortcuts':
         return <ShortcutsSettings inline open onClose={() => {}} />
       case 'environment':

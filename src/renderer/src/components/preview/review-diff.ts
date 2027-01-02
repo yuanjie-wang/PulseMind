@@ -62,6 +62,15 @@ interface DocLine {
   text: string
 }
 
+export type ReviewDiffStyle = 'full' | 'markers'
+
+export interface ReviewDiffOptions {
+  /** 'full'（审阅 diff）= 旧行删除块 + 新行高亮 + 片段；'markers'（编辑态
+   *  轻量标记）= 只给改动/新增行铺浅色底 + gutter 条，不插入删除块，避免
+   *  在正常编辑时把文档撑变形。 */
+  style?: ReviewDiffStyle
+}
+
 export interface ReviewLineOp {
   kind: 'inline' | 'added' | 'deleted'
   /** Old line text (inline/deleted). */
@@ -502,6 +511,7 @@ class DeletionWidget extends WidgetType {
 
 const changedLine = Decoration.line({ class: 'cm-changedLine' })
 const changedText = Decoration.mark({ class: 'cm-changedText' })
+const aiMarkerLine = Decoration.line({ class: 'cm-aiChangedLine' })
 
 class ChangedLineGutter extends GutterMarker {
   elementClass = 'cm-changedLineGutter'
@@ -509,8 +519,12 @@ class ChangedLineGutter extends GutterMarker {
 class DeletedLineGutter extends GutterMarker {
   elementClass = 'cm-deletedLineGutter'
 }
+class AiChangedGutter extends GutterMarker {
+  elementClass = 'cm-aiChangedGutter'
+}
 const changedLineGutterMarker = new ChangedLineGutter()
 const deletedChunkGutterMarker = new DeletedLineGutter()
+const aiChangedGutterMarker = new AiChangedGutter()
 
 interface ReviewDecorations {
   deco: DecorationSet
@@ -536,6 +550,23 @@ function addPerLineMark(doc: Text, from: number, toExclusive: number, out: Range
 /** Explicit empty per-line fragment set: pure deletions stay PALE (no
  *  cm-deletedText mark across the line) — the industry tier scheme. */
 const NO_FRAGMENTS: ReadonlyArray<readonly [number, number]> = []
+
+function buildMarkerDecorations(original: string, doc: Text): ReviewDecorations {
+  const { chunks } = planReviewDiff(original, doc.toString())
+  const decoRanges: Range<Decoration>[] = []
+  const gutterBuilder = new RangeSetBuilder<GutterMarker>()
+  const seen = new Set<number>()
+  for (const chunk of chunks) {
+    for (const op of chunk.lineOps ?? []) {
+      if (op.bLine == null || seen.has(op.bLine)) continue
+      seen.add(op.bLine)
+      const line = doc.line(Math.min(op.bLine + 1, doc.lines))
+      decoRanges.push(aiMarkerLine.range(line.from))
+      gutterBuilder.add(line.from, line.from, aiChangedGutterMarker)
+    }
+  }
+  return { deco: Decoration.set(decoRanges, true), gutter: gutterBuilder.finish() }
+}
 
 function buildDecorations(original: string, doc: Text): ReviewDecorations {
   const { chunks } = planReviewDiff(original, doc.toString())
@@ -631,12 +662,15 @@ function buildDecorations(original: string, doc: Text): ReviewDecorations {
 
 /** The extension group for one review baseline (stateless across renders;
  *  the caller reconfigures via Compartment when the baseline changes). */
-export function reviewDiffExtension(original: string): Extension[] {
+export function reviewDiffExtension(original: string, opts?: ReviewDiffOptions): Extension[] {
+  const markersOnly = opts?.style === 'markers'
+  const build = (doc: Text): ReviewDecorations =>
+    markersOnly ? buildMarkerDecorations(original, doc) : buildDecorations(original, doc)
   const reviewField = StateField.define<ReviewDecorations>({
-    create: (state) => buildDecorations(original, state.doc),
+    create: (state) => build(state.doc),
     update(value, tr) {
       if (!tr.docChanged) return value
-      return buildDecorations(original, tr.state.doc)
+      return build(tr.state.doc)
     },
     provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
   })
@@ -645,5 +679,9 @@ export function reviewDiffExtension(original: string): Extension[] {
     markers: (view) => view.state.field(reviewField, false)?.gutter ?? RangeSet.empty,
     widgetMarker: (_view, widget) => (widget instanceof DeletionWidget ? deletedChunkGutterMarker : null),
   })
-  return [EditorView.editorAttributes.of({ class: 'cm-merge-b' }), reviewField, reviewGutter]
+  return [
+    EditorView.editorAttributes.of({ class: markersOnly ? 'cm-ai-markers' : 'cm-merge-b' }),
+    reviewField,
+    reviewGutter,
+  ]
 }

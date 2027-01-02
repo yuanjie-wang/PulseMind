@@ -16,7 +16,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { FileTextOutlined } from '@ant-design/icons'
 import { EmptyState } from '../common/EmptyState'
 import { FONT_SIZE } from '../../theme/tokens'
-import { usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
+import { previewTabKey, usePreviewPaneStore, DRAFT_CONVERSATION_KEY } from '../../stores/previewPaneStore'
 import { effectivePreviewMode } from '../../stores/preview-edit'
 import { resolveFileKind } from '../../../../shared/preview/file-kind'
 import { PreviewContent } from './PreviewContent'
@@ -98,11 +98,14 @@ export async function saveAllPreviewDrafts(conversationId?: string | null, all =
 }
 
 export function PreviewPane({ conversationId }: Props): React.ReactElement {
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  // 页签/活动文件走页签作用域（沉浸项目窗口里与会话解绑）；loadedTexts 等
+  // 审阅态仍按会话取——沉浸窗口换会话时 PreviewContent 会按新会话回填盘文。
+  const key = previewTabKey(conversationId)
+  const convArg = conversationId ?? null
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const reloadTicks = usePreviewPaneStore((s) => s.reloadTicks)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
-  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[key])
+  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[conversationId ?? DRAFT_CONVERSATION_KEY])
   const immersiveDefaultEdit = usePreviewPaneStore((s) => s.immersiveDefaultEdit)
   // Edit/element intent on the ACTIVE path skips the burst debounce (see
   // useDeferredPreviewPath) — the body must never trail into an editor.
@@ -124,12 +127,12 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
   useEffect(() => {
     const onSaveRequest = (e: Event) => {
       const path = (e as CustomEvent<string>).detail
-      void savePreviewDraft(path, key)
+      void savePreviewDraft(path, convArg)
     }
     const onSaveAllRequest = (e: Event) => {
       const detail = (e as CustomEvent<{ conversationId?: string | null; all?: boolean; resolve?: (ok?: boolean) => void }>).detail ?? {}
       const all = detail.all === true
-      const targetConv = detail.conversationId === undefined ? key : detail.conversationId
+      const targetConv = detail.conversationId === undefined ? convArg : detail.conversationId
       void saveAllPreviewDrafts(all ? undefined : targetConv, all)
         .then((ok) => detail.resolve?.(ok))
         .catch(() => detail.resolve?.(false))
@@ -140,7 +143,7 @@ export function PreviewPane({ conversationId }: Props): React.ReactElement {
       window.removeEventListener('pulsemind-preview-save', onSaveRequest)
       window.removeEventListener('pulsemind-preview-save-all', onSaveAllRequest)
     }
-  }, [key])
+  }, [key, convArg])
 
   if (!activePath) {
     return (

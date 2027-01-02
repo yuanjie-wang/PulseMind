@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { AppSettings, LlmProfile, LlmProviderConfig } from '../types/settings'
 import { DEFAULT_MAX_CONVERSATIONS } from '../../../shared/conversation-limits'
+import { setEditorSettings } from '../stores/editorSettingsStore'
 
 const DEFAULT_SETTINGS: AppSettings = {
   activeProfileId: '',
@@ -49,6 +50,7 @@ export function useAppSettings(): UseAppSettingsReturn {
     async function load() {
       try {
         const s = await window.electronAPI.getSettings()
+        setEditorSettings(s.editor)
         setSettings(s)
       } catch (err) {
         console.error('Failed to load settings:', err)
@@ -67,6 +69,7 @@ export function useAppSettings(): UseAppSettingsReturn {
   useEffect(() => {
     const unsub = window.electronAPI?.onSettingsChanged?.((next) => {
       setSettings(next)
+      setEditorSettings(next.editor)
     })
     return unsub
   }, [])
@@ -87,6 +90,7 @@ export function useAppSettings(): UseAppSettingsReturn {
     setSaving(true)
     try {
       await window.electronAPI.setSettings(s)
+      setEditorSettings(s.editor)
       setSettings(s)
     } catch (err) {
       console.error('Failed to save settings:', err)
@@ -99,6 +103,7 @@ export function useAppSettings(): UseAppSettingsReturn {
   const reloadSettings = useCallback(async () => {
     try {
       const s = await window.electronAPI.getSettings()
+      setEditorSettings(s.editor)
       setSettings(s)
     } catch (err) {
       console.error('Failed to reload settings:', err)
@@ -110,6 +115,7 @@ export function useAppSettings(): UseAppSettingsReturn {
       setSaving(true)
       try {
         await window.electronAPI.setSettings(updated)
+        setEditorSettings(updated.editor)
         setSettings(updated)
       } catch (err) {
         console.error('Failed to save settings:', err)
@@ -148,6 +154,7 @@ export function useAppSettings(): UseAppSettingsReturn {
         // instead of trusting this snapshot's stale copies (the welcome
         // composer reads activeProfile right after a save).
         const fresh = await window.electronAPI.getSettings()
+        setEditorSettings(fresh.editor)
         setSettings(fresh)
       } catch (err) {
         console.error('Failed to save model config:', err)

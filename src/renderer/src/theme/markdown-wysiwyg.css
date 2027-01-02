@@ -1,0 +1,326 @@
+/* ── 预览 md 的所见即所得编辑器皮肤（2026-12-31）────────────────────────
+   宿主组件 components/preview/MarkdownWysiwyg.tsx（Milkdown/ProseMirror，
+   惰性 chunk）。ProseMirror 渲染的是自己的 DOM，不吃 .x-markdown 两套主题，
+   所以这里按预览渲染视图的视觉度量（x-markdown 主题 + markdown-tables.css
+   覆盖后的最终形态）复刻一份，颜色全走 --pm-* token——明暗自动跟随。 */
+
+.pm-md-wysiwyg {
+  padding: 12px 16px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--pm-text-strong);
+  overflow-wrap: break-word;
+}
+
+.pm-md-wysiwyg .ProseMirror {
+  outline: none;
+  min-height: 100%;
+  caret-color: var(--pm-ink);
+  /* 底部呼吸空间：contenteditable 的 padding 也吃点击——文档末尾（哪怕末块
+     是表格）下方有一大片可点区，点进去光标落到位（配合 trailing 插件）。 */
+  padding-bottom: 120px;
+}
+
+/* 占位/焦点环：ProseMirror 默认在 contenteditable 根上不画焦点框，保持素净。 */
+.pm-md-wysiwyg .ProseMirror-gapcursor {
+  display: none;
+}
+
+.pm-md-wysiwyg p {
+  margin: 0 0 16px;
+}
+
+.pm-md-wysiwyg h1,
+.pm-md-wysiwyg h2,
+.pm-md-wysiwyg h3,
+.pm-md-wysiwyg h4,
+.pm-md-wysiwyg h5,
+.pm-md-wysiwyg h6 {
+  color: var(--pm-text-strong);
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+.pm-md-wysiwyg h1 {
+  font-size: 24px;
+  line-height: 36px;
+}
+.pm-md-wysiwyg h2 {
+  font-size: 20px;
+  line-height: 32px;
+}
+.pm-md-wysiwyg h3 {
+  font-size: 18px;
+  line-height: 30px;
+}
+.pm-md-wysiwyg h4 {
+  font-size: 16px;
+}
+.pm-md-wysiwyg h5,
+.pm-md-wysiwyg h6 {
+  font-size: 14px;
+}
+
+.pm-md-wysiwyg ul,
+.pm-md-wysiwyg ol {
+  margin: 0 0 16px 28px;
+  padding: 0 0 0 16px;
+}
+
+.pm-md-wysiwyg li {
+  margin: 0 0 14px;
+  position: relative;
+}
+
+.pm-md-wysiwyg li > p {
+  margin: 0;
+}
+
+.pm-md-wysiwyg li::marker {
+  color: var(--pm-text-strong);
+}
+
+.pm-md-wysiwyg hr {
+  border: 0;
+  border-top: 1px solid var(--pm-separator-faint);
+  margin: 24px 0;
+}
+
+.pm-md-wysiwyg blockquote {
+  border-left: 4px solid var(--pm-border-strong);
+  padding: 4px 12px;
+  margin: 16px 0;
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 0 6px 6px 0;
+}
+.pm-md-wysiwyg blockquote:hover {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.pm-md-wysiwyg a {
+  color: var(--pm-link);
+  text-decoration: none;
+}
+.pm-md-wysiwyg a:hover {
+  text-decoration: underline;
+}
+
+/* 行内代码（非围栏）：与 x-markdown 行内 code 同款。字体栈与 theme/tokens.ts
+   的 CODE_FONT 逐字一致（CSS 读不到 TS 常量；漂移由 preview-wysiwyg 钉住）。 */
+.pm-md-wysiwyg code {
+  background: var(--pm-code-bg);
+  border-radius: 4px;
+  padding: 2px 6px;
+  margin-inline: 3px;
+  font-size: 12px;
+  font-family: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+
+/* 围栏代码块：@milkdown/plugin-prism 的高亮（decoration 挂 .token.* 类）+ 语言
+   标签（preset 的 toDOM 把 language 落在 pre[data-language] 上，纯 CSS 出一行
+   头，伪元素不可编辑、零 NodeView 风险）。 */
+.pm-md-wysiwyg pre {
+  margin: 0 0 16px;
+  padding: 0;
+}
+.pm-md-wysiwyg pre code {
+  display: block;
+  background: var(--pm-code-bg);
+  padding: 12px 16px;
+  margin: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-family: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--pm-text-strong);
+}
+.pm-md-wysiwyg pre[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  padding: 5px 16px;
+  font-family: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pm-text-faint);
+  background: var(--pm-code-bg);
+  border-bottom: 1px solid var(--pm-separator-faint);
+  border-radius: 6px 6px 0 0;
+  user-select: none;
+}
+.pm-md-wysiwyg pre[data-language] code {
+  border-radius: 0 0 6px 6px;
+}
+
+/* Prism token 色：全走 --pm-* token（明暗自动跟随；design-ladder 幽灵 token
+   门禁覆盖这些 var）。 */
+.pm-md-wysiwyg pre code .token.comment,
+.pm-md-wysiwyg pre code .token.prolog,
+.pm-md-wysiwyg pre code .token.doctype,
+.pm-md-wysiwyg pre code .token.cdata {
+  color: var(--pm-text-faint);
+  font-style: italic;
+}
+.pm-md-wysiwyg pre code .token.keyword,
+.pm-md-wysiwyg pre code .token.atrule,
+.pm-md-wysiwyg pre code .token.selector,
+.pm-md-wysiwyg pre code .token.tag {
+  color: var(--pm-link);
+}
+.pm-md-wysiwyg pre code .token.string,
+.pm-md-wysiwyg pre code .token.char,
+.pm-md-wysiwyg pre code .token.attr-value,
+.pm-md-wysiwyg pre code .token.inserted,
+.pm-md-wysiwyg pre code .token.regex {
+  color: var(--pm-success);
+}
+.pm-md-wysiwyg pre code .token.number,
+.pm-md-wysiwyg pre code .token.boolean,
+.pm-md-wysiwyg pre code .token.constant,
+.pm-md-wysiwyg pre code .token.symbol,
+.pm-md-wysiwyg pre code .token.builtin {
+  color: var(--pm-warn);
+}
+.pm-md-wysiwyg pre code .token.function,
+.pm-md-wysiwyg pre code .token.class-name,
+.pm-md-wysiwyg pre code .token.title,
+.pm-md-wysiwyg pre code .token.attr-name {
+  color: var(--pm-text-strong);
+  font-weight: 600;
+}
+.pm-md-wysiwyg pre code .token.punctuation,
+.pm-md-wysiwyg pre code .token.operator {
+  color: var(--pm-text-muted);
+}
+
+/* LaTeX 公式（wysiwyg-math 惰性插件渲染的 KaTeX 节点）。 */
+.pm-md-wysiwyg .pm-math-inline {
+  display: inline-block;
+  cursor: default;
+}
+.pm-md-wysiwyg .pm-math-block {
+  display: block;
+  margin: 0 0 16px;
+  padding: 4px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.pm-md-wysiwyg .pm-math-block .katex-display {
+  margin: 0;
+}
+
+/* 表格：markdown-tables.css 同款自保配方 + 应用色板。 */
+.pm-md-wysiwyg table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0 0 16px;
+}
+.pm-md-wysiwyg th,
+.pm-md-wysiwyg td {
+  padding: 10px 12px;
+  border: 1px solid var(--pm-border-strong);
+  text-align: left;
+}
+.pm-md-wysiwyg th {
+  background: var(--pm-fill);
+  color: var(--pm-text-strong);
+  font-weight: 600;
+}
+
+.pm-md-wysiwyg img {
+  max-width: 100%;
+}
+
+/* GFM 任务清单：preset-gfm 的 taskListItem 是 li[data-item-type="task"]，
+   勾选框是 plugin 注入的 .milkdown-task-checkbox widget（li 直接子元素）。
+   做成预览任务卡同款的圆角方框。 */
+.pm-md-wysiwyg li[data-item-type='task'] {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: -16px;
+}
+.pm-md-wysiwyg li[data-item-type='task']::marker {
+  content: '';
+}
+.pm-md-wysiwyg li[data-item-type='task'] > .milkdown-task-checkbox {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--pm-border-strong);
+  border-radius: 4px;
+  background: var(--pm-bg);
+  cursor: pointer;
+  padding: 0;
+  margin: 3px 0 0;
+  flex: none;
+}
+.pm-md-wysiwyg li[data-item-type='task'] > .milkdown-task-checkbox:checked {
+  background: var(--pm-success);
+  border-color: var(--pm-success);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-size: 10px 10px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+/* 选中高亮：比 UI 通用的 --pm-link-bg（8%）重一档——内容区选区几乎不可见
+   等于「编辑没有回应感」，Typora 级的选区在 18–22% 一档。 */
+.pm-md-wysiwyg .ProseMirror ::selection,
+.pm-md-wysiwyg .ProseMirror > * ::selection {
+  background: rgba(22, 119, 255, 0.2);
+}
+
+/* ── ProseMirror 基础行为样式（upstream prosemirror-view/style/prosemirror.css
+   的必要子集原样并入；直接 import 会因 @milkdown/kit 的 sideEffects:false 被
+   esbuild/Vite 当无副作用丢弃）────────────────────────────────────────── */
+.ProseMirror {
+  position: relative;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  -webkit-font-variant-ligatures: none;
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0;
+}
+.ProseMirror pre {
+  white-space: pre-wrap;
+}
+.ProseMirror li {
+  position: relative;
+}
+.ProseMirror-hideselection *::selection {
+  background: transparent;
+}
+.ProseMirror-hideselection {
+  caret-color: transparent;
+}
+.ProseMirror [draggable][contenteditable='false'] {
+  user-select: text;
+}
+.ProseMirror-selectednode {
+  outline: 2px solid #8cf;
+}
+li.ProseMirror-selectednode {
+  outline: none;
+}
+li.ProseMirror-selectednode::after {
+  content: '';
+  position: absolute;
+  left: -32px;
+  right: -2px;
+  top: -2px;
+  bottom: -2px;
+  border: 2px solid #8cf;
+  pointer-events: none;
+}
+img.ProseMirror-separator {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+}

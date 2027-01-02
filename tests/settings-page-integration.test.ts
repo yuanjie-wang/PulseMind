@@ -259,6 +259,34 @@ describe('SettingsPage model-settings integration', () => {
   })
 })
 
+describe('SettingsPage editor tab（2027-01-02 刀三）', () => {
+  it('opens the editor section, renders per-language rows and persists live toggles', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const save = vi.fn().mockResolvedValue(undefined)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = await mountSettingsPage(container, save)
+    try {
+      await openTab(container, '编辑器')
+      expect(container.querySelector('[data-pm-editor-language-overrides]')).not.toBeNull()
+      expect(container.querySelector('[data-editor-lang="python"]')).not.toBeNull()
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="字号"]')).not.toBeNull()
+      const wrap = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="自动换行"]')
+      expect(wrap).not.toBeNull()
+      expect(wrap!.getAttribute('aria-checked')).toBe('false')
+
+      await act(async () => { wrap!.click(); await flush() })
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(save.mock.calls[0][0]).toMatchObject({ editor: { wordWrap: true } })
+      expect(wrap!.getAttribute('aria-checked')).toBe('true')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('SettingsPage 同分区行点击短路（review_20261215 中3）', () => {
   it('分区开着时再点同一菜单行不触发 leave guard（一旦弹「放弃？」，点确认后分区不卸载、草稿原样 = 假放弃）', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

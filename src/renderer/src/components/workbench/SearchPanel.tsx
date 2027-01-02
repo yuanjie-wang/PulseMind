@@ -20,9 +20,9 @@
 // 诚实边界：帽截断（truncated）必须说出来——一张看起来完整的列表不能冒充
 // 全量；`--sort path` 给结果确定性（跨两次输入相同前缀时行序稳定）。
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Input, Spin, Tooltip, type InputRef } from 'antd'
-import { openInPreviewPane } from '../../stores/previewPaneStore'
+import { openInPreviewPane, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { useSecondaryLayoutStore } from '../../stores/secondaryLayoutStore'
 import { useTranslation } from '../../i18n/useTranslation'
 import { parseSearchLine, type WorkspaceSearchRow } from '../../../../shared/workspace-search'
@@ -74,6 +74,17 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
   const [busy, setBusy] = useState(false)
   const inputRef = useRef<InputRef | null>(null)
   const focusTick = useSecondaryLayoutStore((s) => s.searchFocusTick)
+  // Multi-workspace: search every workspace root of the current project and
+  // merge their hits (paths are absolute, so rows from different roots never
+  // collide). `workspaceDir` stays first as the active root.
+  const allWorkspaceDirs = usePreviewPaneStore((s) => s.workspaceDirs)
+  const searchRoots = useMemo(() => {
+    const out: string[] = []
+    for (const dir of [workspaceDir, ...allWorkspaceDirs]) {
+      if (dir && !out.includes(dir)) out.push(dir)
+    }
+    return out
+  }, [workspaceDir, allWorkspaceDirs])
 
   useEffect(() => {
     if (focusTick <= 0) return
@@ -93,23 +104,36 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
     let cancelled = false
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a new query must drop the previous one's rows synchronously: showing stale hits under a fresh query is worse than one extra render (PreviewContent's load() disable, same shape)
     setBusy(true)
-    void window.electronAPI
-      .searchWorkspace({ query: debounced, dir: workspaceDir, caseSensitive, maxResults: DEFAULT_MAX_RESULTS })
-      .then((res) => {
+    void Promise.all(
+      searchRoots.map((dir) =>
+        window.electronAPI
+          .searchWorkspace({ query: debounced, dir, caseSensitive, maxResults: DEFAULT_MAX_RESULTS })
+          .then((res) => ({ ok: true as const, res }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
+      ),
+    )
+      .then((settled) => {
         if (cancelled) return
-        if (!res.ok) {
-          setGen({ rows: [], truncated: false, error: res.error ?? t('searchPanel.failed') })
-        } else {
-          setGen({
-            rows: (res.lines ?? []).map(parseSearchLine).filter((r): r is WorkspaceSearchRow => r != null),
-            truncated: res.truncated === true,
-            error: null,
-          })
+        const rows: WorkspaceSearchRow[] = []
+        let truncated = false
+        let error: string | null = null
+        for (const item of settled) {
+          if (!item.ok) {
+            if (!error) error = item.err instanceof Error ? item.err.message : String(item.err)
+            continue
+          }
+          if (!item.res.ok) {
+            if (!error) error = item.res.error ?? t('searchPanel.failed')
+            continue
+          }
+          rows.push(...(item.res.lines ?? []).map(parseSearchLine).filter((r): r is WorkspaceSearchRow => r != null))
+          if (item.res.truncated === true) truncated = true
         }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setGen({ rows: [], truncated: false, error: err instanceof Error ? err.message : String(err) })
+        if (rows.length > DEFAULT_MAX_RESULTS) {
+          rows.length = DEFAULT_MAX_RESULTS
+          truncated = true
+        }
+        setGen({ rows, truncated, error: rows.length > 0 ? null : error })
       })
       .finally(() => {
         if (!cancelled) setBusy(false)
@@ -117,10 +141,18 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
     return () => {
       cancelled = true
     }
-  }, [debounced, workspaceDir, caseSensitive, active, t])
+  }, [debounced, searchRoots, caseSensitive, active, t])
 
   const shown = active ? gen : IDLE_GEN
   const runSearch = (): void => setDebounced(query.trim()) // 大小写切换后立即重跑，不等防抖
+  const displayPath = (path: string): string => {
+    for (const root of searchRoots) {
+      for (const sep of ['/', '\\']) {
+        if (path.startsWith(`${root}${sep}`)) return path.slice(root.length + 1)
+      }
+    }
+    return path
+  }
 
   // 结果行的匹配窗口：固定串检索（rg -F），indexOf 即真坐标；不区分大小写时
   // 两侧 lowercase 再找。命中 ±60/80 字符，窗口外省略号——长行不再一刀切头
@@ -200,7 +232,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
               >
                 <span className="pm-search-hit-head">
                   <span className="pm-search-hit-path" title={r.path}>
-                    {r.path.startsWith(workspaceDir + '/') ? r.path.slice(workspaceDir.length + 1) : r.path}
+                    {displayPath(r.path)}
                   </span>
                   <span className="pm-search-hit-line">{`:${r.line}`}</span>
                 </span>
@@ -215,6 +247,7 @@ function SearchBody({ workspaceDir }: Props): React.ReactElement {
 }
 
 export function SearchPanel({ workspaceDir }: Props): React.ReactElement {
+  const allDirs = usePreviewPaneStore((s) => s.workspaceDirs)
   return (
     <div
       data-ws-search-panel
@@ -227,7 +260,7 @@ export function SearchPanel({ workspaceDir }: Props): React.ReactElement {
         background: 'var(--pm-bg)',
       }}
     >
-      <SearchBody key={workspaceDir} workspaceDir={workspaceDir} />
+      <SearchBody key={`${workspaceDir ?? ''}#${allDirs.join('|')}`} workspaceDir={workspaceDir} />
     </div>
   )
 }

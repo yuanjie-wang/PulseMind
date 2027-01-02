@@ -298,7 +298,7 @@ describe('wiring scans: capture hooks, IPC chain, hard-delete cleanup', () => {
     expect(sm).toContain("this.emit(sessionId, { type: 'preview_baseline_reset' })")
     const askFn = sm.slice(sm.indexOf('async ask('), sm.indexOf('async ask(') + 9000)
     expect(askFn.indexOf('await resetConversationTaskBaselines')).toBeLessThan(askFn.indexOf('const startTurn'))
-    expect(sm).toContain("this.ask(sessionId, content, undefined, undefined, undefined, undefined, { preservePreviewBaseline: true })")
+    expect(sm).toContain("this.ask(sessionId, content, undefined, undefined, undefined, { preservePreviewBaseline: true })")
     const pipeline = read('src/main/pipeline/pipeline-engine.ts')
     expect(pipeline).toContain('{ preservePreviewBaseline: true }')
     const payloads = read('src/shared/agent-protocol/payloads.ts')

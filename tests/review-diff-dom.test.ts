@@ -240,6 +240,46 @@ describe('review-diff DOM：单行修改两行渲染', () => {
     expect(removed.dom.querySelector('.cm-changedLine')?.textContent).toBe('abc')
   })
 
+  it('编辑态轻量标记：只给改动/新增行铺 cm-aiChangedLine + gutter 条，不插删除块', () => {
+    const parent = document.createElement('div')
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: '第五行：第六次修改\n新增一行\n',
+        extensions: [reviewDiffExtension('第五行：第五次修改\n', { style: 'markers' })],
+      }),
+      parent,
+    })
+    views.push(view)
+    const changedLines = [...view.dom.querySelectorAll('.cm-aiChangedLine')].map((el) => el.textContent)
+    expect(changedLines).toEqual(['第五行：第六次修改', '新增一行'])
+    expect(view.dom.querySelectorAll('.cm-deletedChunk').length).toBe(0)
+    expect(view.dom.querySelectorAll('.cm-changedLine').length).toBe(0)
+    expect(view.dom.querySelectorAll('.cm-aiChangedGutter').length).toBeGreaterThan(0)
+    expect(view.dom.classList.contains('cm-ai-markers')).toBe(true)
+  })
+
+  it('轻量模式切回完整 diff：同一 Compartment 重配后删除块回来、轻量类消失', () => {
+    const comp = new Compartment()
+    const parent = document.createElement('div')
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: '新内容',
+        extensions: [comp.of(reviewDiffExtension('旧内容', { style: 'markers' }))],
+      }),
+      parent,
+    })
+    views.push(view)
+    expect(view.dom.querySelectorAll('.cm-aiChangedLine').length).toBe(1)
+    expect(view.dom.querySelectorAll('.cm-deletedChunk').length).toBe(0)
+    view.dispatch({ effects: comp.reconfigure([]) })
+    view.dispatch({ effects: comp.reconfigure(reviewDiffExtension('旧内容', { style: 'full' })) })
+    expect(view.dom.querySelectorAll('.cm-aiChangedLine').length).toBe(0)
+    expect(view.dom.querySelectorAll('.cm-deletedChunk').length).toBe(1)
+    expect(view.dom.querySelectorAll('.cm-changedLine').length).toBe(1)
+  })
+
   it('基线切换的两段式 reconfigure：旧装饰消失，新基线两行形态生效', () => {
     const comp = new Compartment()
     const parent = document.createElement('div')

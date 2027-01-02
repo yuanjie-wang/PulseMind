@@ -28,11 +28,12 @@ import { FallbackCard } from './FallbackCard'
 import { FileInfoBar } from './FileInfoBar'
 import { ImagePreview } from './ImagePreview'
 import { useTranslation } from '../../i18n/useTranslation'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore, type PreviewReviewMode } from '../../stores/previewPaneStore'
 import { useHtmlEditStore } from '../../stores/htmlEditStore'
 import { ensurePreviewAutosaveScheduler } from './preview-save'
 import {
   makeDraftFromDisk,
+  makeRebasedDraft,
   conflictDecision,
   effectivePreviewMode,
   isDirty,
@@ -47,6 +48,10 @@ import {
 // mounted by the always-open workbench shell, so without this the engine rides
 // the entry chunk of a launch that may never open a .docx.
 const LazyDocxPreview = React.lazy(async () => ({ default: (await import('./DocxPreview')).DocxPreview }))
+
+// 预览即编辑（2026-12-31）：markdown view 态的所见即所得编辑器（Milkdown
+// chunk，ProseMirror + remark）——与 CodeMirror 同款 React.lazy 分包纪律。
+const LazyMarkdownWysiwyg = React.lazy(async () => ({ default: (await import('./MarkdownWysiwyg')).default }))
 
 /** How long the reveal flash stays before the target is consumed and the
  *  highlight drops (PLAN-ide-linkage 1b). */
@@ -359,6 +364,63 @@ function RenderedDiffPane({
   )
 }
 
+/** 审阅条（2027-01-02 审阅/编辑解耦）：AI 改动存在时展示当前呈现模式；
+ *  'diff' = 完整 diff，'edit' = 正常编辑 + 轻量标记。按钮只切换呈现，不修改
+ *  基线也不产生接受/拒绝动作。 */
+function ReviewBar({
+  path,
+  conversationId,
+  mode,
+  canEdit,
+}: {
+  path: string
+  conversationId: string | null
+  mode: PreviewReviewMode
+  canEdit: boolean
+}): React.ReactElement {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-pm-review-bar
+      data-pm-review-mode={mode}
+      style={{
+        height: 28,
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        padding: '0 10px',
+        borderBottom: '1px solid var(--pm-separator-faint)',
+        background: 'var(--pm-bg)',
+      }}
+    >
+      <span style={{ fontSize: 11, color: 'var(--pm-text-muted)' }}>{t('previewPane.mdDiffLabel')}</span>
+      {canEdit && (
+        <button
+          type="button"
+          data-pm-review-action
+          onClick={() =>
+            usePreviewPaneStore.getState().setReviewMode(conversationId, path, mode === 'diff' ? 'edit' : 'diff')
+          }
+          style={{
+            marginLeft: 'auto',
+            border: '1px solid var(--pm-border-hairline)',
+            background: 'var(--pm-bg)',
+            color: 'var(--pm-text-strong)',
+            borderRadius: 4,
+            height: 20,
+            padding: '0 8px',
+            fontSize: 11,
+            cursor: 'pointer',
+          }}
+        >
+          {mode === 'diff' ? t('previewPane.edit') : t('previewPane.reviewCompare')}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function PreviewContent({
   path,
   reloadTick,
@@ -387,14 +449,25 @@ export function PreviewContent({
   const externalChange = usePreviewPaneStore((s) => !!s.externalChanges[path])
   const reveal = usePreviewPaneStore((s) => s.revealTargets[path])
   const [revealLine, setRevealLine] = useState<number | null>(null)
-  // Agent-change review diff (2026-11-01 pivot): the VIEW half highlights what
-  // the AGENT changed (pre-change base vs the fresh disk text, read-only, no
-  // controls). The user's own typing earns no diff (user ruling) — edit mode
-  // never mounts the merge extension.
+  // Agent-change review diff (2026-11-01 pivot; 2027-01-02 审阅/编辑解耦):
+  // full diff in review mode, light markers in edit mode; both compare against
+  // the fixed task baseline and never draw accept/reject controls.
   const diffOn = usePreviewPaneStore((s) => s.diffVisible[convKey]?.[path] ?? true)
   const agentBaseline = usePreviewPaneStore((s) => s.agentDiffBases[convKey]?.[path])
   const agentBase = taskBaselineText(agentBaseline)
-  const viewDiffBase = !editMode && diffOn && agentBase != null && !(state.status === 'ready' && state.text === agentBase) ? agentBase : null
+  // 审阅/编辑解耦（2027-01-02）：diff 不再由草稿是否干净决定，基线在整轮
+  // 内固定；用户输入只切呈现模式（edit → 轻量标记），不撤掉 diff 信息。
+  // 其余类型维持 !editMode 口径（差异半边本就是 RenderedDiffPane 的只读
+  // FileEditor, 由显式 渲染/差异 切换驱动）。
+  const storedReviewMode = usePreviewPaneStore((s) => s.reviewModes[convKey]?.[path])
+  const draftDirty = !!draft && isDirty(draft)
+  const textValue = draft?.content ?? (state.status === 'ready' ? state.text : '')
+  const agentDiffAvailable =
+    agentBase != null && (kind === 'text' ? textValue !== agentBase : state.status === 'ready' && state.text !== agentBase)
+  const viewDiffBase = diffOn && agentDiffAvailable && (kind === 'text' || !editMode) ? agentBase : null
+  // 未读 AI 改动首次打开默认完整 diff；脏草稿（正在编辑）默认 edit，避免把
+  // 用户从编辑态抢走；用户显式切换写入 reviewModes 后跨标签页记住。
+  const textReviewMode: PreviewReviewMode = !diffOn ? 'edit' : (storedReviewMode ?? (draftDirty ? 'edit' : 'diff'))
 
   // Restore the current user turn's persisted baseline when a file is opened
   // or reopened (or after an app restart): the completion event is not the
@@ -471,13 +544,129 @@ export function PreviewContent({
     (next: string) => {
       ensurePreviewAutosaveScheduler()
       const st = usePreviewPaneStore.getState()
+      // 用户输入进入编辑态并记住；远程采用（external value adoption）回传
+      // 的 next 等于当前盘文，不应把刚落地的 AI 改动直接切回 edit。
+      if (kind === 'text' && state.status === 'ready' && next !== state.text && st.reviewModes[convKey]?.[path] !== 'edit') {
+        st.setReviewMode(conversationId, path, 'edit')
+      }
       const disk = state.status === 'ready' ? state.text : ''
       const entry = st.drafts[path] ?? makeDraftFromDisk(disk)
       st.setDraft(path, { ...entry, content: next })
       if (st.saveStates[path]) st.setSaveState(path, null)
     },
+    [path, state, kind, convKey, conversationId],
+  )
+
+  // ── 预览即编辑（2027-01-01）：text/代码文件 view 态直接可编辑，不再需要在
+  // 「预览」「编辑」间切换。回落门与 WYSIWYG 同款：截断/超大保持只读（在截断
+  // 文本上编辑再保存=丢数据）；字符数上界先做一道便宜的粗筛，精确字节门由
+  // 上面的 effect 发布的 oversized 旗补齐。──
+  const textEditable =
+    state.status === 'ready' && !state.truncated && !oversized && state.text.length <= MAX_EDITABLE_BYTES
+  // 截断/超大只读回落时始终用完整 diff（无法编辑就不进入轻量标记态）。
+  const textReviewDisplay: PreviewReviewMode = textEditable ? textReviewMode : 'diff'
+  const textReviewStyle: 'full' | 'markers' = textReviewDisplay === 'edit' ? 'markers' : 'full'
+
+  // ── 预览即编辑（2026-12-31）：markdown view 态挂所见即所得编辑器。──
+  // 回落门：截断（>2M 字符帽，编辑半截文本再保存=丢数据）或超 1MB
+  // （MAX_EDITABLE_BYTES，oversized 旗已由下面的决策 effect 发布）不进
+  // WYSIWYG，保持只读 MarkdownPreview；全空白文件也不进——remark 解析空串
+  // 产出的空 doc 不满足 ProseMirror 的 block+ 内容约束，editor create 直接
+  // 失败（空文件的编辑路径走 ⋯菜单的「源码」）。
+  const wysiwygActive =
+    // /\S/.test 而不是 trim()：门在每次渲染求值，trim 会整串拷贝（≤1MB），
+    // 正则扫到首个非空白即停。
+    !editMode && kind === 'markdown' && state.status === 'ready' && !state.truncated && !oversized && /\S/.test(state.text)
+
+  // WYSIWYG 的 rebase 臂：编辑器对 remark 规整后的首帧序列化对账。脏草稿是
+  // 用户的事实源，不碰；干净草稿/无草稿时把规整文本同时落成 content+baseline
+  // （makeRebasedDraft）——打开文件不产生假脏、不触发写盘；序列化与盘上文
+  // 本一致时连草稿都不建。
+  const rebaseWysiwygText = useCallback(
+    (serialized: string) => {
+      if (state.status !== 'ready') return
+      const st = usePreviewPaneStore.getState()
+      const entry = st.drafts[path]
+      if (entry && isDirty(entry)) return
+      if (!entry && serialized === makeDraftFromDisk(state.text).baseline) return
+      st.setDraft(path, makeRebasedDraft(state.text, serialized))
+    },
     [path, state],
   )
+
+  // WYSIWYG 的重置令牌：仅在外部采用/重读采用（clean-or-absent 草稿下的新
+  // 盘上文本）时 bump——用户正在打字（脏）绝不重置文档。组件侧对等值跳过，
+  // 干净保存自己的重读不搅动光标。
+  const [wysiwygEpoch, setWysiwygEpoch] = useState(0)
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    const entry = usePreviewPaneStore.getState().drafts[path]
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 派生自新读盘文的重置令牌（同 conflictDecision/reveal 的 effect 形态）
+    if (!entry || !isDirty(entry)) setWysiwygEpoch((e) => e + 1)
+  }, [state, path])
+
+  // 丢字修复（2026-12-31 三轮）：reset 撞上 listener 防抖窗口内的未落账击键
+  // 时，编辑器把实时文档交回来——按「用户内容」落草稿并标外部改动弹冲突横
+  // 幅（保留我的修改 = 以盘上新文为 expectContent 写回实时文档），绝不静默
+  // 替换。复用 ConflictBanner 的两条出路，语义与源码态的外部改动一致。
+  const keepLiveOverExternal = useCallback(
+    (live: string) => {
+      if (state.status !== 'ready') return
+      const st = usePreviewPaneStore.getState()
+      const entry = st.drafts[path] ?? makeDraftFromDisk(state.text)
+      st.setDraft(path, { ...entry, content: live })
+      st.markExternalChange(path)
+    },
+    [path, state],
+  )
+
+  // 快赢包（2026-12-31 增强）：WYSIWYG 内 ⌘/Ctrl+Click 链接交给系统浏览器
+  // （与 WebChip 同一桥：openExternal）；普通点击仍是定位光标编辑链接文字。
+  const openWysiwygLink = useCallback((href: string) => {
+    if (/^(https?:|mailto:)/i.test(href)) {
+      window.electronAPI.openExternal(href).catch(() => {})
+    }
+  }, [])
+
+  // 粘贴图片落盘：原始字节经 savePasteImage 写 ~/.pulsemind/tmp/paste-image/
+  // （不经 JPEG 重编码，截图文字不糊），回正斜杠路径供 ![](path) 引用与
+  // rewriteImageSrc / LocalImage 的 local-file:// 改写。
+  const pasteWysiwygImage = useCallback(async (file: File): Promise<string | null> => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let binary = ''
+      const CHUNK = 0x8000
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK))
+      }
+      const base64 = btoa(binary)
+      const ext = (file.type.split('/')[1] || 'png').toLowerCase().replace('jpeg', 'jpg')
+      const res = await window.electronAPI.savePasteImage(base64, ext)
+      if (!res?.success || !res.path) return null
+      return res.path.replace(/\\/g, '/')
+    } catch {
+      return null
+    }
+  }, [])
+
+  const wysiwygEl = wysiwygActive ? (
+    <Suspense fallback={<Skeleton lines={10} label="正在加载编辑器" style={{ padding: 24 }} />}>
+      <LazyMarkdownWysiwyg
+        value={state.status === 'ready' ? draft?.content ?? state.text : ''}
+        path={path}
+        onChange={updateDraft}
+        onInitText={rebaseWysiwygText}
+        onSave={() => {
+          // 与 CM 的 ⌘S 同一条缝：工具栏/菜单的保存钮拥有真正的写序列。
+          window.dispatchEvent(new CustomEvent('pulsemind-preview-save', { detail: path }))
+        }}
+        resetToken={wysiwygEpoch}
+        onLiveDrift={keepLiveOverExternal}
+        onOpenLink={openWysiwygLink}
+        onPasteImage={pasteWysiwygImage}
+      />
+    </Suspense>
+  ) : null
 
   // Every freshly-read disk text funnels through the conflict decision
   // (PLAN-preview-edit T3/D7). The initial load has no decision to make
@@ -543,8 +732,12 @@ export function PreviewContent({
     st.setAgentDiffBase(conversationId, path, { kind: 'text', content: before })
     st.clearAgentDiffCapture(conversationId, path)
     // A new review auto-shows (auto-show ruling reused): an explicit earlier
-    // 隐藏改动 must not swallow the NEXT agent change.
-    st.setDiffVisible(conversationId, path, true)
+    // 隐藏改动 must not swallow the NEXT agent change. 脏草稿仍在编辑态时
+    // 保持编辑态（不把完整 diff/差异半边强行推到正在输入的文件上）。
+    const liveDraft = st.drafts[path]
+    const liveDirty = !!liveDraft && isDirty(liveDraft)
+    if (!liveDirty) st.setDiffVisible(conversationId, path, true)
+    st.setReviewMode(conversationId, path, liveDirty ? 'edit' : 'diff')
   }, [state, path, convKey, conversationId])
 
   if (kind === 'image') return <ImagePreview path={path} />
@@ -595,10 +788,10 @@ export function PreviewContent({
     )
   }
 
-  // ── Edit mode size gate (D1/D3): markdown / text / csv / html all edit
-  // their SOURCE text. Applies to every editable kind, the unified text
-  // branch included. ──
-  if (editMode && isEditableKind(kind)) {
+  // ── Edit mode size gate (D1/D3): markdown / csv / html edit their SOURCE
+  // text. text 在 view 态已直接可编辑，超大/截断回落只读 CM（textEditable），
+  // 不再走「编辑态 tooLarge」分支。 ──
+  if (editMode && isEditableKind(kind) && kind !== 'text') {
     const bytes = new TextEncoder().encode(state.text).length
     if (!isEditableSize(bytes)) {
       return (
@@ -609,28 +802,29 @@ export function PreviewContent({
     }
   }
 
-  // ── text: the unified CM instance (PLAN-codemirror-view). One lazy editor
-  // serves view and edit; the readOnly flip reconfigures in place — no
-  // remount, so scroll position, undo history and the draft all survive the
-  // 查看↔编辑 flip. Draft wiring only in edit mode (CodeMirrorEditor header
-  // note 3): the flip adopts the draft via the value effect, and a view-side
-  // listener would feed that disk text straight back into the setter, wiping
-  // the dirty draft. ──
-  // The tree SHAPE must be identical across the flip (both modes render
-  // TruncationNotice; show=false collapses to a fragment) — the edit branch
-  // returning `body` bare unmounts the fragment wrapper and remounts the
-  // whole editor (probe: same-node=false).
+  // ── text: the unified CM instance (PLAN-codemirror-view) — 预览即编辑
+  // （2027-01-01）：view 态直接可编辑，不再有查看/编辑翻转。只有截断/超大
+  // （textEditable=false）才以只读形态呈现。草稿接线常开（与 WYSIWYG 同款），
+  // 草稿经 store 跨标签页保留；冲突横幅在可编辑态同样在场。 ──
   if (kind === 'text') {
     const body = (
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        {editMode && externalChange && <ConflictBanner path={path} diskText={state.text} />}
+        {textEditable && externalChange && <ConflictBanner path={path} diskText={state.text} />}
+        {viewDiffBase != null && (
+          <ReviewBar
+            path={path}
+            conversationId={conversationId}
+            mode={textReviewDisplay}
+            canEdit={textEditable}
+          />
+        )}
         <div style={{ flex: 1, minHeight: 0 }}>
           <FileEditor
-            value={editMode ? draft?.content ?? state.text : state.text}
+            value={draft?.content ?? state.text}
             path={path}
-            onChange={editMode ? updateDraft : undefined}
+            onChange={textEditable ? updateDraft : undefined}
             onSave={
-              editMode
+              textEditable
                 ? () => {
                     // The toolbar's save button owns the actual write; dispatch
                     // a custom event so ⌘S in the editor and the button share
@@ -639,16 +833,17 @@ export function PreviewContent({
                   }
                 : undefined
             }
-            readOnly={!editMode}
+            readOnly={!textEditable}
             revealLine={revealLine}
             viewDiffBase={viewDiffBase}
+            reviewDiffStyle={textReviewStyle}
           />
         </div>
       </div>
     )
-    // Edit text is ≤ MAX_EDITABLE_BYTES (gate above) — far under the 2M-char
-    // render cap — so the truncation notice is view-only.
-    return <TruncationNotice show={!editMode && state.truncated}>{body}</TruncationNotice>
+    // 截断/超大（textEditable=false）时只读展示并挂上提示；可编辑态文本
+    // ≤ MAX_EDITABLE_BYTES 远小于 2M 渲染帽，提示不出现。
+    return <TruncationNotice show={state.truncated}>{body}</TruncationNotice>
   }
 
   // ── Edit mode (D1/D3): markdown / csv / html (text returned above).
@@ -676,20 +871,28 @@ export function PreviewContent({
   }
 
   if (kind === 'markdown') {
-    // Markdown has no source editor in view mode, so its agent-change review
-    // lives in a dedicated source-diff pane (2026-12-22): when a baseline
-    // exists and the file changed, offer 渲染 / 差异; the diff side reuses the
-    // read-only FileEditor merge view, the rendered side keeps MarkdownPreview.
+    // Markdown view 态（2026-12-31 起即所见即所得编辑器）：agent 改动审阅仍走
+    // 渲染/差异双模式（2026-12-22 先例）——差异半边不变（只读 merge），渲染
+    // 半边换成同一台 WYSIWYG。回落门（截断/超大）保持只读 MarkdownPreview。
+    // 冲突横幅在 WYSIWYG 可编辑的两条路径上都要在场（源码态分支已有）。
     const markdownDiffAvailable = !editMode && agentBase != null && state.status === 'ready' && state.text !== agentBase
-    if (!markdownDiffAvailable) return <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
-    return (
+    const renderedHalf = wysiwygEl ?? <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>
+    const mdBody = markdownDiffAvailable ? (
       <RenderedDiffPane
         path={path}
         conversationId={conversationId}
         diffOn={diffOn}
-        rendered={<TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>}
+        rendered={renderedHalf}
         diff={<FileEditor value={state.text} path={path} readOnly viewDiffBase={viewDiffBase} />}
       />
+    ) : (
+      renderedHalf
+    )
+    return (
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {wysiwygActive && externalChange && <ConflictBanner path={path} diskText={state.text} />}
+        <div style={{ flex: 1, minHeight: 0 }}>{mdBody}</div>
+      </div>
     )
   }
   if (kind === 'csv') return <TruncationNotice show={state.truncated}><CsvPreview text={state.text} path={path} /></TruncationNotice>

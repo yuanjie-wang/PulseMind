@@ -4,9 +4,10 @@ import { safeStorage } from 'electron'
 import { SETTINGS_PATH, DATA_DIR } from './index'
 import { resolveEnvVarsDeep, resolveEnvVarsInString } from '../../shared/env'
 import { toSandboxApprovalMode } from '../../shared/sandbox/policy'
-import type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider } from '../../shared/types/settings'
+import type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider, EditorSettings, EditorLanguageSettings } from '../../shared/types/settings'
 import type { ProjectSortMode } from '../../shared/types/project'
 import { DEFAULT_MAX_CONVERSATIONS, normalizeMaxConversations } from '../../shared/conversation-limits'
+import { clampEditorTabSize, clampEditorFontSize } from '../../shared/preview/editor-settings'
 
 const DEFAULT_WORKSPACE_DIR = join(DATA_DIR, 'workspace')
 
@@ -563,6 +564,47 @@ function readBrowserSettings(group: Record<string, unknown>): NonNullable<AppSet
   return out as NonNullable<AppSettings['browser']>
 }
 
+/** 代码编辑器设置（2027-01-02 刀三）：数值钳制、布尔严格类型，未知子键保留
+ *  （与 readGroup 约定一致）；byLanguage 逐语言清洗，空条目丢弃。 */
+function cleanEditorIndentFields(out: Record<string, unknown>): void {
+  if (out.tabSize !== undefined) {
+    const clamped = clampEditorTabSize(out.tabSize)
+    if (clamped === undefined) delete out.tabSize
+    else out.tabSize = clamped
+  }
+  if (out.insertSpaces !== undefined && typeof out.insertSpaces !== 'boolean') delete out.insertSpaces
+}
+
+function readEditorSettings(group: Record<string, unknown>): EditorSettings {
+  const out: Record<string, unknown> = { ...group }
+  cleanEditorIndentFields(out)
+  if (out.fontSize !== undefined) {
+    const clamped = clampEditorFontSize(out.fontSize)
+    if (clamped === undefined) delete out.fontSize
+    else out.fontSize = clamped
+  }
+  for (const key of ['wordWrap', 'formatOnSave'] as const) {
+    if (out[key] !== undefined && typeof out[key] !== 'boolean') delete out[key]
+  }
+  if (out.byLanguage !== undefined) {
+    if (out.byLanguage && typeof out.byLanguage === 'object' && !Array.isArray(out.byLanguage)) {
+      const byLang: Record<string, EditorLanguageSettings> = {}
+      for (const [lang, raw] of Object.entries(out.byLanguage as Record<string, unknown>)) {
+        if (!/^[A-Za-z0-9+#._-]+$/.test(lang)) continue
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+        const entry: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
+        cleanEditorIndentFields(entry)
+        if (Object.keys(entry).length > 0) byLang[lang] = entry as EditorLanguageSettings
+      }
+      if (Object.keys(byLang).length > 0) out.byLanguage = byLang
+      else delete out.byLanguage
+    } else {
+      delete out.byLanguage
+    }
+  }
+  return out as EditorSettings
+}
+
 const FALLBACK_SETTINGS: AppSettings = {
   activeProfileId: '',
   providers: [],
@@ -722,6 +764,7 @@ export class SettingsStore {
           commands: readGroup(parsed.commands, readCommandsSettings),
           knowledge: readGroup(parsed.knowledge, readKnowledgeSettings),
           browser: readGroup(parsed.browser, readBrowserSettings),
+          editor: readGroup(parsed.editor, readEditorSettings),
           // 例行结算 webhook（PLAN-routine-triggers M1）：url/secret 逐字保留
           // （${ENV} 占位符在发送时解析，与供应商密钥同惯例），onSettled 缺省开。
           notifications: readGroup(parsed.notifications, readNotificationsSettings),

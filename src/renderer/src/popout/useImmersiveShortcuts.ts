@@ -9,7 +9,7 @@ import { useEffect, useRef } from 'react'
 import { Modal } from 'antd'
 import type { ImmersiveShortcutAction } from '../../../shared/immersive-shortcuts'
 import { isDirty } from '../stores/preview-edit'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../stores/previewPaneStore'
+import { previewTabKey, usePreviewPaneStore } from '../stores/previewPaneStore'
 import { useSecondaryLayoutStore } from '../stores/secondaryLayoutStore'
 import { saveAllPreviewDrafts, savePreviewDraft } from '../components/preview/PreviewPane'
 import { useTranslation } from '../i18n/useTranslation'
@@ -34,7 +34,7 @@ export function useImmersiveShortcuts({ enabled, conversationId, onQuickOpen }: 
     const run = (action: ImmersiveShortcutAction): void => {
       const store = usePreviewPaneStore.getState()
       const conv = convRef.current ?? null
-      const key = conv ?? DRAFT_CONVERSATION_KEY
+      const key = previewTabKey(conv)
       const activePath = store.activeByConversation[key] ?? null
       const closeActive = (path: string): void => store.closeTab(conv, path)
       const requestCloseActive = (): void => {

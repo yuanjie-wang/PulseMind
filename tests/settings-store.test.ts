@@ -106,6 +106,40 @@ describe('SettingsStore.get', () => {
     expect((await junk.get()).voiceLanguage).toBe('zh')
   })
 
+  it('normalizes editor settings: clamps ranges, drops junk, sanitizes byLanguage keys', async () => {
+    writeRaw({
+      ...RAW_BASE,
+      editor: {
+        tabSize: 99,
+        insertSpaces: 'yes',
+        fontSize: 2,
+        wordWrap: true,
+        formatOnSave: 'nope',
+        byLanguage: {
+          python: { tabSize: 0, insertSpaces: false },
+          'bad key!': { tabSize: 4 },
+          broken: 'not-an-object',
+          emptied: { tabSize: 'x' },
+        },
+      },
+    })
+    const store = await freshStore()
+    const editor = (await store.get()).editor
+    expect(editor).toMatchObject({
+      tabSize: 8,
+      fontSize: 10,
+      wordWrap: true,
+    })
+    expect('insertSpaces' in (editor as Record<string, unknown>)).toBe(false)
+    expect('formatOnSave' in (editor as Record<string, unknown>)).toBe(false)
+    expect(editor?.byLanguage).toEqual({ python: { tabSize: 1, insertSpaces: false } })
+  })
+
+  it('leaves editor undefined when the file carries no editor group', async () => {
+    const store = await freshStore()
+    expect((await store.get()).editor).toBeUndefined()
+  })
+
   it('serves a cached copy until the file mtime changes', async () => {
     const store = await freshStore()
     const first = await store.get()

@@ -81,6 +81,24 @@ describe('previewPaneStore：按会话隔离的 agentDiff 三张图', () => {
     expect(usePreviewPaneStore.getState().diffVisible['conv-vis']?.['/w/x.ts']).toBe(false)
   })
 
+  it('reviewModes：按会话记录 diff/edit，关页签/新回合/遗忘会清理且不串会话', () => {
+    const s = () => usePreviewPaneStore.getState()
+    expect(s().reviewModes['conv-rm']?.['/w/x.ts']).toBeUndefined()
+    s().setReviewMode('conv-rm', '/w/x.ts', 'edit')
+    s().setReviewMode('conv-keep-rm', '/w/x.ts', 'diff')
+    expect(s().reviewModes['conv-rm']?.['/w/x.ts']).toBe('edit')
+    expect(s().reviewModes['conv-keep-rm']?.['/w/x.ts']).toBe('diff')
+    s().closeTab('conv-rm', '/w/x.ts')
+    expect(s().reviewModes['conv-rm']?.['/w/x.ts']).toBeUndefined()
+    expect(s().reviewModes['conv-keep-rm']?.['/w/x.ts']).toBe('diff')
+    s().setReviewMode('conv-rm2', '/w/y.ts', 'edit')
+    s().resetAgentDiffBases('conv-rm2')
+    expect(s().reviewModes['conv-rm2']).toBeUndefined()
+    s().setReviewMode('conv-rm3', '/w/z.ts', 'edit')
+    s().forgetConversation('conv-rm3')
+    expect(s().reviewModes['conv-rm3']).toBeUndefined()
+  })
+
   it('resetAgentDiffBases：新用户回合清空本会话基线/捕获/盘文并推进 epoch，不影响其他会话', () => {
     const st = usePreviewPaneStore.getState()
     const p = '/w/turn.ts'
@@ -179,15 +197,16 @@ describe('重建纯逻辑：old_str/new_str 反推改动前文本', () => {
 })
 
 describe('wiring 扫描：审阅 diff 四环节', () => {
-  it('CodeMirrorEditor：view 态专用（!readOnly 才拒挂）+ 自研只读 diff 无控件', () => {
+  it('CodeMirrorEditor：有基线即挂（预览即编辑下可编辑态也挂，dirty 由调用方置空）+ 自研只读 diff 无控件', () => {
     const cm = src('src/renderer/src/components/preview/CodeMirrorEditor.tsx')
-    expect(cm).toContain('reviewDiffExtension(original)')
+    expect(cm).toContain('reviewDiffExtension(original, { style })')
     expect(cm).not.toContain('unifiedMergeView')
-    // 守卫方向反转：编辑态（!readOnly）与无基线都落空 reconfigure
+    // 2027-01-01 预览即编辑：text 的 view 态可编辑，干净时仍挂审阅 diff；
+    // 无基线落空 reconfigure（dirty 由 PreviewContent 清空 viewDiffBase）。
     const fn = cm.slice(cm.indexOf('// Agent-change review diff'), cm.indexOf('// Reveal: scroll the target line'))
-    expect(fn).toContain('if (viewDiffBase == null || !readOnly)')
+    expect(fn).toContain('if (viewDiffBase == null)')
     expect(fn).toContain('mergeComp.reconfigure([])')
-    expect(fn).toContain('mergeComp.reconfigure(buildMergeExt(viewDiffBase))')
+    expect(fn).toContain('mergeComp.reconfigure(buildMergeExt(viewDiffBase, reviewDiffStyle))')
     // 无控件（用户裁定「不用接受和拒绝按钮」）。 phrases/locale 依赖曾是
     // 该裁定的推论（无按钮→无文案），2026-11-02 搜索面板 i18n 落地后
     // 失效——CodeMirrorEditor 现从 useTranslation 取 cmSearch 词表；裁定
@@ -215,6 +234,8 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
       '.cm-deletedText',
       '.cm-deletedLineGutter',
       '.cm-collapsedLines',
+      '.cm-aiChangedLine',
+      '.cm-aiChangedGutter',
     ]) {
       expect(theme, `mergeTheme 未覆盖 ${sel}`).toContain(sel)
     }
@@ -224,15 +245,25 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     }
   })
 
-  it('PreviewContent：view 态接线（编辑态永不挂）+ 固定任务基线/missing 消费 + capture 解析兜底', () => {
+  it('PreviewContent：审阅态不因草稿脏消失（固定基线 + 编辑态轻量标记）+ 固定任务基线/missing 消费 + capture 解析兜底', () => {
     const content = src('src/renderer/src/components/preview/PreviewContent.tsx')
-    expect(content).toContain('const viewDiffBase = !editMode && diffOn && agentBase != null')
+    expect(content).not.toContain('const textDraftClean')
+    expect(content).toContain('const storedReviewMode =')
+    expect(content).toContain("const textReviewMode: PreviewReviewMode = !diffOn ? 'edit' : (storedReviewMode ?? (draftDirty ? 'edit' : 'diff'))")
+    expect(content).toContain('const viewDiffBase =')
     expect(content).toContain('const agentBase = taskBaselineText(agentBaseline)')
     expect(content).toContain('viewDiffBase={viewDiffBase}')
-    // 消费端：resolve 后清 spec、置 base、重置显式隐藏（新变动自动现身）
+    expect(content).toContain('reviewDiffStyle={textReviewStyle}')
+    // 消费端：resolve 后清 spec、置 base、重置显式隐藏并回到完整 diff（新变动自动现身）
     expect(content).toContain("st.setAgentDiffBase(conversationId, path, { kind: 'text', content: before })")
     expect(content).toContain('st.clearAgentDiffCapture(conversationId, path)')
     expect(content).toContain('st.setDiffVisible(conversationId, path, true)')
+    expect(content).toContain("const liveDirty = !!liveDraft && isDirty(liveDraft)")
+    expect(content).toContain("if (!liveDirty) st.setDiffVisible(conversationId, path, true)")
+    expect(content).toContain("st.setReviewMode(conversationId, path, liveDirty ? 'edit' : 'diff')")
+    // 用户输入切编辑态并记住；远程采用回传等于盘文时不误切
+    expect(content).toContain("st.setReviewMode(conversationId, path, 'edit')")
+    expect(content).toContain('next !== state.text')
     // loadedTexts 上报（无主进程基线时的兜底来源），按会话隔离
     expect(content).toContain('noteLoadedText(conversationId, path, capped.text)')
     // 打开/重开文件时从主进程恢复本回合已持久化的基线；epoch 不一致则丢弃迟到回复
@@ -254,10 +285,10 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     expect(content).toContain('setDiffVisible(conversationId, path, true)')
     expect(content).toContain("t('previewPane.mdDiffRendered')")
     expect(content).toContain("t('previewPane.mdDiffSource')")
-    // markdown 无改动时保持渲染预览（不挂 diff bar）
-    expect(content).toContain(
-      'if (!markdownDiffAvailable) return <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>',
-    )
+    // markdown 无改动时保持渲染（2026-12-31 起渲染半边是所见即所得编辑器，
+    // 截断/超大回落只读 MarkdownPreview）——回落字面量与 wysiwyg 半边同钉。
+    expect(content).toContain('wysiwygEl ?? <TruncationNotice show={state.truncated}><MarkdownPreview text={state.text} /></TruncationNotice>')
+    expect(content).toContain('rendered={renderedHalf}')
   })
 
   it('sync：主进程当前回合基线优先，loadedTexts / reconstruct 仅作无基线兜底，先于 reload', () => {
@@ -270,6 +301,9 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     expect(bumpIdx).toBeGreaterThan(taskIdx)
     // 兜底顺序：主进程基线 → 面板曾持有的旧盘文 → edit 工具 old_str/new_str 重建
     expect(sync).toContain("current.setAgentDiffBase(sessionId, abs, { kind: 'text', content: before })")
+    expect(sync).toContain("const nextReviewMode = draftDirty ? 'edit' : 'diff'")
+    expect((sync.match(/current\.setReviewMode\(sessionId, abs, nextReviewMode\)/g) ?? []).length).toBeGreaterThanOrEqual(3)
+    expect((sync.match(/if \(!draftDirty\) current\.setDiffVisible\(sessionId, abs, true\)/g) ?? []).length).toBeGreaterThanOrEqual(3)
     expect(sync).toContain('} else if (meta?.reconstruct) {')
     expect(sync).toContain('current.setAgentDiffCapture(sessionId, abs, meta.reconstruct)')
     expect(sync).toContain("mode: 'reconstruct' as const, oldStr, newStr, multiAll: input?.multi === true")
@@ -309,6 +343,7 @@ describe('wiring 扫描：审阅 diff 四环节', () => {
     const actions = src('src/renderer/src/components/workbench/preview-file-actions.tsx')
     expect(actions).toContain('const diffDisabled = !activePath || !agentDiffBases?.[activePath]')
     expect(actions).toContain("diffOn ? t('previewPane.diffHide') : t('previewPane.diffShow')")
+    expect(actions).toContain("if (!diffOn) st.setReviewMode(conversationId ?? null, activePath, 'diff')")
   })
 
   it('locale：开关两键在，按钮文案键已删', () => {

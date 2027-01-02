@@ -7,6 +7,7 @@ import React from 'react'
 import { XMarkdown } from '@ant-design/x-markdown'
 import { CodeBlock } from '../chat/CodeBlock'
 import { LocalImage } from '../chat/LocalImage'
+import { MARKDOWN_TASK_LIST_COMPONENTS } from '../chat/MarkdownTaskList'
 import { FileChipComponent, preprocessText } from '../chat/FileRefChip'
 import { useLatexConfig } from '../chat/lazy-latex'
 import { useMarkdownThemeClass } from '../../theme/mode'
@@ -16,6 +17,7 @@ const COMPONENTS: Record<string, React.ComponentType<any>> = {
   img: LocalImage,
   'file-chip': FileChipComponent,
   'local-image': LocalImage,
+  ...MARKDOWN_TASK_LIST_COMPONENTS,
 }
 
 // `text` is a stable string across the pane-width drag's re-renders; without

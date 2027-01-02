@@ -105,10 +105,12 @@ describe('wiring: FileEditor → lazy CodeMirrorEditor', () => {
 describe('wiring: CodeMirrorEditor invariants', () => {
   const cm = read('src/renderer/src/components/preview/CodeMirrorEditor.tsx')
 
-  it('Mod-s → onSave; Tab indents with the two-space unit', () => {
+  it('Mod-s → onSave; Tab indents through the settings-driven indent compartment', () => {
     expect(cm).toContain("key: 'Mod-s'")
     expect(cm).toContain('onSave(); return true')
-    expect(cm).toContain("indentUnit.of('  ')")
+    // 2027-01-02 刀三: indentation is user-configurable, so the hardcoded
+    // two-space unit became a Compartment driven by resolveEditorSettings.
+    expect(cm).toContain('indentUnit.of(indentUnitFor(editorSettings))')
     expect(cm).toContain('indentMore')
   })
 
@@ -171,15 +173,16 @@ describe('wiring: the view half rides the same instance (PLAN-codemirror-view)',
     expect(cm).toContain('modeComp.reconfigure(modeGroup(')
   })
 
-  it('view group: not editable + read-only state + card theme on --pm-code-bg; NO soft wrap (2026-12-27 user)', () => {
+  it('view group: not editable + read-only state + card theme on --pm-code-bg; wrap is settings-driven (default off)', () => {
     expect(cm).toContain('EditorView.editable.of(false)')
     expect(cm).toContain('EditorState.readOnly.of(true)')
     // 2026-12-22 user: the view wash is the lighter preview-only token.
     expect(cm).toContain("'var(--pm-preview-code-bg)'")
     expect(cm).toContain("'var(--pm-code-bg)'")
-    // 2026-12-27 user「不要自动换行」：view 态与编辑态同规则，长行横向滚动。
+    // 2026-12-27 user「不要自动换行」 was the default; 2027-01-02 刀三 makes it a
+    // setting (default false = wrap off, long lines still scroll horizontally).
+    expect(cm).toContain('editorSettings.wordWrap ? EditorView.lineWrapping : []')
     // 删除块内也必须是 pre（pre-wrap 会让块内长行各自折行、破坏 −/+ 行对齐）。
-    expect(cm).not.toContain('EditorView.lineWrapping')
     expect(cm).toMatch(/cm-deletedLine[\s\S]{0,200}whiteSpace: 'pre'/)
   })
 
@@ -206,14 +209,14 @@ describe('wiring: the view half rides the same instance (PLAN-codemirror-view)',
     expect(cm).toContain('if (update.docChanged && liveCallbacks.onChange) liveCallbacks.onChange(update.state.doc.toString())')
   })
 
-  // 阴性对照（2026-11-01 实测）：删 PreviewContent 的 `readOnly={!editMode}`
-  // 恰红 2 条 —— 本文件的 'text view wiring' 与 preview-view-cap 的
-  // 'text 视图接线'（两文件共享这条接线的钉）。
-  it('text view wiring: readOnly flip + NO view-side onChange (adoption must not feed the draft setter)', () => {
-    expect(content).toContain('readOnly={!editMode}')
-    expect(content).toContain('onChange={editMode ? updateDraft : undefined}')
-    expect(content).toContain('value={editMode ? draft?.content ?? state.text : state.text}')
+  // 预览即编辑（2027-01-01）：text 的 view 态直接可编辑——草稿接线常开，
+  // 只有截断/超大（textEditable=false）才回落只读。
+  it('text preview wiring: directly editable (readOnly is the fallback) + draft wiring always on', () => {
+    expect(content).toContain('readOnly={!textEditable}')
+    expect(content).toContain('onChange={textEditable ? updateDraft : undefined}')
+    expect(content).toContain('value={draft?.content ?? state.text}')
     expect(content).toContain('revealLine={revealLine}')
+    expect(content).toContain('const textEditable =')
   })
 
   it('text branch precedes the generic edit branch (the unified instance answers text first)', () => {

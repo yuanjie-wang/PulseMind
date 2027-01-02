@@ -23,6 +23,10 @@ import {
   savePreviewDraft,
 } from '../src/renderer/src/components/preview/preview-save'
 import { PREVIEW_AUTOSAVE_DELAY_MS } from '../src/renderer/src/components/preview/preview-autosave'
+import {
+  resetEditorSettingsCacheForTests,
+  setEditorSettings,
+} from '../src/renderer/src/stores/editorSettingsStore'
 
 const PATH = '/ws/a.ts'
 const originalWindow = (globalThis as { window?: unknown }).window
@@ -37,7 +41,10 @@ function setWindowElectronAPI(writeFile: unknown): void {
 
 beforeEach(() => {
   resetPreviewAutosaveForTests()
+  resetEditorSettingsCacheForTests()
   usePreviewPaneStore.setState({
+    workspaceDir: '/ws',
+    workspaceDirs: [],
     drafts: {},
     saveStates: {},
     reloadTicks: {},
@@ -163,5 +170,62 @@ describe('autosave singleton', () => {
     const after = usePreviewPaneStore.getState()
     expect(isDirty(after.drafts[PATH])).toBe(false)
     expect(after.saveStates[PATH]).toBe('saved')
+  })
+})
+
+describe('format on save（2027-01-02 刀三）', () => {
+  it('formats TS content through codeIndexFormat before writing when enabled', async () => {
+    const writeFile = vi.fn().mockResolvedValue({ success: true })
+    const codeIndexFormat = vi.fn().mockResolvedValue({
+      source: 'semantic',
+      files: [{
+        path: PATH,
+        edits: [{ line: 1, col: 0, endLine: 1, endCol: 3, newText: 'const' }],
+      }],
+    })
+    ;(globalThis as { window?: unknown }).window = { electronAPI: { writeFile, codeIndexFormat } }
+    setEditorSettings({ formatOnSave: true, tabSize: 4, insertSpaces: false })
+    usePreviewPaneStore.getState().setDraft(PATH, dirtyDraft('var x\n'))
+
+    await expect(savePreviewDraft(PATH)).resolves.toBe(true)
+    expect(codeIndexFormat).toHaveBeenCalledWith('/ws', PATH, 'var x\n', { tabSize: 4, insertSpaces: false })
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(writeFile.mock.calls[0][0]).toMatchObject({
+      filePath: PATH,
+      content: 'const x\n',
+      expectContent: 'base\n',
+    })
+    const after = usePreviewPaneStore.getState()
+    expect(after.drafts[PATH].content).toBe('const x\n')
+    expect(after.drafts[PATH].baseline).toBe('const x\n')
+    expect(isDirty(after.drafts[PATH])).toBe(false)
+  })
+
+  it('falls back to the original content when the formatter throws or declines', async () => {
+    const writeFile = vi.fn().mockResolvedValue({ success: true })
+    const codeIndexFormat = vi.fn().mockResolvedValue({ source: null, files: [] })
+    ;(globalThis as { window?: unknown }).window = { electronAPI: { writeFile, codeIndexFormat } }
+    setEditorSettings({ formatOnSave: true })
+    usePreviewPaneStore.getState().setDraft(PATH, dirtyDraft('var x\n'))
+
+    await expect(savePreviewDraft(PATH)).resolves.toBe(true)
+    expect(writeFile.mock.calls[0][0].content).toBe('var x\n')
+
+    const broken = vi.fn().mockRejectedValue(new Error('ipc down'))
+    ;(globalThis as { window?: unknown }).window = { electronAPI: { writeFile, codeIndexFormat: broken } }
+    usePreviewPaneStore.getState().setDraft(PATH, dirtyDraft('var y\n'))
+    await expect(savePreviewDraft(PATH)).resolves.toBe(true)
+    expect(writeFile.mock.calls[1][0].content).toBe('var y\n')
+  })
+
+  it('never calls the formatter when formatOnSave is off (default)', async () => {
+    const writeFile = vi.fn().mockResolvedValue({ success: true })
+    const codeIndexFormat = vi.fn()
+    ;(globalThis as { window?: unknown }).window = { electronAPI: { writeFile, codeIndexFormat } }
+    usePreviewPaneStore.getState().setDraft(PATH, dirtyDraft('var x\n'))
+
+    await expect(savePreviewDraft(PATH)).resolves.toBe(true)
+    expect(codeIndexFormat).not.toHaveBeenCalled()
+    expect(writeFile.mock.calls[0][0].content).toBe('var x\n')
   })
 })

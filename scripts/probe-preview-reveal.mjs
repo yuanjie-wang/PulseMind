@@ -9,7 +9,7 @@
  * 的 `[data-reveal-line]` span 契约换成 CM 行装饰 `.pm-cm-reveal`）。
  *
  * 断言八件：
- *   1. 查看态是只读 CM（mode=view）
+ *   1. 预览态直接可编辑（预览即编辑：mode=edit + contenteditable）
  *   2. 行号 gutter：doc 400 行、gutter 在场、**只渲染可见格**（<400，视口虚拟化
  *      ——旧探针数 400 个 span 的口径对 CM 不成立，这是刻意的诚实化）
  *   3. 无 reveal 时无 reveal 标记
@@ -215,13 +215,13 @@ await page.addScriptTag({ path: OUT })
 await page.waitForFunction(() => window.__ready)
 await page.waitForTimeout(400)
 
-// ── 1a: 查看态 = 只读 CM，行号 gutter 常通（视口虚拟化） ──
+// ── 1a: 预览即编辑——text 预览直接是可编辑 CM，行号 gutter 常通（视口虚拟化） ──
 await page.evaluate(() => window.__openWithReveal(null))
 // 首次打开要等懒 CM chunk + 首次解析落定。
 await page.waitForFunction(() => window.__pmPreviewCM && window.__pmPreviewCM.state.doc.lines === 400, undefined, { timeout: 10000 })
 await page.waitForTimeout(300)
 const base = await page.evaluate(() => window.__revealProbe())
-check('查看态是只读 CM（mode=view，无 contenteditable）', base.viewMode === 'view' && !base.editable, `mode=${base.viewMode} editable=${base.editable}`)
+check('预览即编辑：text 预览直接可编辑（mode=edit + contenteditable）', base.viewMode === 'edit' && base.editable, `mode=${base.viewMode} editable=${base.editable}`)
 check(
   '行号 gutter 在场；doc 400 行而 gutter 只渲染可见格（<400 = 视口虚拟化，不是全文 DOM）',
   base.gutter && base.docLines === 400 && base.gutterCells > 0 && base.gutterCells < 400,

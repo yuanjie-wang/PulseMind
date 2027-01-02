@@ -19,8 +19,8 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { EXPLORER_DEFAULT_WIDTH } from '../../../shared/ui/layout-widths'
 
-/** 左卡的两个面板（2026-10-31 用户裁定）：文件 | 搜索。 */
-export type ImmersiveLeftPanel = 'tree' | 'search'
+/** 左卡的三个面板（2026-10-31 用户裁定 文件 | 搜索；2026-12-31 追加 符号）。 */
+export type ImmersiveLeftPanel = 'tree' | 'search' | 'outline'
 /** 右卡的三个面板（2026-10-31 用户裁定）：对话 | 浏览器 | 工作计划。 */
 export type ImmersiveRightPanel = 'chat' | 'browser' | 'plan'
 

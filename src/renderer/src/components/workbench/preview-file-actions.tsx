@@ -9,21 +9,22 @@ import type { MenuProps } from 'antd'
 import { CheckOutlined, DiffOutlined, EditOutlined, EyeOutlined, FolderOpenOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons'
 import { resolveFileKind } from '../../../../shared/preview/file-kind'
 import { effectivePreviewMode, isDirty } from '../../stores/preview-edit'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { DRAFT_CONVERSATION_KEY, previewTabKey, usePreviewPaneStore } from '../../stores/previewPaneStore'
 import { openPreviewSearchPanel, parkPreviewPanelOpen } from '../preview/preview-cm-seam'
 import { useTranslation } from '../../i18n/useTranslation'
 
 export function usePreviewFileActions(conversationId: string | undefined): MenuProps['items'] {
   const { t } = useTranslation()
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  const key = previewTabKey(conversationId)
+  const convKey = conversationId ?? DRAFT_CONVERSATION_KEY
   const activePath = usePreviewPaneStore((s) => s.activeByConversation[key] ?? null)
   const tabs = usePreviewPaneStore((s) => s.tabsByConversation[key])
   const drafts = usePreviewPaneStore((s) => s.drafts)
   const previewModes = usePreviewPaneStore((s) => s.previewModes)
-  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[key])
+  const loadedTexts = usePreviewPaneStore((s) => s.loadedTexts[convKey])
   const oversized = usePreviewPaneStore((s) => s.oversized)
-  const diffVisible = usePreviewPaneStore((s) => s.diffVisible[key])
-  const agentDiffBases = usePreviewPaneStore((s) => s.agentDiffBases[key])
+  const diffVisible = usePreviewPaneStore((s) => s.diffVisible[convKey])
+  const agentDiffBases = usePreviewPaneStore((s) => s.agentDiffBases[convKey])
 
   // The menu targets the file ON SCREEN (the address bar's old ruling).
   const activeKind = activePath ? resolveFileKind(activePath, loadedTexts?.[activePath]) : null
@@ -32,6 +33,14 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   const mode = activePath ? effectivePreviewMode(previewModes[activePath], activeKind, immersiveDefaultEdit) : 'view'
   const editOn = mode === 'source'
   const elementOn = mode === 'element' && activeKind === 'html'
+  // markdown 的 view 态即所见即所得编辑器（2026-12-31 预览即编辑）：菜单文案
+  // 对 md 说真话——去源码叫「源码」，回 view 叫「所见即所得」；其它类型维持
+  // 「编辑/预览」的历史语义。
+  const mdKind = activeKind === 'markdown'
+  // text/代码文件的 view 态自 2027-01-01「预览即编辑」起直接可编辑，不再有
+  // 编辑/预览翻转项——菜单里只保留对 md（源码/所见即所得）、html、csv 有意义
+  // 的源码切换。
+  const directEditKind = activeKind === 'text'
   const dirty = !!activePath && !!drafts[activePath] && isDirty(drafts[activePath])
   const oversizedActive = !!activePath && !!oversized[activePath]
   const editDisabled = !activePath || !editableKind || oversizedActive
@@ -48,7 +57,10 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
 
   const toggleDiff = () => {
     if (!activePath || diffDisabled) return
-    usePreviewPaneStore.getState().setDiffVisible(conversationId ?? null, activePath, !diffOn)
+    const st = usePreviewPaneStore.getState()
+    st.setDiffVisible(conversationId ?? null, activePath, !diffOn)
+    // 菜单的「显示改动」总是打开完整 diff（从编辑态也能一步进入审阅）。
+    if (!diffOn) st.setReviewMode(conversationId ?? null, activePath, 'diff')
   }
 
   const toggleElement = () => {
@@ -87,7 +99,8 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   // 存管线）。
   const openSearchReplace = () => {
     if (!activePath || editDisabled) return
-    if (!editOn) {
+    // text 的预览编辑直接可编辑（含替换行），无需先翻 source。
+    if (!directEditKind && !editOn) {
       parkPreviewPanelOpen()
       usePreviewPaneStore.getState().setPreviewMode(activePath, 'source')
       return
@@ -108,13 +121,25 @@ export function usePreviewFileActions(conversationId: string | undefined): MenuP
   }
 
   return [
-    {
-      key: 'edit',
-      icon: editOn ? <EyeOutlined style={{ fontSize: 13 }} /> : <EditOutlined style={{ fontSize: 13 }} />,
-      label: editDisabled ? t('previewPane.editNotAvailable') : editOn ? t('previewPane.view') : t('previewPane.edit'),
-      disabled: editDisabled,
-      onClick: toggleSource,
-    },
+    ...(directEditKind
+      ? []
+      : [
+          {
+            key: 'edit',
+            icon: editOn ? <EyeOutlined style={{ fontSize: 13 }} /> : <EditOutlined style={{ fontSize: 13 }} />,
+            label: editDisabled
+              ? t('previewPane.editNotAvailable')
+              : editOn
+                ? mdKind
+                  ? t('previewPane.wysiwyg')
+                  : t('previewPane.view')
+                : mdKind
+                  ? t('previewPane.sourceMode')
+                  : t('previewPane.edit'),
+            disabled: editDisabled,
+            onClick: toggleSource,
+          },
+        ]),
     ...(activeKind === 'html'
       ? [
           {

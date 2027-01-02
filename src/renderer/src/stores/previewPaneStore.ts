@@ -22,6 +22,7 @@ import type { EditRevealTarget } from '../../../shared/tool-display/edit-reveal'
  *  element-edit plan); every other kind only ever uses view/source. */
 import type { PreviewMode } from './preview-edit'
 export type { PreviewMode }
+export type PreviewReviewMode = 'diff' | 'edit'
 import { touchRecord } from '../utils/lru-record'
 import type { TaskBaseline } from '../../../shared/preview/task-baseline'
 
@@ -33,6 +34,31 @@ type AgentDiffCapture = { mode: 'reconstruct'; oldStr: string; newStr: string; m
 
 /** Key for conversations that have no id yet (new-task draft). */
 export const DRAFT_CONVERSATION_KEY = '__draft__'
+
+/** 沉浸项目窗口的页签作用域（user 2027-01-02「会话和工作区打开的文件不应该
+ *  是绑定关系」）：文件面（页签 / 活动文件 / 最近关闭栈）归窗口所属项目，不归
+ *  屏幕上的会话——正查看或编辑某个文件时新建/切换会话，同一个文件保持打开。
+ *  null = 历史形态的按会话分桶（主窗、会话弹出窗）。启动时由 main.tsx 按
+ *  ?project=<id> 钉成项目级键，持久化的不同项目页签互不混。 */
+let tabsScopeKey: string | null = null
+
+/** 项目级页签作用域键（带项目 id，重启恢复时不同项目不会串台）。 */
+export function projectTabsScopeKey(projectId: string): string {
+  return `__workspace__:${projectId}`
+}
+
+/** 启动期设置（main.tsx；单测可直接驱动）。null 还原为按会话分桶。 */
+export function setTabsScopeKey(key: string | null): void {
+  tabsScopeKey = key
+}
+
+/** 页签面映射（tabsByConversation / activeByConversation /
+ *  closedTabsByConversation）的生效键：沉浸项目窗口里任何会话都解析到共享的
+ *  项目作用域；其余窗口维持会话 id（未物化草稿用 draft 键）。审阅态映射
+ *  （agentDiff* / diffVisible / loadedTexts）仍按会话，不走这个口子。 */
+export function previewTabKey(conversationId: string | null | undefined): string {
+  return tabsScopeKey ?? (conversationId ?? DRAFT_CONVERSATION_KEY)
+}
 
 /** Per-conversation tab maps kept by recency (insertion order); LRU cap. */
 const MAX_CONVERSATION_MAPS = 10
@@ -53,6 +79,10 @@ interface PreviewPaneState {
   /** Resolved working directory of the conversation currently on screen —
    *  entry points resolve tool-relative paths against it before opening. */
   workspaceDir: string | null
+  /** All workspace roots the current project exposes (active workspace first).
+   *  The workbench tree/search and code-index warm-up cover every entry; an
+   *  empty array means "single-root — fall back to workspaceDir". */
+  workspaceDirs: string[]
   tabsByConversation: Record<string, PreviewTab[]>
   /** path of the active tab per conversation */
   activeByConversation: Record<string, string | null>
@@ -77,6 +107,11 @@ interface PreviewPaneState {
    *  tab switch causes. */
   diffVisible: ConversationScoped<boolean>
   setDiffVisible: (conversationId: string | null, path: string, on: boolean) => void
+  /** path → 审阅呈现模式（2027-01-02 审阅/编辑解耦）：'diff' = 完整 diff 视图，
+   *  'edit' = 正常编辑 + 轻量 AI 改动标记。未设置 = 首次出现 AI 改动默认 'diff'；
+   *  用户输入/切换写入 'edit' 后跨标签页记住，新 AI 改动由 sync 重置回 'diff'。 */
+  reviewModes: ConversationScoped<PreviewReviewMode>
+  setReviewMode: (conversationId: string | null, path: string, mode: PreviewReviewMode) => void
   // ── Agent-change review diff (2026-11-01 pivot: the diff shows what the
   // AGENT changed, in view mode, read-only — not the user's own typing). ──
   /** path → the text the pane last loaded from disk for it. Capture source
@@ -133,6 +168,7 @@ interface PreviewPaneState {
   reorderTab: (conversationId: string | null, path: string, toIndex: number) => void
   setActive: (conversationId: string | null, path: string) => void
   setWorkspaceDir: (dir: string | null) => void
+  setWorkspaceDirs: (dirs: string[]) => void
   switchConversation: (conversationId: string | null) => void
   bumpReload: (path: string) => void
   forgetConversation: (conversationId: string) => void
@@ -145,6 +181,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
     (set, get) => ({
   activeConversationId: null,
   workspaceDir: null,
+  workspaceDirs: [],
   immersiveDefaultEdit: false,
   closedTabsByConversation: {},
   saveStates: {},
@@ -156,6 +193,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   externalChanges: {},
   oversized: {},
   diffVisible: {},
+  reviewModes: {},
   loadedTexts: {},
   agentDiffCaptures: {},
   agentDiffBases: {},
@@ -206,6 +244,8 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
     }),
   setDiffVisible: (conversationId, path, on) =>
     set((s) => ({ diffVisible: scopedSet(s.diffVisible, conversationId, path, on) })),
+  setReviewMode: (conversationId, path, mode) =>
+    set((s) => ({ reviewModes: scopedSet(s.reviewModes, conversationId, path, mode) })),
   noteLoadedText: (conversationId, path, text) =>
     set((s) => ({ loadedTexts: scopedSet(s.loadedTexts, conversationId, path, text) })),
   setAgentDiffCapture: (conversationId, path, spec) =>
@@ -236,11 +276,12 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
         agentDiffBases: dropScope(s.agentDiffBases),
         agentDiffCaptures: dropScope(s.agentDiffCaptures),
         loadedTexts: dropScope(s.loadedTexts),
+        reviewModes: dropScope(s.reviewModes),
       }
     }),
 
   openFile: (conversationId, path) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     const tabs = openTabInList(get().tabsByConversation[key] ?? [], path)
     // Plain synchronous write: the burst case is handled one level up
     // (PreviewPane's useDeferredPreviewPath coalesces rapid clicks into one
@@ -257,7 +298,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   },
 
   closeTab: (conversationId, path) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     const tabs = get().tabsByConversation[key] ?? []
     const activePath = get().activeByConversation[key] ?? null
     const result = closeTabInList(tabs, path, activePath)
@@ -273,6 +314,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
       externalChanges: omitKey(s.externalChanges, path),
       oversized: omitKey(s.oversized, path),
       diffVisible: scopedOmitPaths(s.diffVisible, conversationId, [path]),
+      reviewModes: scopedOmitPaths(s.reviewModes, conversationId, [path]),
       loadedTexts: scopedOmitPaths(s.loadedTexts, conversationId, [path]),
       agentDiffCaptures: scopedOmitPaths(s.agentDiffCaptures, conversationId, [path]),
       agentDiffBases: scopedOmitPaths(s.agentDiffBases, conversationId, [path]),
@@ -291,7 +333,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   },
 
   closeTabs: (conversationId, paths) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     const tabs = get().tabsByConversation[key] ?? []
     const activePath = get().activeByConversation[key] ?? null
     const result = closeManyInList(tabs, paths, activePath)
@@ -306,6 +348,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
       externalChanges: omitKeys(s.externalChanges, result.closed),
       oversized: omitKeys(s.oversized, result.closed),
       diffVisible: scopedOmitPaths(s.diffVisible, conversationId, result.closed),
+      reviewModes: scopedOmitPaths(s.reviewModes, conversationId, result.closed),
       loadedTexts: scopedOmitPaths(s.loadedTexts, conversationId, result.closed),
       agentDiffCaptures: scopedOmitPaths(s.agentDiffCaptures, conversationId, result.closed),
       agentDiffBases: scopedOmitPaths(s.agentDiffBases, conversationId, result.closed),
@@ -319,7 +362,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   },
 
   reopenClosedTab: (conversationId) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     const stack = get().closedTabsByConversation[key] ?? []
     const entry = stack[stack.length - 1]
     if (!entry) return
@@ -338,7 +381,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   },
 
   reorderTab: (conversationId, path, toIndex) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     const tabs = get().tabsByConversation[key]
     if (!tabs) return
     const next = reorderTabsInList(tabs, path, toIndex)
@@ -347,14 +390,15 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   },
 
   setActive: (conversationId, path) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     set((s) => ({ activeByConversation: { ...s.activeByConversation, [key]: path } }))
   },
 
   setWorkspaceDir: (dir) => set({ workspaceDir: dir }),
+  setWorkspaceDirs: (dirs) => set({ workspaceDirs: dirs }),
 
   switchConversation: (conversationId) => {
-    const key = convKey(conversationId)
+    const key = previewTabKey(conversationId)
     if (get().activeConversationId === key) return
     set((s) => {
       const existing = s.tabsByConversation[key]
@@ -369,7 +413,27 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
   bumpReload: (path) => set((s) => ({ reloadTicks: { ...s.reloadTicks, [path]: (s.reloadTicks[path] ?? 0) + 1 } })),
 
   forgetConversation: (conversationId) => {
-    const key = convKey(conversationId)
+    const reviewKey = convKey(conversationId)
+    if (tabsScopeKey !== null) {
+      // 沉浸项目窗口：页签/草稿是项目共享的，只带走该会话自己的审阅态
+      // （基线/重建捕获/盘文快照/epoch），共享文件面原样保留。
+      const dropScope = <T>(map: ConversationScoped<T>): ConversationScoped<T> => {
+        if (!(reviewKey in map)) return map
+        const next = { ...map }
+        delete next[reviewKey]
+        return next
+      }
+      set((s) => ({
+        diffVisible: dropScope(s.diffVisible),
+        reviewModes: dropScope(s.reviewModes),
+        loadedTexts: dropScope(s.loadedTexts),
+        agentDiffCaptures: dropScope(s.agentDiffCaptures),
+        agentDiffBases: dropScope(s.agentDiffBases),
+        agentDiffEpochs: omitKey(s.agentDiffEpochs, reviewKey),
+      }))
+      return
+    }
+    const key = reviewKey
     const paths = (get().tabsByConversation[key] ?? []).map((t) => t.path)
     for (const path of paths) useHtmlEditStore.getState().forgetFile(path)
     const dropConversation = <T>(map: Record<string, T>): Record<string, T> =>
@@ -384,6 +448,7 @@ export const usePreviewPaneStore = create<PreviewPaneState>()(
         externalChanges: omitKeys(s.externalChanges, paths),
         oversized: omitKeys(s.oversized, paths),
         diffVisible: dropConversation(s.diffVisible),
+        reviewModes: dropConversation(s.reviewModes),
         loadedTexts: dropConversation(s.loadedTexts),
         agentDiffCaptures: dropConversation(s.agentDiffCaptures),
         agentDiffBases: dropConversation(s.agentDiffBases),
@@ -478,6 +543,23 @@ function touch(map: Record<string, PreviewTab[]>, key: string, tabs: PreviewTab[
  *  opens in the active conversation's tab strip. An optional reveal target
  *  (PLAN-ide-linkage 1c) rides the same resolution — the store keys reveals
  *  by the RESOLVED path, so both producers must resolve identically. */
+/** The workspace root a (possibly relative) path belongs to, among the
+ *  current project's workspaces; null when none contains it. Longest matching
+ *  root wins so nested workspaces attribute to themselves. */
+export function workspaceRootForPath(rawPath: string): string | null {
+  const s = usePreviewPaneStore.getState()
+  const abs = resolvePreviewPath(rawPath, s.workspaceDir)
+  const roots = s.workspaceDirs.length > 0 ? s.workspaceDirs : (s.workspaceDir ? [s.workspaceDir] : [])
+  let hit: string | null = null
+  for (const root of roots) {
+    if (!root) continue
+    const inside =
+      abs === root || abs.startsWith(`${root}/`) || abs.startsWith(`${root}\\`)
+    if (inside && (!hit || root.length > hit.length)) hit = root
+  }
+  return hit
+}
+
 export function openInPreviewPane(rawPath: string, reveal?: EditRevealTarget): void {
   const s = usePreviewPaneStore.getState()
   const abs = resolvePreviewPath(rawPath, s.workspaceDir)

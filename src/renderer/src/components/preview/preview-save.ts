@@ -7,13 +7,40 @@
 // re-exports the historical API unchanged.
 
 import { message } from 'antd'
-import { DRAFT_CONVERSATION_KEY, usePreviewPaneStore } from '../../stores/previewPaneStore'
+import { previewTabKey, usePreviewPaneStore, workspaceRootForPath } from '../../stores/previewPaneStore'
 import { useHtmlEditStore } from '../../stores/htmlEditStore'
 import { adoptSavedDraft, isDirty, serializeDraft } from '../../stores/preview-edit'
+import { getEditorSettings } from '../../stores/editorSettingsStore'
+import { resolveCodeLang } from '../../../../shared/preview/code-lang'
+import { resolveEditorSettings } from '../../../../shared/preview/editor-settings'
+import { applyTextEditsToText } from '../../../../shared/code-index/text-edits'
 import {
   createPreviewAutosaveScheduler,
   type PreviewAutosaveScheduler,
 } from './preview-autosave'
+
+/** 保存时格式化（2027-01-02 刀三）：仅在设置开启且 TS/TSX/JS 时跑一次 TS
+ *  LS 格式化，把格式化结果当作这次要写的正文；失败/无引擎原样返回。 */
+async function formatContentForSave(path: string, content: string): Promise<string> {
+  if (getEditorSettings()?.formatOnSave !== true) return content
+  const lang = resolveCodeLang(path)
+  if (lang !== 'typescript' && lang !== 'tsx' && lang !== 'javascript') return content
+  const workspaceDir = workspaceRootForPath(path) ?? usePreviewPaneStore.getState().workspaceDir
+  if (!workspaceDir || typeof window.electronAPI?.codeIndexFormat !== 'function') return content
+  const resolved = resolveEditorSettings(getEditorSettings(), lang)
+  try {
+    const res = await window.electronAPI.codeIndexFormat(workspaceDir, path, content, {
+      tabSize: resolved.tabSize,
+      insertSpaces: resolved.insertSpaces,
+    })
+    if (!res || res.source !== 'semantic' || !Array.isArray(res.files) || res.files.length === 0) return content
+    const file = res.files.find((f) => f.path === path) ?? res.files[0]
+    if (!file || !Array.isArray(file.edits) || file.edits.length === 0) return content
+    return applyTextEditsToText(content, file.edits)
+  } catch {
+    return content
+  }
+}
 
 /** Dirty draft paths in the store. `all=true` walks every draft (window close
  *  guard + Save All); otherwise only tabs open in the conversation. */
@@ -25,7 +52,7 @@ export function dirtyDraftPaths(conversationId?: string | null, all = false): st
       return !!entry && isDirty(entry)
     })
   }
-  const key = conversationId ?? DRAFT_CONVERSATION_KEY
+  const key = previewTabKey(conversationId)
   return (store.tabsByConversation[key] ?? [])
     .map((tab) => tab.path)
     .filter((path) => {
@@ -54,7 +81,14 @@ async function performSavePreviewDraft(path: string, conversationId?: string | n
     // serialized content below restores EOL/BOM, so the written bytes and
     // this gate compare against the same shape. If the disk moved under the
     // draft, the main side refuses the overwrite and bumpReload re-reads.
-    const serialized = serializeDraft(entry)
+    // Only await when format-on-save is actually on: the save sequence must
+    // stay synchronous-start otherwise (callers assert writeFile began in
+    // this tick).
+    const writtenContent =
+      getEditorSettings()?.formatOnSave === true
+        ? await formatContentForSave(path, entry.content)
+        : entry.content
+    const serialized = serializeDraft(writtenContent === entry.content ? entry : { ...entry, content: writtenContent })
     const res = await window.electronAPI.writeFile({
       filePath: path,
       content: serialized,
@@ -70,7 +104,9 @@ async function performSavePreviewDraft(path: string, conversationId?: string | n
     const latest = current.drafts[path] ?? entry
     // Preserve typing that landed while writeFile was in flight: only the
     // baseline/diskText advance to the bytes actually written.
-    current.setDraft(path, adoptSavedDraft(latest, entry.content, serialized))
+    const latestWithWritten =
+      writtenContent !== entry.content && latest.content === entry.content ? { ...latest, content: writtenContent } : latest
+    current.setDraft(path, adoptSavedDraft(latestWithWritten, writtenContent, serialized))
     current.clearExternalChange(path)
     // Fixed task-start baselines survive a user save: the task-started state
     // is still what the review diff compares against across the conversation.

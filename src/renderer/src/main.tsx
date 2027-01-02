@@ -9,9 +9,11 @@ import { WebviewTabHost } from './components/browser/WebviewTabHost'
 const PopoutApp = React.lazy(() => import('./popout/PopoutApp').then((m) => ({ default: m.PopoutApp })))
 import { parsePopoutParam, parseProjectParam } from './popout/boot'
 import { loadAndApplyPopoutSeed } from './popout/seed'
+import { projectTabsScopeKey, setTabsScopeKey } from './stores/previewPaneStore'
 import { applyThemePreference, installThemeVars, readThemeMirror } from './theme/dom'
 import { installMotionSheet } from './theme/motion'
 import { installEditableContextMenu } from './utils/editable-context-menu'
+import { installScrollbarGutter } from './utils/scrollbar-gutter'
 import { setThemeMode } from './theme/mode'
 import { resolveThemePreference } from './theme/palette'
 import { MESSAGE_CONFIG } from './theme/tokens'
@@ -30,6 +32,9 @@ installMotionSheet()
 // 输入框右键的原生编辑菜单：与 antd 自定义菜单面的协调靠 defaultPrevented
 // 门（见模块头注释），早于 React 挂载安装一次即覆盖主窗与 popout/project 窗。
 installEditableContextMenu()
+// 转写列与浮动输入框的共轴补偿量：全局 thin 滚动条占的布局宽度（量法与
+// 消费方见 utils/scrollbar-gutter.ts）。React 挂载前落变量，首帧即对齐。
+installScrollbarGutter()
 const bootThemePref = readThemeMirror()
 if (bootThemePref) {
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -45,6 +50,14 @@ if (bootThemePref) {
 // IS_PROJECT_WINDOW flags for the few bindings that branch on them.
 const popout = parsePopoutParam()
 const project = parseProjectParam()
+
+// 沉浸项目窗口（2027-01-02 user「会话和工作区打开的文件不应该是绑定关系」）：
+// 文件面（页签/活动文件）归项目不归会话——挂载前钉住项目级页签作用域，之后
+// 新建或切换会话都落在同一个作用域，打开/编辑中的文件保持打开。主窗与会话
+// 弹出窗不调用，维持按会话分桶。
+if (project) {
+  setTabsScopeKey(projectTabsScopeKey(project.projectId))
+}
 
 // antd 6 runs CSS-variables mode unconditionally, and App's dev check rejects
 // `component={false}` (it wants a DOM node to carry the cssVar class). This
@@ -72,7 +85,9 @@ function renderRoot(): void {
           <React.Suspense fallback={null}>
             <PopoutApp convId={popout.convId} />
           </React.Suspense>
-        ) : <App />}
+        ) : (
+          <App />
+        )}
         <WebviewTabHost />
       </AntdApp>
     </React.StrictMode>,

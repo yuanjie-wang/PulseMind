@@ -20,24 +20,22 @@ describe('P1 — built-in tools moved into the capability center', () => {
   const zh = read('src/renderer/src/i18n/locales/zh.ts')
 
   it('the capability tab union carries tools', () => {
-    expect(center).toMatch(/export type CapabilityTab = 'mcp' \| 'skills' \| 'expert' \| 'tools'/)
+    expect(center).toMatch(/export type CapabilityTab = 'mcp' \| 'skills' \| 'tools'/)
   })
 
-  it('the tabs array is ordered 专家 → 技能 → 连接器 → 内置工具', () => {
-    const expert = center.indexOf("key: 'expert'")
+  it('the tabs array is ordered 技能 → 连接器 → 内置工具', () => {
     const skills = center.indexOf("key: 'skills'")
     const mcp = center.indexOf("key: 'mcp'")
     const tools = center.indexOf("key: 'tools'")
-    for (const i of [expert, skills, mcp, tools]) expect(i).toBeGreaterThan(-1)
-    expect(expert).toBeLessThan(skills)
+    for (const i of [skills, mcp, tools]) expect(i).toBeGreaterThan(-1)
     expect(skills).toBeLessThan(mcp)
     expect(mcp).toBeLessThan(tools)
   })
 
-  it("the default and visited seed are 'expert'", () => {
-    expect(center).toMatch(/initialTab \?\? 'expert'/g)
-    // Non-vacuity: the seed rides the same expression; count both sites.
-    expect(center.match(/initialTab \?\? 'expert'/g)?.length).toBe(2)
+  it("the default and visited seed are 'skills'", () => {
+    expect(center).toContain("const initial = initialTab ?? 'skills'")
+    expect(center).toContain('useState<CapabilityTab>(initial)')
+    expect(center).toContain('new Set([initial])')
   })
 
   it('CentersPage threads tools/onToggleTool into CapabilityCenter', () => {

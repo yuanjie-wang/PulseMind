@@ -1,0 +1,32 @@
+/* The @ant-design/x Mermaid wrapper ships a fixed 400px graph well and an antd
+   grey header, which reads as a foreign widget next to the chat's own cards.
+   Neutral card contour from the app palette, transparent header, and a graph
+   well that hugs the diagram (bounded at 560px so a tall diagram scrolls
+   instead of pushing the transcript). */
+.ant-mermaid {
+  margin: 4px 0 16px;
+  border: 1px solid var(--pm-border-soft, #e8e8e8);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pm-elevated, #ffffff);
+}
+.ant-mermaid-header {
+  background: transparent !important;
+  padding: 6px 10px !important;
+  border-bottom: 1px solid var(--pm-border-hairline, #f0f0f0);
+}
+.ant-mermaid-graph {
+  height: auto !important;
+  min-height: 120px;
+  max-height: 560px;
+  padding: 20px 16px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}.ant-mermaid-code {
+  height: auto !important;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 12px 16px !important;
+  background: transparent !important;
+}

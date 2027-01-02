@@ -181,7 +181,7 @@ console.log('§1 dark mode, production CodeBlock (config rides useThemeMode)')
   await page.evaluate(() => window.__setThemeMode('light'))
   await page.waitForTimeout(1500)
   const m2 = await measure(page)
-  check('fill returns to the default #ECECFF', m2.fill === 'rgb(236, 236, 255)', m2.fill)
+  check('fill returns to the app light node paper #f7f8fa', m2.fill === 'rgb(247, 248, 250)', m2.fill)
   check('inks return to dark', m2.inks.length > 0 && m2.inks.every((c) => isDark(channels(c))), m2.inks.join(' | '))
   await page.close()
 }

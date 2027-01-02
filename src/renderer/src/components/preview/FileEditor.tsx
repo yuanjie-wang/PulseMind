@@ -29,11 +29,13 @@ interface Props {
   revealLine?: number | null
   /** Agent-change review diff base (view half only，2026-11-01); null = no diff. */
   viewDiffBase?: string | null
+  /** Full diff view vs lightweight markers in edit mode. */
+  reviewDiffStyle?: 'full' | 'markers'
 }
 
 const CodeMirrorEditor = React.lazy(() => import('./CodeMirrorEditor'))
 
-export function FileEditor({ value, onChange, onSave, path, readOnly, revealLine, viewDiffBase }: Props): React.ReactElement {
+export function FileEditor({ value, onChange, onSave, path, readOnly, revealLine, viewDiffBase, reviewDiffStyle }: Props): React.ReactElement {
   return (
     <Suspense
       fallback={<Skeleton lines={10} label="正在加载编辑器" style={{ padding: 24 }} />}
@@ -46,6 +48,7 @@ export function FileEditor({ value, onChange, onSave, path, readOnly, revealLine
         readOnly={readOnly}
         revealLine={revealLine}
         viewDiffBase={viewDiffBase}
+        reviewDiffStyle={reviewDiffStyle}
       />
     </Suspense>
   )

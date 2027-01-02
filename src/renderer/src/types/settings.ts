@@ -1,3 +1,19 @@
-import type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider } from '../../../shared/types/settings'
+import type {
+  AppSettings,
+  LlmProfile,
+  LlmProviderConfig,
+  LlmModelConfig,
+  LLMProvider,
+  EditorSettings,
+  EditorLanguageSettings,
+} from '../../../shared/types/settings'
 
-export type { AppSettings, LlmProfile, LlmProviderConfig, LlmModelConfig, LLMProvider }
+export type {
+  AppSettings,
+  LlmProfile,
+  LlmProviderConfig,
+  LlmModelConfig,
+  LLMProvider,
+  EditorSettings,
+  EditorLanguageSettings,
+}

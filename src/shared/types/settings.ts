@@ -97,6 +97,29 @@ export interface LlmProfile {
   headers?: Record<string, string>
 }
 
+/** 代码编辑器按语言缩进覆盖（2027-01-02 刀三）：缺省字段继承全局。 */
+export interface EditorLanguageSettings {
+  tabSize?: number
+  insertSpaces?: boolean
+}
+
+/** 代码编辑器设置（2027-01-02 刀三）：预览/工作区 CM 编辑器的缩进、字号、
+ *  换行、保存时格式化；byLanguage 键为语言 id（typescript/tsx/javascript/
+ *  python/go/rust/java/cpp/json/markup/css/markdown/...），缺省回落全局。 */
+export interface EditorSettings {
+  /** 缩进宽度（1–8），缺省 2 */
+  tabSize?: number
+  /** true = 空格缩进；false = Tab 字符；缺省 true */
+  insertSpaces?: boolean
+  /** 编辑区字号 px（10–24），缺省 12 */
+  fontSize?: number
+  /** 自动换行；缺省 false（与 2026-12-27 裁定「不要自动换行」一致） */
+  wordWrap?: boolean
+  /** 保存时自动格式化（TS/TSX/JS）；缺省 false */
+  formatOnSave?: boolean
+  byLanguage?: Record<string, EditorLanguageSettings>
+}
+
 export interface AppSettings {
   activeProfileId: string
   /** 权威形态：供应商及其名下模型。写入路径只认它（派生的 profiles 被忽略）。 */
@@ -265,4 +288,6 @@ export interface AppSettings {
      *  notification. Default true. */
     turnComplete?: boolean
   }
+  /** 代码编辑器设置（2027-01-02 刀三）：缩进/字号/换行/保存时格式化/按语言覆盖。 */
+  editor?: EditorSettings
 }

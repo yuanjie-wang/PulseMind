@@ -108,3 +108,64 @@ export function takePreviewPanelOpen(): boolean {
   pendingOpen = false
   return true
 }
+
+/** Live diagnostics snapshot (2027-01-02 刀一) for the status-bar problems
+ *  strip. Pure data, zero runtime imports — the lazy editor's linter reports
+ *  here; the strip reads through useSyncExternalStore. */
+export interface PreviewCmDiagnostic {
+  line: number
+  col: number
+  endLine: number
+  endCol: number
+  severity: 'error' | 'warning' | 'info'
+  message: string
+  code?: string
+}
+
+export interface PreviewCmDiagnosticsSnapshot {
+  path: string | null
+  items: PreviewCmDiagnostic[]
+}
+
+let diagnosticsSnapshot: PreviewCmDiagnosticsSnapshot = { path: null, items: [] }
+const diagnosticsListeners = new Set<() => void>()
+
+function sameDiagnostic(a: PreviewCmDiagnostic, b: PreviewCmDiagnostic): boolean {
+  return (
+    a.line === b.line &&
+    a.col === b.col &&
+    a.endLine === b.endLine &&
+    a.endCol === b.endCol &&
+    a.severity === b.severity &&
+    a.message === b.message &&
+    a.code === b.code
+  )
+}
+
+export function reportPreviewCmDiagnostics(path: string | null, items: readonly PreviewCmDiagnostic[]): void {
+  const prev = diagnosticsSnapshot
+  if (prev.path === path && prev.items.length === items.length && prev.items.every((it, i) => sameDiagnostic(it, items[i]))) {
+    return
+  }
+  diagnosticsSnapshot = { path, items: [...items] }
+  for (const fn of diagnosticsListeners) fn()
+}
+
+export function getPreviewCmDiagnostics(): PreviewCmDiagnosticsSnapshot {
+  return diagnosticsSnapshot
+}
+
+export function subscribePreviewCmDiagnostics(fn: () => void): () => void {
+  diagnosticsListeners.add(fn)
+  return () => {
+    diagnosticsListeners.delete(fn)
+  }
+}
+
+/** Unmount cleanup: only the editor holding the slot may clear it (a switch
+ *  unmounts the old instance after the next mount could already have
+ *  reported). */
+export function clearPreviewCmDiagnostics(path: string | null): void {
+  if (diagnosticsSnapshot.path !== path) return
+  reportPreviewCmDiagnostics(null, [])
+}

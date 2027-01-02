@@ -26,6 +26,14 @@ export const MESSAGE_COLUMN_MAX_WIDTH = 1000
 /** 助手正文的阅读行宽（约 60 个汉字/行）。只约束段落/标题/列表/引用，
  *  代码块与表格留在 MESSAGE_COLUMN_MAX_WIDTH 的整列里。 */
 export const MESSAGE_PROSE_MAX_WIDTH = 820
+/** 等宽三卡（2026-12-31 user「ask user、ui卡片、html卡片，三者要等宽，都要
+ *  居中」）：ask 卡（CommandCard askCardStyle）、工具块内 ui 卡
+ *  （CollapsibleToolBlock 的包裹层）、正文 HTML 卡（pm-chat-prose 的
+ *  水平 padding）对消息列的内收共用这一个值。纪律：内收只落一层——围栏卡
+ *  走 prose padding，宿主层不得再加（曾经的 prose 12 + 围栏 marginInline 12
+ *  = 24 ≠ ask 12 的不等宽即教训）；围栏通道（CodeBlock）负扫禁止
+ *  marginInline。 */
+export const MESSAGE_CARD_INSET_X = 12
 
 /** 工作区 tab's tree column (left of the preview). */
 export const TREE_MIN_WIDTH = 150

@@ -60,7 +60,8 @@ describe('PreviewContent 接线：读入即截断 + 粘性提示', () => {
   it('markdown/csv 视图路包 TruncationNotice；html 的 iframe 内容不经此路', () => {
     expect(code).toContain('<TruncationNotice show={state.truncated}><MarkdownPreview')
     expect(code).toContain('<TruncationNotice show={state.truncated}><CsvPreview')
-    expect(code).toContain("if (kind === 'html') return <HtmlPreview path={path} reloadTick={reloadTick} />")
+    // 2026-12-27 html 接入渲染/差异双模式后，无 diff 时才直接落 iframe。
+    expect(code).toContain('if (!htmlDiffAvailable) return <HtmlPreview path={path} reloadTick={reloadTick} />')
   })
 
   it('提示是粘性横幅，标签从 previewLimitLabel 派生', () => {
@@ -78,16 +79,16 @@ describe('PreviewContent 接线：读入即截断 + 粘性提示', () => {
 describe('text 视图接线：统一 CM 实例（PLAN-codemirror-view）', () => {
   const code = src(CONTENT)
 
-  it('text 查看走 FileEditor 只读、编辑走同一实例（一个组件两个模式）', () => {
-    expect(code).toContain('readOnly={!editMode}')
-    expect(code).toContain('onChange={editMode ? updateDraft : undefined}')
-    expect(code).toContain('value={editMode ? draft?.content ?? state.text : state.text}')
+  it('text 预览即编辑（2027-01-01）：view 态直接走可编辑 FileEditor，截断/超大才回落只读', () => {
+    expect(code).toContain('readOnly={!textEditable}')
+    expect(code).toContain('onChange={textEditable ? updateDraft : undefined}')
+    expect(code).toContain('value={draft?.content ?? state.text}')
+    expect(code).toContain('const textEditable =')
   })
 
-  it('截断提示只对 view 态生效（编辑态文本 ≤ MAX_EDITABLE_BYTES，远小于 2M 帽）', () => {
-    // show 折叠进布尔而不是条件 return：两态的树形必须同形（TruncationNotice
-    // 常在），否则 view↔edit 翻转会因根位置元素类型变化整树重挂（探针实测
-    // same-node=false 的教训）。
-    expect(code).toContain('<TruncationNotice show={!editMode && state.truncated}>{body}</TruncationNotice>')
+  it('截断提示对 text 恒由 state.truncated 决定（截断态即 textEditable=false 只读展示）', () => {
+    // show 折叠进布尔而不是条件 return：树形必须同形（TruncationNotice 常在），
+    // 否则截断态切换会因根位置元素类型变化整树重挂（探针实测 same-node=false 的教训）。
+    expect(code).toContain('<TruncationNotice show={state.truncated}>{body}</TruncationNotice>')
   })
 })

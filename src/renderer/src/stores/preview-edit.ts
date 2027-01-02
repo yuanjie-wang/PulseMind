@@ -66,6 +66,22 @@ export function makeDraftFromDisk(diskText: string): DraftEntry {
   return { content: baseline, baseline, diskText, eol, bom: hadBom }
 }
 
+/** WYSIWYG rebase (2026-12-31): the rich editor serializes through remark,
+ *  which normalizes formatting the user never touched (emphasis markers,
+ *  list tightness, escaping). Landing that first serialization as a normal
+ *  edit would mark a freshly opened file dirty and let autosave rewrite it.
+ *  This rebased form carries the normalized text as BOTH content and
+ *  baseline — isDirty stays false, nothing is written — while `diskText`
+ *  keeps the raw bytes for the expectContent gate. The user's first real
+ *  edit then dirties against the normalized baseline and saves the whole
+ *  file in its normalized form (Typora semantics). */
+export function makeRebasedDraft(diskText: string, normalizedText: string): DraftEntry {
+  const { text, hadBom } = stripBom(diskText)
+  const eol = detectEol(text)
+  const baseline = applyEol(normalizedText, '\n')
+  return { content: baseline, baseline, diskText, eol, bom: hadBom }
+}
+
 /** Dirty compares the edited text to the baseline — both LF-normalized, so
  *  EOL/BOM never make a clean file look dirty. */
 export function isDirty(entry: DraftEntry): boolean {
